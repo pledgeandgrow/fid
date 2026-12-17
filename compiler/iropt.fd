@@ -84,23 +84,256 @@ pub fn iropt_native_c(module: &mut IrModule) {
     g_iro_keep_c_env = false;
 }
 
+/// OM121: pe_ir has its own named pipeline even though it shares the native
+/// mid-end implementation. Keeping the entry point named lets explain and
+/// tests distinguish it from the machine-layer and C pipelines.
+pub fn iropt_native_pe(module: &mut IrModule) {
+    iropt_native(module);
+}
+
+fn iro_pipe_has_main(module: &IrModule) -> bool {
+    var i: i64 = 0;
+    while i < module.functions.len() {
+        if module.functions.get(i).name == "main" {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// OM121: the enabled iropt passes of a named backend, in their exact
+/// first-execution order. A name occurs twice when the driver really runs it
+/// at both module and function scope. The driver and this description use
+/// iro_pass_on/ime_on_for and the same constants; om121-pipeline-check.py
+/// compares this list with FID_IROPT_STATS=order from an actual run.
+///
+/// Scope/repetition are reported by iropt_pipeline_rows. `irocache` is a
+/// pipeline step only when its input source and all cache eligibility rules
+/// allow it; FID_IROPT_STATS deliberately disables it, which makes the
+/// execution comparison independent of prior cache contents.
+pub fn iropt_pipeline_passes(module: &IrModule, backend: str) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    val wasm: bool = backend == "wasm";
+    val keep_c_env: bool = backend == "c";
+    val has_main: bool = iro_pipe_has_main(module);
+    out.push("midreach");
+    val on_cdev: bool = iro_pass_on("closuredevirt");
+    if on_cdev {
+        out.push("closuredevirt");
+    }
+    if iro_pass_on("hofspec") {
+        out.push("hofspec");
+    }
+    if iro_pass_on("dynspec") {
+        out.push("dynspec");
+    }
+    if iro_pass_on("fielddevirt") {
+        out.push("fielddevirt");
+    }
+    val on_soleown: bool = iro_pass_on("soleown") && ime_on_for("soleown", wasm);
+    val on_vecsroa: bool = iro_pass_on("vecsroa") && ime_on_for("vecsroa", wasm);
+    if on_soleown || on_vecsroa {
+        out.push("vecsroa");
+    }
+    if iro_pass_on("inline") {
+        out.push("inline");
+    }
+    if ime_on_for("inline2", wasm) {
+        out.push("inline2");
+    } else if ime_on_for("inlineclo", wasm) {
+        out.push("inlineclo");
+    }
+    val on_fold: bool = iro_pass_on("fold");
+    val on_dce: bool = iro_pass_on("dce");
+    val on_tail: bool = IRO_TAILCALL && iro_pass_on("tailcall");
+    val on_gvn: bool = IRO_GVN && iro_pass_on("gvn");
+    val on_licm: bool = IRO_LICM && iro_pass_on("licm");
+    val on_iv: bool = IRO_IV && iro_pass_on("iv");
+    val on_version: bool = iro_pass_on("version") && ime_on_for("version", wasm);
+    val on_rotate: bool = iro_pass_on("rotate") && ime_on_for("rotate", wasm);
+    val on_branch: bool = iro_pass_on("branchfold") && ime_on_for("branchfold", wasm);
+    val on_facts: bool = iro_pass_on("branchfacts");
+    val on_sccp: bool = iro_pass_on("sccp");
+    val on_promote: bool = iro_pass_on("promote");
+    val on_envtrim: bool = !keep_c_env && iro_pass_on("envtrim");
+    val on_ipcp: bool = iro_pass_on("ipcp") && ime_on_for("ipcp", wasm);
+    val on_spec: bool = iro_pass_on("spec");
+    val on_devirt: bool = iro_pass_on("devirt");
+    val on_gconst: bool = iro_pass_on("gconst");
+    val on_dse: bool = iro_pass_on("dse");
+    val on_dalloca: bool = iro_pass_on("dalloca");
+    val on_tagcse: bool = iro_pass_on("tagcse");
+    val on_simplify: bool = iro_pass_on("simplify") && ime_on_for("simplify", wasm);
+    if has_main && on_envtrim {
+        out.push("envtrim");
+    }
+    if has_main && on_ipcp {
+        out.push("ipcp");
+    }
+    if has_main && on_spec {
+        out.push("spec");
+    }
+    if has_main && on_gconst {
+        out.push("gconst");
+    }
+    if has_main && peir_prm_wanted() {
+        out.push("paramrange");
+    }
+    if has_main && on_licm && iro_pass_on("licmcall") {
+        out.push("licmcall");
+    }
+    val on_quiet: bool = has_main && iro_pass_on("quietcall");
+    if on_quiet {
+        out.push("quietcall");
+    }
+    val on_guardcall: bool = has_main && iro_pass_on("guardcall") && ime_on_for("licmguard", wasm);
+    val on_nowrite: bool = has_main && iro_pass_on("nowritecall") && (ime_on_for("loadhoist", wasm) || ime_on_for("forward", wasm) || ime_on_for("matchfacts", wasm) || ime_on_for("vecdata", wasm));
+    if on_guardcall || on_nowrite {
+        out.push("callfacts");
+    }
+    if has_main && (on_dse || ime_on_for("loadhoist", wasm) || ime_on_for("forward", wasm) || ime_on_for("matchfacts", wasm)) && ime_on_for("lendref", wasm) {
+        out.push("lendref");
+    }
+    var imc_prm_ok: bool = true;
+    val imc_prm_env: str = p_getenv("FID_IROCACHE_PRM");
+    if (imc_prm_env as i64) != 0 && imc_prm_env == "0" && peir_prm_wanted() {
+        imc_prm_ok = false;
+    }
+    if !iro_stats_on() && !tv_on() && !g_iro_remarks_on && !pgo_active() && imc_prm_ok && !imc_env_set("FID_LIBFACTS_IN") && imc_available() {
+        out.push("irocache");
+    }
+    out.push("midend");
+    if on_fold {
+        out.push("fold");
+    }
+    if on_simplify {
+        out.push("simplify");
+    }
+    if on_branch {
+        out.push("branchfold");
+    }
+    if on_facts {
+        out.push("branchfacts");
+    }
+    if on_sccp {
+        out.push("sccp");
+    }
+    if on_promote {
+        out.push("promote");
+    }
+    if on_devirt {
+        out.push("devirt");
+    }
+    if on_cdev {
+        out.push("closuredevirt");
+    }
+    if on_dse {
+        out.push("dse");
+    }
+    if on_quiet {
+        out.push("quietcall");
+    }
+    if on_dce {
+        out.push("dce");
+    }
+    if on_dalloca {
+        out.push("dalloca");
+    }
+    if on_tail {
+        out.push("tailcall");
+    }
+    if on_gvn {
+        out.push("gvn");
+    }
+    if on_tagcse {
+        out.push("tagcse");
+    }
+    if on_licm {
+        out.push("licm");
+    }
+    if on_iv {
+        out.push("iv");
+    }
+    if on_version {
+        out.push("version");
+    }
+    if on_rotate {
+        out.push("rotate");
+    }
+    if has_main && iro_pass_on("icf") {
+        out.push("icf");
+    }
+    if has_main && iro_pass_on("deadf") {
+        out.push("deadf");
+    }
+    out.push("vsafecall");
+    return out;
+}
+
+/// OM122: the structural contract checked at a pass boundary. These are only
+/// invariants irverify actually checks: value definition/dominance, CFG edges,
+/// reachable-block terminators and Store's float/word representation. Module
+/// boundaries also check direct-call arity; function-only verification cannot
+/// do that without the other functions. Ownership and panic semantics have
+/// their own validators and are deliberately not claimed here.
+pub fn iro_pass_invariants(scope: str) -> str {
+    if scope == "module" {
+        return "values,cfg,terminators,memory-types,call-arity";
+    }
+    return "values,cfg,terminators,memory-types";
+}
+
+/// OM121: stable, machine-readable rows for `fid explain --pipeline`.
+/// repeat=1/module or 1/function describes the driver's configured schedule;
+/// closuredevirt and quietcall occur once at each applicable scope. OM122 adds
+/// the required/preserved contract, shared with the boundary verifier below.
+pub fn iropt_pipeline_rows(module: &IrModule, backend: str) -> Vec<str> {
+    var names: Vec<str> = iropt_pipeline_passes(module, backend);
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    var in_functions: bool = false;
+    while i < names.len() {
+        val name: str = names.get(i);
+        var scope: str = "function";
+        var repeat: str = "1/function";
+        if i == 0 || name == "hofspec" || name == "dynspec" || name == "fielddevirt" || name == "vecsroa" || name == "inline" || name == "inline2" || name == "inlineclo" || name == "envtrim" || name == "ipcp" || name == "spec" || name == "gconst" || name == "paramrange" || name == "licmcall" || name == "callfacts" || name == "lendref" || name == "irocache" || name == "icf" || name == "deadf" || name == "vsafecall" {
+            scope = "module";
+            repeat = "1/module";
+        }
+        if (name == "closuredevirt" || name == "quietcall") && !in_functions {
+            scope = "module";
+            repeat = "1/module";
+        }
+        val invariants: str = iro_pass_invariants(scope);
+        out.push(int_to_str(i + 1) + " " + name + " scope=" + scope + " repeat=" + repeat + " requires=" + invariants + " preserves=" + invariants);
+        if name == "midend" {
+            in_functions = true;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
 /// FC24: FID_VERIFY=each, read once per iropt_native.
 var g_iro_verify_each: bool = false;
 
-/// FC24: with FID_VERIFY=each, the module after module pass `pass`; the
-/// first malformed result stops the build with the verifier's messages,
-/// which name the pass.
+/// FC24/OM122: with FID_VERIFY=each, the module after module pass `pass`;
+/// the first malformed result stops the build with messages naming the pass,
+/// the failed invariant and the contract checked at this boundary.
 fn iro_verify_each(module: &IrModule, pass: str) {
     if g_iro_verify_each {
-        iro_verify_stop(ir_verify(module, "after iropt pass " + pass));
+        val invariants: str = iro_pass_invariants("module");
+        iro_verify_stop(ir_verify(module, "after iropt pass " + pass + " requires=" + invariants + " preserves=" + invariants));
     }
 }
 
-/// FC24: the same after a per-function pass that changed `f`.
+/// FC24/OM122: the same after a per-function pass that changed `f`.
 fn iro_verify_fn_each(f: &mut IrFunction, pass: str) {
     if g_iro_verify_each {
         iro_inject_bad(f, pass);
-        iro_verify_stop(ir_verify_function(f, "after iropt pass " + pass));
+        val invariants: str = iro_pass_invariants("function");
+        iro_verify_stop(ir_verify_function(f, "after iropt pass " + pass + " requires=" + invariants + " preserves=" + invariants));
     }
 }
 
@@ -147,11 +380,25 @@ fn iro_verify_stop(errs: Vec<str>) {
 pub fn iropt_native(module: &mut IrModule) {
     var stats: bool = iro_stats_on();
     g_iro_verify_each = ir_verify_each_on();
+    // OM122: validate the pipeline input as well as every pass output. This
+    // makes the input side of the first pass's contract observable instead of
+    // assuming lowering produced well-formed IR.
+    if g_iro_verify_each {
+        val input_invariants: str = iro_pass_invariants("module");
+        iro_verify_stop(ir_verify(module, "before iropt pipeline requires=" + input_invariants));
+    }
     // SP2: the per-pass times are also kept for the --time table
     // (g_iro_time_on, set by compiler.fd set_time_on)
     var timing: bool = stats || g_iro_time_on;
     g_iro_pass_names = Vec::new();
     g_iro_pass_ms = Vec::new();
+    // OM125/OM112: statistics belong to this compilation, not an earlier
+    // request served by the same compiler process.
+    g_iro_pass_rm = 0;
+    g_iro_pass_add = 0;
+    g_iro_pass_peak = 0;
+    g_iro_sample_n0 = 0;
+    g_iro_sample_rss0 = 0;
     // BG243: the inlined calls of this module only
     iro_inl_sites_reset();
     // FC116: no calls count as keeping Vec lengths while the passes run
@@ -175,14 +422,15 @@ pub fn iropt_native(module: &mut IrModule) {
     // main reaches (iro_mid_reach; 0: every function, without main or with
     // FID_IROPT_OFF=midreach). The clones hofspec and dynspec add (called
     // from functions of the set) join it before inlining.
-    var tm_r: i64 = iro_clock(timing);
+    var tm_r: i64 = iro_mod_sample_clock(module, "midreach", timing);
     var reach0: i64 = iro_mid_reach(module);
     var nfn0: i64 = module.functions.len();
-    iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "midreach", timing, tm_r);
+    iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "midreach", timing, tm_r, module);
+    iro_verify_each(module, "midreach");
     // LG5/LG6: resolve closure-env CallPtrs to direct Calls before the
     // inliner runs so the tiny closures flatten like any other call.
     if on_cdev {
-        tm0 = iro_clock(timing);
+        tm0 = iro_mod_sample_clock(module, "closuredevirt", timing);
         ime_trace("closuredevirt", "-");
         var tvm_cdev0: TvMod = tv_mod_before(module);
         var cfi: i64 = 0;
@@ -200,14 +448,14 @@ pub fn iropt_native(module: &mut IrModule) {
             cfi = cfi + 1;
         }
         var _tv_cdev0: bool = tv_mod_after("closuredevirt", &tvm_cdev0, module);
-        iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "closuredevirt", timing, tm0);
+        iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "closuredevirt", timing, tm0, module);
         iro_verify_each(module, "closuredevirt");
     }
     // LG5: clone higher-order fns per known closure env so their inner
     // CallPtr dispatch becomes a direct Call — inlinable below.
     var n_hof: i64 = 0;
     if iro_pass_on("hofspec") {
-        tm0 = iro_clock(timing);
+        tm0 = iro_mod_sample_clock(module, "hofspec", timing);
         ime_trace("hofspec", "-");
         // VF6: with --validate every module pass is checked (compiler/tv.fd
         // tv_mod_after) and undone as a whole when a function is rejected
@@ -216,7 +464,7 @@ pub fn iropt_native(module: &mut IrModule) {
         if !tv_mod_after("hofspec", &tvm_hof, module) {
             n_hof = 0;
         }
-        iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "hofspec", timing, tm0);
+        iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "hofspec", timing, tm0, module);
         iro_verify_each(module, "hofspec");
     }
     // OP14: clone a function per concrete type of a `dyn` argument whose
@@ -224,14 +472,14 @@ pub fn iropt_native(module: &mut IrModule) {
     // inlinable below); FID_IROPT_OFF=dynspec
     var n_dspec: i64 = 0;
     if iro_pass_on("dynspec") {
-        tm0 = iro_clock(timing);
+        tm0 = iro_mod_sample_clock(module, "dynspec", timing);
         ime_trace("dynspec", "-");
         var tvm_dyn: TvMod = tv_mod_before(module);
         n_dspec = iro_dyn_specialize(module);
         if !tv_mod_after("dynspec", &tvm_dyn, module) {
             n_dspec = 0;
         }
-        iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "dynspec", timing, tm0);
+        iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "dynspec", timing, tm0, module);
         iro_verify_each(module, "dynspec");
     }
     // OP14: a trait call or closure call on a value read from a struct
@@ -241,7 +489,7 @@ pub fn iropt_native(module: &mut IrModule) {
     n_fdv.push(0);
     n_fdv.push(0);
     if iro_pass_on("fielddevirt") {
-        tm0 = iro_clock(timing);
+        tm0 = iro_mod_sample_clock(module, "fielddevirt", timing);
         ime_trace("fielddevirt", "-");
         var tvm_fdv: TvMod = tv_mod_before(module);
         iro_field_devirt(module, &mut n_fdv);
@@ -249,7 +497,7 @@ pub fn iropt_native(module: &mut IrModule) {
             n_fdv.set(0, 0);
             n_fdv.set(1, 0);
         }
-        iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "fielddevirt", timing, tm0);
+        iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "fielddevirt", timing, tm0, module);
         iro_verify_each(module, "fielddevirt");
     }
     // LF16, LF14 (opt-in: FID_IROPT_ON=soleown, vecsroa; iro_vec_locals):
@@ -258,12 +506,12 @@ pub fn iropt_native(module: &mut IrModule) {
     var on_soleown: bool = iro_pass_on("soleown") && ime_on("soleown");
     var on_vecsroa: bool = iro_pass_on("vecsroa") && ime_on("vecsroa");
     if on_soleown || on_vecsroa {
-        tm0 = iro_clock(timing);
+        tm0 = iro_mod_sample_clock(module, "vecsroa", timing);
         ime_trace("vecsroa", "-");
         var tvm_vec: TvMod = tv_mod_before(module);
         iro_vec_locals(module, on_soleown, on_vecsroa);
         var _tv_vec: bool = tv_mod_after("vecsroa", &tvm_vec, module);
-        iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "vecsroa", timing, tm0);
+        iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "vecsroa", timing, tm0, module);
         iro_verify_each(module, "vecsroa");
     }
     // SP3: functions added since reach0 was computed (hofspec's and
@@ -276,36 +524,36 @@ pub fn iropt_native(module: &mut IrModule) {
         }
     }
     if iro_pass_on("inline") {
-        tm0 = iro_clock(timing);
+        tm0 = iro_mod_sample_clock(module, "inline", timing);
         ime_trace("inline", "-");
         var tvm_inl: TvMod = tv_mod_before(module);
         // SP3: only into functions main reaches (and hofspec's clones)
         iro_inline_in(module, reach0);
         var _tv_inl: bool = tv_mod_after("inline", &tvm_inl, module);
-        iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "inline", timing, tm0);
+        iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "inline", timing, tm0, module);
         iro_verify_each(module, "inline");
     }
     // ME20, ME21: inlining across functions, bottom-up, only into functions
     // main reaches (on by default since OP5: iropt_me.fd IME_DEFAULT_ON;
     // FID_IROPT_OFF=inline2)
     if ime_on("inline2") {
-        tm0 = iro_clock(timing);
+        tm0 = iro_mod_sample_clock(module, "inline2", timing);
         ime_trace("inline2", "-");
         var tvm_inl2: TvMod = tv_mod_before(module);
         ime_inline_reached(module, iro_inline_reach(module));
         var _tv_inl2: bool = tv_mod_after("inline2", &tvm_inl2, module);
-        iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "inline2", timing, tm0);
+        iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "inline2", timing, tm0, module);
         iro_verify_each(module, "inline2");
     } else if ime_on("inlineclo") {
         // WP16: inline2's once-called rule for closures only, when inline2
         // is off (on by default since Nov 17: iropt_me.fd IME_DEFAULT_ON;
         // FID_IROPT_OFF=inlineclo; tests/tooling/inlineclo-check.sh)
-        tm0 = iro_clock(timing);
+        tm0 = iro_mod_sample_clock(module, "inlineclo", timing);
         ime_trace("inlineclo", "-");
         var tvm_clo: TvMod = tv_mod_before(module);
         ime_inline_closures(module);
         var _tv_clo: bool = tv_mod_after("inlineclo", &tvm_clo, module);
-        iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "inlineclo", timing, tm0);
+        iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "inlineclo", timing, tm0, module);
         iro_verify_each(module, "inlineclo");
     }
     var n_fold: i64 = 0;
@@ -418,32 +666,32 @@ pub fn iropt_native(module: &mut IrModule) {
     // WP7: unused __env parameters (and their call-site arguments) are
     // dropped before IPCP/specialization see the call signatures.
     if has_main && on_envtrim {
-        tm0 = iro_clock(timing);
+        tm0 = iro_mod_sample_clock(module, "envtrim", timing);
         ime_trace("envtrim", "-");
         var tvm_env: TvMod = tv_mod_before(module);
         n_envtrim = iro_env_trim(module);
         if !tv_mod_after("envtrim", &tvm_env, module) {
             n_envtrim = 0;
         }
-        iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "envtrim", timing, tm0);
+        iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "envtrim", timing, tm0, module);
         iro_verify_each(module, "envtrim");
     }
     // WP13: constants from the call sites move into the callees first, so the
     // per-function passes below see them.
     if has_main && on_ipcp {
-        tm0 = iro_clock(timing);
+        tm0 = iro_mod_sample_clock(module, "ipcp", timing);
         ime_trace("ipcp", "-");
         var tvm_ipcp: TvMod = tv_mod_before(module);
         n_ipcp = iro_ipcp(module);
         if !tv_mod_after("ipcp", &tvm_ipcp, module) {
             n_ipcp = 0;
         }
-        iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "ipcp", timing, tm0);
+        iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "ipcp", timing, tm0, module);
         iro_verify_each(module, "ipcp");
     }
     // WP14: mixed constant/varying parameters get specialized clones.
     if has_main && on_spec {
-        tm0 = iro_clock(timing);
+        tm0 = iro_mod_sample_clock(module, "spec", timing);
         ime_trace("spec", "-");
         var tvm_spec: TvMod = tv_mod_before(module);
         // Nov 17: only the call sites of functions main reaches count, and
@@ -454,19 +702,19 @@ pub fn iropt_native(module: &mut IrModule) {
         if !tv_mod_after("spec", &tvm_spec, module) {
             n_spec = 0;
         }
-        iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "spec", timing, tm0);
+        iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "spec", timing, tm0, module);
         iro_verify_each(module, "spec");
     }
     // WP18: never-written globals fold to their initializer.
     if has_main && on_gconst {
-        tm0 = iro_clock(timing);
+        tm0 = iro_mod_sample_clock(module, "gconst", timing);
         ime_trace("gconst", "-");
         var tvm_gc: TvMod = tv_mod_before(module);
         n_gconst = iro_const_globals_in(module, mid_reach);
         if !tv_mod_after("gconst", &tvm_gc, module) {
             n_gconst = 0;
         }
-        iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "gconst", timing, tm0);
+        iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "gconst", timing, tm0, module);
         iro_verify_each(module, "gconst");
     }
     // LF10 (checks.fd peir_note_param_ranges, on by default;
@@ -479,10 +727,10 @@ pub fn iropt_native(module: &mut IrModule) {
     // it was found for is unchanged.
     peir_prm_clear();
     if has_main && peir_prm_wanted() {
-        tm0 = iro_clock(timing);
+        tm0 = iro_mod_sample_clock(module, "paramrange", timing);
         ime_trace("paramrange", "-");
         peir_note_param_ranges(module);
-        iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "paramrange", timing, tm0);
+        iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "paramrange", timing, tm0, module);
         iro_verify_each(module, "paramrange");
     }
     // OP25: what each function does, transitively, so LICM can move a call
@@ -492,10 +740,10 @@ pub fn iropt_native(module: &mut IrModule) {
     // call moves; FID_IROPT_OFF=licmcall keeps calls where they are.
     var licm_masks: Vec<i64> = Vec::new();
     if has_main && on_licm && iro_pass_on("licmcall") {
-        tm0 = iro_clock(timing);
+        tm0 = iro_mod_sample_clock(module, "licmcall", timing);
         ime_trace("licmcall", "-");
         licm_masks = iro_effect_masks_in(module, mid_reach);
-        iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "licmcall", timing, tm0);
+        iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "licmcall", timing, tm0, module);
         iro_verify_each(module, "licmcall");
     }
     // OP25 (Nov 16; on by default since Nov 17, FID_IROPT_OFF=quietcall):
@@ -509,14 +757,14 @@ pub fn iropt_native(module: &mut IrModule) {
     var quiet_masks: Vec<i64> = Vec::new();
     g_iro_quiet = Vec::new();
     if on_quiet {
-        tm0 = iro_clock(timing);
+        tm0 = iro_mod_sample_clock(module, "quietcall", timing);
         ime_trace("quietcall", "-");
         quiet_masks = licm_masks;
         if quiet_masks.len() == 0 {
             quiet_masks = iro_effect_masks_in(module, mid_reach);
         }
         g_iro_quiet = iro_quiet_fns_in(module, mid_reach);
-        iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "quietcall", timing, tm0);
+        iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "quietcall", timing, tm0, module);
         iro_verify_each(module, "quietcall");
     }
     var n_dcall: i64 = 0;
@@ -531,7 +779,7 @@ pub fn iropt_native(module: &mut IrModule) {
     var on_nowrite: bool = has_main && iro_pass_on("nowritecall") && (ime_on("loadhoist") || ime_on("forward") || ime_on("matchfacts") || ime_on("vecdata"));
     ime_set_call_facts(0, 0);
     if on_guardcall || on_nowrite {
-        tm0 = iro_clock(timing);
+        tm0 = iro_mod_sample_clock(module, "callfacts", timing);
         ime_trace("callfacts", "-");
         var fact_masks: Vec<i64> = licm_masks;
         if fact_masks.len() == 0 {
@@ -567,7 +815,7 @@ pub fn iropt_native(module: &mut IrModule) {
             fpi = fpi + 1;
         }
         ime_set_call_facts(pure_set, nowrite_set);
-        iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "callfacts", timing, tm0);
+        iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "callfacts", timing, tm0, module);
         iro_verify_each(module, "callfacts");
     }
     // LF2: reference parameters no callee lets go of, so the alias query
@@ -577,10 +825,10 @@ pub fn iropt_native(module: &mut IrModule) {
     // On by default since Nov 17 (iropt_me.fd IME_DEFAULT_ON;
     // FID_IROPT_OFF=lendref; gate: tests/tooling/lendref-check.sh).
     if has_main && (on_dse || ime_on("loadhoist") || ime_on("forward") || ime_on("matchfacts")) && ime_on("lendref") {
-        tm0 = iro_clock(timing);
+        tm0 = iro_mod_sample_clock(module, "lendref", timing);
         ime_trace("lendref", "-");
         ime_note_ref_params(module);
-        iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "lendref", timing, tm0);
+        iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "lendref", timing, tm0, module);
         iro_verify_each(module, "lendref");
     } else {
         ime_forget_ref_params();
@@ -605,11 +853,11 @@ pub fn iropt_native(module: &mut IrModule) {
     var imc_salt: i64 = 0;
     var imc: IroImc = iro_imc_empty();
     if imc_on {
-        tm0 = iro_clock(timing);
+        tm0 = iro_mod_sample_clock(module, "irocache", timing);
         var imc_flags: i64 = iro_imc_bit(on_fold, 0) + iro_imc_bit(on_simplify, 1) + iro_imc_bit(on_branch, 2) + iro_imc_bit(on_facts, 3) + iro_imc_bit(on_sccp, 4) + iro_imc_bit(on_promote, 5) + iro_imc_bit(on_devirt, 6) + iro_imc_bit(on_cdev, 7) + iro_imc_bit(on_dse, 8) + iro_imc_bit(on_quiet, 9) + iro_imc_bit(on_dce, 10) + iro_imc_bit(on_tail, 11) + iro_imc_bit(on_gvn, 12) + iro_imc_bit(on_licm, 13) + iro_imc_bit(on_iv, 14) + iro_imc_bit(on_version, 15) + iro_imc_bit(on_guardcall, 16) + iro_imc_bit(on_nowrite, 17) + iro_imc_bit(has_main, 18) + iro_imc_bit(licm_masks.len() > 0, 19) + iro_imc_bit(quiet_masks.len() > 0, 20) + iro_imc_bit(on_rotate, 21) + iro_imc_bit(on_dalloca, 22) + iro_imc_bit(on_tagcse, 23);
         imc_salt = iro_imc_salt(module, imc_flags);
         imc = iro_imc_prepare(module, reach, has_main);
-        iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "irocache", timing, tm0);
+        iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "irocache", timing, tm0, module);
         iro_verify_each(module, "irocache");
     }
     // 2g.90 (VF6): with --validate, the runs that check the passes below
@@ -667,12 +915,12 @@ pub fn iropt_native(module: &mut IrModule) {
         }
         // ME22-ME28 (compiler/iropt_me.fd, opt-in): restructuring first,
         // so the cleanup passes below see their result
-        tm0 = iro_clock(timing);
+        tm0 = iro_fn_sample_clock(&f, "midend", timing);
         if ime_function_passes(&mut f) {
             changed = true;
             iro_uses_forget();
         }
-        iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "midend", timing, tm0);
+        iro_fn_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "midend", timing, tm0, f);
         iro_verify_fn_each(&mut f, "midend");
         if on_fold && iro_time(&mut tp_names, &mut tp_ms, &mut tp_hits, "fold", timing, &mut f) {
             changed = true;
@@ -710,7 +958,7 @@ pub fn iropt_native(module: &mut IrModule) {
             iro_uses_forget();
         }
         if on_devirt {
-            tm0 = iro_clock(timing);
+            tm0 = iro_fn_sample_clock(&f, "devirt", timing);
             ime_trace("devirt", f.name);
             // VF6: with --validate the result is checked (tv.fd tv_devirt)
             var tv_dpre: IrFunction = tv_before(&f);
@@ -719,7 +967,7 @@ pub fn iropt_native(module: &mut IrModule) {
                 dv = false;
                 iro_uses_forget();
             }
-            iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "devirt", timing, tm0);
+            iro_fn_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "devirt", timing, tm0, f);
             iro_verify_fn_each(&mut f, "devirt");
             if dv {
                 changed = true;
@@ -731,7 +979,7 @@ pub fn iropt_native(module: &mut IrModule) {
         // Runs before the cleanup passes so the devirtualized calls get
         // folded/inlined by what follows.
         if on_cdev {
-            tm0 = iro_clock(timing);
+            tm0 = iro_fn_sample_clock(&f, "closuredevirt", timing);
             ime_trace("closuredevirt", f.name);
             var tv_cpre: IrFunction = tv_before(&f);
             var cdv: bool = iro_closure_devirt(module, &mut f);
@@ -739,7 +987,7 @@ pub fn iropt_native(module: &mut IrModule) {
                 cdv = false;
                 iro_uses_forget();
             }
-            iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "closuredevirt", timing, tm0);
+            iro_fn_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "closuredevirt", timing, tm0, f);
             iro_verify_fn_each(&mut f, "closuredevirt");
             if cdv {
                 changed = true;
@@ -755,7 +1003,7 @@ pub fn iropt_native(module: &mut IrModule) {
         // OP25: unused calls that end, never panic and write nothing; before
         // dce, which then drops their arguments
         if on_quiet {
-            tm0 = iro_clock(timing);
+            tm0 = iro_fn_sample_clock(&f, "quietcall", timing);
             ime_trace("quietcall", f.name);
             var tv_qpre: IrFunction = tv_before(&f);
             var dcl: bool = iro_dead_calls(module, &quiet_masks, &mut f);
@@ -763,7 +1011,7 @@ pub fn iropt_native(module: &mut IrModule) {
                 dcl = false;
                 iro_uses_forget();
             }
-            iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "quietcall", timing, tm0);
+            iro_fn_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "quietcall", timing, tm0, f);
             iro_verify_fn_each(&mut f, "quietcall");
             if dcl {
                 changed = true;
@@ -805,7 +1053,7 @@ pub fn iropt_native(module: &mut IrModule) {
         }
         if on_licm {
             // reads the module's effect masks (OP25), so it is timed here
-            tm0 = iro_clock(timing);
+            tm0 = iro_fn_sample_clock(&f, "licm", timing);
             ime_trace("licm", f.name);
             // VF6: with --validate the result is checked (tv.fd tv_licm),
             // trusting the effect masks for the calls it moved
@@ -818,7 +1066,7 @@ pub fn iropt_native(module: &mut IrModule) {
                     iro_uses_forget();
                 }
             }
-            iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "licm", timing, tm0);
+            iro_fn_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "licm", timing, tm0, f);
             iro_verify_fn_each(&mut f, "licm");
             if lc {
                 changed = true;
@@ -834,7 +1082,7 @@ pub fn iropt_native(module: &mut IrModule) {
         // LF11/ME25: loop versioning (on by default since Nov 17;
         // FID_IROPT_OFF=version turns it off)
         if on_version {
-            tm0 = iro_clock(timing);
+            tm0 = iro_fn_sample_clock(&f, "version", timing);
             ime_trace("version", f.name);
             var tv_vpre: IrFunction = tv_before(&f);
             f = iro_version(f);
@@ -843,7 +1091,7 @@ pub fn iropt_native(module: &mut IrModule) {
                 iro_uses_forget();
             }
             iro_uses_forget();
-            iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "version", timing, tm0);
+            iro_fn_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "version", timing, tm0, f);
             iro_verify_fn_each(&mut f, "version");
             if g_iro_nver > 0 {
                 changed = true;
@@ -854,10 +1102,10 @@ pub fn iropt_native(module: &mut IrModule) {
         // its header (licm, iv, version; the counted-loop proof of
         // checks.fd knows both shapes)
         if on_rotate {
-            tm0 = iro_clock(timing);
+            tm0 = iro_fn_sample_clock(&f, "rotate", timing);
             ime_trace("rotate", f.name);
             var rot: bool = ime_rotate_pass(&mut f);
-            iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "rotate", timing, tm0);
+            iro_fn_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "rotate", timing, tm0, f);
             iro_verify_fn_each(&mut f, "rotate");
             if rot {
                 changed = true;
@@ -900,14 +1148,14 @@ pub fn iropt_native(module: &mut IrModule) {
     // big for its budget); FID_IROPT_OFF=icf turns it off.
     var n_icf: i64 = 0;
     if has_main && iro_pass_on("icf") {
-        tm0 = iro_clock(timing);
+        tm0 = iro_mod_sample_clock(module, "icf", timing);
         ime_trace("icf", "-");
         var tvm_icf: TvMod = tv_mod_before(module);
         n_icf = iro_fold_identical(module);
         if !tv_mod_after("icf", &tvm_icf, module) {
             n_icf = 0;
         }
-        iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "icf", timing, tm0);
+        iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "icf", timing, tm0, module);
         iro_verify_each(module, "icf");
     }
     // WP15: functions optimization made unreachable (callers inlined,
@@ -925,7 +1173,7 @@ pub fn iropt_native(module: &mut IrModule) {
     // module-wide scans, not code. FID_IROPT_OFF=deadf turns it off
     // (tests/tooling/wp-defaults-check.sh runs the suite both ways).
     if has_main && iro_pass_on("deadf") {
-        tm0 = iro_clock(timing);
+        tm0 = iro_mod_sample_clock(module, "deadf", timing);
         ime_trace("deadf", "-");
         var tvm_dead: TvMod = tv_mod_before(module);
         deadf = IrModule_dead_function_elimination(module);
@@ -934,16 +1182,17 @@ pub fn iropt_native(module: &mut IrModule) {
             deadf = 0;
             deadg = 0;
         }
-        iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "deadf", timing, tm0);
+        iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "deadf", timing, tm0, module);
         iro_verify_each(module, "deadf");
     }
     // FC116 (checks.fd peir_note_vec_safe; FID_IROPT_OFF=vsafecall): the
     // functions a call to which leaves every Vec of the caller as it was,
     // so a counted loop that calls one keeps its bounds proof in the
     // backend (pe_ir, nat_ir: peir_unchecked_ops). Last, on the final IR.
-    tm0 = iro_clock(timing);
+    tm0 = iro_mod_sample_clock(module, "vsafecall", timing);
     var n_vsafe: i64 = peir_note_vec_safe(module);
-    iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "vsafecall", timing, tm0);
+    iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "vsafecall", timing, tm0, module);
+    iro_verify_each(module, "vsafecall");
     // WP20: emit the library-facts artifact when the consumer asked for one.
     iro_libfacts(module);
     if g_iro_time_on {
@@ -1304,12 +1553,7 @@ fn iro_imc_key(imc: &mut IroImc, module: &IrModule, i: i64, salt: i64) -> i64 {
 fn iro_time(names: &mut Vec<str>, ms: &mut Vec<i64>, hits: &mut Vec<i64>, name: str, stats: bool, f: &mut IrFunction) -> bool {
     // RL20: "[iropt] <pass> <fn>" under FID_CRASH_TRACE (iropt_me.fd)
     ime_trace(name, f.name);
-    var t0: i64 = 0;
-    var n0: i64 = 0;
-    if stats {
-        t0 = p_clock_now_ms();
-        n0 = iro_count_insts(f);
-    }
+    var t0: i64 = iro_fn_sample_clock(f, name, stats);
     var changed: bool = false;
     // RL5/VF6: with --validate the function before the pass is kept and the
     // result checked (compiler/tv.fd); a rejected result is undone
@@ -1363,24 +1607,53 @@ fn iro_time(names: &mut Vec<str>, ms: &mut Vec<i64>, hits: &mut Vec<i64>, name: 
     if changed {
         iro_verify_fn_each(f, name);
     }
-    if stats && changed {
-        iro_pass_delta(name, iro_count_insts(f) - n0);
-    }
-    iro_time_note(names, ms, hits, name, stats, t0);
+    iro_fn_sample_note(names, ms, hits, name, stats, t0, f);
     return changed;
 }
 
-// OM125: instructions each per-function pass removed and added, summed
-// over the functions it changed (FID_IROPT_STATS): pass name -> count
+// OM125: instructions and resident memory observed for every timed pass.
+// Counts are net changes at each invocation, split into instructions removed
+// and added. Peak RSS is the greatest resident size sampled immediately
+// before or after an invocation of that pass, not a whole-process peak
+// attributed to whichever pass happened to run. -1 means the OS cannot say.
 var g_iro_pass_rm: i64 = 0;
 var g_iro_pass_add: i64 = 0;
+var g_iro_pass_peak: i64 = 0;
+var g_iro_sample_n0: i64 = 0;
+var g_iro_sample_rss0: i64 = 0;
 
-/// OM125: record that pass `name` changed a function's instruction count
-/// by `delta` (negative: removed).
+fn iro_module_insts(module: &IrModule) -> i64 {
+    var n: i64 = 0;
+    var i: i64 = 0;
+    while i < module.functions.len() {
+        var f: IrFunction = module.functions.get(i).func;
+        n = n + iro_count_insts(&f);
+        i = i + 1;
+    }
+    return n;
+}
+
+/// Start one function- or module-pass sample. Only measurement mode pays for
+/// the instruction walk and OS memory query. The name-keyed start is safe
+// because instrumented passes do not recursively invoke themselves.
+fn iro_sample_clock(n0: i64, name: str, on: bool) -> i64 {
+    if !on {
+        return 0;
+    }
+    if g_iro_sample_n0 == 0 {
+        g_iro_sample_n0 = HashMap_new();
+        g_iro_sample_rss0 = HashMap_new();
+    }
+    HashMap_insert(g_iro_sample_n0, name, n0);
+    HashMap_insert(g_iro_sample_rss0, name, p_mem_resident());
+    return p_clock_now_ms();
+}
+
 fn iro_pass_delta(name: str, delta: i64) {
     if g_iro_pass_rm == 0 {
         g_iro_pass_rm = HashMap_new();
         g_iro_pass_add = HashMap_new();
+        g_iro_pass_peak = HashMap_new();
     }
     if delta < 0 {
         HashMap_insert(g_iro_pass_rm, name, HashMap_get_or(g_iro_pass_rm, name, 0) - delta);
@@ -1390,26 +1663,72 @@ fn iro_pass_delta(name: str, delta: i64) {
     }
 }
 
-/// OM125: ", -R +A instructions" for pass `name`, or "" when it is not a
-/// per-function pass or changed no count.
-fn iro_pass_delta_text(name: str) -> str {
-    if g_iro_pass_rm == 0 {
-        return "";
+fn iro_pass_peak(name: str, before: i64, after: i64) {
+    if g_iro_pass_peak == 0 {
+        g_iro_pass_peak = HashMap_new();
     }
-    var rm: i64 = HashMap_get_or(g_iro_pass_rm, name, 0);
-    var add: i64 = HashMap_get_or(g_iro_pass_add, name, 0);
-    if rm == 0 && add == 0 {
-        return "";
+    var seen: i64 = before;
+    if after > seen {
+        seen = after;
     }
-    return ", -" + int_to_str(rm) + " +" + int_to_str(add) + " instructions";
+    if seen > HashMap_get_or(g_iro_pass_peak, name, 0 - 1) {
+        HashMap_insert(g_iro_pass_peak, name, seen);
+    }
 }
 
-/// The clock when `stats` (0 otherwise: no clock read without stats).
-fn iro_clock(stats: bool) -> i64 {
-    if stats {
-        return p_clock_now_ms();
+/// Finish a sample after all validation/rollback for the pass has run.
+fn iro_sample_note(names: &mut Vec<str>, ms: &mut Vec<i64>, hits: &mut Vec<i64>, name: str, on: bool, t0: i64, n1: i64) {
+    if !on {
+        return;
     }
-    return 0;
+    // Stop before the OS memory query. The exit instruction walk is included
+    // in the measurement-mode time; neither walk occurs in an ordinary build.
+    iro_time_note(names, ms, hits, name, on, t0);
+    iro_pass_delta(name, n1 - HashMap_get_or(g_iro_sample_n0, name, n1));
+    iro_pass_peak(name, HashMap_get_or(g_iro_sample_rss0, name, 0 - 1), p_mem_resident());
+}
+
+fn iro_fn_sample_clock(f: &IrFunction, name: str, on: bool) -> i64 {
+    if !on {
+        return 0;
+    }
+    return iro_sample_clock(iro_count_insts(f), name, on);
+}
+
+fn iro_mod_sample_clock(module: &IrModule, name: str, on: bool) -> i64 {
+    if !on {
+        return 0;
+    }
+    return iro_sample_clock(iro_module_insts(module), name, on);
+}
+
+fn iro_fn_sample_note(names: &mut Vec<str>, ms: &mut Vec<i64>, hits: &mut Vec<i64>, name: str, on: bool, t0: i64, f: &IrFunction) {
+    if on {
+        iro_sample_note(names, ms, hits, name, on, t0, iro_count_insts(f));
+    }
+}
+
+fn iro_mod_sample_note(names: &mut Vec<str>, ms: &mut Vec<i64>, hits: &mut Vec<i64>, name: str, on: bool, t0: i64, module: &IrModule) {
+    if on {
+        iro_sample_note(names, ms, hits, name, on, t0, iro_module_insts(module));
+    }
+}
+
+/// OM125: stable cost/benefit fields. Timing and RSS are measurements, not
+/// values CI compares byte-for-byte; pass names, calls and instruction deltas
+/// are deterministic and suitable for regression comparisons.
+fn iro_pass_delta_text(name: str) -> str {
+    var rm: i64 = 0;
+    var add: i64 = 0;
+    if g_iro_pass_rm != 0 {
+        rm = HashMap_get_or(g_iro_pass_rm, name, 0);
+        add = HashMap_get_or(g_iro_pass_add, name, 0);
+    }
+    var peak: i64 = 0 - 1;
+    if g_iro_pass_peak != 0 {
+        peak = HashMap_get_or(g_iro_pass_peak, name, 0 - 1);
+    }
+    return ", -" + int_to_str(rm) + " +" + int_to_str(add) + " instructions, peak-rss=" + int_to_str(peak) + " bytes";
 }
 
 /// ME20: the functions main reaches, as a HashMap from name (for
@@ -4459,6 +4778,123 @@ fn iro_count_insts(f: &IrFunction) -> i64 {
         b = b + 1;
     }
     return n;
+}
+
+// OM128: one generic instance's size on either side of the pipeline. A
+// negative count means absent, which is distinct from a present empty body.
+pub struct IroGenericCost {
+    pub name: str,
+    pub origin: str,
+    pub args: str,
+    pub before: i64,
+    pub after: i64,
+}
+
+fn IroGenericCost_new(name: str, origin: str, args: str, before: i64, after: i64) -> IroGenericCost {
+    return IroGenericCost {
+        name: name, origin: origin, args: args, before: before, after: after,
+    };
+}
+
+/// The small metadata snapshot `fid opt --generics` needs; the IR is not cloned.
+pub fn iro_generic_costs(module: &IrModule) -> Vec<IroGenericCost> {
+    var rows: Vec<IroGenericCost> = Vec::new();
+    var i: i64 = 0;
+    while i < module.functions.len() {
+        val f: IrFunction = module.functions.get(i).func;
+        if str_len(f.generic_origin) > 0 {
+            rows.push(IroGenericCost_new(f.name, f.generic_origin, f.generic_args, iro_count_insts(&f), -1));
+        }
+        i = i + 1;
+    }
+    return rows;
+}
+
+fn iro_generic_cost_at(rows: Vec<IroGenericCost>, name: str) -> i64 {
+    var i: i64 = 0;
+    while i < rows.len() {
+        if rows.get(i).name == name {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn iro_generic_size(n: i64) -> i64 {
+    if n < 0 {
+        return 0;
+    }
+    return n;
+}
+
+/// Per-instance and per-origin cost rows. Grouping is deterministic and keeps
+/// pruned instances visible; these are IR instruction counts, not object bytes.
+pub fn iro_generic_report(before: Vec<IroGenericCost>, after: &IrModule) -> Vec<str> {
+    var rows: Vec<IroGenericCost> = before;
+    var ai: i64 = 0;
+    while ai < after.functions.len() {
+        val f: IrFunction = after.functions.get(ai).func;
+        if str_len(f.generic_origin) > 0 {
+            var at: i64 = iro_generic_cost_at(rows, f.name);
+            if at >= 0 {
+                var row: IroGenericCost = rows.get(at);
+                row.after = iro_count_insts(&f);
+                rows.set(at, row);
+            } else {
+                rows.push(IroGenericCost_new(f.name, f.generic_origin, f.generic_args, -1, iro_count_insts(&f)));
+            }
+        }
+        ai = ai + 1;
+    }
+
+    var out: Vec<str> = Vec::new();
+    out.push("generic-report metric=IR-instructions (not machine-code bytes)");
+    var origins: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < rows.len() {
+        val row: IroGenericCost = rows.get(i);
+        val b: i64 = iro_generic_size(row.before);
+        val a: i64 = iro_generic_size(row.after);
+        var state: str = "kept";
+        if row.before < 0 {
+            state = "created";
+        } else if row.after < 0 {
+            state = "pruned";
+        }
+        out.push("generic-instance name=" + row.name + " origin=" + row.origin + " args=" + row.args + " before=" + int_to_str(b) + " after=" + int_to_str(a) + " delta=" + int_to_str(a - b) + " state=" + state);
+        if !str_vec_contains(origins, row.origin) {
+            origins.push(row.origin);
+        }
+        i = i + 1;
+    }
+
+    var oi: i64 = 0;
+    while oi < origins.len() {
+        val origin: str = origins.get(oi);
+        var nb: i64 = 0;
+        var na: i64 = 0;
+        var sb: i64 = 0;
+        var sa: i64 = 0;
+        i = 0;
+        while i < rows.len() {
+            val row2: IroGenericCost = rows.get(i);
+            if row2.origin == origin {
+                if row2.before >= 0 {
+                    nb = nb + 1;
+                    sb = sb + row2.before;
+                }
+                if row2.after >= 0 {
+                    na = na + 1;
+                    sa = sa + row2.after;
+                }
+            }
+            i = i + 1;
+        }
+        out.push("generic-origin origin=" + origin + " instances-before=" + int_to_str(nb) + " instances-after=" + int_to_str(na) + " before=" + int_to_str(sb) + " after=" + int_to_str(sa) + " delta=" + int_to_str(sa - sb));
+        oi = oi + 1;
+    }
+    return out;
 }
 
 /// ME1: the use lists of a function. `count` is how many operands read

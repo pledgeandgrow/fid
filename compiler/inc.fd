@@ -800,6 +800,10 @@ pub struct IncCacheEntry {
     pub path: str,
     pub hash: i64,
     pub module: IrModule,
+    // Effective source path of each module function, in module order. A cache
+    // hit skips parsing, so without these records a same-named function (most
+    // visibly `main`) keeps the path of the program compiled just before it.
+    pub fn_files: Vec<str>,
     // The build's inputs: the entry is valid only while they are unchanged
     // (keying on the main file alone reused a module after an import changed).
     pub dep_files: Vec<str>,
@@ -828,6 +832,14 @@ pub fn IncrementalCache_get(self: &IncrementalCache, source_path: str, source_ha
     while i < self.entries.len() {
         var entry: IncCacheEntry = self.entries.get(i);
         if entry.path == source_path && entry.hash == source_hash && inc_deps_unchanged(entry.dep_files, entry.dep_hashes, entry.dep_absent) {
+            var fi: i64 = 0;
+            while fi < entry.module.functions.len() && fi < entry.fn_files.len() {
+                val path: str = entry.fn_files.get(fi);
+                if str_len(path) > 0 {
+                    ir_note_fn_file(entry.module.functions.get(fi).name, path);
+                }
+                fi = fi + 1;
+            }
             return OptIrModule::Some(entry.module);
         }
         i = i + 1;
@@ -838,18 +850,24 @@ pub fn IncrementalCache_get(self: &IncrementalCache, source_path: str, source_ha
 /// Store an IrModule in the cache. If an entry with the same path exists,
 /// it is replaced.
 pub fn IncrementalCache_store(self: &mut IncrementalCache, source_path: str, source_hash: i64, module: IrModule) {
+    var fn_files: Vec<str> = Vec::new();
+    var mi: i64 = 0;
+    while mi < module.functions.len() {
+        fn_files.push(ir_fn_src_file(module.functions.get(mi).name));
+        mi = mi + 1;
+    }
     var i: i64 = 0;
     while i < self.entries.len() {
         if self.entries.get(i).path == source_path {
             self.entries.set(i, IncCacheEntry {
-                path: source_path, hash: source_hash, module: module, dep_files: inc_deps_files(), dep_hashes: inc_deps_hashes(), dep_absent: inc_deps_absent(),
+                path: source_path, hash: source_hash, module: module, fn_files: fn_files, dep_files: inc_deps_files(), dep_hashes: inc_deps_hashes(), dep_absent: inc_deps_absent(),
             });
             return;
         }
         i = i + 1;
     }
     self.entries.push(IncCacheEntry {
-        path: source_path, hash: source_hash, module: module, dep_files: inc_deps_files(), dep_hashes: inc_deps_hashes(), dep_absent: inc_deps_absent(),
+        path: source_path, hash: source_hash, module: module, fn_files: fn_files, dep_files: inc_deps_files(), dep_hashes: inc_deps_hashes(), dep_absent: inc_deps_absent(),
     });
 }
 

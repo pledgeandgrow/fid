@@ -1169,6 +1169,8 @@ fn tc_globals_reset() {
     g_tc_unsafe_fns = 0;
     // EV1: its @must_use functions; BG377: its calls through `dyn`
     g_tc_must_use = Vec::new();
+    HashMap_drop(g_tc_must_use_set);
+    g_tc_must_use_set = HashMap_new();
     g_tc_dyn_callers = Vec::new();
     g_tc_dyn_targets = Vec::new();
     // CN79: its thread-locals and where they are used
@@ -1387,6 +1389,7 @@ fn TypeChecker_register_fn_params(self: &mut TypeChecker, func: Func) {
         // EV1: a function whose result a caller must use
         if a.name == "must_use" {
             g_tc_must_use.push(func.name);
+            HashMap_insert(g_tc_must_use_set, func.name, 1);
         }
         ai = ai + 1;
     }
@@ -1652,8 +1655,11 @@ pub fn tc_note_module_file(module: str, path: str, std_dir: str) {
 // A program file that declares a module is held to the `unsafe` rule as one
 // without a declaration ("main") is.
 var g_tc_program_module: str = "";
-/// EV1: the functions marked @must_use (their names)
+/// EV1: the functions marked @must_use (their names), and the lookup set
+/// used for every call statement (FC49). The Vec retains registration order
+/// for diagnostics and tooling; the set makes membership constant-time.
 var g_tc_must_use: Vec<str> = Vec::new();
+var g_tc_must_use_set: i64 = HashMap_new();
 
 /// EV1: a statement that drops the value of a call returning a Result, or
 /// of a function marked @must_use, is a warning (in the program's own
@@ -1677,14 +1683,7 @@ fn TypeChecker_check_must_use(self: &mut TypeChecker, expr: Expr, ty: Type) {
     }
     var ts: str = type_to_str(ty);
     var is_result: bool = ts == "Result" || str_starts_with(ts, "Result<");
-    var marked: bool = false;
-    var mi: i64 = 0;
-    while mi < g_tc_must_use.len() {
-        if g_tc_must_use.get(mi) == callee {
-            marked = true;
-        }
-        mi = mi + 1;
-    }
+    var marked: bool = HashMap_contains(g_tc_must_use_set, callee);
     if !is_result && !marked {
         return;
     }
@@ -3820,6 +3819,11 @@ fn check_one_annotation_fd(self: &mut TypeChecker, a: Annotation, target: str, w
         }
         return;
     }
+    // OM128: monomorphization's provenance is consumed by lower.fd. These
+    // reserved internal annotations are not unknown source-level annotations.
+    if a.name == "__generic_origin" || a.name == "__generic_args" {
+        return;
+    }
     var mask: i64 = annotation_target_mask(a.name);
     // CN79: removed; on a global the parser says the same
     if a.name == "cpu_local" {
@@ -4447,6 +4451,21 @@ fn tc_enum_pos_ro(self: &TypeChecker, name: str) -> i64 {
         ei = ei + 1;
     }
     return -1;
+}
+
+/// FC49: the first entry matching either spelling of an enum name. Looking
+/// up both and taking the earlier position preserves the old scan's order
+/// when a resolved name and its source spelling are different.
+fn TypeChecker_enum_first2(self: &mut TypeChecker, a: str, b: str) -> i64 {
+    val ai: i64 = TypeChecker_enum_pos(self, a);
+    val bi: i64 = TypeChecker_enum_pos(self, b);
+    if ai < 0 {
+        return bi;
+    }
+    if bi >= 0 && bi < ai {
+        return bi;
+    }
+    return ai;
 }
 
 /// The name the race check knows the function `name` by: a call or spawn
@@ -5446,11 +5465,15 @@ fn TypeChecker_check_exhaustive(self: &mut TypeChecker, match_ty: Type, arms: Ve
 // method is held to the same rules as a call to a function.
 fn TypeChecker_verify_method_calls(self: &mut TypeChecker, program: Program) {
     var index: i64 = HashMap_new();
-    var funcs: Vec<Func> = Vec::new();
+    // FC49: retain two integer coordinates per function, not a full Func
+    // copy. b < 0 selects program.funcs[a]; otherwise impls[a].methods[b].
+    var sites_a: Vec<i64> = Vec::new();
+    var sites_b: Vec<i64> = Vec::new();
     var i: i64 = 0;
     while i < program.funcs.len() {
-        HashMap_insert(index, program.funcs.get(i).name, funcs.len());
-        funcs.push(program.funcs.get(i));
+        HashMap_insert(index, program.funcs.get(i).name, sites_a.len() + 1);
+        sites_a.push(i);
+        sites_b.push(-1);
         i = i + 1;
     }
     i = 0;
@@ -5458,8 +5481,9 @@ fn TypeChecker_verify_method_calls(self: &mut TypeChecker, program: Program) {
         var imp: ImplDef = program.impls.get(i);
         var mi: i64 = 0;
         while mi < imp.methods.len() {
-            HashMap_insert(index, imp.struct_name + "." + imp.methods.get(mi).name, funcs.len());
-            funcs.push(imp.methods.get(mi));
+            HashMap_insert(index, imp.struct_name + "." + imp.methods.get(mi).name, sites_a.len() + 1);
+            sites_a.push(i);
+            sites_b.push(mi);
             mi = mi + 1;
         }
         i = i + 1;
@@ -5469,10 +5493,22 @@ fn TypeChecker_verify_method_calls(self: &mut TypeChecker, program: Program) {
         var caller: str = self.method_call_callers.get(i);
         var target: str = self.method_call_owners.get(i) + "." + self.method_call_names.get(i);
         if HashMap_contains(index, caller) && HashMap_contains(index, target) {
-            TypeChecker_check_method_call_rules(self, caller, funcs.get(HashMap_get(index, caller)), target, funcs.get(HashMap_get(index, target)));
+            val from: Func = tc_method_func_at(program, sites_a, sites_b, HashMap_get(index, caller) - 1);
+            val to: Func = tc_method_func_at(program, sites_a, sites_b, HashMap_get(index, target) - 1);
+            TypeChecker_check_method_call_rules(self, caller, from, target, to);
         }
         i = i + 1;
     }
+    HashMap_drop(index);
+}
+
+fn tc_method_func_at(program: Program, sites_a: Vec<i64>, sites_b: Vec<i64>, slot: i64) -> Func {
+    val a: i64 = sites_a.get(slot);
+    val b: i64 = sites_b.get(slot);
+    if b < 0 {
+        return program.funcs.get(a);
+    }
+    return program.impls.get(a).methods.get(b);
 }
 
 fn TypeChecker_check_method_call_rules(self: &mut TypeChecker, caller: str, from: Func, target: str, to: Func) {
@@ -21858,7 +21894,7 @@ pub fn TypeChecker_is_known_enum(self: &TypeChecker, name: str) -> bool {
     if self.caches_built {
         return HashMap_get(self.enum_cache, name) > 0;
     }
-    return tc_str_vec_contains(self.enums, name);
+    return tc_enum_pos_ro(self, name) >= 0;
 }
 
 // --- type_size -----------------------------------------------------------
@@ -24582,7 +24618,7 @@ fn TypeChecker_isolate_generic_err(self: &TypeChecker, name: str, args: Vec<Type
     if tc_str_vec_contains(g_tc_send_visiting, name) {
         return OptString::Some("");
     }
-    if tc_str_vec_contains(self.enums, name) {
+    if tc_enum_pos_ro(self, name) >= 0 {
         var etps: Vec<str> = TypeChecker_enum_params_of(self, name);
         var ei: i64 = tc_enum_next_ro(self, -1, name);
         while ei >= 0 {
@@ -24894,7 +24930,7 @@ pub fn TypeChecker_is_send_type(self: &TypeChecker, ty: Type) -> bool {
             // H4): it is copied to the other thread, and nothing in it is
             // shared. An enum carries values the same way: BG188, it is
             // @send when every variant's payload is (it was any enum).
-            if tc_str_vec_contains(self.enums, name) {
+            if tc_enum_pos_ro(self, name) >= 0 {
                 var no_args: Vec<Type> = Vec::new();
                 return TypeChecker_enum_is_send(self, name, no_args);
             }
@@ -24953,7 +24989,7 @@ pub fn TypeChecker_is_send_type(self: &TypeChecker, ty: Type) -> bool {
             // BG188: a user generic enum, its payloads with the type
             // arguments put in; BG220: a generic struct whose fields are
             // all @send (with them put in) is @send, as a plain one is
-            if tc_str_vec_contains(self.enums, name) {
+            if tc_enum_pos_ro(self, name) >= 0 {
                 return TypeChecker_enum_is_send(self, name, args);
             }
             if !str_vec_contains(self.scoped_structs, name) {
@@ -25197,7 +25233,7 @@ fn TypeChecker_aggregate_is_sync(self: &TypeChecker, name: str, args: Vec<Type>)
     if tc_str_vec_contains(g_tc_sync_visiting, name) {
         return true;
     }
-    if tc_str_vec_contains(self.enums, name) {
+    if tc_enum_pos_ro(self, name) >= 0 {
         var tps: Vec<str> = TypeChecker_enum_params_of(self, name);
         var ok: bool = true;
         g_tc_sync_visiting.push(name);
@@ -31025,7 +31061,9 @@ pub fn TypeChecker_resolve_pattern_enum(self: &TypeChecker, match_ty: Type, enum
         OptString::None => {
         }
     }
-    // Last resort: a variant name unique across all enums
+    // Last resort: a variant name unique across all enums. This cold path
+    // stays a scan: indexing every variant at registration costs more on the
+    // compiler itself than the rare unqualified lookup saves.
     var found: OptString = OptString::None;
     var ei: i64 = 0;
     while ei < self.enum_variants.len() {
@@ -31035,7 +31073,6 @@ pub fn TypeChecker_resolve_pattern_enum(self: &TypeChecker, match_ty: Type, enum
             if variants.get(vi).name == variant {
                 match found {
                     OptString::Some(_) => {
-                        // Ambiguous -- more than one enum has this variant
                         return OptString::None;
                     }
                     OptString::None => {
@@ -31445,42 +31482,38 @@ pub fn TypeChecker_check_enum_constructor(self: &mut TypeChecker, enum_name: str
     var resolved: str = TypeChecker_resolve_struct_name(self, enum_name);
     // BG292: another module's enum without `pub`
     TypeChecker_check_item_visible(self, resolved, "enum");
-    var ei: i64 = 0;
-    while ei < self.enum_variants.len() {
+    val ei: i64 = TypeChecker_enum_first2(self, resolved, enum_name);
+    if ei >= 0 {
         var key: str = self.enum_variants.get(ei).key;
-        if key == resolved || key == enum_name {
-            var variants: Vec<EnumVariantEntry> = self.enum_variants.get(ei).val;
-            var vi: i64 = 0;
-            while vi < variants.len() {
-                if variants.get(vi).name == variant {
-                    var payload: Vec<Type> = variants.get(vi).payload_types;
-                    var n: i64 = payload.len();
-                    if n != n_args {
-                        self.errors.push("Type error (line " + int_to_str(self.current_line) + "): " + key + "::" + variant + " takes " + int_to_str(n) + " value(s), got " + int_to_str(n_args) + "\n    Fix: pass " + int_to_str(n) + " value(s): `" + key + "::" + variant + "(...)`.");
-                        return;
-                    }
-                    var fi: i64 = 0;
-                    while fi < n {
-                        var expected: Type = payload.get(fi);
-                        // Generic payloads are checked after monomorphization.
-                        if !TypeChecker_type_contains_param(self, expected) && !TypeChecker_is_enum_type_param(self, expected) && !type_mentions_any(expected, TypeChecker_enum_params_of(self, key)) && !TypeChecker_arg_compatible(self, expected, arg_tys.get(fi)) {
-                            self.errors.push("Type error (line " + int_to_str(self.current_line) + "): " + key + "::" + variant + " field " + int_to_str(fi + 1) + " expects '" + type_to_str(expected) + "', got '" + type_to_str(arg_tys.get(fi)) + "'");
-                        }
-                        // BG117: a literal must fit the field's type —
-                        // `E::V(300)` for a u8 field narrowed it silently
-                        if fi < args.len() {
-                            TypeChecker_check_value_fits(self, expected, arg_tys.get(fi), args.get(fi), self.current_line);
-                        }
-                        fi = fi + 1;
-                    }
+        var variants: Vec<EnumVariantEntry> = self.enum_variants.get(ei).val;
+        var vi: i64 = 0;
+        while vi < variants.len() {
+            if variants.get(vi).name == variant {
+                var payload: Vec<Type> = variants.get(vi).payload_types;
+                var n: i64 = payload.len();
+                if n != n_args {
+                    self.errors.push("Type error (line " + int_to_str(self.current_line) + "): " + key + "::" + variant + " takes " + int_to_str(n) + " value(s), got " + int_to_str(n_args) + "\n    Fix: pass " + int_to_str(n) + " value(s): `" + key + "::" + variant + "(...)`.");
                     return;
                 }
-                vi = vi + 1;
+                var fi: i64 = 0;
+                while fi < n {
+                    var expected: Type = payload.get(fi);
+                    // Generic payloads are checked after monomorphization.
+                    if !TypeChecker_type_contains_param(self, expected) && !TypeChecker_is_enum_type_param(self, expected) && !type_mentions_any(expected, TypeChecker_enum_params_of(self, key)) && !TypeChecker_arg_compatible(self, expected, arg_tys.get(fi)) {
+                        self.errors.push("Type error (line " + int_to_str(self.current_line) + "): " + key + "::" + variant + " field " + int_to_str(fi + 1) + " expects '" + type_to_str(expected) + "', got '" + type_to_str(arg_tys.get(fi)) + "'");
+                    }
+                    // BG117: a literal must fit the field's type —
+                    // `E::V(300)` for a u8 field narrowed it silently
+                    if fi < args.len() {
+                        TypeChecker_check_value_fits(self, expected, arg_tys.get(fi), args.get(fi), self.current_line);
+                    }
+                    fi = fi + 1;
+                }
+                return;
             }
-            self.errors.push("Type error (line " + int_to_str(self.current_line) + "): enum '" + key + "' has no variant '" + variant + "'\n    Fix: use one of the variants enum '" + key + "' declares, or add `" + variant + "` to it.");
-            return;
+            vi = vi + 1;
         }
-        ei = ei + 1;
+        self.errors.push("Type error (line " + int_to_str(self.current_line) + "): enum '" + key + "' has no variant '" + variant + "'\n    Fix: use one of the variants enum '" + key + "' declares, or add `" + variant + "` to it.");
     }
 }
 
@@ -31499,24 +31532,19 @@ fn TypeChecker_check_enum_lit(self: &mut TypeChecker, enum_name: str, variant: s
     var resolved: str = TypeChecker_resolve_struct_name(self, enum_name);
     var payload: Vec<Type> = Vec::new();
     var has_variant: bool = false;
-    var ei: i64 = 0;
-    while ei < self.enum_variants.len() {
-        var ek: str = self.enum_variants.get(ei).key;
-        if ek == resolved || ek == enum_name {
-            key = ek;
-            var variants: Vec<EnumVariantEntry> = self.enum_variants.get(ei).val;
-            var vi: i64 = 0;
-            while vi < variants.len() {
-                if variants.get(vi).name == variant {
-                    payload = variants.get(vi).payload_types;
-                    has_variant = true;
-                    vi = variants.len();
-                }
-                vi = vi + 1;
+    val ei: i64 = TypeChecker_enum_first2(self, resolved, enum_name);
+    if ei >= 0 {
+        key = self.enum_variants.get(ei).key;
+        var variants: Vec<EnumVariantEntry> = self.enum_variants.get(ei).val;
+        var vi: i64 = 0;
+        while vi < variants.len() {
+            if variants.get(vi).name == variant {
+                payload = variants.get(vi).payload_types;
+                has_variant = true;
+                vi = variants.len();
             }
-            ei = self.enum_variants.len();
+            vi = vi + 1;
         }
-        ei = ei + 1;
     }
     var params: Vec<str> = Vec::new();
     if key != "" {
@@ -32361,19 +32389,15 @@ fn TypeChecker_scrutinee_enum(self: &TypeChecker, match_ty: Type) -> str {
         }
     }
     var resolved: str = TypeChecker_resolve_struct_name(self, n);
-    var found: str = "";
-    var ei: i64 = 0;
-    while ei < self.enum_variants.len() {
-        var k: str = self.enum_variants.get(ei).key;
-        if k == resolved {
-            return resolved;
-        }
-        if k == n {
-            found = n;
-        }
-        ei = ei + 1;
+    // FC49: the resolved name wins wherever it was registered; otherwise
+    // use the source spelling, exactly as the former two-priority scan did.
+    if tc_enum_pos_ro(self, resolved) >= 0 {
+        return resolved;
     }
-    return found;
+    if tc_enum_pos_ro(self, n) >= 0 {
+        return n;
+    }
+    return "";
 }
 
 // BG393 / BG489: whether a match's scrutinee is known to be no enum: a

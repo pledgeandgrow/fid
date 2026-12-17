@@ -14,8 +14,10 @@
 // stage; pe_ir: after lowering and iropt), and always by `emit-ir` on the
 // module it reads (main.fd nat_verified, cmd_emit_ir). FC24 (Dec 4): also
 // by ccompile and dump-c after lowering (compiler.fd), and with
-// FID_VERIFY=each after every iropt pass, stopping at the first pass whose
-// result is malformed and naming it (iropt.fd iro_verify_each).
+// FID_VERIFY=each before the optimizer pipeline and after every iropt pass,
+// stopping at the first malformed boundary and naming its pass. OM122 (Dec 16):
+// every diagnostic also names the violated invariant; `fid explain --pipeline`
+// prints the required/preserved set at module and function scope.
 
 module compiler::irverify;
 use core;
@@ -60,9 +62,9 @@ pub fn ir_verify_each_on() -> bool {
     return (v as i64) != 0 && v == "each";
 }
 
-fn iv_err(errs: &mut Vec<str>, f: &IrFunction, stage: str, msg: str) {
+fn iv_err(errs: &mut Vec<str>, f: &IrFunction, stage: str, invariant: str, msg: str) {
     if errs.len() < IV_MAX_ERRORS {
-        errs.push("IR verifier (" + stage + "): " + f.name + ": " + msg);
+        errs.push("IR verifier (" + stage + "): " + f.name + ": invariant " + invariant + ": " + msg);
     }
 }
 
@@ -112,14 +114,14 @@ fn iv_function(module: &IrModule, f: &IrFunction, stage: str, errs: &mut Vec<str
                 OptInst::Some(_) => {
                     if id >= 0 && id < n {
                         if def_block.get(id) >= 0 {
-                            iv_err(errs, f, stage, "value %" + int_to_str(id) + " is in two blocks");
+                            iv_err(errs, f, stage, "values", "value %" + int_to_str(id) + " is in two blocks");
                         }
                         def_block.set(id, b);
                         def_pos.set(id, k);
                     }
                 }
                 OptInst::None => {
-                    iv_err(errs, f, stage, "block " + int_to_str(block.id) + " lists %" + int_to_str(id) + ", which is no instruction");
+                    iv_err(errs, f, stage, "values", "block " + int_to_str(block.id) + " lists %" + int_to_str(id) + ", which is no instruction");
                 }
             }
             k = k + 1;
@@ -151,7 +153,7 @@ fn iv_function(module: &IrModule, f: &IrFunction, stage: str, errs: &mut Vec<str
                         Inst::Switch(_, sk, st, sd) => {
                             // ME28: every target a block, one per key, keys distinct
                             if sk.len() != st.len() {
-                                iv_err(errs, f, stage, "a switch with " + int_to_str(sk.len()) + " keys and " + int_to_str(st.len()) + " targets");
+                                iv_err(errs, f, stage, "cfg", "a switch with " + int_to_str(sk.len()) + " keys and " + int_to_str(st.len()) + " targets");
                             }
                             var si: i64 = 0;
                             while si < st.len() {
@@ -159,7 +161,7 @@ fn iv_function(module: &IrModule, f: &IrFunction, stage: str, errs: &mut Vec<str
                                 var sj: i64 = si + 1;
                                 while sj < sk.len() {
                                     if si < sk.len() && sk.get(si) == sk.get(sj) {
-                                        iv_err(errs, f, stage, "a switch with key " + int_to_str(sk.get(si)) + " twice");
+                                        iv_err(errs, f, stage, "cfg", "a switch with key " + int_to_str(sk.get(si)) + " twice");
                                     }
                                     sj = sj + 1;
                                 }
@@ -182,15 +184,15 @@ fn iv_function(module: &IrModule, f: &IrFunction, stage: str, errs: &mut Vec<str
                     while oi < ops.len() {
                         var v: i64 = ops.get(oi);
                         if v < 0 || v >= n || (is_param.get(v) == 0 && def_block.get(v) < 0) {
-                            iv_err(errs, f, stage, "%" + int_to_str(uid) + " uses %" + int_to_str(v) + ", which is defined nowhere");
+                            iv_err(errs, f, stage, "values", "%" + int_to_str(uid) + " uses %" + int_to_str(v) + ", which is defined nowhere");
                         } else if is_param.get(v) == 0 && reachable {
                             var db: i64 = def_block.get(v);
                             if db == b {
                                 if def_pos.get(v) >= k2 {
-                                    iv_err(errs, f, stage, "%" + int_to_str(uid) + " uses %" + int_to_str(v) + " before its definition");
+                                    iv_err(errs, f, stage, "values", "%" + int_to_str(uid) + " uses %" + int_to_str(v) + " before its definition");
                                 }
                             } else if !iro_dominates(&cfg, db, b) {
-                                iv_err(errs, f, stage, "%" + int_to_str(uid) + " uses %" + int_to_str(v) + ", whose block does not dominate the use");
+                                iv_err(errs, f, stage, "values", "%" + int_to_str(uid) + " uses %" + int_to_str(v) + ", whose block does not dominate the use");
                             }
                         }
                         oi = oi + 1;
@@ -231,11 +233,11 @@ fn iv_block_end(f: &IrFunction, blk: &BasicBlock, stage: str, errs: &mut Vec<str
         k = k + 1;
     }
     if last_real < 0 {
-        iv_err(errs, f, stage, "block " + int_to_str(blk.id) + " is empty");
+        iv_err(errs, f, stage, "terminators", "block " + int_to_str(blk.id) + " is empty");
     } else if after >= 0 {
-        iv_err(errs, f, stage, "block " + int_to_str(blk.id) + " has %" + int_to_str(after) + " after its terminator");
+        iv_err(errs, f, stage, "terminators", "block " + int_to_str(blk.id) + " has %" + int_to_str(after) + " after its terminator");
     } else if term_at < 0 {
-        iv_err(errs, f, stage, "block " + int_to_str(blk.id) + " does not end with a terminator");
+        iv_err(errs, f, stage, "terminators", "block " + int_to_str(blk.id) + " does not end with a terminator");
     }
 }
 
@@ -319,7 +321,7 @@ fn iv_store(f: &IrFunction, uid: i64, ptr: i64, val: i64, sty: OptIrType, stage:
                     var kt: i64 = iv_word_kind(tt);
                     var kv: i64 = iv_word_kind(vt);
                     if kt != 0 && kv != 0 && kt != kv {
-                        iv_err(errs, f, stage, "%" + int_to_str(uid) + " stores %" + int_to_str(val) + " (" + ir_type_to_str(vt) + ") as " + ir_type_to_str(tt));
+                        iv_err(errs, f, stage, "memory-types", "%" + int_to_str(uid) + " stores %" + int_to_str(val) + " (" + ir_type_to_str(vt) + ") as " + ir_type_to_str(tt));
                     }
                 }
                 OptIrType::None => {
@@ -345,7 +347,7 @@ fn iv_call(module: &IrModule, f: &IrFunction, uid: i64, name: str, nargs: i64, s
     }
     var np: i64 = module.functions.get(pos).func.params.len();
     if np != nargs {
-        iv_err(errs, f, stage, "%" + int_to_str(uid) + " calls " + name + " with " + int_to_str(nargs) + " argument(s); it takes " + int_to_str(np));
+        iv_err(errs, f, stage, "call-arity", "%" + int_to_str(uid) + " calls " + name + " with " + int_to_str(nargs) + " argument(s); it takes " + int_to_str(np));
     }
 }
 
@@ -647,6 +649,6 @@ fn ov_function(f: &IrFunction, stage: str, errs: &mut Vec<str>) {
 
 fn iv_target(f: &IrFunction, cfg: &IroCfg, t: i64, stage: str, errs: &mut Vec<str>) {
     if t < 0 || t >= cfg.index.len() || cfg.index.get(t) < 0 {
-        iv_err(errs, f, stage, "a jump to block " + int_to_str(t) + ", which does not exist");
+        iv_err(errs, f, stage, "cfg", "a jump to block " + int_to_str(t) + ", which does not exist");
     }
 }

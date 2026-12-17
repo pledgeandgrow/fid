@@ -604,7 +604,7 @@ fn c_mode_check(n: i64, start: i64) {
 /// tests/tooling/fc69-flag-table-check.sh fails when a flag read in
 /// compiler/*.fd is missing here: add it when adding a flag.
 fn fid_known_flags() -> str {
-    val flags: str = "," + "--against,--all,--alloc,--allow-untranslated,--arch,--author," + "--backends,--bare,--base,--bin,--binary,--boot,--borrowck,--branch," + "--caps,--cc-opt,--check,--checked-alloc,--cmd,--coff,--coverage," + "--cpu,--cpu-limit,--crash-file,--crash-report,--dap,--debug,--description," + "--dev,--dev-deps,--dry-run,--dump-mir,--echo,--edition,--elf,--emit," + "--emit-only,--entry,--expect,--explain,--export,--fail,--fail-under," + "--fails,--fast,--fast-alloc,--feature,--features,--files,--filter," + "--flag,--fn,--format,--from,--fuzz,--fuzz-cov,--fuzz-cov-std," + "--fuzz-maxlen,--fuzz-seed,--fuzz-std,--git,--help,--inc,--interval," + "--ir-cache,--iropt,--jobs,--json,--leaks,--lib,--license,--link," + "--load,--locked,--lto,--macho,--match,--max-mem,--max-memory," + "--max-recursion,--max-steps,--mem,--mid-end,--nat,--native," + "--native-only,--no-cache,--no-dev,--no-fncache,--no-irocache," + "--no-opt,--no-pass,--no-pie,--no-timeout,--no-workspace,--obj," + "--output,--package,--path,--perf,--pid,--pie,--port,--profile," + "--profile-use,--raw,--real-clock,--record,--reduce,--release," + "--relink,--remarks,--row,--run,--save-ir,--seconds,--seed-store," + "--seeds,--server,--size,--smt,--source,--stages,--stats,--stdlib," + "--steps,--strict,--tag,--target,--text,--time,--timeout,--trace," + "--trace-spans,--uefi,--undo,--until,--update,--validate,--verbose," + "--version,--via-c,--wat,--write," + "--fid-opt,--panic,--reach,--reach-all,--missed,";
+    val flags: str = "," + "--against,--all,--alloc,--allow-untranslated,--arch,--author," + "--backends,--bare,--base,--bin,--binary,--boot,--borrowck,--branch," + "--caps,--cc-opt,--check,--checked-alloc,--cmd,--coff,--coverage," + "--cpu,--cpu-limit,--crash-file,--crash-report,--dap,--debug,--description," + "--dev,--dev-deps,--dry-run,--dump-mir,--echo,--edition,--elf,--emit," + "--emit-only,--entry,--expect,--explain,--export,--fail,--fail-under," + "--fails,--fast,--fast-alloc,--feature,--features,--files,--filter," + "--flag,--fn,--format,--from,--fuzz,--fuzz-cov,--fuzz-cov-std," + "--fuzz-maxlen,--fuzz-seed,--fuzz-std,--generics,--git,--help,--inc,--interval," + "--ir-cache,--iropt,--jobs,--json,--leaks,--lib,--license,--link," + "--load,--locked,--lto,--macho,--match,--max-mem,--max-memory," + "--max-recursion,--max-steps,--mem,--mid-end,--nat,--native," + "--native-only,--no-cache,--no-dev,--no-fncache,--no-irocache," + "--no-opt,--no-pass,--no-pie,--no-timeout,--no-workspace,--obj," + "--output,--package,--path,--perf,--pid,--pipeline,--pie,--port,--profile," + "--profile-use,--raw,--real-clock,--record,--reduce,--release," + "--relink,--remarks,--row,--run,--save-ir,--seconds,--seed-store," + "--seeds,--server,--size,--smt,--source,--stages,--stats,--stdlib," + "--steps,--strict,--tag,--target,--text,--time,--timeout,--trace," + "--trace-spans,--uefi,--undo,--until,--update,--validate,--verbose," + "--version,--via-c,--wat,--write," + "--fid-opt,--panic,--reach,--reach-all,--missed,";
     return flags;
 }
 
@@ -1379,7 +1379,7 @@ fn inc_unit_cflags(cc: str, is_tcc: bool, tgt_os: str, zig_cross: bool) -> str {
         if tgt_os == "wasi" {
             hardening = " -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_GETPID";
         }
-        flags = flags + " -Wno-incompatible-pointer-types" + hardening + " -fno-strict-overflow -fno-strict-aliasing";
+        flags = flags + " -Wno-incompatible-pointer-types" + hardening + " -fno-strict-overflow -fno-strict-aliasing" + c_trace_cflags();
         // Signal-context profiling uses the libunwind API only when the link
         // below actually supplies it; other compilers keep _Unwind_Backtrace.
         if (tgt_os == "linux" && (zig_cross || str_len(zig_unwind(cc)) > 0)) || tgt_os == "macos" || (tgt_os == "freebsd" && str_contains(cc, "zig")) {
@@ -1753,16 +1753,18 @@ fn cmd_pir_removed(command: str) -> i64 {
 }
 
 // --- opt -----------------------------------------------------------------
-/// MI18: fid opt <file.fd> [--fn <name>]: the program's IR after the IR
-/// optimizer that `emit` runs before the machine layer (iropt.fd
-/// iropt_native; FID_IROPT_OFF=<passes> turns passes off,
-/// FID_IROPT_ON=<passes> turns opt-in ones on, FID_IROPT_STATS=1 counts
-/// what they did), the whole module or only function <name>. Before Nov 17
-/// it printed PIR L2 after opt.fd's passes, which no build used.
+/// MI18: fid opt <file.fd> [--fn <name>] [--pipeline native|pe|c|wasm] [--generics]:
+/// the program's IR after the selected backend's IR optimizer (iropt.fd;
+/// FID_IROPT_OFF=<passes> turns passes off, FID_IROPT_ON=<passes> turns
+/// opt-in ones on, FID_IROPT_STATS=1 counts what they did), the whole module
+/// or only function <name>. Before Nov 17 it printed PIR L2 after opt.fd's
+/// passes, which no build used. OM188: selecting a pipeline makes normalized
+/// C/native parity comparisons use the same lowered input population, before
+/// either backend merges or links its distinct runtime.
 fn cmd_opt(n: i64, start: i64) -> i64 {
     if start + 2 > n {
-        eprint_str("Usage: fid opt <file.fd> [--fn <name>]\n");
-        eprint_str("       the IR after the IR optimizer (iropt); FID_IROPT_OFF=<passes>, FID_IROPT_ON=<passes>|all, FID_IROPT_STATS=1\n");
+        eprint_str("Usage: fid opt <file.fd> [--fn <name>] [--pipeline native|pe|c|wasm] [--generics]\n");
+        eprint_str("       the IR after the selected IR optimizer (iropt); FID_IROPT_OFF=<passes>, FID_IROPT_ON=<passes>|all, FID_IROPT_STATS=1\n");
         return 1;
     }
     var input: str = argv_at(start + 1);
@@ -1774,11 +1776,43 @@ fn cmd_opt(n: i64, start: i64) -> i64 {
         return 1;
     }
     var only_fn: str = get_flag_value(n, start, "--fn", "");
+    var show_generics: bool = has_flag(n, start, "--generics");
+    var backend: str = get_flag_value(n, start, "--pipeline", "native");
+    if backend == "pe_ir" || backend == "windows" {
+        backend = "pe";
+    }
+    if backend == "machine" || backend == "nat" {
+        backend = "native";
+    }
+    if backend != "native" && backend != "pe" && backend != "c" && backend != "wasm" {
+        eprint_str("fid opt --pipeline: expected native, pe, c or wasm, got '" + backend + "'\n");
+        return 1;
+    }
     var result: ResultIrModule = lower_to_ir_module_with_path(source, input, "on");
     match result {
         ResultIrModule::Ok(ir_mod) => {
+            var generic_before: Vec<IroGenericCost> = Vec::new();
+            if show_generics {
+                generic_before = iro_generic_costs(&ir_mod);
+            }
             var opt_mod: IrModule = ir_mod;
-            iropt_native(&mut opt_mod);
+            if backend == "c" {
+                iropt_native_c(&mut opt_mod);
+            } else if backend == "wasm" {
+                iropt_native_wasm(&mut opt_mod);
+            } else if backend == "pe" {
+                iropt_native_pe(&mut opt_mod);
+            } else {
+                iropt_native(&mut opt_mod);
+            }
+            if show_generics {
+                val generic_rows: Vec<str> = iro_generic_report(generic_before, &opt_mod);
+                var gi: i64 = 0;
+                while gi < generic_rows.len() {
+                    eprint_str(generic_rows.get(gi) + "\n");
+                    gi = gi + 1;
+                }
+            }
             if str_len(only_fn) > 0 {
                 var text: str = IrModule_function_detail_str(&opt_mod, only_fn);
                 if str_len(text) == 0 {
@@ -5636,6 +5670,91 @@ fn cmd_explain_reach(n: i64, start: i64) -> i64 {
     return 1;
 }
 
+/// OM121: print the selected backend's declarative optimizer pipeline. The
+/// source is lowered because whole-program passes depend on whether main is
+/// present. No optimization is run by this command; the companion test runs
+/// `fid opt` and compares its observed order with these rows.
+fn cmd_explain_pipeline(n: i64, start: i64) -> i64 {
+    val input: str = argv_at(start + 1);
+    var backend: str = get_flag_value(n, start, "--pipeline", "native");
+    if backend == "pe_ir" || backend == "windows" {
+        backend = "pe";
+    }
+    if backend == "machine" || backend == "nat" {
+        backend = "native";
+    }
+    if backend != "native" && backend != "pe" && backend != "c" && backend != "wasm" {
+        eprint_str("fid explain --pipeline: expected native, pe, c or wasm, got '" + backend + "'\n");
+        return 1;
+    }
+    var source: str = c_file_read(input);
+    if str_len(source) == 0 {
+        eprint_str("Error: could not read file: " + input + "\n");
+        return 1;
+    }
+    match lower_to_ir_module_with_path(source, input, "on") {
+        ResultIrModule::Err(errs) => {
+            print_errors(errs);
+            return 1;
+        }
+        ResultIrModule::Ok(m) => {
+            var active: bool = true;
+            if backend != "wasm" && (has_flag(n, start, "--no-opt") || has_flag(n, start, "--debug")) {
+                active = false;
+            }
+            if backend == "c" && !c_iropt_on() && !has_flag(n, start, "--iropt") {
+                active = false;
+            }
+            var enabled_text: str = "0";
+            if active {
+                enabled_text = "1";
+            }
+            print("pipeline " + backend + " enabled=" + enabled_text + "\n");
+            if !active {
+                return 0;
+            }
+            val rows: Vec<str> = iropt_pipeline_rows(&m, backend);
+            var i: i64 = 0;
+            while i < rows.len() {
+                print("pipeline-pass " + rows.get(i) + "\n");
+                i = i + 1;
+            }
+            val mid: Vec<str> = ime_pipeline_steps(backend == "wasm");
+            i = 0;
+            while i < mid.len() {
+                var repeat: str = "1/function";
+                if mid.get(i) == "forward-after-vecdata" {
+                    repeat = "0..1/function";
+                }
+                val invariants: str = iro_pass_invariants("function");
+                print("pipeline-midend " + int_to_str(i + 1) + " " + mid.get(i) + " scope=function repeat=" + repeat + " requires=" + invariants + " preserves=" + invariants + "\n");
+                i = i + 1;
+            }
+            if ime_on_for("ssaexit", backend == "wasm") {
+                print("pipeline-rewrite midend ssaexit\n");
+            }
+            if (backend == "native" || (backend == "pe" && pe_rules_on())) {
+                print("pipeline-stage rules scope=module repeat=1/module\n");
+                val rr: Vec<str> = rules_enabled_rewrites();
+                i = 0;
+                while i < rr.len() {
+                    print("pipeline-rewrite rules " + rr.get(i) + "\n");
+                    i = i + 1;
+                }
+                print("pipeline-stage egraph scope=module repeat=1/module\n");
+                val er: Vec<str> = egraph_enabled_rewrites();
+                i = 0;
+                while i < er.len() {
+                    print("pipeline-rewrite egraph " + er.get(i) + "\n");
+                    i = i + 1;
+                }
+            }
+            return 0;
+        }
+    }
+    return 1;
+}
+
 fn cmd_explain(n: i64, start: i64) -> i64 {
     if start + 2 > n {
         eprint_str("Usage: fid explain <file.fd> [--alloc] [<name-substring>]\n");
@@ -5643,6 +5762,7 @@ fn cmd_explain(n: i64, start: i64) -> i64 {
         eprint_str("       fid explain <file.fd> --reach <function>   (why it is in the C)\n");
         eprint_str("       fid explain <file.fd> --reach-all          (every function in the C, and the suspects)\n");
         eprint_str("       fid explain <file.fd> --missed [<name>]    (optimizations not made, and what blocked each)\n");
+        eprint_str("       fid explain <file.fd> --pipeline [native|pe|c|wasm]  (ordered passes and enabled rewrites)\n");
         eprint_str("       fid explain <code>   (an error code, as fid explain-error)\n");
         return 1;
     }
@@ -5654,6 +5774,10 @@ fn cmd_explain(n: i64, start: i64) -> i64 {
     // code; nothing is written)
     if has_flag(n, start, "--stages") {
         return cmd_build(n, start, "on", 0);
+    }
+    // OM121: the named backend's actual pass schedule and rewrite set.
+    if has_flag(n, start, "--pipeline") {
+        return cmd_explain_pipeline(n, start);
     }
     // OM11: every function in the C, how it came in, and the suspects
     if has_flag(n, start, "--reach-all") {
@@ -6785,6 +6909,17 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
             // the --max-mem / --cpu-limit defaults (above)
             gcc_opt = gcc_opt + lim_defs;
             cl_opt = cl_opt + lim_defs;
+            // OM83: a unit build has separate objects, so --lto must reach
+            // both their compilation and the final link. gcc_opt is in every
+            // object's cache key as well as inc_build_key's whole argument
+            // list. TCC has no LTO: keep its safe, ordinary unit build.
+            if unit_build && has_flag(n, start, "--lto") {
+                if is_tcc {
+                    eprint_str("note: --lto: tcc has no link-time optimization; building the units without it\n");
+                } else if !is_cl {
+                    gcc_opt = gcc_opt + " -flto";
+                }
+            }
             // OM81: --size: each function and datum in a section of its
             // own and the linker drops those nothing uses (cl: /Gy /Gw, its
             // /OPT:REF is on by default); tcc has neither
@@ -6917,6 +7052,19 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
                 if tgt_os == "linux" && (zig_cross || str_len(zig_unwind(cc)) > 0) {
                     art_cpu = art_cpu + " unwind=libunwind";
                 }
+                // Debug information changes C compiler and linker flags. The
+                // generated C normally separates these builds too, but keep
+                // the actual driver decision explicit in the artifact key.
+                art_cpu = art_cpu + " debug=" + c_debug_cflags() + c_debug_clflags();
+                // VF12/OM59: reproducibility changes the command environment
+                // and, for PE/MSVC linkers, the flags. A cached default build
+                // must not satisfy FIDES_NO_REPRO=1 or another explicit epoch.
+                if repro_on() {
+                    art_cpu = art_cpu + " repro=1";
+                } else {
+                    art_cpu = art_cpu + " repro=0";
+                }
+                art_cpu = art_cpu + " epoch=" + env_or_empty("SOURCE_DATE_EPOCH");
                 art_path = inc_artifact_path(output, inc_canon_hash(c_code), cc, cc_opt + " " + target + extra_libs + " " + env_or_empty("FIDES_CFLAGS") + art_cpu + lim_defs);
                 if inc_artifact_get(art_path, output) {
                     // BG36: the copy is a new file without the execute bit
@@ -6995,7 +7143,7 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
                         link_mode = "";
                         hardening = " -fstack-protector-strong";
                     }
-                    var cc_flags: str = " " + gcc_opt + " -w -Wno-int-conversion -Wno-incompatible-pointer-types" + hardening + " -fno-strict-overflow -fno-strict-aliasing -fno-delete-null-pointer-checks -o " + shell_word(output) + " " + shell_word(c_file) + link_mode;
+                    var cc_flags: str = " " + gcc_opt + " -w -Wno-int-conversion -Wno-incompatible-pointer-types" + hardening + " -fno-strict-overflow -fno-strict-aliasing -fno-delete-null-pointer-checks" + c_trace_cflags() + " -o " + shell_word(output) + " " + shell_word(c_file) + link_mode;
                     // FIDES_CFLAGS: extra C compiler flags, e.g. the
                     // sanitizers of scripts/sanitize.sh (release M8)
                     var user_cflags: str = env_or_empty("FIDES_CFLAGS");
@@ -10666,7 +10814,7 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                 }
                 if do_opt {
                     crash_stage("iropt (the mid-end's passes)");
-                    iropt_native(&mut ir_mod);
+                    iropt_native_pe(&mut ir_mod);
                 }
                 t_run = time_mark("iropt", t_run);
                 blog_str("[prof] iropt: " + int_to_str(p_clock_now_ms() - t_io) + "ms\n");
@@ -10709,7 +10857,7 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                     g_lower_keep = 0;
                     var ir_all: IrModule = lower(program);
                     if do_opt {
-                        iropt_native(&mut ir_all);
+                        iropt_native_pe(&mut ir_all);
                         if pe_rules_on() && !pe_rules_egraph(&mut ir_all, pe_verify) {
                             return 1;
                         }
@@ -10776,7 +10924,7 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                 if host_os() == "linux" && str_contains(c_source, "p_dl_load(") {
                     b_libs = b_libs + " -ldl";
                 }
-                var cc_cmd: str = bcc + " -O2 -w -fno-strict-aliasing -o " + shell_word(output) + " " + shell_word(c_file) + b_libs;
+                var cc_cmd: str = bcc + " -O2 -w -fno-strict-aliasing" + c_trace_cflags() + " -o " + shell_word(output) + " " + shell_word(c_file) + b_libs;
                 var cc_ret: i64 = p_system(cc_cmd);
                 if cc_ret != 0 {
                     print("Error: C compilation failed (" + bcc + "; set CC to choose the compiler)\n");
@@ -11845,7 +11993,7 @@ fn ccompile_lib(n: i64, start: i64, source: str, input: str, g_borrowck: str, _o
     if has_flag(n, start, "--debug") {
         opt = " -O0 -g";
     }
-    var flags: str = opt + " -w -Wno-int-conversion -Wno-incompatible-pointer-types -fno-strict-overflow -fno-strict-aliasing" + CGen_lib_cc_flags(os);
+    var flags: str = opt + " -w -Wno-int-conversion -Wno-incompatible-pointer-types -fno-strict-overflow -fno-strict-aliasing" + c_trace_cflags() + CGen_lib_cc_flags(os);
     if str_contains(cc, "zig") {
         flags = " -fno-sanitize=undefined" + flags;
     }

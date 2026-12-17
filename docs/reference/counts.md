@@ -7,7 +7,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 
 | Component | Files | Lines |
 |-----------|-------|-------|
-| Self-hosted compiler (`compiler/*.fd`) | 65 | 409,479 |
+| Self-hosted compiler (`compiler/*.fd`) | 65 | 410,827 |
 | Rust bootstrap compiler (`src/*.rs`, frozen) | 57 | 116,580 |
 | Standard library (`stdlib/*.fd`, top level) | 466 | 353,103 |
 | Native PE runtime (`stdlib/pe_runtime/*.fd`) | 4 | 13,907 |
@@ -16,7 +16,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 
 | Test/document area | Count |
 |--------------------|-------|
-| All `.fd` files under `tests/` | 5311 |
+| All `.fd` files under `tests/` | 5319 |
 | Bootstrap tests (`tests/bootstrap/*.fd`) | 2626 |
 | Self-host tests (`tests/selfhost/*.fd`) | 48 |
 | Conformance programs (`tests/conformance/**/*.fd`) | 1899 |
@@ -26,8 +26,8 @@ it changes only when the counted files change. Live GitHub release and workflow 
 | Native-tool shell checks (`tests/nattools/*.sh`) | 117 |
 | Project tests (`tests/projects/**/*.fd`) | 52 |
 | Verification tests (`tests/verify/**/*.fd`) | 54 |
-| Tooling `.fd` files (`tests/tooling/*.fd`) | 24 |
-| Tooling scripts (`tests/tooling/*.sh` + `*.py`) | 254 |
+| Tooling `.fd` files (`tests/tooling/*.fd`) | 30 |
+| Tooling scripts (`tests/tooling/*.sh` + `*.py`) | 276 |
 | Examples (`examples/*.fd`) | 13 |
 | CI workflows (`.github/workflows/*.yml` + `.yaml`) | 16 |
 | Installer directory entries (`installer/*`) | 5 |
@@ -37,7 +37,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 | `aiml-roadmap.md` | 38 | 37 | 25 |
 | `bugs-roadmap.md` | 504 | 0 | 0 |
 | `competitive-roadmap.md` | 117 | 0 | 0 |
-| `compiler-roadmap.md` | 101 | 55 | 24 |
+| `compiler-roadmap.md` | 106 | 50 | 24 |
 | `complaint-roadmap.md` | 92 | 0 | 0 |
 | `cons-roadmap.md` | 41 | 0 | 0 |
 | `end-roadmap.md` | 2 | 25 | 4 |
@@ -46,7 +46,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 | `inc-roadmap.md` | 29 | 0 | 0 |
 | `llvm-roadmap.md` | 169 | 46 | 7 |
 | `mature-roadmap.md` | 5 | 0 | 95 |
-| `optimisation-roadmap.md` | 25 | 82 | 124 |
+| `optimisation-roadmap.md` | 46 | 68 | 117 |
 | `pe-roadmap.md` | 100 | 0 | 0 |
 | `release-roadmap.md` | 138 | 0 | 0 |
 | `roadmap.md` | 607 | 2 | 0 |

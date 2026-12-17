@@ -72,7 +72,9 @@ def collect():
     d["tooling_scripts"] = len(files("tests/tooling/*.sh")) + len(files("tests/tooling/*.py"))
     d["examples"] = len(files("examples/*.fd"))
     d["workflows"] = len(files(".github/workflows/*.yml")) + len(files(".github/workflows/*.yaml"))
-    d["installer_files"] = len(files("installer/*"))
+    # Installer executables are local release products, not source entries.
+    # Counting them makes the generated file depend on ignored build output.
+    d["installer_files"] = len([f for f in files("installer/*") if not f.lower().endswith(".exe")])
     maps = []
     for f in sorted(files("docs/roadmap/*.md")):
         r = roadmap(f)

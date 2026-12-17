@@ -688,6 +688,7 @@ in memory. This track is where most of the speed is.
       when no stage 0 is pinned; README, AGENTS.md and stability.md say
       the Rust compiler no longer builds a working fid; 2g.79/CB8 close
       in the same commit.
+
 - [ ] CN101. Version-chain bootstrapping: a release builds the next release (L).
       The structural answer to the frozen-bootstrap drift tax, the rustc
       model. Today's design keeps a frozen foreign compiler (src/*.rs) as

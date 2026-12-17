@@ -22,6 +22,9 @@ set -u
 cd "$(dirname "$0")/../.."
 FID=${FID:-release/fid.exe}
 export CC=${CC:-zig cc}
+# A native fid interprets tasks eagerly and otherwise emits a diagnostic note
+# into stderr; it is not part of either program's observable output.
+export FID_ITASK_QUIET=1
 NO_CC=${NO_CC:-0}
 TMP=${TMPDIR:-/tmp}/fid-om9-$$
 mkdir -p "$TMP"
@@ -112,8 +115,8 @@ same_output "$TMP/fref.fd" fn-reference
 
 # --- 3. a dyn trait call
 cat > "$TMP/dyn.fd" <<'FD'
-trait ZzShape {
-    fn area(self: &Self) -> i64;
+cap ZzShape {
+    fn area(self) -> i64;
 }
 
 struct ZzSquare {
@@ -121,18 +124,18 @@ struct ZzSquare {
 }
 
 impl ZzShape for ZzSquare {
-    fn area(self: &ZzSquare) -> i64 {
+    pub fn area(self: ZzSquare) -> i64 {
         return self.side * self.side;
     }
 }
 
-fn total(s: &dyn ZzShape) -> i64 {
+fn total(s: dyn ZzShape) -> i64 {
     return s.area();
 }
 
 fn main() -> i64 {
     val q = ZzSquare { side: 7 };
-    println(total(&q));
+    println(total(q as dyn ZzShape));
     return 0;
 }
 FD

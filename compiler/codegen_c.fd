@@ -193,7 +193,7 @@ var g_c_lt: i64 = 0;
 // the index in __p_fns of the function gen_function writes (-1: none)
 var g_c_lt_fn: i64 = -1;
 
-fn cg_lt_on() -> bool {
+fn cg_trace_rows() -> bool {
     if g_c_lt == 0 {
         var sw: str = p_getenv("FID_C_LT_OFF");
         g_c_lt = 2;
@@ -205,7 +205,21 @@ fn cg_lt_on() -> bool {
     // OM76: --size leaves the rows out (a row per call site); a panic still
     // prints its message, its own line and each frame's function and file
     // OM75: `--panic compact|minimal` leave them out too
-    return g_c_lt == 2 && !g_c_dbg && !g_c_size && g_c_panic_mode == 0 && g_c_lt_fn >= 0;
+    return g_c_lt == 2 && !g_c_dbg && !g_c_size && g_c_panic_mode == 0;
+}
+
+fn cg_lt_on() -> bool {
+    return cg_trace_rows() && g_c_lt_fn >= 0;
+}
+
+/// OM77: static trace rows need the machine caller of an indirect call to
+/// survive. GCC/clang otherwise turn a return through a function value into
+/// a sibling jump, erasing that caller. Other C compilers take no new flag.
+pub fn c_trace_cflags() -> str {
+    if cg_trace_rows() {
+        return " -fno-optimize-sibling-calls";
+    }
+    return "";
 }
 
 // OM75: how much a panic prints (`ccompile --panic <mode>`):
@@ -264,6 +278,9 @@ fn cg_fn_line_span(func: IrFunction) -> str {
 var g_c_register_all: bool = false;
 // HashMap: the functions a run can reach (cg_compute_live)
 var g_cg_live: i64 = 0;
+// OM77: live functions whose values an indirect call can name. Their C
+// definitions stay out of line so the static trace rows have a call boundary.
+var g_cg_fn_values: i64 = 0;
 // OM33/OM36: ancillary live sets computed with g_cg_live. A zero map (or
 // g_c_register_all) means the conservative old behavior.
 var g_cg_live_globals: i64 = 0;
@@ -5517,6 +5534,15 @@ fn is_word_c(c: str) -> bool {
     return c == "int64_t" || c == "uint64_t" || str_ends_with(c, "*");
 }
 
+// Incremental units link their ordinary functions across C objects. The
+// splitter adds `static` only to deliberate local copies of generic instances.
+fn c_unit_linkage() -> str {
+    if g_c_unit_marks {
+        return "";
+    }
+    return "static ";
+}
+
 fn emit_prototypes(self: &mut CCodeGen, module: IrModule) -> void {
     wln(self, "// --- Function prototypes ---");
     wln(self, "void p_thread_register(const char* name, int64_t (*fn)());");
@@ -5544,7 +5570,7 @@ fn emit_prototypes(self: &mut CCodeGen, module: IrModule) -> void {
             params = params + c_param_decl(vp.ty, "v" + int_to_str(vp.id));
             p = p + 1;
         }
-        wln(self, "static " + ret_ty + " " + proto_name + "(" + params + ");");
+        wln(self, c_unit_linkage() + cg_trace_fn_attr(entry.name, entry.func) + ret_ty + " " + proto_name + "(" + params + ");");
         cg_om119_mark(g_cg_om119_proto, entry.name);
         f = f + 1;
     }
@@ -6274,15 +6300,14 @@ fn cg_late_roots(pos: i64, work: &mut Vec<i64>) -> bool {
     return cg_om15_late(pos, work);
 }
 
-// OM15: HashMap_to_str and HashMap_new are roots only of a program whose
-// live graph touches a map (a HashMap_* or p_map_* edge, seen by
-// cg_live_push): a map value comes from one of them, and the C runtime
-// calls HashMap_to_str only to print a map. FID_C_RT_ROOTS=all roots them
-// always, as before.
+// OM15: map construction follows reachable map types/operations; map
+// printing follows a reachable print of a map. Generic Vec ownership helpers
+// contain map branches for every element type, so those branches alone do
+// not prove that the program has a map. FID_C_RT_ROOTS=all is the old rule.
 var g_cg_om15_maps: bool = false;
+var g_cg_om15_prints: bool = false;
 var g_cg_om15_late_done: bool = false;
 
-/// OM15: a runtime root only a program that uses maps needs.
 fn cg_runtime_root_lazy(name: str) -> bool {
     return name == "HashMap_to_str" || name == "HashMap_new";
 }
@@ -6291,35 +6316,103 @@ fn cg_om15_all() -> bool {
     return p_getenv("FID_C_RT_ROOTS") == "all";
 }
 
-/// OM15: whether `name` is a runtime root of this compilation (the root
-/// loop and the OM114 check agree through it).
+/// A map nested in a live result/parameter type is a use even when the only
+/// operation is Vec_pop's empty-map fallback (no direct HashMap_* call).
+fn cg_om15_type_has_map(ty: IrType) -> bool {
+    match ty {
+        IrType::Opaque(name) => {
+            return name == "HashMap";
+        }
+        IrType::Generic(name, args) => {
+            if name == "HashMap" {
+                return true;
+            }
+            var i: i64 = 0;
+            while i < args.len() {
+                if cg_om15_type_has_map(args.get(i)) {
+                    return true;
+                }
+                i = i + 1;
+            }
+            return false;
+        }
+        IrType::Ptr(inner) => {
+            return cg_om15_type_has_map(cc_box_ir_type_unbox(inner));
+        }
+        IrType::Array(inner, _) => {
+            return cg_om15_type_has_map(cc_box_ir_type_unbox(inner));
+        }
+        _ => {
+            return false;
+        }
+    }
+    return false;
+}
+
+fn cg_om15_map_print_type(ty: IrType) -> bool {
+    match ty {
+        IrType::Opaque(name) => {
+            return name == "HashMap";
+        }
+        IrType::Generic(name, _) => {
+            return name == "HashMap";
+        }
+        _ => {
+            return false;
+        }
+    }
+    return false;
+}
+
+/// These runtime helpers are polymorphic over the Vec element type. Their
+/// map edges are not evidence that their caller's program uses maps.
+fn cg_om15_generic_map_edge(from: str, name: str) -> bool {
+    if !str_starts_with(name, "HashMap_") && !str_starts_with(name, "p_map_") {
+        return false;
+    }
+    return from == "vec_elem_dup" || from == "vec_elem_drop" || from == "vec_pop_empty";
+}
+
+/// vec_pop_empty's map branch is emitted only in a program with a map use.
+fn cg_om15_skip_empty_map() -> bool {
+    return g_cg_prune_dead && !g_c_register_all && !g_cg_om15_maps && !cg_om15_all();
+}
+
 fn cg_runtime_root_now(name: str) -> bool {
     if !cg_runtime_root(name) {
         return false;
     }
     if cg_runtime_root_lazy(name) && !cg_om15_all() {
+        if name == "HashMap_to_str" {
+            return g_cg_om15_prints;
+        }
         return g_cg_om15_maps;
     }
     return true;
 }
 
-/// OM15: called when the worklist runs dry. A program whose live graph
-/// touched a map gets the map roots now (once); true when that put work on
-/// the list.
+/// OM15: add only the runtime printing/construction roots justified by the
+/// completed walk. If map use was discovered after vec_pop_empty was walked,
+/// this late root restores its deferred constructor edge.
 fn cg_om15_late(pos: i64, work: &mut Vec<i64>) -> bool {
     if g_cg_om15_late_done || cg_om15_all() {
         return false;
     }
     g_cg_om15_late_done = true;
-    if !g_cg_om15_maps {
-        return false;
+    if g_cg_om15_maps {
+        if g_cg_why_on {
+            cg_why_set("", "a reachable map type or operation needs map construction (OM15)");
+            cg_why_use_set("the first map use: " + g_cg_why_om15_edge);
+        }
+        cg_live_push(pos, work, "HashMap_new");
     }
-    if g_cg_why_on {
-        cg_why_set("", "the program uses maps, which the C runtime prints by name (OM15)");
-        cg_why_use_set("the first map edge: " + g_cg_why_om15_edge);
+    if g_cg_om15_prints {
+        if g_cg_why_on {
+            cg_why_set("", "a reachable print of a map calls HashMap_to_str by name (OM15)");
+            cg_why_use_set("the generated map-print call");
+        }
+        cg_live_push(pos, work, "HashMap_to_str");
     }
-    cg_live_push(pos, work, "HashMap_to_str");
-    cg_live_push(pos, work, "HashMap_new");
     return work.len() > 0;
 }
 
@@ -6331,13 +6424,17 @@ fn cg_is_live(name: str) -> bool {
     return HashMap_contains(g_cg_live, name);
 }
 
-fn cg_live_push(pos: i64, work: &mut Vec<i64>, name: str) {
-    // OM15: an edge to a map function: the map roots are needed
-    if !g_cg_om15_maps && (str_starts_with(name, "HashMap_") || str_starts_with(name, "p_map_")) {
+fn cg_live_push_from(pos: i64, work: &mut Vec<i64>, from: str, name: str) {
+    // OM15: vec_pop_empty has a real map-constructor edge only when a live
+    // typed use needs it. Its C emission below substitutes 0 otherwise.
+    if from == "vec_pop_empty" && name == "HashMap_new" && cg_om15_skip_empty_map() {
+        return;
+    }
+    // A generic Vec helper's map branch is not by itself a map use.
+    if !g_cg_om15_maps && (str_starts_with(name, "HashMap_") || str_starts_with(name, "p_map_")) && !cg_om15_generic_map_edge(from, name) {
         g_cg_om15_maps = true;
-        // OM20: the edge that decided "the program uses maps"
         if g_cg_why_on {
-            g_cg_why_om15_edge = g_cg_why_from + " -> " + name;
+            g_cg_why_om15_edge = from + " -> " + name;
         }
     }
     // OM16: a lookup by name: the waiting string names become roots
@@ -6361,6 +6458,10 @@ fn cg_live_push(pos: i64, work: &mut Vec<i64>, name: str) {
         cg_why_note(name);
     }
     work.push(at - 1);
+}
+
+fn cg_live_push(pos: i64, work: &mut Vec<i64>, name: str) {
+    cg_live_push_from(pos, work, "", name);
 }
 
 // --- OM20: fid explain --reach <name> ----------------------------------------
@@ -6763,6 +6864,26 @@ fn cg_note_ir_type_structs(ty: IrType, set: i64) {
     }
 }
 
+/// OM107: the exact IR signature lowering recorded for a live extern. Unlike
+/// its AST declaration, this has aliases and pointers resolved to the same
+/// struct types the rest of the live-artifact walk uses. A declaration without
+/// a lowered signature roots no layout speculatively.
+fn cg_note_extern_structs(module: IrModule, ext: ExternDecl) {
+    var ei: i64 = 0;
+    while ei < module.extern_functions.len() {
+        var sig: StringVecIrType = module.extern_functions.get(ei);
+        if sig.name == ext.pledge_name || sig.name == ext.c_name {
+            cg_note_ir_type_structs(sig.ret, g_cg_live_structs);
+            var pi: i64 = 0;
+            while pi < sig.params.len() {
+                cg_note_ir_type_structs(sig.params.get(pi), g_cg_live_structs);
+                pi = pi + 1;
+            }
+        }
+        ei = ei + 1;
+    }
+}
+
 /// Whether a struct layout is needed by live code or data.
 fn cg_struct_is_live(name: str) -> bool {
     if !g_cg_prune_dead || g_c_register_all || g_cg_live_structs == 0 {
@@ -7106,6 +7227,17 @@ fn cg_compute_live_artifacts(module: IrModule, main_found: bool) {
         }
         gi = gi + 1;
     }
+    // OM107: only the layouts in a live extern's lowered signature belong
+    // to its interface. An unrelated struct must not be rooted by FFI that
+    // never names it. Do this before the field-type closure below so a struct
+    // nested in an extern's struct is retained too.
+    var xe: i64 = 0;
+    while xe < module.extern_decls.len() {
+        if cg_extern_is_live(module.extern_decls.get(xe)) {
+            cg_note_extern_structs(module, module.extern_decls.get(xe));
+        }
+        xe = xe + 1;
+    }
     // Close over direct field types; cg_note_ir_type_structs itself recurses
     // into pointers, arrays and generic arguments. Repeat until the monotone
     // set stops growing so nested structs are covered in either layout order.
@@ -7125,20 +7257,6 @@ fn cg_compute_live_artifacts(module: IrModule, main_found: bool) {
             si = si + 1;
         }
         closing = HashMap_len(g_cg_live_structs) != before_close;
-    }
-    // AST types in extern declarations are not translated exactly yet; when
-    // a live extern interface exists, keep the layout set conservative.
-    var xe: i64 = 0;
-    while xe < module.extern_decls.len() {
-        if cg_extern_is_live(module.extern_decls.get(xe)) {
-            var xs: i64 = 0;
-            while xs < module.struct_layouts.len() {
-                HashMap_insert(g_cg_live_structs, module.struct_layouts.get(xs).name, 1);
-                xs = xs + 1;
-            }
-            break;
-        }
-        xe = xe + 1;
     }
 }
 
@@ -7202,6 +7320,13 @@ fn cg_compute_live(self: &CCodeGen, module: IrModule) {
                 p_eprint_str("[c-prune] dropped: " + dn + "\n");
             }
             tf = tf + 1;
+        }
+        // Sharp reachability can remove a source function before lowering,
+        // so it is absent from module.functions and from the report above.
+        var rd: i64 = 0;
+        while rd < g_rc_dropped.len() {
+            p_eprint_str("[c-prune] dropped: " + g_rc_dropped.get(rd) + "\n");
+            rd = rd + 1;
         }
     }
     HashMap_drop(pos);
@@ -7268,9 +7393,15 @@ fn cg_live_graph(module: IrModule) -> i64 {
         HashMap_clear(g_cg_live);
     }
     g_cg_om15_maps = false;
+    g_cg_om15_prints = false;
     g_cg_om15_late_done = false;
     g_cg_om16_lookup = false;
     g_cg_om16_pending = Vec::new();
+    if g_cg_fn_values == 0 {
+        g_cg_fn_values = HashMap_new();
+    } else {
+        HashMap_clear(g_cg_fn_values);
+    }
     // OM20: the uses and referrers of this walk (fid explain --reach)
     if g_cg_why_on {
         g_cg_why_uses = Vec::new();
@@ -7370,7 +7501,9 @@ fn cg_live_graph(module: IrModule) -> i64 {
         if g_cg_why_on {
             cg_why_set("", "a C callback");
         }
-        cg_live_push(pos, &mut work, module.c_callbacks.get(cb));
+        val callback_name: str = module.c_callbacks.get(cb);
+        HashMap_insert(g_cg_fn_values, callback_name, 1);
+        cg_live_push(pos, &mut work, callback_name);
         cb = cb + 1;
     }
     var dyn_done: i64 = HashMap_new();
@@ -7403,16 +7536,44 @@ fn cg_live_graph(module: IrModule) -> i64 {
         }
         var func: IrFunction = module.functions.get(at).func;
         val why_caller: str = module.functions.get(at).name;
+        // A map can be reachable through a value's type before any direct
+        // HashMap call (notably the result of Vec_pop on an empty Vec).
+        var om15p: i64 = 0;
+        while !g_cg_om15_maps && om15p < func.params.len() {
+            if cg_om15_type_has_map(func.params.get(om15p).ty) {
+                g_cg_om15_maps = true;
+                if g_cg_why_on {
+                    g_cg_why_om15_edge = why_caller + " parameter type";
+                }
+            }
+            om15p = om15p + 1;
+        }
         var k: i64 = 0;
         while k < func.insts.len() {
             var vi: ValueIdInst = func.insts.get(k);
+            if !g_cg_om15_maps && cg_om15_type_has_map(inst_result_type(vi.inst)) {
+                g_cg_om15_maps = true;
+                if g_cg_why_on {
+                    g_cg_why_om15_edge = why_caller + " result type" + cg_why_line(&func, vi.id);
+                }
+            }
             match vi.inst {
-                Inst::Call(cn, _, _, _) => {
+                Inst::Call(cn, cargs, _, _) => {
+                    if cn == "print" && cargs.len() > 0 && cg_om15_map_print_type(value_ty_for_id(func, cargs.get(0))) {
+                        g_cg_om15_maps = true;
+                        g_cg_om15_prints = true;
+                    }
                     if g_cg_why_on {
                         cg_why_set(why_caller, "call");
                         cg_why_use_set("calls " + cn + "(..)" + cg_why_line(&func, vi.id));
                     }
-                    cg_live_push(pos, &mut work, cn);
+                    cg_live_push_from(pos, &mut work, why_caller, cn);
+                }
+                Inst::Print(_, pty) => {
+                    if cg_om15_map_print_type(pty) {
+                        g_cg_om15_maps = true;
+                        g_cg_om15_prints = true;
+                    }
                 }
                 // OM109: a global a live function uses: its initializer's
                 // edges (once)
@@ -7432,7 +7593,9 @@ fn cg_live_graph(module: IrModule) -> i64 {
                         cg_why_set(why_caller, "function reference");
                         cg_why_use_set("takes the function value " + rn + cg_why_line(&func, vi.id));
                     }
-                    cg_live_push(pos, &mut work, c_fn_target(rn));
+                    val target_name: str = c_fn_target(rn);
+                    HashMap_insert(g_cg_fn_values, target_name, 1);
+                    cg_live_push(pos, &mut work, target_name);
                 }
                 Inst::ConstStr(sv) => {
                     if str_len(sv) > 0 && str_len(sv) < 256 {
@@ -7525,6 +7688,9 @@ pub fn cg_reset_state() {
     g_c_size = false;
     if g_cg_live != 0 {
         HashMap_clear(g_cg_live);
+    }
+    if g_cg_fn_values != 0 {
+        HashMap_clear(g_cg_fn_values);
     }
     if g_cg_live_globals != 0 {
         HashMap_clear(g_cg_live_globals);
@@ -7894,7 +8060,7 @@ fn cg_check_missing_callees(module: IrModule, pos: i64, main_found: bool) {
                 var vi: ValueIdInst = func.insts.get(k);
                 match vi.inst {
                     Inst::Call(cn, _, _, _) => {
-                        if cg_dropped_fn(pos, cn) {
+                        if cg_dropped_fn(pos, cn) && !(caller == "vec_pop_empty" && cn == "HashMap_new" && cg_om15_skip_empty_map()) {
                             cg_missing_note(caller, cn, "call");
                         }
                     }
@@ -10102,6 +10268,31 @@ fn cg_void_decl(self: &mut CCodeGen, id: i64, read: &Vec<i64>) -> str {
     return "__pvoid";
 }
 
+/// OM77: a function value's target and a function containing an indirect
+/// dispatch are trace boundaries. Direct calls, including direct leaf calls,
+/// remain inlineable. The attribute is needed only with static trace rows;
+/// -g's logical frames already describe inlined and indirect calls.
+fn cg_trace_fn_attr(name: str, func: IrFunction) -> str {
+    if !cg_trace_rows() {
+        return "";
+    }
+    if g_cg_fn_values != 0 && HashMap_contains(g_cg_fn_values, name) {
+        return "P_NOINLINE ";
+    }
+    var i: i64 = 0;
+    while i < func.insts.len() {
+        match func.insts.get(i).inst {
+            Inst::CallPtr(_, _, _, _, _) => {
+                return "P_NOINLINE ";
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
 fn gen_function(self: &mut CCodeGen, name: str, func: IrFunction) -> void {
     self.temp_counter = 0;
     self.label_counter = 0;
@@ -10139,7 +10330,7 @@ fn gen_function(self: &mut CCodeGen, name: str, func: IrFunction) -> void {
     if func.is_simd {
         simd_attr = "P_SIMD_FN ";
     }
-    wln(self, "static " + simd_attr + ret_ty + " " + c_name + "(" + params_str + ") {");
+    wln(self, c_unit_linkage() + simd_attr + cg_trace_fn_attr(name, func) + ret_ty + " " + c_name + "(" + params_str + ") {");
     // Core's hottest Vec functions: a few C statements instead of the
     // lowered Fides body (much faster in the -O0 self-hosted build).
     self.unchecked = peir_unchecked_ops(&func, func.value_metas.len() + func.insts.len() + 16);
@@ -10724,8 +10915,13 @@ fn cg_vec_get_word(self: &mut CCodeGen, func: IrFunction, id: i64, vec: str, idx
         wln(self, "        int64_t __gw = __p_vec_get_u(0, (int64_t)(intptr_t)__gh, __gi);");
     } else {
         // V1c: an index out of range panics, as core's Vec_get (§8.2)
-        // CN73: with its line, for the panic's place
-        wln(self, "        if (__gh && (__gi < 0 || __gi >= __gh[1])) p_panic_ln(\"Vec index out of bounds\", " + int_to_str(cg_src_line(&func, id)) + ");");
+        // CN73/OM77: keep the row inside the failing branch. A C compiler can
+        // move that branch to a cold partition; its row then identifies the
+        // Fides function even though the unwind region starts at `fn.cold`.
+        wln(self, "        if (__gh && (__gi < 0 || __gi >= __gh[1])) {");
+        cg_lt_row(self, cg_src_line(&func, id));
+        wln(self, "        p_panic_ln(\"Vec index out of bounds\", " + int_to_str(cg_src_line(&func, id)) + ");");
+        wln(self, "        }");
         wln(self, "        int64_t __gw = __gh ? __p_vec_get_u(0, (int64_t)(intptr_t)__gh, __gi) : 0;");
     }
     var conv: str = "(" + c_type(dst_ty) + ")__gw";
@@ -11398,6 +11594,13 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
             wln(self, "    abort();");
         }
         Inst::Call(fname, args, ret_ty, _) => {
+            // OM15: without any reachable map use, the generic empty-Vec
+            // fallback cannot take its map branch. Omit the otherwise
+            // undefined constructor call; map-typed callers keep it.
+            if func.name == "vec_pop_empty" && fname == "HashMap_new" && cg_om15_skip_empty_map() {
+                wln(self, "    " + dst + " = 0;");
+                return;
+            }
             var c_fname: str = sanitize_c_name(self, fname);
             // CN73: core's panic never returns: the line of its call, for
             // p_panic's message (one store, on the way to the panic)
@@ -16716,8 +16919,23 @@ fn emit_lt_runtime(self: &mut CCodeGen) {
     wln(self, "    int n = __p_frames_pc(ctx, exact, f, pc, 64), m = 0, hinted = ln <= 0;");
     wln(self, "    for (int i = 0; i < n && m < max; i++) {");
     wln(self, "        const char* name = __p_fn_name(f[i]);");
+    wln(self, "        int fi = name ? __p_fn_index(name) : -1;");
+    // OM77: GCC/Clang can put a panic branch in `fn.cold`. Its unwind region
+    // starts there, not at the address in __p_fns. A branch-local P_L row
+    // identifies the source function without per-call bookkeeping. Keep the
+    // cold region as the row-search range; only its displayed identity changes.
+    wln(self, "#ifdef P_LT");
+    wln(self, "        if (fi < 0) {");
+    wln(self, "            const __p_lt_row* rows[48]; uintptr_t at[48];");
+    wln(self, "            int rn = __p_lt_rows(f[i], pc[i], rows, at, 48);");
+    wln(self, "            for (int j = 0; j < rn; j++) {");
+    wln(self, "                if (rows[j]->line >= 0 && rows[j]->fn >= 0 && rows[j]->fn < __p_fn_count) {");
+    wln(self, "                    fi = rows[j]->fn; name = __p_fns[fi].name; break;");
+    wln(self, "                }");
+    wln(self, "            }");
+    wln(self, "        }");
+    wln(self, "#endif");
     wln(self, "        if (!name) continue;");
-    wln(self, "        int fi = __p_fn_index(name);");
     wln(self, "        const char* fl = (fi >= 0 && __p_fn_file_at(fi)) ? __p_fn_file_at(fi) : \"\";");
     wln(self, "        int64_t h = 0;");
     wln(self, "        if (!hinted && !(skip_core && strcmp(fl, \"stdlib/core.fd\") == 0)) { h = ln; hinted = 1; }");

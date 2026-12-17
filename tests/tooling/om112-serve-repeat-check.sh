@@ -50,8 +50,8 @@ fn main() -> i64 {
 FD
 # b: a trait object (dyn edges), a live global with a non-literal initializer
 cat > "$TMP/b.fd" <<'FD'
-trait Shape {
-    fn area(self: &Self) -> i64;
+cap Shape {
+    fn area(self) -> i64;
 }
 
 struct Sq {
@@ -59,7 +59,7 @@ struct Sq {
 }
 
 impl Shape for Sq {
-    fn area(self: &Sq) -> i64 {
+    pub fn area(self: Sq) -> i64 {
         return self.s * self.s;
     }
 }
@@ -72,7 +72,7 @@ fn b_unused_helper(x: i64) -> i64 {
 
 fn main() -> i64 {
     g_base.push(4);
-    val sh: dyn Shape = Sq { s: g_base.get(0) } as dyn Shape;
+    val sh = Sq { s: g_base.get(0) } as dyn Shape;
     println(int_to_str(sh.area()));
     return 0;
 }
@@ -117,11 +117,12 @@ i=0
 for r in "${REQS[@]}"; do
     set -- $r
     tag="r$i-$1-$2"
-    "$FID" ccompile $(req_args "$1" "$2" "$tag") > /dev/null 2>&1
+    "$FID" ccompile $(req_args "$1" "$2" "$tag") > "$TMP/$tag.fresh.log" 2>&1
     if [ -s "$TMP/$tag.c" ]; then
         mv "$TMP/$tag.c" "$TMP/$tag.fresh.c"
     else
         bad "fresh ccompile of request $i ($r) wrote no C"
+        head -12 "$TMP/$tag.fresh.log" | sed 's/^/     /'
     fi
     rm -f "$TMP/$tag.exe"
     i=$((i + 1))
@@ -154,6 +155,10 @@ for r in "${REQS[@]}"; do
 done
 echo "quit" >&"${SRV[1]}"
 wait 2>/dev/null
+if [ $fail -ne 0 ] && [ -s "$TMP/serve.err" ]; then
+    echo "--- serve diagnostics ---"
+    tail -30 "$TMP/serve.err" | sed 's/^/     /'
+fi
 
 # the pruning still prunes inside serve (not a fallback that keeps all)
 if [ -s "$TMP/r0-a-plain.c" ] && ! grep -q "a_never_called(" "$TMP/r0-a-plain.c"; then

@@ -297,9 +297,9 @@ fi
 
 # OM111: the libraries linked are the final live graph's: a library a live
 # function calls gets its PLINK line, one only a dead function calls does
-# not (pruning on and off: with FID_C_PRUNE=0 the dead function is emitted,
-# its call goes to a stub). Only the C is read (dump-c): neither library
-# exists.
+# not. FID_C_PRUNE=0 emits every *lowered* function; lowering has already
+# omitted the dead caller, so the fallback must make the same link choice.
+# Only the C is read (dump-c): neither library exists.
 cat > "$TMP/om111.fd" <<'FD'
 // SAFETY: libraries no machine has; only the C is generated.
 extern "C" link "zz_om111_used" {
@@ -337,8 +337,8 @@ if grep -q '// PLINK: zz_om111_used' "$TMP/om111.c" && ! grep -q '// PLINK: zz_o
 else
     bad "om111 PLINK lines: $(grep -o '// PLINK: zz_om111_[a-z]*' "$TMP/om111.c" | tr '\n' ' ')"
 fi
-if grep -q '// PLINK: zz_om111_used' "$TMP/om111all.c" && ! grep -q '// PLINK: zz_om111_dead' "$TMP/om111all.c" && grep -q 'om111_dead(' "$TMP/om111all.c"; then
-    ok "om111 FID_C_PRUNE=0 emits the dead function and still links only the used library"
+if grep -q '// PLINK: zz_om111_used' "$TMP/om111all.c" && ! grep -q '// PLINK: zz_om111_dead' "$TMP/om111all.c"; then
+    ok "om111 FID_C_PRUNE=0 keeps the live graph's library choice"
 else
     bad "om111 FID_C_PRUNE=0 PLINK lines: $(grep -o '// PLINK: zz_om111_[a-z]*' "$TMP/om111all.c" | tr '\n' ' ')"
 fi

@@ -1160,6 +1160,9 @@ pub fn iw_irfunc(b: &mut AwBuf, f: IrFunction) {
         iw_strvid(b, f.dbg_locals.get(i));
         i = i + 1;
     }
+    // OM128 (ver 6): generic-instance provenance.
+    aw_str(b, f.generic_origin);
+    aw_str(b, f.generic_args);
 }
 
 /// Deserialize an IrFunction; r.ok is false on any truncation/desync.
@@ -1250,6 +1253,8 @@ pub fn ir_irfunc(r: &mut ArBuf) -> IrFunction {
         f.dbg_locals.push(ir_strvid(r));
         i = i + 1;
     }
+    f.generic_origin = ar_str(r);
+    f.generic_args = ar_str(r);
     return f;
 }
 
@@ -2233,6 +2238,7 @@ pub fn mec_fn_hash(f: IrFunction) -> i64 {
     h = mec_mix(mec_mix(mec_mix(h, mec_b(f.internal_conv)), mec_b(f.is_constant_time)), mec_b(f.has_secret));
     h = mh_vec(h, f.secret_values);
     h = mh_strvids(h, f.dbg_locals);
+    h = mh_s(mh_s(h, f.generic_origin), f.generic_args);
     return h;
 }
 
@@ -3147,6 +3153,12 @@ fn imc_load(path: str) {
     imc_parse(p_file_read_bytes(path));
 }
 
+/// OM121: whether this command has an IR-cache source, without loading it or
+/// changing the previous run's counters. Used by the pipeline inspector.
+pub fn imc_available() -> bool {
+    return str_len(imc_path()) > 0;
+}
+
 /// Start iropt_native's loop with the memo: false when it is off. Loads
 /// the file the first time (or when FID_IROCACHE names another); a
 /// long-lived process (`fid serve`) keeps the entries in memory.
@@ -3406,7 +3418,7 @@ pub fn imc_finish() {
 // tables are written as they are and re-indexed on reading.
 
 pub const IR_FILE_MAGIC: i64 = 0x31524946;
-pub const IR_FILE_VERSION: i64 = 5;  // 2: has_secret; 3: secret_values; 4: TryUnwrap removed; 5: typed C callback adapters
+pub const IR_FILE_VERSION: i64 = 6;  // 2: has_secret; 3: secret_values; 4: TryUnwrap removed; 5: typed C callback adapters; 6: generic provenance
 
 /// The serialized module (with the target it was lowered for).
 pub fn ir_module_bytes(m: &IrModule, target: str) -> Vec<i64> {

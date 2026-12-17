@@ -1977,6 +1977,8 @@ pub struct Interpreter {
     pub fn_cache: StrTable,
     // name -> 1 runtime builtin / 0 not (memo of is_runtime_func)
     pub rt_cache: StrTable,
+    // FC85: hot builtin name -> integer opcode (-1: not in the fast table)
+    pub vec_op_cache: StrTable,
     // is the current function @wrapping
     pub cur_wrapping: bool,
     pub vec_side_table: Vec<VecSideEntry>,
@@ -2081,7 +2083,7 @@ pub struct Interpreter {
 
 pub fn Interpreter_new(module: IrModule) -> Interpreter {
     var interp: Interpreter = Interpreter {
-        module: module, memory: Memory_new(), string_addrs: Vec::new(), global_addrs: Vec::new(), opaque_values: I64Table_new(), dyn_types: I64Table_new(), fn_cache: StrTable_new(1024), rt_cache: StrTable_new(256), cur_wrapping: false, vec_side_table: Vec::new(), vst_by_addr: HashMap_new(), vst_by_handle: HashMap_new(), vec_values: Vec::new(), map_values: Vec::new(), tensors: Vec::new(), tensor_side_table: Vec::new(), tensor_index: I64Table_new(), kv_caches: Vec::new(), verbose: false, debug_mode: true, cov_on: false, cov_seen: HashMap_new(), cov_fns: Vec::new(), cov_ids: Vec::new(), cov_br_seen: HashMap_new(), array_bounds: I64Table_new(), frame_allocas: Vec::new(), current_func_name: "", call_stack: Vec::new(), call_site_lines: Vec::new(), pending_call_site: OptU64::None, panic_stack_trace: OptStr::None, interp_unsafe_depth: 0, txn_op_addr: Vec::new(), txn_op_old: Vec::new(), txn_op_had: Vec::new(), txn_op_marks: Vec::new(), max_recursion: 20000, max_steps: 0, step_count: 0, max_memory: 0, region_stack: Vec::new(), prng_state_a: 0x9E3779B97F4A7C15, prng_state_b: 0xBF58476D1CE4E5B9, dp_epsilon_budget: 0.0, dp_epsilon_limit: 0.0, thread_handle_count: 0, future_values: Vec::new(), future_exec: Vec::new(), executor_count: 0, shared_mem: I64Table_new(), next_shared_addr: 0x10000000, next_mutex_handle: 1, tls: I64Table_new(), next_tls_key: 0, chans: Vec::new(), dl_handles: I64Table_new(), next_dl_handle: 1, ecs_entity_count: 0, ecs_comps: Vec::new(), sb_strs: Vec::new(), db_rows: Vec::new(), next_db_handle: 1, closed_dbs: Vec::new(), alloc_ptr: 0x10000, persist_keys: Vec::new(), persist_vals: Vec::new(), ag_enabled: false, ag_checkpoint: false, ag_tape: Vec::new(), ag_grad_keys: Vec::new(), ag_grad_vals: Vec::new(), gt_scheduler: GreenThreadScheduler_new(), revoked_caps: Vec::new(), cap_marks: Vec::new(), itasks: Vec::new(), itask_cur: -1, itask_pending: Vec::new(), itask_pending_at: 0, itask_live: 0, itask_open: 0,
+        module: module, memory: Memory_new(), string_addrs: Vec::new(), global_addrs: Vec::new(), opaque_values: I64Table_new(), dyn_types: I64Table_new(), fn_cache: StrTable_new(1024), rt_cache: StrTable_new(256), vec_op_cache: StrTable_new(64), cur_wrapping: false, vec_side_table: Vec::new(), vst_by_addr: HashMap_new(), vst_by_handle: HashMap_new(), vec_values: Vec::new(), map_values: Vec::new(), tensors: Vec::new(), tensor_side_table: Vec::new(), tensor_index: I64Table_new(), kv_caches: Vec::new(), verbose: false, debug_mode: true, cov_on: false, cov_seen: HashMap_new(), cov_fns: Vec::new(), cov_ids: Vec::new(), cov_br_seen: HashMap_new(), array_bounds: I64Table_new(), frame_allocas: Vec::new(), current_func_name: "", call_stack: Vec::new(), call_site_lines: Vec::new(), pending_call_site: OptU64::None, panic_stack_trace: OptStr::None, interp_unsafe_depth: 0, txn_op_addr: Vec::new(), txn_op_old: Vec::new(), txn_op_had: Vec::new(), txn_op_marks: Vec::new(), max_recursion: 20000, max_steps: 0, step_count: 0, max_memory: 0, region_stack: Vec::new(), prng_state_a: 0x9E3779B97F4A7C15, prng_state_b: 0xBF58476D1CE4E5B9, dp_epsilon_budget: 0.0, dp_epsilon_limit: 0.0, thread_handle_count: 0, future_values: Vec::new(), future_exec: Vec::new(), executor_count: 0, shared_mem: I64Table_new(), next_shared_addr: 0x10000000, next_mutex_handle: 1, tls: I64Table_new(), next_tls_key: 0, chans: Vec::new(), dl_handles: I64Table_new(), next_dl_handle: 1, ecs_entity_count: 0, ecs_comps: Vec::new(), sb_strs: Vec::new(), db_rows: Vec::new(), next_db_handle: 1, closed_dbs: Vec::new(), alloc_ptr: 0x10000, persist_keys: Vec::new(), persist_vals: Vec::new(), ag_enabled: false, ag_checkpoint: false, ag_tape: Vec::new(), ag_grad_keys: Vec::new(), ag_grad_vals: Vec::new(), gt_scheduler: GreenThreadScheduler_new(), revoked_caps: Vec::new(), cap_marks: Vec::new(), itasks: Vec::new(), itask_cur: -1, itask_pending: Vec::new(), itask_pending_at: 0, itask_live: 0, itask_open: 0,
     };
     // Function index (first definition wins, as IrModule_get_function)
     var fi: i64 = 0;
@@ -6802,6 +6804,670 @@ fn Interpreter_gt_run_thread(self: &mut Interpreter, gi: i64) -> i64 {
     return done.result;
 }
 
+fn interp_vec_op_uncached(name: str) -> i64 {
+    if name == "p_vec_new" { return 1; }
+    if name == "p_vec_push" { return 2; }
+    if name == "p_vec_get" { return 3; }
+    if name == "p_vec_set" { return 4; }
+    if name == "p_vec_len" { return 5; }
+    if name == "p_vec_is_empty" { return 6; }
+    if name == "p_vec_pop" { return 7; }
+    if name == "p_vec_clear" { return 8; }
+    if name == "p_vec_to_str" { return 9; }
+    if name == "p_vec_insert" { return 10; }
+    if name == "p_vec_remove" { return 11; }
+    if name == "p_vec_contains" { return 12; }
+    if name == "p_vec_reverse" { return 13; }
+    if name == "p_vec_first" { return 14; }
+    if name == "p_vec_last" { return 15; }
+    if name == "p_vec_extend" { return 16; }
+    if name == "p_vec_truncate" { return 17; }
+    if name == "p_vec_sort" { return 18; }
+    if name == "p_vec_clone" { return 19; }
+    if name == "p_vec_capacity" { return 20; }
+    return -1;
+}
+
+pub fn Interpreter_vec_op(self: &mut Interpreter, name: str) -> i64 {
+    val cached: i64 = StrTable_get(&self.vec_op_cache, name, -2);
+    if cached != -2 {
+        return cached;
+    }
+    val op: i64 = interp_vec_op_uncached(name);
+    StrTable_set(&mut self.vec_op_cache, name, op);
+    return op;
+}
+
+fn Interpreter_call_vec_runtime(self: &mut Interpreter, op: i64, args: &mut Vec<Value>) -> ExecOutcome {
+    // p_vec_new
+    if op == 1 {
+        // Allocate 24 bytes for the Vec struct {data: i64, len: i64, cap: i64}
+        var vec_addr: i64 = Memory_alloc(&mut self.memory, 40);
+        // Initialize: data=0, len=0, cap=0, element code 0 (a word, D14),
+        // element type 0 (plain values, proposal 0004)
+        Memory_store_i64(&mut self.memory, vec_addr, 0);
+        Memory_store_i64(&mut self.memory, vec_addr + 8, 0);
+        Memory_store_i64(&mut self.memory, vec_addr + 16, 0);
+        Memory_store_i64(&mut self.memory, vec_addr + 24, 0);
+        Memory_store_i64(&mut self.memory, vec_addr + 32, 0);
+        // Also create a side-table entry for interpreter-level Vec operations
+        var handle: i64 = self.vec_values.len();
+        self.vec_values.push(VecValueEntry_new(handle));
+        interp_vst_push(self, vec_addr, handle);
+        // known by address to the side table: never reused
+        Memory_set_block(&mut self.memory, vec_addr, Value::Int(1));
+        return ExecOutcome::Value(Value::Int(vec_addr));
+    }
+
+    // p_vec_push
+    if op == 2 {
+        // p_vec_push(vec_addr, elem) — elem is an i64 (raw value)
+        if args.len() >= 2 {
+            match args.get(0) {
+                Value::Int(vec_addr) => {
+                    interp_vec_own(&mut self.memory, vec_addr);
+                    var elem: i64 = Interpreter_value_word(self, args.get(1));
+                    // Read current len and cap
+                    var len: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
+                    var cap: i64 = Memory_load_i64(&self.memory, vec_addr + 16);
+                    var data: i64 = Memory_load_i64(&self.memory, vec_addr);
+                    // Grow if needed
+                    if len >= cap {
+                        var new_cap: i64 = 8;
+                        if cap > 0 {
+                            new_cap = cap * 2;
+                        }
+                        var pcode: i64 = Memory_load_i64(&self.memory, vec_addr + 24);
+                        var new_data: i64 = Memory_alloc(&mut self.memory, new_cap * interp_vec_esz(pcode));
+                        // Copy old data
+                        var ci: i64 = 0;
+                        while ci < len {
+                            var v: i64 = interp_vec_ld(&self.memory, data, ci, pcode);
+                            interp_vec_st(&mut self.memory, new_data, ci, pcode, v);
+                            ci = ci + 1;
+                        }
+                        data = new_data;
+                        cap = new_cap;
+                        Memory_store_i64(&mut self.memory, vec_addr, data);
+                        Memory_store_i64(&mut self.memory, vec_addr + 16, cap);
+                    }
+                    // Store element (at its size, D14)
+                    interp_vec_st(&mut self.memory, data, len, Memory_load_i64(&self.memory, vec_addr + 24), elem);
+                    len = len + 1;
+                    Memory_store_i64(&mut self.memory, vec_addr + 8, len);
+                    return ExecOutcome::Value(Value::Void);
+                }
+                _ => {
+                }
+            }
+        }
+        return ExecOutcome::Value(Value::Void);
+    }
+
+    // p_vec_get
+    if op == 3 {
+        if args.len() >= 2 {
+            match args.get(0) {
+                Value::Int(vec_addr) => {
+                    match args.get(1) {
+                        Value::Int(idx) => {
+                            var len: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
+                            if idx < 0 || idx >= len {
+                                return ExecOutcome::Panic("Vec index out of bounds");
+                            }
+                            var data: i64 = Memory_load_i64(&self.memory, vec_addr);
+                            var elem: i64 = interp_vec_ld(&self.memory, data, idx, Memory_load_i64(&self.memory, vec_addr + 24));
+                            return ExecOutcome::Value(Value::Int(elem));
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        return ExecOutcome::Value(Value::Int(0));
+    }
+
+    // p_vec_set
+    if op == 4 {
+        if args.len() >= 3 {
+            match args.get(0) {
+                Value::Int(vec_addr) => {
+                    match args.get(1) {
+                        Value::Int(idx) => {
+                            interp_vec_own(&mut self.memory, vec_addr);
+                            var elem2: i64 = Interpreter_value_word(self, args.get(2));
+                            var len2: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
+                            if idx < 0 || idx >= len2 {
+                                return ExecOutcome::Panic("Vec index out of bounds");
+                            }
+                            var data2: i64 = Memory_load_i64(&self.memory, vec_addr);
+                            interp_vec_st(&mut self.memory, data2, idx, Memory_load_i64(&self.memory, vec_addr + 24), elem2);
+                            return ExecOutcome::Value(Value::Void);
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        return ExecOutcome::Value(Value::Void);
+    }
+
+    // p_vec_len
+    if op == 5 {
+        if args.len() >= 1 {
+            match args.get(0) {
+                Value::Int(vec_addr) => {
+                    var len3: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
+                    return ExecOutcome::Value(Value::Int(len3));
+                }
+                _ => {
+                }
+            }
+        }
+        return ExecOutcome::Value(Value::Int(0));
+    }
+
+    // p_vec_is_empty
+    if op == 6 {
+        if args.len() >= 1 {
+            match args.get(0) {
+                Value::Int(vec_addr) => {
+                    var len4: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
+                    return ExecOutcome::Value(Value::Bool(len4 == 0));
+                }
+                _ => {
+                }
+            }
+        }
+        return ExecOutcome::Value(Value::Bool(true));
+    }
+
+    // p_vec_pop
+    if op == 7 {
+        if args.len() >= 1 {
+            match args.get(0) {
+                Value::Int(vec_addr) => {
+                    var len5: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
+                    if len5 == 0 {
+                        return ExecOutcome::Panic("Vec is empty");
+                    }
+                    var data5: i64 = Memory_load_i64(&self.memory, vec_addr);
+                    var elem5: i64 = interp_vec_ld(&self.memory, data5, len5 - 1, Memory_load_i64(&self.memory, vec_addr + 24));
+                    len5 = len5 - 1;
+                    Memory_store_i64(&mut self.memory, vec_addr + 8, len5);
+                    return ExecOutcome::Value(Value::Int(elem5));
+                }
+                _ => {
+                }
+            }
+        }
+        return ExecOutcome::Value(Value::Int(0));
+    }
+
+    // p_vec_clear
+    if op == 8 {
+        if args.len() >= 1 {
+            match args.get(0) {
+                Value::Int(vec_addr) => {
+                    Memory_store_i64(&mut self.memory, vec_addr + 8, 0);
+                    return ExecOutcome::Value(Value::Void);
+                }
+                _ => {
+                }
+            }
+        }
+        return ExecOutcome::Value(Value::Void);
+    }
+
+    // p_vec_to_str
+    if op == 9 {
+        if args.len() > 0 {
+            match args.get(0) {
+                Value::Int(vec_addr) => {
+                    var vlen: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
+                    var vdata: i64 = Memory_load_i64(&self.memory, vec_addr);
+                    var word: i64 = Memory_load_i64(&self.memory, vec_addr + 24);
+                    var out: str = "[";
+                    var vi: i64 = 0;
+                    while vi < vlen {
+                        if vi > 0 {
+                            out = out + ", ";
+                        }
+                        var elem: i64 = interp_vec_ld(&self.memory, vdata, vi, word);
+                        out = out + int_to_str(elem);
+                        vi = vi + 1;
+                    }
+                    out = out + "]";
+                    return ExecOutcome::Value(Value::Str(out));
+                }
+                _ => {
+                }
+            }
+        }
+        return ExecOutcome::Value(Value::Str("[]"));
+    }
+
+    // p_vec_insert
+    if op == 10 {
+        if args.len() >= 3 {
+            match args.get(0) {
+                Value::Int(vec_addr) => {
+                    match args.get(1) {
+                        Value::Int(idx) => {
+                            var elem: i64 = 0;
+                            match args.get(2) {
+                                Value::Int(e) => {
+                                    elem = e;
+                                }
+                                Value::Ptr(p) => {
+                                    elem = p;
+                                }
+                                _ => {
+                                }
+                            }
+                            interp_vec_own(&mut self.memory, vec_addr);
+                            var vlen: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
+                            var vcap: i64 = Memory_load_i64(&self.memory, vec_addr + 16);
+                            var vdata: i64 = Memory_load_i64(&self.memory, vec_addr);
+                            var word: i64 = Memory_load_i64(&self.memory, vec_addr + 24);
+                            var esz: i64 = interp_vec_esz(word);
+                            if idx < 0 || idx > vlen {
+                                return ExecOutcome::Panic("Vec insert out of bounds");
+                            }
+                            // Grow if needed
+                            if vlen >= vcap {
+                                var new_cap: i64 = 8;
+                                if vcap > 0 {
+                                    new_cap = vcap * 2;
+                                }
+                                var new_data: i64 = Memory_alloc(&mut self.memory, new_cap * esz);
+                                var ci: i64 = 0;
+                                while ci < vlen {
+                                    var v: i64 = interp_vec_ld(&self.memory, vdata, ci, word);
+                                    interp_vec_st(&mut self.memory, new_data, ci, word, v);
+                                    ci = ci + 1;
+                                }
+                                vdata = new_data;
+                                vcap = new_cap;
+                                Memory_store_i64(&mut self.memory, vec_addr, vdata);
+                                Memory_store_i64(&mut self.memory, vec_addr + 16, vcap);
+                            }
+                            // Shift elements right from idx to vlen-1
+                            var si: i64 = vlen;
+                            while si > idx {
+                                var v: i64 = interp_vec_ld(&self.memory, vdata, si - 1, word);
+                                interp_vec_st(&mut self.memory, vdata, si, word, v);
+                                si = si - 1;
+                            }
+                            // Insert element
+                            interp_vec_st(&mut self.memory, vdata, idx, word, elem);
+                            vlen = vlen + 1;
+                            Memory_store_i64(&mut self.memory, vec_addr + 8, vlen);
+                            return ExecOutcome::Value(Value::Void);
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        return ExecOutcome::Value(Value::Void);
+    }
+
+    // p_vec_remove
+    if op == 11 {
+        if args.len() >= 2 {
+            match args.get(0) {
+                Value::Int(vec_addr) => {
+                    match args.get(1) {
+                        Value::Int(idx) => {
+                            interp_vec_own(&mut self.memory, vec_addr);
+                            var vlen: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
+                            var vdata: i64 = Memory_load_i64(&self.memory, vec_addr);
+                            var word: i64 = Memory_load_i64(&self.memory, vec_addr + 24);
+                            if idx < 0 || idx >= vlen {
+                                return ExecOutcome::Panic("Vec remove out of bounds");
+                            }
+                            var elem: i64 = interp_vec_ld(&self.memory, vdata, idx, word);
+                            // A struct's value is its slot's address: the
+                            // shift below overwrites it — copy the bytes out.
+                            if interp_vec_decode(word) >= 16 {
+                                var esz: i64 = interp_vec_esz(word);
+                                var cp: i64 = Memory_alloc(&mut self.memory, esz);
+                                var ck: i64 = 0;
+                                while ck < esz {
+                                    Memory_store_byte(&mut self.memory, cp + ck, Memory_load_byte(&self.memory, elem + ck));
+                                    ck = ck + 1;
+                                }
+                                elem = cp;
+                            }
+                            // Shift elements left from idx+1 to vlen-1
+                            var si: i64 = idx;
+                            while si < vlen - 1 {
+                                var v: i64 = interp_vec_ld(&self.memory, vdata, si + 1, word);
+                                interp_vec_st(&mut self.memory, vdata, si, word, v);
+                                si = si + 1;
+                            }
+                            vlen = vlen - 1;
+                            Memory_store_i64(&mut self.memory, vec_addr + 8, vlen);
+                            return ExecOutcome::Value(Value::Int(elem));
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        return ExecOutcome::Value(Value::Void);
+    }
+
+    // p_vec_contains
+    if op == 12 {
+        if args.len() >= 2 {
+            match args.get(0) {
+                Value::Int(vec_addr) => {
+                    var target: i64 = 0;
+                    match args.get(1) {
+                        Value::Int(e) => {
+                            target = e;
+                        }
+                        Value::Ptr(p) => {
+                            target = p;
+                        }
+                        _ => {
+                        }
+                    }
+                    var vlen: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
+                    var vdata: i64 = Memory_load_i64(&self.memory, vec_addr);
+                    var word: i64 = Memory_load_i64(&self.memory, vec_addr + 24);
+                    var ci: i64 = 0;
+                    while ci < vlen {
+                        var elem: i64 = interp_vec_ld(&self.memory, vdata, ci, word);
+                        if elem == target {
+                            return ExecOutcome::Value(Value::Bool(true));
+                        }
+                        ci = ci + 1;
+                    }
+                    return ExecOutcome::Value(Value::Bool(false));
+                }
+                _ => {
+                }
+            }
+        }
+        return ExecOutcome::Value(Value::Bool(false));
+    }
+
+    // p_vec_reverse
+    if op == 13 {
+        if args.len() >= 1 {
+            match args.get(0) {
+                Value::Int(vec_addr) => {
+                    interp_vec_own(&mut self.memory, vec_addr);
+                    var vlen: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
+                    var vdata: i64 = Memory_load_i64(&self.memory, vec_addr);
+                    // Element code decides the slot size (a Vec<u8> packs a
+                    // byte per element; a struct spans words) — swap bytes.
+                    var word: i64 = Memory_load_i64(&self.memory, vec_addr + 24);
+                    var esz: i64 = interp_vec_esz(word);
+                    var lo: i64 = 0;
+                    var hi: i64 = vlen - 1;
+                    while lo < hi {
+                        var la: i64 = vdata + lo * esz;
+                        var hb: i64 = vdata + hi * esz;
+                        var kb: i64 = 0;
+                        while kb < esz {
+                            var tb: i64 = Memory_load_byte(&self.memory, la + kb);
+                            Memory_store_byte(&mut self.memory, la + kb, Memory_load_byte(&self.memory, hb + kb));
+                            Memory_store_byte(&mut self.memory, hb + kb, tb);
+                            kb = kb + 1;
+                        }
+                        lo = lo + 1;
+                        hi = hi - 1;
+                    }
+                    return ExecOutcome::Value(Value::Void);
+                }
+                _ => {
+                }
+            }
+        }
+        return ExecOutcome::Value(Value::Void);
+    }
+
+    // p_vec_first
+    if op == 14 {
+        if args.len() >= 1 {
+            match args.get(0) {
+                Value::Int(vec_addr) => {
+                    var vlen: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
+                    if vlen == 0 {
+                        return ExecOutcome::Panic("Vec first() on empty vec");
+                    }
+                    var vdata: i64 = Memory_load_i64(&self.memory, vec_addr);
+                    var elem: i64 = interp_vec_ld(&self.memory, vdata, 0, Memory_load_i64(&self.memory, vec_addr + 24));
+                    return ExecOutcome::Value(Value::Int(elem));
+                }
+                _ => {
+                }
+            }
+        }
+        return ExecOutcome::Value(Value::Void);
+    }
+
+    // p_vec_last
+    if op == 15 {
+        if args.len() >= 1 {
+            match args.get(0) {
+                Value::Int(vec_addr) => {
+                    var vlen: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
+                    if vlen == 0 {
+                        return ExecOutcome::Panic("Vec last() on empty vec");
+                    }
+                    var vdata: i64 = Memory_load_i64(&self.memory, vec_addr);
+                    var elem: i64 = interp_vec_ld(&self.memory, vdata, vlen - 1, Memory_load_i64(&self.memory, vec_addr + 24));
+                    return ExecOutcome::Value(Value::Int(elem));
+                }
+                _ => {
+                }
+            }
+        }
+        return ExecOutcome::Value(Value::Void);
+    }
+
+    // p_vec_extend
+    if op == 16 {
+        if args.len() >= 2 {
+            match args.get(0) {
+                Value::Int(dst_addr) => {
+                    match args.get(1) {
+                        Value::Int(src_addr) => {
+                            interp_vec_own(&mut self.memory, dst_addr);
+                            var dst_len: i64 = Memory_load_i64(&self.memory, dst_addr + 8);
+                            var dst_cap: i64 = Memory_load_i64(&self.memory, dst_addr + 16);
+                            var dst_data: i64 = Memory_load_i64(&self.memory, dst_addr);
+                            var src_len: i64 = Memory_load_i64(&self.memory, src_addr + 8);
+                            var src_data: i64 = Memory_load_i64(&self.memory, src_addr);
+                            var word: i64 = Memory_load_i64(&self.memory, dst_addr + 24);
+                            var esz: i64 = interp_vec_esz(word);
+                            // Grow dst if needed
+                            var needed: i64 = dst_len + src_len;
+                            if needed > dst_cap {
+                                var new_cap: i64 = 8;
+                                if needed > 8 {
+                                    new_cap = needed;
+                                }
+                                if dst_cap > 0 {
+                                    new_cap = dst_cap * 2;
+                                }
+                                if new_cap < needed {
+                                    new_cap = needed;
+                                }
+                                var new_data: i64 = Memory_alloc(&mut self.memory, new_cap * esz);
+                                var ci: i64 = 0;
+                                while ci < dst_len {
+                                    var v: i64 = interp_vec_ld(&self.memory, dst_data, ci, word);
+                                    interp_vec_st(&mut self.memory, new_data, ci, word, v);
+                                    ci = ci + 1;
+                                }
+                                dst_data = new_data;
+                                dst_cap = new_cap;
+                                Memory_store_i64(&mut self.memory, dst_addr, dst_data);
+                                Memory_store_i64(&mut self.memory, dst_addr + 16, dst_cap);
+                            }
+                            // Copy elements from src to dst
+                            var si: i64 = 0;
+                            while si < src_len {
+                                var v: i64 = interp_vec_ld(&self.memory, src_data, si, word);
+                                interp_vec_st(&mut self.memory, dst_data, dst_len + si, word, v);
+                                si = si + 1;
+                            }
+                            dst_len = dst_len + src_len;
+                            Memory_store_i64(&mut self.memory, dst_addr + 8, dst_len);
+                            return ExecOutcome::Value(Value::Void);
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        return ExecOutcome::Value(Value::Void);
+    }
+
+    // p_vec_truncate
+    if op == 17 {
+        if args.len() >= 2 {
+            match args.get(0) {
+                Value::Int(vec_addr) => {
+                    match args.get(1) {
+                        Value::Int(n) => {
+                            var vlen: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
+                            if n >= 0 && n < vlen {
+                                Memory_store_i64(&mut self.memory, vec_addr + 8, n);
+                            }
+                            return ExecOutcome::Value(Value::Void);
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        return ExecOutcome::Value(Value::Void);
+    }
+
+    // p_vec_sort
+    if op == 18 {
+        if args.len() >= 1 {
+            match args.get(0) {
+                Value::Int(vec_addr) => {
+                    interp_vec_own(&mut self.memory, vec_addr);
+                    var vlen: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
+                    var vdata: i64 = Memory_load_i64(&self.memory, vec_addr);
+                    var word: i64 = Memory_load_i64(&self.memory, vec_addr + 24);
+                    var esz: i64 = interp_vec_esz(word);
+                    // Simple bubble sort (ascending), element at its code's
+                    // size (a Vec<u8> compares bytes, not words)
+                    var i: i64 = 0;
+                    while i < vlen - 1 {
+                        var j: i64 = 0;
+                        while j < vlen - 1 - i {
+                            var a: i64 = interp_vec_ld(&self.memory, vdata, j, word);
+                            var b: i64 = interp_vec_ld(&self.memory, vdata, j + 1, word);
+                            if a > b {
+                                var ka: i64 = vdata + j * esz;
+                                var kb2: i64 = vdata + (j + 1) * esz;
+                                var k: i64 = 0;
+                                while k < esz {
+                                    var t: i64 = Memory_load_byte(&self.memory, ka + k);
+                                    Memory_store_byte(&mut self.memory, ka + k, Memory_load_byte(&self.memory, kb2 + k));
+                                    Memory_store_byte(&mut self.memory, kb2 + k, t);
+                                    k = k + 1;
+                                }
+                            }
+                            j = j + 1;
+                        }
+                        i = i + 1;
+                    }
+                    return ExecOutcome::Value(Value::Void);
+                }
+                _ => {
+                }
+            }
+        }
+        return ExecOutcome::Value(Value::Void);
+    }
+
+    // p_vec_clone
+    if op == 19 {
+        if args.len() >= 1 {
+            match args.get(0) {
+                Value::Int(src_addr) => {
+                    var src_len: i64 = Memory_load_i64(&self.memory, src_addr + 8);
+                    var src_data: i64 = Memory_load_i64(&self.memory, src_addr);
+                    // Create a new vec
+                    var new_addr: i64 = Memory_alloc(&mut self.memory, 40);
+                    var kcode: i64 = Memory_load_i64(&self.memory, src_addr + 24);
+                    Memory_store_i64(&mut self.memory, new_addr + 24, kcode);
+                    Memory_store_i64(&mut self.memory, new_addr + 32, 0);
+                    var new_cap: i64 = 8;
+                    if src_len > 8 {
+                        new_cap = src_len;
+                    }
+                    if new_cap == 0 {
+                        new_cap = 8;
+                    }
+                    var new_data: i64 = Memory_alloc(&mut self.memory, new_cap * interp_vec_esz(kcode));
+                    // Copy elements
+                    var ci: i64 = 0;
+                    while ci < src_len {
+                        var v: i64 = interp_vec_ld(&self.memory, src_data, ci, kcode);
+                        interp_vec_st(&mut self.memory, new_data, ci, kcode, v);
+                        ci = ci + 1;
+                    }
+                    Memory_store_i64(&mut self.memory, new_addr, new_data);
+                    Memory_store_i64(&mut self.memory, new_addr + 8, src_len);
+                    Memory_store_i64(&mut self.memory, new_addr + 16, new_cap);
+                    return ExecOutcome::Value(Value::Int(new_addr));
+                }
+                _ => {
+                }
+            }
+        }
+        return ExecOutcome::Value(Value::Int(0));
+    }
+
+    // p_vec_capacity
+    if op == 20 {
+        if args.len() >= 1 {
+            match args.get(0) {
+                Value::Int(vec_addr) => {
+                    var vcap: i64 = Memory_load_i64(&self.memory, vec_addr + 16);
+                    return ExecOutcome::Value(Value::Int(vcap));
+                }
+                _ => {
+                }
+            }
+        }
+        return ExecOutcome::Value(Value::Int(0));
+    }
+
+    return ExecOutcome::Jump(-99);
+}
+
 pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Vec<Value>) -> ExecOutcome {
     // A builtin whose capability was revoked at run time is not run (a
     // direct call, a call through a function value or pointer alike)
@@ -6834,6 +7500,12 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
             _ => {
             }
         }
+    }
+    // FC85: resolve a hot builtin's opcode once per interpreter, then use
+    // integer dispatch. All non-Vec names use the unchanged fallback below.
+    val vec_op: i64 = Interpreter_vec_op(self, name);
+    if vec_op > 0 {
+        return Interpreter_call_vec_runtime(self, vec_op, args);
     }
     var tout: ExecOutcome = Interpreter_call_tensor(self, name, args);
     if !outcome_is_unhandled(tout) {
@@ -7253,24 +7925,6 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
     // ─── Vec Operations ───
     // p_vec_new() -> returns a raw Fides Vec struct (24 bytes: data, len, cap)
     // The interpreter allocates this in simulated memory and tracks it.
-    if name == "p_vec_new" {
-        // Allocate 24 bytes for the Vec struct {data: i64, len: i64, cap: i64}
-        var vec_addr: i64 = Memory_alloc(&mut self.memory, 40);
-        // Initialize: data=0, len=0, cap=0, element code 0 (a word, D14),
-        // element type 0 (plain values, proposal 0004)
-        Memory_store_i64(&mut self.memory, vec_addr, 0);
-        Memory_store_i64(&mut self.memory, vec_addr + 8, 0);
-        Memory_store_i64(&mut self.memory, vec_addr + 16, 0);
-        Memory_store_i64(&mut self.memory, vec_addr + 24, 0);
-        Memory_store_i64(&mut self.memory, vec_addr + 32, 0);
-        // Also create a side-table entry for interpreter-level Vec operations
-        var handle: i64 = self.vec_values.len();
-        self.vec_values.push(VecValueEntry_new(handle));
-        interp_vst_push(self, vec_addr, handle);
-        // known by address to the side table: never reused
-        Memory_set_block(&mut self.memory, vec_addr, Value::Int(1));
-        return ExecOutcome::Value(Value::Int(vec_addr));
-    }
     if name == "p_mem_copy" {
         // BG229: memcpy as the native runtimes have it (pert_mem_copy,
         // OP23), not the interpreted word loop: the copy-on-write takeover
@@ -7327,158 +7981,6 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
                 while mci < mcn {
                     self.memory.data.set(mcd + mci, self.memory.data.get(mcs + mci));
                     mci = mci + 1;
-                }
-            }
-        }
-        return ExecOutcome::Value(Value::Void);
-    }
-    if name == "p_vec_push" {
-        // p_vec_push(vec_addr, elem) — elem is an i64 (raw value)
-        if args.len() >= 2 {
-            match args.get(0) {
-                Value::Int(vec_addr) => {
-                    interp_vec_own(&mut self.memory, vec_addr);
-                    var elem: i64 = Interpreter_value_word(self, args.get(1));
-                    // Read current len and cap
-                    var len: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
-                    var cap: i64 = Memory_load_i64(&self.memory, vec_addr + 16);
-                    var data: i64 = Memory_load_i64(&self.memory, vec_addr);
-                    // Grow if needed
-                    if len >= cap {
-                        var new_cap: i64 = 8;
-                        if cap > 0 {
-                            new_cap = cap * 2;
-                        }
-                        var pcode: i64 = Memory_load_i64(&self.memory, vec_addr + 24);
-                        var new_data: i64 = Memory_alloc(&mut self.memory, new_cap * interp_vec_esz(pcode));
-                        // Copy old data
-                        var ci: i64 = 0;
-                        while ci < len {
-                            var v: i64 = interp_vec_ld(&self.memory, data, ci, pcode);
-                            interp_vec_st(&mut self.memory, new_data, ci, pcode, v);
-                            ci = ci + 1;
-                        }
-                        data = new_data;
-                        cap = new_cap;
-                        Memory_store_i64(&mut self.memory, vec_addr, data);
-                        Memory_store_i64(&mut self.memory, vec_addr + 16, cap);
-                    }
-                    // Store element (at its size, D14)
-                    interp_vec_st(&mut self.memory, data, len, Memory_load_i64(&self.memory, vec_addr + 24), elem);
-                    len = len + 1;
-                    Memory_store_i64(&mut self.memory, vec_addr + 8, len);
-                    return ExecOutcome::Value(Value::Void);
-                }
-                _ => {
-                }
-            }
-        }
-        return ExecOutcome::Value(Value::Void);
-    }
-    if name == "p_vec_get" {
-        if args.len() >= 2 {
-            match args.get(0) {
-                Value::Int(vec_addr) => {
-                    match args.get(1) {
-                        Value::Int(idx) => {
-                            var len: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
-                            if idx < 0 || idx >= len {
-                                return ExecOutcome::Panic("Vec index out of bounds");
-                            }
-                            var data: i64 = Memory_load_i64(&self.memory, vec_addr);
-                            var elem: i64 = interp_vec_ld(&self.memory, data, idx, Memory_load_i64(&self.memory, vec_addr + 24));
-                            return ExecOutcome::Value(Value::Int(elem));
-                        }
-                        _ => {
-                        }
-                    }
-                }
-                _ => {
-                }
-            }
-        }
-        return ExecOutcome::Value(Value::Int(0));
-    }
-    if name == "p_vec_set" {
-        if args.len() >= 3 {
-            match args.get(0) {
-                Value::Int(vec_addr) => {
-                    match args.get(1) {
-                        Value::Int(idx) => {
-                            interp_vec_own(&mut self.memory, vec_addr);
-                            var elem2: i64 = Interpreter_value_word(self, args.get(2));
-                            var len2: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
-                            if idx < 0 || idx >= len2 {
-                                return ExecOutcome::Panic("Vec index out of bounds");
-                            }
-                            var data2: i64 = Memory_load_i64(&self.memory, vec_addr);
-                            interp_vec_st(&mut self.memory, data2, idx, Memory_load_i64(&self.memory, vec_addr + 24), elem2);
-                            return ExecOutcome::Value(Value::Void);
-                        }
-                        _ => {
-                        }
-                    }
-                }
-                _ => {
-                }
-            }
-        }
-        return ExecOutcome::Value(Value::Void);
-    }
-    if name == "p_vec_len" {
-        if args.len() >= 1 {
-            match args.get(0) {
-                Value::Int(vec_addr) => {
-                    var len3: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
-                    return ExecOutcome::Value(Value::Int(len3));
-                }
-                _ => {
-                }
-            }
-        }
-        return ExecOutcome::Value(Value::Int(0));
-    }
-    if name == "p_vec_is_empty" {
-        if args.len() >= 1 {
-            match args.get(0) {
-                Value::Int(vec_addr) => {
-                    var len4: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
-                    return ExecOutcome::Value(Value::Bool(len4 == 0));
-                }
-                _ => {
-                }
-            }
-        }
-        return ExecOutcome::Value(Value::Bool(true));
-    }
-    if name == "p_vec_pop" {
-        if args.len() >= 1 {
-            match args.get(0) {
-                Value::Int(vec_addr) => {
-                    var len5: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
-                    if len5 == 0 {
-                        return ExecOutcome::Panic("Vec is empty");
-                    }
-                    var data5: i64 = Memory_load_i64(&self.memory, vec_addr);
-                    var elem5: i64 = interp_vec_ld(&self.memory, data5, len5 - 1, Memory_load_i64(&self.memory, vec_addr + 24));
-                    len5 = len5 - 1;
-                    Memory_store_i64(&mut self.memory, vec_addr + 8, len5);
-                    return ExecOutcome::Value(Value::Int(elem5));
-                }
-                _ => {
-                }
-            }
-        }
-        return ExecOutcome::Value(Value::Int(0));
-    }
-    if name == "p_vec_clear" {
-        if args.len() >= 1 {
-            match args.get(0) {
-                Value::Int(vec_addr) => {
-                    Memory_store_i64(&mut self.memory, vec_addr + 8, 0);
-                    return ExecOutcome::Value(Value::Void);
-                }
-                _ => {
                 }
             }
         }
@@ -8880,422 +9382,6 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
     }
 
     // ─── Vec extra runtime functions (ported from src/interp.rs ~2868-3554) ───
-    if name == "p_vec_to_str" {
-        if args.len() > 0 {
-            match args.get(0) {
-                Value::Int(vec_addr) => {
-                    var vlen: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
-                    var vdata: i64 = Memory_load_i64(&self.memory, vec_addr);
-                    var word: i64 = Memory_load_i64(&self.memory, vec_addr + 24);
-                    var out: str = "[";
-                    var vi: i64 = 0;
-                    while vi < vlen {
-                        if vi > 0 {
-                            out = out + ", ";
-                        }
-                        var elem: i64 = interp_vec_ld(&self.memory, vdata, vi, word);
-                        out = out + int_to_str(elem);
-                        vi = vi + 1;
-                    }
-                    out = out + "]";
-                    return ExecOutcome::Value(Value::Str(out));
-                }
-                _ => {
-                }
-            }
-        }
-        return ExecOutcome::Value(Value::Str("[]"));
-    }
-    if name == "p_vec_insert" {
-        if args.len() >= 3 {
-            match args.get(0) {
-                Value::Int(vec_addr) => {
-                    match args.get(1) {
-                        Value::Int(idx) => {
-                            var elem: i64 = 0;
-                            match args.get(2) {
-                                Value::Int(e) => {
-                                    elem = e;
-                                }
-                                Value::Ptr(p) => {
-                                    elem = p;
-                                }
-                                _ => {
-                                }
-                            }
-                            interp_vec_own(&mut self.memory, vec_addr);
-                            var vlen: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
-                            var vcap: i64 = Memory_load_i64(&self.memory, vec_addr + 16);
-                            var vdata: i64 = Memory_load_i64(&self.memory, vec_addr);
-                            var word: i64 = Memory_load_i64(&self.memory, vec_addr + 24);
-                            var esz: i64 = interp_vec_esz(word);
-                            if idx < 0 || idx > vlen {
-                                return ExecOutcome::Panic("Vec insert out of bounds");
-                            }
-                            // Grow if needed
-                            if vlen >= vcap {
-                                var new_cap: i64 = 8;
-                                if vcap > 0 {
-                                    new_cap = vcap * 2;
-                                }
-                                var new_data: i64 = Memory_alloc(&mut self.memory, new_cap * esz);
-                                var ci: i64 = 0;
-                                while ci < vlen {
-                                    var v: i64 = interp_vec_ld(&self.memory, vdata, ci, word);
-                                    interp_vec_st(&mut self.memory, new_data, ci, word, v);
-                                    ci = ci + 1;
-                                }
-                                vdata = new_data;
-                                vcap = new_cap;
-                                Memory_store_i64(&mut self.memory, vec_addr, vdata);
-                                Memory_store_i64(&mut self.memory, vec_addr + 16, vcap);
-                            }
-                            // Shift elements right from idx to vlen-1
-                            var si: i64 = vlen;
-                            while si > idx {
-                                var v: i64 = interp_vec_ld(&self.memory, vdata, si - 1, word);
-                                interp_vec_st(&mut self.memory, vdata, si, word, v);
-                                si = si - 1;
-                            }
-                            // Insert element
-                            interp_vec_st(&mut self.memory, vdata, idx, word, elem);
-                            vlen = vlen + 1;
-                            Memory_store_i64(&mut self.memory, vec_addr + 8, vlen);
-                            return ExecOutcome::Value(Value::Void);
-                        }
-                        _ => {
-                        }
-                    }
-                }
-                _ => {
-                }
-            }
-        }
-        return ExecOutcome::Value(Value::Void);
-    }
-    if name == "p_vec_remove" {
-        if args.len() >= 2 {
-            match args.get(0) {
-                Value::Int(vec_addr) => {
-                    match args.get(1) {
-                        Value::Int(idx) => {
-                            interp_vec_own(&mut self.memory, vec_addr);
-                            var vlen: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
-                            var vdata: i64 = Memory_load_i64(&self.memory, vec_addr);
-                            var word: i64 = Memory_load_i64(&self.memory, vec_addr + 24);
-                            if idx < 0 || idx >= vlen {
-                                return ExecOutcome::Panic("Vec remove out of bounds");
-                            }
-                            var elem: i64 = interp_vec_ld(&self.memory, vdata, idx, word);
-                            // A struct's value is its slot's address: the
-                            // shift below overwrites it — copy the bytes out.
-                            if interp_vec_decode(word) >= 16 {
-                                var esz: i64 = interp_vec_esz(word);
-                                var cp: i64 = Memory_alloc(&mut self.memory, esz);
-                                var ck: i64 = 0;
-                                while ck < esz {
-                                    Memory_store_byte(&mut self.memory, cp + ck, Memory_load_byte(&self.memory, elem + ck));
-                                    ck = ck + 1;
-                                }
-                                elem = cp;
-                            }
-                            // Shift elements left from idx+1 to vlen-1
-                            var si: i64 = idx;
-                            while si < vlen - 1 {
-                                var v: i64 = interp_vec_ld(&self.memory, vdata, si + 1, word);
-                                interp_vec_st(&mut self.memory, vdata, si, word, v);
-                                si = si + 1;
-                            }
-                            vlen = vlen - 1;
-                            Memory_store_i64(&mut self.memory, vec_addr + 8, vlen);
-                            return ExecOutcome::Value(Value::Int(elem));
-                        }
-                        _ => {
-                        }
-                    }
-                }
-                _ => {
-                }
-            }
-        }
-        return ExecOutcome::Value(Value::Void);
-    }
-    if name == "p_vec_contains" {
-        if args.len() >= 2 {
-            match args.get(0) {
-                Value::Int(vec_addr) => {
-                    var target: i64 = 0;
-                    match args.get(1) {
-                        Value::Int(e) => {
-                            target = e;
-                        }
-                        Value::Ptr(p) => {
-                            target = p;
-                        }
-                        _ => {
-                        }
-                    }
-                    var vlen: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
-                    var vdata: i64 = Memory_load_i64(&self.memory, vec_addr);
-                    var word: i64 = Memory_load_i64(&self.memory, vec_addr + 24);
-                    var ci: i64 = 0;
-                    while ci < vlen {
-                        var elem: i64 = interp_vec_ld(&self.memory, vdata, ci, word);
-                        if elem == target {
-                            return ExecOutcome::Value(Value::Bool(true));
-                        }
-                        ci = ci + 1;
-                    }
-                    return ExecOutcome::Value(Value::Bool(false));
-                }
-                _ => {
-                }
-            }
-        }
-        return ExecOutcome::Value(Value::Bool(false));
-    }
-    if name == "p_vec_reverse" {
-        if args.len() >= 1 {
-            match args.get(0) {
-                Value::Int(vec_addr) => {
-                    interp_vec_own(&mut self.memory, vec_addr);
-                    var vlen: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
-                    var vdata: i64 = Memory_load_i64(&self.memory, vec_addr);
-                    // Element code decides the slot size (a Vec<u8> packs a
-                    // byte per element; a struct spans words) — swap bytes.
-                    var word: i64 = Memory_load_i64(&self.memory, vec_addr + 24);
-                    var esz: i64 = interp_vec_esz(word);
-                    var lo: i64 = 0;
-                    var hi: i64 = vlen - 1;
-                    while lo < hi {
-                        var la: i64 = vdata + lo * esz;
-                        var hb: i64 = vdata + hi * esz;
-                        var kb: i64 = 0;
-                        while kb < esz {
-                            var tb: i64 = Memory_load_byte(&self.memory, la + kb);
-                            Memory_store_byte(&mut self.memory, la + kb, Memory_load_byte(&self.memory, hb + kb));
-                            Memory_store_byte(&mut self.memory, hb + kb, tb);
-                            kb = kb + 1;
-                        }
-                        lo = lo + 1;
-                        hi = hi - 1;
-                    }
-                    return ExecOutcome::Value(Value::Void);
-                }
-                _ => {
-                }
-            }
-        }
-        return ExecOutcome::Value(Value::Void);
-    }
-    if name == "p_vec_first" {
-        if args.len() >= 1 {
-            match args.get(0) {
-                Value::Int(vec_addr) => {
-                    var vlen: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
-                    if vlen == 0 {
-                        return ExecOutcome::Panic("Vec first() on empty vec");
-                    }
-                    var vdata: i64 = Memory_load_i64(&self.memory, vec_addr);
-                    var elem: i64 = interp_vec_ld(&self.memory, vdata, 0, Memory_load_i64(&self.memory, vec_addr + 24));
-                    return ExecOutcome::Value(Value::Int(elem));
-                }
-                _ => {
-                }
-            }
-        }
-        return ExecOutcome::Value(Value::Void);
-    }
-    if name == "p_vec_last" {
-        if args.len() >= 1 {
-            match args.get(0) {
-                Value::Int(vec_addr) => {
-                    var vlen: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
-                    if vlen == 0 {
-                        return ExecOutcome::Panic("Vec last() on empty vec");
-                    }
-                    var vdata: i64 = Memory_load_i64(&self.memory, vec_addr);
-                    var elem: i64 = interp_vec_ld(&self.memory, vdata, vlen - 1, Memory_load_i64(&self.memory, vec_addr + 24));
-                    return ExecOutcome::Value(Value::Int(elem));
-                }
-                _ => {
-                }
-            }
-        }
-        return ExecOutcome::Value(Value::Void);
-    }
-    if name == "p_vec_extend" {
-        if args.len() >= 2 {
-            match args.get(0) {
-                Value::Int(dst_addr) => {
-                    match args.get(1) {
-                        Value::Int(src_addr) => {
-                            interp_vec_own(&mut self.memory, dst_addr);
-                            var dst_len: i64 = Memory_load_i64(&self.memory, dst_addr + 8);
-                            var dst_cap: i64 = Memory_load_i64(&self.memory, dst_addr + 16);
-                            var dst_data: i64 = Memory_load_i64(&self.memory, dst_addr);
-                            var src_len: i64 = Memory_load_i64(&self.memory, src_addr + 8);
-                            var src_data: i64 = Memory_load_i64(&self.memory, src_addr);
-                            var word: i64 = Memory_load_i64(&self.memory, dst_addr + 24);
-                            var esz: i64 = interp_vec_esz(word);
-                            // Grow dst if needed
-                            var needed: i64 = dst_len + src_len;
-                            if needed > dst_cap {
-                                var new_cap: i64 = 8;
-                                if needed > 8 {
-                                    new_cap = needed;
-                                }
-                                if dst_cap > 0 {
-                                    new_cap = dst_cap * 2;
-                                }
-                                if new_cap < needed {
-                                    new_cap = needed;
-                                }
-                                var new_data: i64 = Memory_alloc(&mut self.memory, new_cap * esz);
-                                var ci: i64 = 0;
-                                while ci < dst_len {
-                                    var v: i64 = interp_vec_ld(&self.memory, dst_data, ci, word);
-                                    interp_vec_st(&mut self.memory, new_data, ci, word, v);
-                                    ci = ci + 1;
-                                }
-                                dst_data = new_data;
-                                dst_cap = new_cap;
-                                Memory_store_i64(&mut self.memory, dst_addr, dst_data);
-                                Memory_store_i64(&mut self.memory, dst_addr + 16, dst_cap);
-                            }
-                            // Copy elements from src to dst
-                            var si: i64 = 0;
-                            while si < src_len {
-                                var v: i64 = interp_vec_ld(&self.memory, src_data, si, word);
-                                interp_vec_st(&mut self.memory, dst_data, dst_len + si, word, v);
-                                si = si + 1;
-                            }
-                            dst_len = dst_len + src_len;
-                            Memory_store_i64(&mut self.memory, dst_addr + 8, dst_len);
-                            return ExecOutcome::Value(Value::Void);
-                        }
-                        _ => {
-                        }
-                    }
-                }
-                _ => {
-                }
-            }
-        }
-        return ExecOutcome::Value(Value::Void);
-    }
-    if name == "p_vec_truncate" {
-        if args.len() >= 2 {
-            match args.get(0) {
-                Value::Int(vec_addr) => {
-                    match args.get(1) {
-                        Value::Int(n) => {
-                            var vlen: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
-                            if n >= 0 && n < vlen {
-                                Memory_store_i64(&mut self.memory, vec_addr + 8, n);
-                            }
-                            return ExecOutcome::Value(Value::Void);
-                        }
-                        _ => {
-                        }
-                    }
-                }
-                _ => {
-                }
-            }
-        }
-        return ExecOutcome::Value(Value::Void);
-    }
-    if name == "p_vec_sort" {
-        if args.len() >= 1 {
-            match args.get(0) {
-                Value::Int(vec_addr) => {
-                    interp_vec_own(&mut self.memory, vec_addr);
-                    var vlen: i64 = Memory_load_i64(&self.memory, vec_addr + 8);
-                    var vdata: i64 = Memory_load_i64(&self.memory, vec_addr);
-                    var word: i64 = Memory_load_i64(&self.memory, vec_addr + 24);
-                    var esz: i64 = interp_vec_esz(word);
-                    // Simple bubble sort (ascending), element at its code's
-                    // size (a Vec<u8> compares bytes, not words)
-                    var i: i64 = 0;
-                    while i < vlen - 1 {
-                        var j: i64 = 0;
-                        while j < vlen - 1 - i {
-                            var a: i64 = interp_vec_ld(&self.memory, vdata, j, word);
-                            var b: i64 = interp_vec_ld(&self.memory, vdata, j + 1, word);
-                            if a > b {
-                                var ka: i64 = vdata + j * esz;
-                                var kb2: i64 = vdata + (j + 1) * esz;
-                                var k: i64 = 0;
-                                while k < esz {
-                                    var t: i64 = Memory_load_byte(&self.memory, ka + k);
-                                    Memory_store_byte(&mut self.memory, ka + k, Memory_load_byte(&self.memory, kb2 + k));
-                                    Memory_store_byte(&mut self.memory, kb2 + k, t);
-                                    k = k + 1;
-                                }
-                            }
-                            j = j + 1;
-                        }
-                        i = i + 1;
-                    }
-                    return ExecOutcome::Value(Value::Void);
-                }
-                _ => {
-                }
-            }
-        }
-        return ExecOutcome::Value(Value::Void);
-    }
-    if name == "p_vec_clone" {
-        if args.len() >= 1 {
-            match args.get(0) {
-                Value::Int(src_addr) => {
-                    var src_len: i64 = Memory_load_i64(&self.memory, src_addr + 8);
-                    var src_data: i64 = Memory_load_i64(&self.memory, src_addr);
-                    // Create a new vec
-                    var new_addr: i64 = Memory_alloc(&mut self.memory, 40);
-                    var kcode: i64 = Memory_load_i64(&self.memory, src_addr + 24);
-                    Memory_store_i64(&mut self.memory, new_addr + 24, kcode);
-                    Memory_store_i64(&mut self.memory, new_addr + 32, 0);
-                    var new_cap: i64 = 8;
-                    if src_len > 8 {
-                        new_cap = src_len;
-                    }
-                    if new_cap == 0 {
-                        new_cap = 8;
-                    }
-                    var new_data: i64 = Memory_alloc(&mut self.memory, new_cap * interp_vec_esz(kcode));
-                    // Copy elements
-                    var ci: i64 = 0;
-                    while ci < src_len {
-                        var v: i64 = interp_vec_ld(&self.memory, src_data, ci, kcode);
-                        interp_vec_st(&mut self.memory, new_data, ci, kcode, v);
-                        ci = ci + 1;
-                    }
-                    Memory_store_i64(&mut self.memory, new_addr, new_data);
-                    Memory_store_i64(&mut self.memory, new_addr + 8, src_len);
-                    Memory_store_i64(&mut self.memory, new_addr + 16, new_cap);
-                    return ExecOutcome::Value(Value::Int(new_addr));
-                }
-                _ => {
-                }
-            }
-        }
-        return ExecOutcome::Value(Value::Int(0));
-    }
-    if name == "p_vec_capacity" {
-        if args.len() >= 1 {
-            match args.get(0) {
-                Value::Int(vec_addr) => {
-                    var vcap: i64 = Memory_load_i64(&self.memory, vec_addr + 16);
-                    return ExecOutcome::Value(Value::Int(vcap));
-                }
-                _ => {
-                }
-            }
-        }
-        return ExecOutcome::Value(Value::Int(0));
-    }
 
     // ─── Map extra runtime functions (ported from src/interp.rs ~3208-3579) ───
     if name == "p_map_keys" {

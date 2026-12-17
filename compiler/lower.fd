@@ -589,7 +589,13 @@ pub fn swizzle_index(c: i64) -> i64 {
 
 // --- Runtime effects ------------------------------------------------------
 
-pub fn runtime_effects(name: str) -> OptEffectSet {
+var g_runtime_builtins: Vec<RuntimeBuiltin> = Vec::new();
+var g_runtime_builtin_index: i64 = 0;
+var g_runtime_builtins_ready: bool = false;
+
+/// Classify a name not found in the table too: runtime-only and future
+/// builtins keep the established prefix rules and conservative Write default.
+fn runtime_classify_effects(name: str) -> OptEffectSet {
     // CS4: every name below starts "p_": any other call is answered at once
     if !str_starts_with(name, "p_") {
         return OptEffectSet::None;
@@ -711,6 +717,43 @@ pub fn runtime_effects(name: str) -> OptEffectSet {
     // strip_ungranted_caps (compiler.fd) and capability checks look at.
     EffectSet_add(&mut effects, Effect::Write);
     return OptEffectSet::Some(effects);
+}
+
+/// Build and index the table once per compiler process. A duplicate is a
+/// compiler-source error, not something to hide by silently keeping one row.
+fn runtime_builtins_init() {
+    if g_runtime_builtins_ready {
+        return;
+    }
+    var table: Vec<RuntimeBuiltin> = runtime_builtin_table();
+    var index: i64 = HashMap_new();
+    var i: i64 = 0;
+    while i < table.len() {
+        val builtin: RuntimeBuiltin = table.get(i);
+        if HashMap_contains(index, builtin.name) {
+            p_panic("internal error: duplicate runtime builtin table entry: " + builtin.name);
+        }
+        HashMap_insert(index, builtin.name, i + 1);
+        i = i + 1;
+    }
+    g_runtime_builtins = table;
+    g_runtime_builtin_index = index;
+    g_runtime_builtins_ready = true;
+}
+
+/// FC31: a registered builtin's effects come from its table row. Names that
+/// are runtime builtins but have no registered signature still use the same
+/// prefix/default classifier the table rows themselves use.
+pub fn runtime_effects(name: str) -> OptEffectSet {
+    if !str_starts_with(name, "p_") {
+        return OptEffectSet::None;
+    }
+    runtime_builtins_init();
+    val at: i64 = HashMap_get(g_runtime_builtin_index, name) - 1;
+    if at >= 0 {
+        return OptEffectSet::Some(g_runtime_builtins.get(at).effects);
+    }
+    return runtime_classify_effects(name);
 }
 
 /// FC22: the effects of a call the lowering emits on its own (a bit cast, a
@@ -2898,52 +2941,76 @@ pub fn Lowerer_add_block_param(self: &mut Lowerer, block: i64, ty: IrType) -> i6
     return IrFunction_add_block_param(&mut self.current_func, block, ty);
 }
 
-// --- Extern registration helpers ------------------------------------------
-// These avoid creating temporary Vec<IrType> for each add_extern call.
+// --- Runtime builtin table helpers ---------------------------------------
 
-pub fn Lowerer_add_extern_0(self: &mut Lowerer, name: str, ret: IrType) {
-    var params: Vec<IrType> = Vec::new();
-    IrModule_add_extern(&mut self.module, name, params, ret);
+/// FC31: the one description of a runtime builtin. `name` is the source/IR
+/// name, `backend_name` the symbol registered for the backends (currently the
+/// same), and effects the classification calls observe.
+pub struct RuntimeBuiltin {
+    pub name: str,
+    pub params: Vec<IrType>,
+    pub ret: IrType,
+    pub effects: EffectSet,
+    pub backend_name: str,
 }
 
-pub fn Lowerer_add_extern_1(self: &mut Lowerer, name: str, p1: IrType, ret: IrType) {
+pub fn RuntimeBuiltin_new(name: str, params: Vec<IrType>, ret: IrType) -> RuntimeBuiltin {
+    var effects: EffectSet = EffectSet_new();
+    match runtime_classify_effects(name) {
+        OptEffectSet::Some(e) => {
+            effects = e;
+        }
+        OptEffectSet::None => {
+        }
+    }
+    return RuntimeBuiltin {
+        name: name, params: params, ret: ret, effects: effects, backend_name: name
+    };
+}
+
+pub fn RuntimeBuiltin_add_0(table: &mut Vec<RuntimeBuiltin>, name: str, ret: IrType) {
+    var params: Vec<IrType> = Vec::new();
+    table.push(RuntimeBuiltin_new(name, params, ret));
+}
+
+pub fn RuntimeBuiltin_add_1(table: &mut Vec<RuntimeBuiltin>, name: str, p1: IrType, ret: IrType) {
     var params: Vec<IrType> = Vec::new();
     params.push(p1);
-    IrModule_add_extern(&mut self.module, name, params, ret);
+    table.push(RuntimeBuiltin_new(name, params, ret));
 }
 
-pub fn Lowerer_add_extern_2(self: &mut Lowerer, name: str, p1: IrType, p2: IrType, ret: IrType) {
+pub fn RuntimeBuiltin_add_2(table: &mut Vec<RuntimeBuiltin>, name: str, p1: IrType, p2: IrType, ret: IrType) {
     var params: Vec<IrType> = Vec::new();
     params.push(p1);
     params.push(p2);
-    IrModule_add_extern(&mut self.module, name, params, ret);
+    table.push(RuntimeBuiltin_new(name, params, ret));
 }
 
-pub fn Lowerer_add_extern_3(self: &mut Lowerer, name: str, p1: IrType, p2: IrType, p3: IrType, ret: IrType) {
+pub fn RuntimeBuiltin_add_3(table: &mut Vec<RuntimeBuiltin>, name: str, p1: IrType, p2: IrType, p3: IrType, ret: IrType) {
     var params: Vec<IrType> = Vec::new();
     params.push(p1);
     params.push(p2);
     params.push(p3);
-    IrModule_add_extern(&mut self.module, name, params, ret);
+    table.push(RuntimeBuiltin_new(name, params, ret));
 }
 
-pub fn Lowerer_add_extern_4(self: &mut Lowerer, name: str, p1: IrType, p2: IrType, p3: IrType, p4: IrType, ret: IrType) {
+pub fn RuntimeBuiltin_add_4(table: &mut Vec<RuntimeBuiltin>, name: str, p1: IrType, p2: IrType, p3: IrType, p4: IrType, ret: IrType) {
     var params: Vec<IrType> = Vec::new();
     params.push(p1);
     params.push(p2);
     params.push(p3);
     params.push(p4);
-    IrModule_add_extern(&mut self.module, name, params, ret);
+    table.push(RuntimeBuiltin_new(name, params, ret));
 }
 
-pub fn Lowerer_add_extern_5(self: &mut Lowerer, name: str, p1: IrType, p2: IrType, p3: IrType, p4: IrType, p5: IrType, ret: IrType) {
+pub fn RuntimeBuiltin_add_5(table: &mut Vec<RuntimeBuiltin>, name: str, p1: IrType, p2: IrType, p3: IrType, p4: IrType, p5: IrType, ret: IrType) {
     var params: Vec<IrType> = Vec::new();
     params.push(p1);
     params.push(p2);
     params.push(p3);
     params.push(p4);
     params.push(p5);
-    IrModule_add_extern(&mut self.module, name, params, ret);
+    table.push(RuntimeBuiltin_new(name, params, ret));
 }
 
 // Common type aliases
@@ -3958,420 +4025,432 @@ pub fn Lowerer_make_enum_layout(self: &Lowerer, def: EnumDef) -> StructLayout {
 
 // --- Register runtime functions -------------------------------------------
 
-pub fn Lowerer_register_runtime(self: &mut Lowerer) {
+fn runtime_builtin_table() -> Vec<RuntimeBuiltin> {
+    var table: Vec<RuntimeBuiltin> = Vec::new();
     // Print/panic
-    Lowerer_add_extern_1(self, "p_print_int", IrType::I64, IrType::Void);
-    Lowerer_add_extern_1(self, "p_print_str", lw_ptr_u8(), IrType::Void);
-    Lowerer_add_extern_1(self, "p_eprint_str", lw_ptr_u8(), IrType::Void);
-    Lowerer_add_extern_1(self, "p_print_bool", IrType::Bool, IrType::Void);
-    Lowerer_add_extern_1(self, "p_print_float", IrType::F64, IrType::Void);
-    Lowerer_add_extern_0(self, "p_print_newline", IrType::Void);
-    Lowerer_add_extern_1(self, "p_panic", lw_ptr_u8(), IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_print_int", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_print_str", lw_ptr_u8(), IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_eprint_str", lw_ptr_u8(), IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_print_bool", IrType::Bool, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_print_float", IrType::F64, IrType::Void);
+    RuntimeBuiltin_add_0(&mut table, "p_print_newline", IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_panic", lw_ptr_u8(), IrType::Void);
 
     // Alloc/free
-    Lowerer_add_extern_1(self, "p_alloc", IrType::I64, lw_ptr_u8());
-    Lowerer_add_extern_1(self, "p_malloc", IrType::I64, lw_ptr_u8());
-    Lowerer_add_extern_1(self, "p_free", lw_ptr_u8(), IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_alloc", IrType::I64, lw_ptr_u8());
+    RuntimeBuiltin_add_1(&mut table, "p_malloc", IrType::I64, lw_ptr_u8());
+    RuntimeBuiltin_add_1(&mut table, "p_free", lw_ptr_u8(), IrType::Void);
     // Arena marks: save returns a mark, restore frees what came after it.
-    Lowerer_add_extern_0(self, "p_arena_save", IrType::I64);
-    Lowerer_add_extern_1(self, "p_arena_restore", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_0(&mut table, "p_arena_save", IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_arena_restore", IrType::I64, IrType::Void);
 
     // String conversions
-    Lowerer_add_extern_2(self, "p_str_concat", lw_ptr_u8(), lw_ptr_u8(), lw_ptr_u8());
-    Lowerer_add_extern_1(self, "p_str_join_n", lw_ptr_u8(), lw_ptr_u8());
+    RuntimeBuiltin_add_2(&mut table, "p_str_concat", lw_ptr_u8(), lw_ptr_u8(), lw_ptr_u8());
+    RuntimeBuiltin_add_1(&mut table, "p_str_join_n", lw_ptr_u8(), lw_ptr_u8());
     // Mutable string builder (avoids O(n^2) memory from string concat)
-    Lowerer_add_extern_0(self, "p_sb_new", IrType::I64);
-    Lowerer_add_extern_2(self, "p_sb_append", IrType::I64, lw_ptr_u8(), IrType::Void);
-    Lowerer_add_extern_1(self, "p_sb_to_str", IrType::I64, lw_ptr_u8());
+    RuntimeBuiltin_add_0(&mut table, "p_sb_new", IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_sb_append", IrType::I64, lw_ptr_u8(), IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_sb_to_str", IrType::I64, lw_ptr_u8());
     // (sb_ptr) -> str
-    Lowerer_add_extern_1(self, "p_to_str", IrType::I64, lw_ptr_u8());
-    Lowerer_add_extern_1(self, "p_char_to_str", IrType::I64, lw_ptr_u8());
-    Lowerer_add_extern_1(self, "p_float_to_str", IrType::F64, lw_ptr_u8());
-    Lowerer_add_extern_1(self, "p_str_to_float", lw_ptr_u8(), IrType::F64);
-    Lowerer_add_extern_1(self, "p_bool_to_str", IrType::Bool, lw_ptr_u8());
+    RuntimeBuiltin_add_1(&mut table, "p_to_str", IrType::I64, lw_ptr_u8());
+    RuntimeBuiltin_add_1(&mut table, "p_char_to_str", IrType::I64, lw_ptr_u8());
+    RuntimeBuiltin_add_1(&mut table, "p_float_to_str", IrType::F64, lw_ptr_u8());
+    RuntimeBuiltin_add_1(&mut table, "p_str_to_float", lw_ptr_u8(), IrType::F64);
+    RuntimeBuiltin_add_1(&mut table, "p_bool_to_str", IrType::Bool, lw_ptr_u8());
     // B5: Float bit-pattern conversion for ConstFloat codegen
-    Lowerer_add_extern_1(self, "p_f64_to_bits", IrType::F64, IrType::I64);
-    Lowerer_add_extern_1(self, "p_f64_from_bits", IrType::I64, IrType::F64);
-    Lowerer_add_extern_1(self, "p_f32_to_bits", IrType::F32, IrType::I64);
-    Lowerer_add_extern_1(self, "p_f32_from_bits", IrType::I64, IrType::F32);
+    RuntimeBuiltin_add_1(&mut table, "p_f64_to_bits", IrType::F64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_f64_from_bits", IrType::I64, IrType::F64);
+    RuntimeBuiltin_add_1(&mut table, "p_f32_to_bits", IrType::F32, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_f32_from_bits", IrType::I64, IrType::F32);
 
     // String operations
-    Lowerer_add_extern_2(self, "p_string_contains", lw_ptr_u8(), lw_ptr_u8(), IrType::Bool);
-    Lowerer_add_extern_3(self, "p_string_replace", lw_ptr_u8(), lw_ptr_u8(), lw_ptr_u8(), lw_ptr_u8());
-    Lowerer_add_extern_2(self, "p_string_starts_with", lw_ptr_u8(), lw_ptr_u8(), IrType::Bool);
-    Lowerer_add_extern_2(self, "p_string_ends_with", lw_ptr_u8(), lw_ptr_u8(), IrType::Bool);
-    Lowerer_add_extern_2(self, "p_string_find", lw_ptr_u8(), lw_ptr_u8(), IrType::I64);
-    Lowerer_add_extern_1(self, "p_string_len", lw_ptr_u8(), IrType::I64);
-    Lowerer_add_extern_2(self, "p_string_copy", lw_ptr_u8(), lw_ptr_u8(), lw_ptr_u8());
-    Lowerer_add_extern_2(self, "p_str_copy", lw_ptr_u8(), lw_ptr_u8(), lw_ptr_u8());
+    RuntimeBuiltin_add_2(&mut table, "p_string_contains", lw_ptr_u8(), lw_ptr_u8(), IrType::Bool);
+    RuntimeBuiltin_add_3(&mut table, "p_string_replace", lw_ptr_u8(), lw_ptr_u8(), lw_ptr_u8(), lw_ptr_u8());
+    RuntimeBuiltin_add_2(&mut table, "p_string_starts_with", lw_ptr_u8(), lw_ptr_u8(), IrType::Bool);
+    RuntimeBuiltin_add_2(&mut table, "p_string_ends_with", lw_ptr_u8(), lw_ptr_u8(), IrType::Bool);
+    RuntimeBuiltin_add_2(&mut table, "p_string_find", lw_ptr_u8(), lw_ptr_u8(), IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_string_len", lw_ptr_u8(), IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_string_copy", lw_ptr_u8(), lw_ptr_u8(), lw_ptr_u8());
+    RuntimeBuiltin_add_2(&mut table, "p_str_copy", lw_ptr_u8(), lw_ptr_u8(), lw_ptr_u8());
     // p_str_free is core's own function (length-headed strings): declared
     // extern, the interpreter took it for a C function and every string
     // drop panicked
-    Lowerer_add_extern_2(self, "p_string_split", lw_ptr_u8(), lw_ptr_u8(), lw_ptr_u8());
-    Lowerer_add_extern_1(self, "p_string_trim", lw_ptr_u8(), lw_ptr_u8());
-    Lowerer_add_extern_1(self, "p_string_to_uppercase", lw_ptr_u8(), lw_ptr_u8());
-    Lowerer_add_extern_1(self, "p_string_to_lowercase", lw_ptr_u8(), lw_ptr_u8());
+    RuntimeBuiltin_add_2(&mut table, "p_string_split", lw_ptr_u8(), lw_ptr_u8(), lw_ptr_u8());
+    RuntimeBuiltin_add_1(&mut table, "p_string_trim", lw_ptr_u8(), lw_ptr_u8());
+    RuntimeBuiltin_add_1(&mut table, "p_string_to_uppercase", lw_ptr_u8(), lw_ptr_u8());
+    RuntimeBuiltin_add_1(&mut table, "p_string_to_lowercase", lw_ptr_u8(), lw_ptr_u8());
 
     // JSON
     var json_ty: IrType = opaque_ty("Json");
-    Lowerer_add_extern_1(self, "p_json_parse", lw_ptr_u8(), json_ty);
-    Lowerer_add_extern_1(self, "p_json_dump", json_ty, lw_ptr_u8());
-    Lowerer_add_extern_2(self, "p_json_get", json_ty, lw_ptr_u8(), json_ty);
-    Lowerer_add_extern_1(self, "p_json_type", json_ty, lw_ptr_u8());
-    Lowerer_add_extern_1(self, "p_json_len", json_ty, IrType::I64);
-    Lowerer_add_extern_2(self, "p_json_at", json_ty, IrType::I64, json_ty);
-    Lowerer_add_extern_1(self, "p_json_pretty", json_ty, lw_ptr_u8());
-    Lowerer_add_extern_1(self, "p_json_string", json_ty, lw_ptr_u8());
+    RuntimeBuiltin_add_1(&mut table, "p_json_parse", lw_ptr_u8(), json_ty);
+    RuntimeBuiltin_add_1(&mut table, "p_json_dump", json_ty, lw_ptr_u8());
+    RuntimeBuiltin_add_2(&mut table, "p_json_get", json_ty, lw_ptr_u8(), json_ty);
+    RuntimeBuiltin_add_1(&mut table, "p_json_type", json_ty, lw_ptr_u8());
+    RuntimeBuiltin_add_1(&mut table, "p_json_len", json_ty, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_json_at", json_ty, IrType::I64, json_ty);
+    RuntimeBuiltin_add_1(&mut table, "p_json_pretty", json_ty, lw_ptr_u8());
+    RuntimeBuiltin_add_1(&mut table, "p_json_string", json_ty, lw_ptr_u8());
 
     // Tensor
     var tensor_ty: IrType = opaque_ty("Tensor");
     var vec_i64_ty: IrType = opaque_ty("Vec");
-    Lowerer_add_extern_1(self, "p_tensor_zeros", vec_i64_ty, tensor_ty);
-    Lowerer_add_extern_1(self, "p_tensor_ones", vec_i64_ty, tensor_ty);
-    Lowerer_add_extern_2(self, "p_tensor_filled", vec_i64_ty, IrType::F64, tensor_ty);
-    Lowerer_add_extern_2(self, "p_tensor_from_vec", vec_i64_ty, vec_i64_ty, tensor_ty);
-    Lowerer_add_extern_2(self, "p_tensor_get", tensor_ty, vec_i64_ty, IrType::F64);
-    Lowerer_add_extern_3(self, "p_tensor_set", tensor_ty, vec_i64_ty, IrType::F64, IrType::Void);
-    Lowerer_add_extern_1(self, "p_tensor_shape", tensor_ty, vec_i64_ty);
-    Lowerer_add_extern_1(self, "p_tensor_ndim", tensor_ty, IrType::I64);
-    Lowerer_add_extern_1(self, "p_tensor_size", tensor_ty, IrType::I64);
-    Lowerer_add_extern_2(self, "p_tensor_reshape", tensor_ty, vec_i64_ty, tensor_ty);
-    Lowerer_add_extern_1(self, "p_tensor_transpose", tensor_ty, tensor_ty);
-    Lowerer_add_extern_2(self, "p_tensor_add", tensor_ty, tensor_ty, tensor_ty);
-    Lowerer_add_extern_2(self, "p_tensor_sub", tensor_ty, tensor_ty, tensor_ty);
-    Lowerer_add_extern_2(self, "p_tensor_mul", tensor_ty, tensor_ty, tensor_ty);
-    Lowerer_add_extern_2(self, "p_tensor_scale", tensor_ty, IrType::F64, tensor_ty);
-    Lowerer_add_extern_2(self, "p_tensor_matmul", tensor_ty, tensor_ty, tensor_ty);
-    Lowerer_add_extern_2(self, "p_tensor_dot", tensor_ty, tensor_ty, IrType::F64);
-    Lowerer_add_extern_1(self, "p_tensor_sum", tensor_ty, IrType::F64);
-    Lowerer_add_extern_1(self, "p_tensor_mean", tensor_ty, IrType::F64);
-    Lowerer_add_extern_1(self, "p_tensor_max", tensor_ty, IrType::F64);
-    Lowerer_add_extern_1(self, "p_tensor_min", tensor_ty, IrType::F64);
-    Lowerer_add_extern_1(self, "p_tensor_relu", tensor_ty, tensor_ty);
-    Lowerer_add_extern_1(self, "p_tensor_sigmoid", tensor_ty, tensor_ty);
-    Lowerer_add_extern_1(self, "p_tensor_softmax", tensor_ty, tensor_ty);
-    Lowerer_add_extern_1(self, "p_tensor_to_str", tensor_ty, lw_ptr_u8());
-    Lowerer_add_extern_1(self, "p_tensor_to_json", tensor_ty, lw_ptr_u8());
-    Lowerer_add_extern_1(self, "p_tensor_clone", tensor_ty, tensor_ty);
+    RuntimeBuiltin_add_1(&mut table, "p_tensor_zeros", vec_i64_ty, tensor_ty);
+    RuntimeBuiltin_add_1(&mut table, "p_tensor_ones", vec_i64_ty, tensor_ty);
+    RuntimeBuiltin_add_2(&mut table, "p_tensor_filled", vec_i64_ty, IrType::F64, tensor_ty);
+    RuntimeBuiltin_add_2(&mut table, "p_tensor_from_vec", vec_i64_ty, vec_i64_ty, tensor_ty);
+    RuntimeBuiltin_add_2(&mut table, "p_tensor_get", tensor_ty, vec_i64_ty, IrType::F64);
+    RuntimeBuiltin_add_3(&mut table, "p_tensor_set", tensor_ty, vec_i64_ty, IrType::F64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_tensor_shape", tensor_ty, vec_i64_ty);
+    RuntimeBuiltin_add_1(&mut table, "p_tensor_ndim", tensor_ty, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_tensor_size", tensor_ty, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_tensor_reshape", tensor_ty, vec_i64_ty, tensor_ty);
+    RuntimeBuiltin_add_1(&mut table, "p_tensor_transpose", tensor_ty, tensor_ty);
+    RuntimeBuiltin_add_2(&mut table, "p_tensor_add", tensor_ty, tensor_ty, tensor_ty);
+    RuntimeBuiltin_add_2(&mut table, "p_tensor_sub", tensor_ty, tensor_ty, tensor_ty);
+    RuntimeBuiltin_add_2(&mut table, "p_tensor_mul", tensor_ty, tensor_ty, tensor_ty);
+    RuntimeBuiltin_add_2(&mut table, "p_tensor_scale", tensor_ty, IrType::F64, tensor_ty);
+    RuntimeBuiltin_add_2(&mut table, "p_tensor_matmul", tensor_ty, tensor_ty, tensor_ty);
+    RuntimeBuiltin_add_2(&mut table, "p_tensor_dot", tensor_ty, tensor_ty, IrType::F64);
+    RuntimeBuiltin_add_1(&mut table, "p_tensor_sum", tensor_ty, IrType::F64);
+    RuntimeBuiltin_add_1(&mut table, "p_tensor_mean", tensor_ty, IrType::F64);
+    RuntimeBuiltin_add_1(&mut table, "p_tensor_max", tensor_ty, IrType::F64);
+    RuntimeBuiltin_add_1(&mut table, "p_tensor_min", tensor_ty, IrType::F64);
+    RuntimeBuiltin_add_1(&mut table, "p_tensor_relu", tensor_ty, tensor_ty);
+    RuntimeBuiltin_add_1(&mut table, "p_tensor_sigmoid", tensor_ty, tensor_ty);
+    RuntimeBuiltin_add_1(&mut table, "p_tensor_softmax", tensor_ty, tensor_ty);
+    RuntimeBuiltin_add_1(&mut table, "p_tensor_to_str", tensor_ty, lw_ptr_u8());
+    RuntimeBuiltin_add_1(&mut table, "p_tensor_to_json", tensor_ty, lw_ptr_u8());
+    RuntimeBuiltin_add_1(&mut table, "p_tensor_clone", tensor_ty, tensor_ty);
 
     // Autograd
-    Lowerer_add_extern_1(self, "p_grad_get", tensor_ty, tensor_ty);
-    Lowerer_add_extern_0(self, "p_grad_zero", IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_grad_get", tensor_ty, tensor_ty);
+    RuntimeBuiltin_add_0(&mut table, "p_grad_zero", IrType::Void);
     // AI70: `no_grad` / `@no_grad` switch recording off and give it back
-    Lowerer_add_extern_0(self, "p_ag_pause", IrType::I64);
-    Lowerer_add_extern_1(self, "p_ag_restore", IrType::I64, IrType::Void);
-    Lowerer_add_extern_0(self, "p_ag_tape_len", IrType::I64);
-    Lowerer_add_extern_0(self, "p_autograd_begin", IrType::Void);
-    Lowerer_add_extern_0(self, "p_autograd_end", IrType::Void);
-    Lowerer_add_extern_1(self, "p_autograd_backward", tensor_ty, IrType::Void);
-    Lowerer_add_extern_0(self, "p_checkpoint_begin", IrType::Void);
-    Lowerer_add_extern_0(self, "p_checkpoint_end", IrType::Void);
+    RuntimeBuiltin_add_0(&mut table, "p_ag_pause", IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_ag_restore", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_0(&mut table, "p_ag_tape_len", IrType::I64);
+    RuntimeBuiltin_add_0(&mut table, "p_autograd_begin", IrType::Void);
+    RuntimeBuiltin_add_0(&mut table, "p_autograd_end", IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_autograd_backward", tensor_ty, IrType::Void);
+    RuntimeBuiltin_add_0(&mut table, "p_checkpoint_begin", IrType::Void);
+    RuntimeBuiltin_add_0(&mut table, "p_checkpoint_end", IrType::Void);
 
     // KV Cache
-    Lowerer_add_extern_4(self, "p_kv_cache_new", IrType::I64, IrType::I64, IrType::I64, IrType::I64, IrType::I64);
-    Lowerer_add_extern_4(self, "p_kv_cache_append", IrType::I64, IrType::I64, tensor_ty, tensor_ty, IrType::Void);
-    Lowerer_add_extern_2(self, "p_kv_cache_get", IrType::I64, IrType::I64, tensor_ty);
-    Lowerer_add_extern_2(self, "p_kv_cache_len", IrType::I64, IrType::I64, IrType::I64);
-    Lowerer_add_extern_1(self, "p_kv_cache_clear", IrType::I64, IrType::Void);
-    Lowerer_add_extern_2(self, "p_kv_cache_evict", IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_4(&mut table, "p_kv_cache_new", IrType::I64, IrType::I64, IrType::I64, IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_4(&mut table, "p_kv_cache_append", IrType::I64, IrType::I64, tensor_ty, tensor_ty, IrType::Void);
+    RuntimeBuiltin_add_2(&mut table, "p_kv_cache_get", IrType::I64, IrType::I64, tensor_ty);
+    RuntimeBuiltin_add_2(&mut table, "p_kv_cache_len", IrType::I64, IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_kv_cache_clear", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_2(&mut table, "p_kv_cache_evict", IrType::I64, IrType::I64, IrType::Void);
 
     // Quantization
-    Lowerer_add_extern_3(self, "p_quantize_q8", tensor_ty, IrType::F64, IrType::I64, tensor_ty);
-    Lowerer_add_extern_3(self, "p_dequantize_q8", tensor_ty, IrType::F64, IrType::I64, tensor_ty);
-    Lowerer_add_extern_2(self, "p_qmatmul", tensor_ty, tensor_ty, tensor_ty);
-    Lowerer_add_extern_1(self, "p_find_quant_params", tensor_ty, lw_ptr_u8());
+    RuntimeBuiltin_add_3(&mut table, "p_quantize_q8", tensor_ty, IrType::F64, IrType::I64, tensor_ty);
+    RuntimeBuiltin_add_3(&mut table, "p_dequantize_q8", tensor_ty, IrType::F64, IrType::I64, tensor_ty);
+    RuntimeBuiltin_add_2(&mut table, "p_qmatmul", tensor_ty, tensor_ty, tensor_ty);
+    RuntimeBuiltin_add_1(&mut table, "p_find_quant_params", tensor_ty, lw_ptr_u8());
 
     // DP noise
-    Lowerer_add_extern_2(self, "p_dp_noise", tensor_ty, IrType::F64, tensor_ty);
-    Lowerer_add_extern_2(self, "p_gaussian_noise", vec_i64_ty, IrType::F64, tensor_ty);
-    Lowerer_add_extern_2(self, "p_dropout", tensor_ty, IrType::F64, tensor_ty);
+    RuntimeBuiltin_add_2(&mut table, "p_dp_noise", tensor_ty, IrType::F64, tensor_ty);
+    RuntimeBuiltin_add_2(&mut table, "p_gaussian_noise", vec_i64_ty, IrType::F64, tensor_ty);
+    RuntimeBuiltin_add_2(&mut table, "p_dropout", tensor_ty, IrType::F64, tensor_ty);
 
     // Tensor parallelism
     // roadmap P6: start n ranks (one process each), give this one's rank
-    Lowerer_add_extern_1(self, "p_tp_init", IrType::I64, IrType::I64);
-    Lowerer_add_extern_1(self, "p_all_reduce", tensor_ty, tensor_ty);
-    Lowerer_add_extern_1(self, "p_broadcast", tensor_ty, tensor_ty);
-    Lowerer_add_extern_1(self, "p_all_gather", tensor_ty, tensor_ty);
-    Lowerer_add_extern_1(self, "p_scatter", tensor_ty, tensor_ty);
-    Lowerer_add_extern_1(self, "p_send_tensor", tensor_ty, IrType::Void);
-    Lowerer_add_extern_1(self, "p_recv_tensor", vec_i64_ty, tensor_ty);
+    RuntimeBuiltin_add_1(&mut table, "p_tp_init", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_all_reduce", tensor_ty, tensor_ty);
+    RuntimeBuiltin_add_1(&mut table, "p_broadcast", tensor_ty, tensor_ty);
+    RuntimeBuiltin_add_1(&mut table, "p_all_gather", tensor_ty, tensor_ty);
+    RuntimeBuiltin_add_1(&mut table, "p_scatter", tensor_ty, tensor_ty);
+    RuntimeBuiltin_add_1(&mut table, "p_send_tensor", tensor_ty, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_recv_tensor", vec_i64_ty, tensor_ty);
 
     // SIMD
     var simd_ty: IrType = opaque_ty("Vec");
-    Lowerer_add_extern_2(self, "p_simd_add", simd_ty, simd_ty, simd_ty);
-    Lowerer_add_extern_2(self, "p_simd_sub", simd_ty, simd_ty, simd_ty);
-    Lowerer_add_extern_2(self, "p_simd_mul", simd_ty, simd_ty, simd_ty);
-    Lowerer_add_extern_2(self, "p_simd_div", simd_ty, simd_ty, simd_ty);
-    Lowerer_add_extern_2(self, "p_simd_dot", simd_ty, simd_ty, IrType::F64);
-    Lowerer_add_extern_1(self, "p_simd_sum", simd_ty, IrType::F64);
-    Lowerer_add_extern_2(self, "p_simd_scale", simd_ty, IrType::F64, simd_ty);
-    Lowerer_add_extern_1(self, "p_simd_from_vec", vec_i64_ty, simd_ty);
-    Lowerer_add_extern_1(self, "p_simd_to_str", simd_ty, lw_ptr_u8());
+    RuntimeBuiltin_add_2(&mut table, "p_simd_add", simd_ty, simd_ty, simd_ty);
+    RuntimeBuiltin_add_2(&mut table, "p_simd_sub", simd_ty, simd_ty, simd_ty);
+    RuntimeBuiltin_add_2(&mut table, "p_simd_mul", simd_ty, simd_ty, simd_ty);
+    RuntimeBuiltin_add_2(&mut table, "p_simd_div", simd_ty, simd_ty, simd_ty);
+    RuntimeBuiltin_add_2(&mut table, "p_simd_dot", simd_ty, simd_ty, IrType::F64);
+    RuntimeBuiltin_add_1(&mut table, "p_simd_sum", simd_ty, IrType::F64);
+    RuntimeBuiltin_add_2(&mut table, "p_simd_scale", simd_ty, IrType::F64, simd_ty);
+    RuntimeBuiltin_add_1(&mut table, "p_simd_from_vec", vec_i64_ty, simd_ty);
+    RuntimeBuiltin_add_1(&mut table, "p_simd_to_str", simd_ty, lw_ptr_u8());
 
     // HTTP/Socket
-    Lowerer_add_extern_1(self, "p_socket_listen", IrType::I64, IrType::I64);
-    Lowerer_add_extern_1(self, "p_socket_accept", IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_socket_read", IrType::I64, vec_i64_ty, IrType::I64);
-    Lowerer_add_extern_2(self, "p_socket_write", IrType::I64, vec_i64_ty, IrType::I64);
-    Lowerer_add_extern_1(self, "p_socket_close", IrType::I64, IrType::Void);
-    Lowerer_add_extern_1(self, "p_socket_recv_str", IrType::I64, lw_ptr_u8());
-    Lowerer_add_extern_1(self, "p_http_parse_request", lw_ptr_u8(), opaque_ty("HttpRequest"));
-    Lowerer_add_extern_3(self, "p_http_build_response", IrType::I64, lw_ptr_u8(), lw_ptr_u8(), lw_ptr_u8());
+    RuntimeBuiltin_add_1(&mut table, "p_socket_listen", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_socket_accept", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_socket_read", IrType::I64, vec_i64_ty, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_socket_write", IrType::I64, vec_i64_ty, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_socket_close", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_socket_recv_str", IrType::I64, lw_ptr_u8());
+    RuntimeBuiltin_add_1(&mut table, "p_http_parse_request", lw_ptr_u8(), opaque_ty("HttpRequest"));
+    RuntimeBuiltin_add_3(&mut table, "p_http_build_response", IrType::I64, lw_ptr_u8(), lw_ptr_u8(), lw_ptr_u8());
 
     // stdin / stdout
-    Lowerer_add_extern_0(self, "p_flush_stdout", IrType::Void);
-    Lowerer_add_extern_0(self, "p_stdin_eof", IrType::I64);
-    Lowerer_add_extern_0(self, "p_read_line", lw_ptr_u8());
-    Lowerer_add_extern_1(self, "p_read_stdin", IrType::I64, lw_ptr_u8());
+    RuntimeBuiltin_add_0(&mut table, "p_flush_stdout", IrType::Void);
+    RuntimeBuiltin_add_0(&mut table, "p_stdin_eof", IrType::I64);
+    RuntimeBuiltin_add_0(&mut table, "p_read_line", lw_ptr_u8());
+    RuntimeBuiltin_add_1(&mut table, "p_read_stdin", IrType::I64, lw_ptr_u8());
 
     // File I/O
-    Lowerer_add_extern_1(self, "p_file_read", lw_ptr_u8(), lw_ptr_u8());
-    Lowerer_add_extern_2(self, "p_file_write", lw_ptr_u8(), lw_ptr_u8(), IrType::I64);
-    Lowerer_add_extern_3(self, "p_file_write_bin", lw_ptr_u8(), lw_ptr_u8(), IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_file_write_vec", lw_ptr_u8(), vec_i64_ty, IrType::I64);
-    Lowerer_add_extern_1(self, "p_file_read_bytes", lw_ptr_u8(), vec_i64_ty);
-    Lowerer_add_extern_1(self, "p_file_exists", lw_ptr_u8(), IrType::Bool);
-    Lowerer_add_extern_2(self, "p_file_append", lw_ptr_u8(), lw_ptr_u8(), IrType::I64);
-    Lowerer_add_extern_1(self, "p_file_delete", lw_ptr_u8(), IrType::I64);
-    Lowerer_add_extern_1(self, "p_file_size", lw_ptr_u8(), IrType::I64);
-    Lowerer_add_extern_1(self, "p_file_hash", lw_ptr_u8(), IrType::I64);
-    Lowerer_add_extern_1(self, "p_file_mtime_ms", lw_ptr_u8(), IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_file_read", lw_ptr_u8(), lw_ptr_u8());
+    RuntimeBuiltin_add_2(&mut table, "p_file_write", lw_ptr_u8(), lw_ptr_u8(), IrType::I64);
+    RuntimeBuiltin_add_3(&mut table, "p_file_write_bin", lw_ptr_u8(), lw_ptr_u8(), IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_file_write_vec", lw_ptr_u8(), vec_i64_ty, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_file_read_bytes", lw_ptr_u8(), vec_i64_ty);
+    RuntimeBuiltin_add_1(&mut table, "p_file_exists", lw_ptr_u8(), IrType::Bool);
+    RuntimeBuiltin_add_2(&mut table, "p_file_append", lw_ptr_u8(), lw_ptr_u8(), IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_file_delete", lw_ptr_u8(), IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_file_size", lw_ptr_u8(), IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_file_hash", lw_ptr_u8(), IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_file_mtime_ms", lw_ptr_u8(), IrType::I64);
 
     // Timing
-    Lowerer_add_extern_0(self, "p_clock_now", IrType::I64);
-    Lowerer_add_extern_0(self, "p_clock_now_us", IrType::I64);
-    Lowerer_add_extern_0(self, "p_os_random_u64", IrType::I64);
-    Lowerer_add_extern_0(self, "p_clock_now_ms", IrType::I64);
+    RuntimeBuiltin_add_0(&mut table, "p_clock_now", IrType::I64);
+    RuntimeBuiltin_add_0(&mut table, "p_clock_now_us", IrType::I64);
+    RuntimeBuiltin_add_0(&mut table, "p_os_random_u64", IrType::I64);
+    RuntimeBuiltin_add_0(&mut table, "p_clock_now_ms", IrType::I64);
     // C6: the deadline clock (timeout blocks, tokens), not moved by a
     // change of the wall clock
-    Lowerer_add_extern_0(self, "p_clock_mono_ms", IrType::I64);
+    RuntimeBuiltin_add_0(&mut table, "p_clock_mono_ms", IrType::I64);
     // regions freed in one step (proposal 0005): core's and the lowering's
     // view of the region arenas (0 where a backend has none)
-    Lowerer_add_extern_2(self, "p_region_word", IrType::I64, IrType::I64, IrType::I64);
-    Lowerer_add_extern_1(self, "p_intern_str", lw_ptr_u8(), lw_ptr_u8());
+    RuntimeBuiltin_add_2(&mut table, "p_region_word", IrType::I64, IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_intern_str", lw_ptr_u8(), lw_ptr_u8());
 
     // Database
     var db_ty: IrType = opaque_ty("Database");
-    Lowerer_add_extern_0(self, "p_db_mem_open", db_ty);
-    Lowerer_add_extern_1(self, "p_db_mem_close", db_ty, IrType::Void);
-    Lowerer_add_extern_2(self, "p_db_mem_query", db_ty, lw_ptr_u8(), lw_ptr_u8());
-    Lowerer_add_extern_2(self, "p_db_mem_exec", db_ty, lw_ptr_u8(), IrType::I64);
+    RuntimeBuiltin_add_0(&mut table, "p_db_mem_open", db_ty);
+    RuntimeBuiltin_add_1(&mut table, "p_db_mem_close", db_ty, IrType::Void);
+    RuntimeBuiltin_add_2(&mut table, "p_db_mem_query", db_ty, lw_ptr_u8(), lw_ptr_u8());
+    RuntimeBuiltin_add_2(&mut table, "p_db_mem_exec", db_ty, lw_ptr_u8(), IrType::I64);
 
     // Allocator
     var alloc_ty: IrType = opaque_ty("Allocator");
-    Lowerer_add_extern_1(self, "p_allocator_create", lw_ptr_u8(), alloc_ty);
-    Lowerer_add_extern_2(self, "p_allocator_alloc", alloc_ty, IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_allocator_free", alloc_ty, IrType::I64, IrType::Void);
-    Lowerer_add_extern_1(self, "p_allocator_stats", alloc_ty, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_allocator_create", lw_ptr_u8(), alloc_ty);
+    RuntimeBuiltin_add_2(&mut table, "p_allocator_alloc", alloc_ty, IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_allocator_free", alloc_ty, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_allocator_stats", alloc_ty, IrType::I64);
 
     // Interrupt handler
-    Lowerer_add_extern_0(self, "p_cli", IrType::Void);
-    Lowerer_add_extern_0(self, "p_sti", IrType::Void);
-    Lowerer_add_extern_1(self, "p_lidt", lw_ptr_u8(), IrType::Void);
+    RuntimeBuiltin_add_0(&mut table, "p_cli", IrType::Void);
+    RuntimeBuiltin_add_0(&mut table, "p_sti", IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_lidt", lw_ptr_u8(), IrType::Void);
     // F29: p_idt_set_entry(idt_ptr, vector, handler, flags) — 4 params
-    Lowerer_add_extern_4(self, "p_idt_set_entry", IrType::I64, IrType::I64, IrType::I64, IrType::I64, IrType::Void);
-    Lowerer_add_extern_0(self, "p_hlt", IrType::Void);
-    Lowerer_add_extern_1(self, "p_inb", IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_outb", IrType::I64, IrType::I64, IrType::Void);
-    Lowerer_add_extern_1(self, "p_inw", IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_outw", IrType::I64, IrType::I64, IrType::Void);
-    Lowerer_add_extern_1(self, "p_inl", IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_outl", IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_4(&mut table, "p_idt_set_entry", IrType::I64, IrType::I64, IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_0(&mut table, "p_hlt", IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_inb", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_outb", IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_inw", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_outw", IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_inl", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_outl", IrType::I64, IrType::I64, IrType::Void);
 
     // GDT
-    Lowerer_add_extern_1(self, "p_lgdt", IrType::I64, IrType::Void);
-    Lowerer_add_extern_5(self, "p_gdt_set_entry", IrType::I64, IrType::I64, IrType::I64, IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_lgdt", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_5(&mut table, "p_gdt_set_entry", IrType::I64, IrType::I64, IrType::I64, IrType::I64, IrType::I64, IrType::Void);
 
     // Serial port (bare-metal)
-    Lowerer_add_extern_0(self, "p_serial_init", IrType::Void);
-    Lowerer_add_extern_1(self, "p_serial_write", IrType::I64, IrType::Void);
-    Lowerer_add_extern_0(self, "p_serial_read", IrType::I64);
-    Lowerer_add_extern_0(self, "p_serial_ready", IrType::I64);
+    RuntimeBuiltin_add_0(&mut table, "p_serial_init", IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_serial_write", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_0(&mut table, "p_serial_read", IrType::I64);
+    RuntimeBuiltin_add_0(&mut table, "p_serial_ready", IrType::I64);
 
     // User mode transition
-    Lowerer_add_extern_2(self, "p_enter_user_mode", IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_2(&mut table, "p_enter_user_mode", IrType::I64, IrType::I64, IrType::Void);
 
     // Memory
-    Lowerer_add_extern_3(self, "p_memset", IrType::I64, IrType::I32, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_3(&mut table, "p_memset", IrType::I64, IrType::I32, IrType::I64, IrType::Void);
     // @zeroize: wipe the bytes a str / the buffer a Vec owns
-    Lowerer_add_extern_1(self, "p_str_zeroize", lw_ptr_u8(), IrType::Void);
-    Lowerer_add_extern_1(self, "p_vec_zeroize", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_str_zeroize", lw_ptr_u8(), IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_vec_zeroize", IrType::I64, IrType::Void);
     var sens_ptr: IrType = IrType::I64;
-    Lowerer_add_extern_1(self, "p_sensitive_mark", sens_ptr, IrType::Void);
-    Lowerer_add_extern_1(self, "p_sensitive_check", sens_ptr, IrType::I64);
-    Lowerer_add_extern_1(self, "p_sensitive_unmark", sens_ptr, IrType::Void);
-    Lowerer_add_extern_1(self, "p_sensitive_remark", sens_ptr, IrType::Void);
-    Lowerer_add_extern_3(self, "p_sensitive_free", IrType::I64, IrType::I64, IrType::I64, IrType::Void);
-    Lowerer_add_extern_0(self, "p_sensitive_wipes", IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_sensitive_mark", sens_ptr, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_sensitive_check", sens_ptr, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_sensitive_unmark", sens_ptr, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_sensitive_remark", sens_ptr, IrType::Void);
+    RuntimeBuiltin_add_3(&mut table, "p_sensitive_free", IrType::I64, IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_0(&mut table, "p_sensitive_wipes", IrType::I64);
 
     // MMU/page table
-    Lowerer_add_extern_0(self, "p_cr3_read", IrType::I64);
-    Lowerer_add_extern_1(self, "p_cr3_write", IrType::I64, IrType::Void);
-    Lowerer_add_extern_0(self, "p_cr0_read", IrType::I64);
-    Lowerer_add_extern_1(self, "p_cr0_write", IrType::I64, IrType::Void);
-    Lowerer_add_extern_0(self, "p_cr4_read", IrType::I64);
-    Lowerer_add_extern_1(self, "p_cr4_write", IrType::I64, IrType::Void);
-    Lowerer_add_extern_1(self, "p_invlpg", IrType::I64, IrType::Void);
-    Lowerer_add_extern_4(self, "p_page_map", IrType::I64, IrType::I64, IrType::I64, IrType::I64, IrType::Void);
-    Lowerer_add_extern_2(self, "p_page_unmap", IrType::I64, IrType::I64, IrType::Void);
-    Lowerer_add_extern_1(self, "p_phys_read64", IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_phys_write64", IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_0(&mut table, "p_cr3_read", IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_cr3_write", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_0(&mut table, "p_cr0_read", IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_cr0_write", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_0(&mut table, "p_cr4_read", IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_cr4_write", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_invlpg", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_4(&mut table, "p_page_map", IrType::I64, IrType::I64, IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_2(&mut table, "p_page_unmap", IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_phys_read64", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_phys_write64", IrType::I64, IrType::I64, IrType::Void);
 
     // Volatile memory access (MMIO)
-    Lowerer_add_extern_1(self, "p_volatile_load", IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_volatile_store", IrType::I64, IrType::I64, IrType::Void);
-    Lowerer_add_extern_1(self, "p_volatile_load8", IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_volatile_store8", IrType::I64, IrType::I64, IrType::Void);
-    Lowerer_add_extern_1(self, "p_volatile_load16", IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_volatile_store16", IrType::I64, IrType::I64, IrType::Void);
-    Lowerer_add_extern_1(self, "p_volatile_load32", IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_volatile_store32", IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_volatile_load", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_volatile_store", IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_volatile_load8", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_volatile_store8", IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_volatile_load16", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_volatile_store16", IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_volatile_load32", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_volatile_store32", IrType::I64, IrType::I64, IrType::Void);
 
     // Environment/args/process
-    Lowerer_add_extern_1(self, "p_getenv", lw_ptr_u8(), lw_ptr_u8());
-    Lowerer_add_extern_0(self, "p_argc", IrType::I64);
-    Lowerer_add_extern_1(self, "p_argv", IrType::I64, lw_ptr_u8());
-    Lowerer_add_extern_1(self, "p_system", lw_ptr_u8(), IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_getenv", lw_ptr_u8(), lw_ptr_u8());
+    RuntimeBuiltin_add_0(&mut table, "p_argc", IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_argv", IrType::I64, lw_ptr_u8());
+    RuntimeBuiltin_add_1(&mut table, "p_system", lw_ptr_u8(), IrType::I64);
     // Captured subprocess: run stores (stdout, stderr, code) under a handle.
-    Lowerer_add_extern_1(self, "p_process_run", lw_ptr_u8(), IrType::I64);
-    Lowerer_add_extern_1(self, "p_process_stdout", IrType::I64, lw_ptr_u8());
-    Lowerer_add_extern_1(self, "p_process_stderr", IrType::I64, lw_ptr_u8());
-    Lowerer_add_extern_1(self, "p_process_code", IrType::I64, IrType::I64);
-    Lowerer_add_extern_1(self, "p_process_close", IrType::I64, IrType::Void);
-    Lowerer_add_extern_0(self, "p_getpid", IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_process_run", lw_ptr_u8(), IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_process_stdout", IrType::I64, lw_ptr_u8());
+    RuntimeBuiltin_add_1(&mut table, "p_process_stderr", IrType::I64, lw_ptr_u8());
+    RuntimeBuiltin_add_1(&mut table, "p_process_code", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_process_close", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_0(&mut table, "p_getpid", IrType::I64);
     // Directory / path ops beyond p_file_*
-    Lowerer_add_extern_1(self, "p_dir_list", lw_ptr_u8(), lw_ptr_u8());
-    Lowerer_add_extern_1(self, "p_is_dir", lw_ptr_u8(), IrType::Bool);
-    Lowerer_add_extern_1(self, "p_mkdir", lw_ptr_u8(), IrType::I64);
-    Lowerer_add_extern_1(self, "p_rmdir", lw_ptr_u8(), IrType::I64);
-    Lowerer_add_extern_2(self, "p_rename", lw_ptr_u8(), lw_ptr_u8(), IrType::I64);
-    Lowerer_add_extern_1(self, "p_exit", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_dir_list", lw_ptr_u8(), lw_ptr_u8());
+    RuntimeBuiltin_add_1(&mut table, "p_is_dir", lw_ptr_u8(), IrType::Bool);
+    RuntimeBuiltin_add_1(&mut table, "p_mkdir", lw_ptr_u8(), IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_rmdir", lw_ptr_u8(), IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_rename", lw_ptr_u8(), lw_ptr_u8(), IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_exit", IrType::I64, IrType::Void);
     // FC31: the clocks, p_os_random_u64, p_region_word and p_intern_str
     // are registered once, under "Timing" above (they were here a second
     // time with the same signatures)
 
     // Regex
-    Lowerer_add_extern_2(self, "p_regex_match", lw_ptr_u8(), lw_ptr_u8(), IrType::Bool);
+    RuntimeBuiltin_add_2(&mut table, "p_regex_match", lw_ptr_u8(), lw_ptr_u8(), IrType::Bool);
 
     // Async/await
-    Lowerer_add_extern_1(self, "p_future_ready", IrType::I64, IrType::I64);
-    Lowerer_add_extern_1(self, "p_future_poll", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_future_ready", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_future_poll", IrType::I64, IrType::I64);
 
     // Threads/executor
-    Lowerer_add_extern_2(self, "p_thread_spawn", lw_ptr_u8(), IrType::I64, IrType::I64);
-    Lowerer_add_extern_1(self, "p_thread_join", IrType::I64, IrType::Void);
-    Lowerer_add_extern_0(self, "p_executor_new", IrType::I64);
-    Lowerer_add_extern_2(self, "p_co_go", IrType::Ptr(Box::new(IrType::U8)), IrType::I64, IrType::I64);
-    Lowerer_add_extern_0(self, "p_co_yield", IrType::Void);
-    Lowerer_add_extern_0(self, "p_co_run", IrType::I64);
-    Lowerer_add_extern_1(self, "p_co_done", IrType::I64, IrType::I64);
-    Lowerer_add_extern_1(self, "p_co_result", IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_co_async", lw_ptr_u8(), IrType::I64, IrType::I64);
-    Lowerer_add_extern_1(self, "p_co_sleep", IrType::I64, IrType::I64);
-    Lowerer_add_extern_3(self, "p_co_wait_fd", IrType::I64, IrType::I64, IrType::I64, IrType::I64);
-    Lowerer_add_extern_1(self, "p_co_detach", IrType::I64, IrType::Void);
-    Lowerer_add_extern_1(self, "p_co_accept", IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_co_connect", lw_ptr_u8(), IrType::I64, IrType::I64);
-    Lowerer_add_extern_4(self, "p_co_recv", IrType::I64, IrType::I64, IrType::I64, IrType::I64, IrType::I64);
-    Lowerer_add_extern_3(self, "p_co_send", IrType::I64, IrType::I64, IrType::I64, IrType::I64);
-    Lowerer_add_extern_3(self, "p_executor_spawn", IrType::I64, lw_ptr_u8(), IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_executor_block_on", IrType::I64, IrType::I64, IrType::I64);
-    Lowerer_add_extern_1(self, "p_task_poll", IrType::I64, IrType::I64);
-    Lowerer_add_extern_1(self, "p_task_is_ready", IrType::I64, IrType::Bool);
-    Lowerer_add_extern_1(self, "p_executor_run_all", IrType::I64, IrType::I64);
-    Lowerer_add_extern_1(self, "p_executor_poll_all", IrType::I64, IrType::I64);
-    Lowerer_add_extern_1(self, "p_executor_cancel", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_thread_spawn", lw_ptr_u8(), IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_thread_join", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_0(&mut table, "p_executor_new", IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_co_go", IrType::Ptr(Box::new(IrType::U8)), IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_0(&mut table, "p_co_yield", IrType::Void);
+    RuntimeBuiltin_add_0(&mut table, "p_co_run", IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_co_done", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_co_result", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_co_async", lw_ptr_u8(), IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_co_sleep", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_3(&mut table, "p_co_wait_fd", IrType::I64, IrType::I64, IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_co_detach", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_co_accept", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_co_connect", lw_ptr_u8(), IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_4(&mut table, "p_co_recv", IrType::I64, IrType::I64, IrType::I64, IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_3(&mut table, "p_co_send", IrType::I64, IrType::I64, IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_3(&mut table, "p_executor_spawn", IrType::I64, lw_ptr_u8(), IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_executor_block_on", IrType::I64, IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_task_poll", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_task_is_ready", IrType::I64, IrType::Bool);
+    RuntimeBuiltin_add_1(&mut table, "p_executor_run_all", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_executor_poll_all", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_executor_cancel", IrType::I64, IrType::I64);
     // CA8: the running task's token slot (`timeout(ms) { }`, stdlib/task.fd
     // task_current_token): the token, and set it (gives the old one back)
-    Lowerer_add_extern_0(self, "p_task_token", IrType::I64);
-    Lowerer_add_extern_1(self, "p_task_set_token", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_0(&mut table, "p_task_token", IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_task_set_token", IrType::I64, IrType::I64);
 
     // Green threads (cooperative scheduler)
-    Lowerer_add_extern_2(self, "p_gt_spawn", IrType::I64, lw_ptr_u8(), IrType::I64);
-    Lowerer_add_extern_0(self, "p_gt_yield", IrType::Void);
-    Lowerer_add_extern_0(self, "p_gt_run_all", IrType::I64);
-    Lowerer_add_extern_1(self, "p_gt_is_done", IrType::I64, IrType::Bool);
-    Lowerer_add_extern_1(self, "p_gt_get_result", IrType::I64, IrType::I64);
-    Lowerer_add_extern_0(self, "p_gt_current", IrType::I64);
-    Lowerer_add_extern_0(self, "p_gt_reset", IrType::Void);
-    Lowerer_add_extern_1(self, "p_task_poll_nonblocking", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_gt_spawn", IrType::I64, lw_ptr_u8(), IrType::I64);
+    RuntimeBuiltin_add_0(&mut table, "p_gt_yield", IrType::Void);
+    RuntimeBuiltin_add_0(&mut table, "p_gt_run_all", IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_gt_is_done", IrType::I64, IrType::Bool);
+    RuntimeBuiltin_add_1(&mut table, "p_gt_get_result", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_0(&mut table, "p_gt_current", IrType::I64);
+    RuntimeBuiltin_add_0(&mut table, "p_gt_reset", IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_task_poll_nonblocking", IrType::I64, IrType::I64);
 
     // Non-blocking IO
-    Lowerer_add_extern_2(self, "p_net_connect", lw_ptr_u8(), IrType::I64, IrType::I64);
-    Lowerer_add_extern_3(self, "p_net_read", IrType::I64, lw_ptr_u8(), IrType::I64, IrType::I64);
-    Lowerer_add_extern_3(self, "p_net_write", IrType::I64, lw_ptr_u8(), IrType::I64, IrType::I64);
-    Lowerer_add_extern_1(self, "p_net_close", IrType::I64, IrType::Void);
-    Lowerer_add_extern_3(self, "p_fs_read_async", lw_ptr_u8(), lw_ptr_u8(), IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_net_connect", lw_ptr_u8(), IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_3(&mut table, "p_net_read", IrType::I64, lw_ptr_u8(), IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_3(&mut table, "p_net_write", IrType::I64, lw_ptr_u8(), IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_net_close", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_3(&mut table, "p_fs_read_async", lw_ptr_u8(), lw_ptr_u8(), IrType::I64, IrType::I64);
 
     // Shared memory / atomics
-    Lowerer_add_extern_1(self, "p_shared_alloc", IrType::I64, IrType::I64);
-    Lowerer_add_extern_1(self, "p_atomic_load", IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_atomic_store", IrType::I64, IrType::I64, IrType::Void);
-    Lowerer_add_extern_3(self, "p_atomic_cas", IrType::I64, IrType::I64, IrType::I64, IrType::Bool);
-    Lowerer_add_extern_2(self, "p_atomic_add", IrType::I64, IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_atomic_sub", IrType::I64, IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_shared_alloc", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_atomic_load", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_atomic_store", IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_3(&mut table, "p_atomic_cas", IrType::I64, IrType::I64, IrType::I64, IrType::Bool);
+    RuntimeBuiltin_add_2(&mut table, "p_atomic_add", IrType::I64, IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_atomic_sub", IrType::I64, IrType::I64, IrType::I64);
 
     // RC
-    Lowerer_add_extern_2(self, "p_rc_incr", IrType::I64, IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_rc_decr", IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_2(&mut table, "p_rc_incr", IrType::I64, IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_rc_decr", IrType::I64, IrType::I64, IrType::Void);
 
     // Mutex
-    Lowerer_add_extern_0(self, "p_mutex_init", IrType::I64);
-    Lowerer_add_extern_1(self, "p_mutex_lock", IrType::I64, IrType::Void);
-    Lowerer_add_extern_1(self, "p_mutex_unlock", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_0(&mut table, "p_mutex_init", IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_mutex_lock", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_mutex_unlock", IrType::I64, IrType::Void);
 
     // TLS
-    Lowerer_add_extern_0(self, "p_tls_create", IrType::I64);
-    Lowerer_add_extern_1(self, "p_tls_get", IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_tls_set", IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_0(&mut table, "p_tls_create", IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_tls_get", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_tls_set", IrType::I64, IrType::I64, IrType::Void);
     // CN79: thread-local globals
-    Lowerer_add_extern_1(self, "p_tl_get", IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_tl_set", IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_tl_get", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_tl_set", IrType::I64, IrType::I64, IrType::Void);
 
     // Channels
-    Lowerer_add_extern_1(self, "p_chan_create", IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_chan_send", IrType::I64, IrType::I64, IrType::Bool);
-    Lowerer_add_extern_1(self, "p_chan_recv", IrType::I64, IrType::I64);
-    Lowerer_add_extern_1(self, "p_chan_try_recv", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_chan_create", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_chan_send", IrType::I64, IrType::I64, IrType::Bool);
+    RuntimeBuiltin_add_1(&mut table, "p_chan_recv", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_chan_try_recv", IrType::I64, IrType::I64);
     // BG241: select's receive, with "a value was taken" out of band
-    Lowerer_add_extern_2(self, "p_chan_try_recv_into", IrType::I64, IrType::I64, IrType::I64);
-    Lowerer_add_extern_1(self, "p_chan_close", IrType::I64, IrType::Void);
-    Lowerer_add_extern_1(self, "p_chan_is_closed", IrType::I64, IrType::Bool);
+    RuntimeBuiltin_add_2(&mut table, "p_chan_try_recv_into", IrType::I64, IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_chan_close", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_chan_is_closed", IrType::I64, IrType::Bool);
 
     // Dynamic loading
-    Lowerer_add_extern_1(self, "p_dl_open", lw_ptr_u8(), IrType::I64);
-    Lowerer_add_extern_2(self, "p_dl_sym", IrType::I64, lw_ptr_u8(), IrType::I64);
-    Lowerer_add_extern_1(self, "p_dl_close", IrType::I64, IrType::Void);
-    Lowerer_add_extern_2(self, "p_dl_call", IrType::I64, IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_dl_open", lw_ptr_u8(), IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_dl_sym", IrType::I64, lw_ptr_u8(), IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_dl_close", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_2(&mut table, "p_dl_call", IrType::I64, IrType::I64, IrType::I64);
     // roadmap L6C: the OS loader (LoadLibrary/GetProcAddress, dlopen/dlsym):
     // a handle or an address, 0 when the library or the symbol is missing
-    Lowerer_add_extern_1(self, "p_dl_load", lw_ptr_u8(), IrType::I64);
-    Lowerer_add_extern_2(self, "p_dl_find", IrType::I64, lw_ptr_u8(), IrType::I64);
-    Lowerer_add_extern_1(self, "p_dl_unload", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_dl_load", lw_ptr_u8(), IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_dl_find", IrType::I64, lw_ptr_u8(), IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_dl_unload", IrType::I64, IrType::I64);
 
     // Vec runtime builtins
-    Lowerer_add_extern_0(self, "p_vec_new", IrType::I64);
-    Lowerer_add_extern_2(self, "p_vec_push", IrType::I64, IrType::I64, IrType::Void);
-    Lowerer_add_extern_2(self, "p_vec_push_str", IrType::I64, lw_ptr_u8(), IrType::Void);
-    Lowerer_add_extern_1(self, "p_vec_pop", IrType::I64, IrType::I64);
-    Lowerer_add_extern_1(self, "p_vec_len", IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_vec_get", IrType::I64, IrType::I64, IrType::I64);
-    Lowerer_add_extern_3(self, "p_vec_set", IrType::I64, IrType::I64, IrType::I64, IrType::Void);
-    Lowerer_add_extern_1(self, "p_vec_is_empty", IrType::I64, IrType::Bool);
-    Lowerer_add_extern_1(self, "p_vec_clear", IrType::I64, IrType::Void);
-    Lowerer_add_extern_1(self, "p_vec_capacity", IrType::I64, IrType::I64);
-    Lowerer_add_extern_3(self, "p_vec_insert", IrType::I64, IrType::I64, IrType::I64, IrType::Void);
-    Lowerer_add_extern_2(self, "p_vec_remove", IrType::I64, IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_vec_contains", IrType::I64, IrType::I64, IrType::Bool);
-    Lowerer_add_extern_1(self, "p_vec_reverse", IrType::I64, IrType::Void);
-    Lowerer_add_extern_1(self, "p_vec_first", IrType::I64, IrType::I64);
-    Lowerer_add_extern_1(self, "p_vec_last", IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_vec_extend", IrType::I64, IrType::I64, IrType::Void);
-    Lowerer_add_extern_2(self, "p_vec_truncate", IrType::I64, IrType::I64, IrType::Void);
-    Lowerer_add_extern_1(self, "p_vec_sort", IrType::I64, IrType::Void);
-    Lowerer_add_extern_1(self, "p_vec_clone", IrType::I64, IrType::I64);
-    Lowerer_add_extern_2(self, "p_vec_resize", IrType::I64, IrType::I64, IrType::Void);
-    Lowerer_add_extern_1(self, "p_vec_new_with", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_0(&mut table, "p_vec_new", IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_vec_push", IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_2(&mut table, "p_vec_push_str", IrType::I64, lw_ptr_u8(), IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_vec_pop", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_vec_len", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_vec_get", IrType::I64, IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_3(&mut table, "p_vec_set", IrType::I64, IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_vec_is_empty", IrType::I64, IrType::Bool);
+    RuntimeBuiltin_add_1(&mut table, "p_vec_clear", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_vec_capacity", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_3(&mut table, "p_vec_insert", IrType::I64, IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_2(&mut table, "p_vec_remove", IrType::I64, IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_vec_contains", IrType::I64, IrType::I64, IrType::Bool);
+    RuntimeBuiltin_add_1(&mut table, "p_vec_reverse", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_vec_first", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_1(&mut table, "p_vec_last", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_vec_extend", IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_2(&mut table, "p_vec_truncate", IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_vec_sort", IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_vec_clone", IrType::I64, IrType::I64);
+    RuntimeBuiltin_add_2(&mut table, "p_vec_resize", IrType::I64, IrType::I64, IrType::Void);
+    RuntimeBuiltin_add_1(&mut table, "p_vec_new_with", IrType::I64, IrType::I64);
+    return table;
+}
+
+pub fn Lowerer_register_runtime(self: &mut Lowerer) {
+    runtime_builtins_init();
+    var i: i64 = 0;
+    while i < g_runtime_builtins.len() {
+        val builtin: RuntimeBuiltin = g_runtime_builtins.get(i);
+        IrModule_add_extern(&mut self.module, builtin.backend_name, builtin.params, builtin.ret);
+        i = i + 1;
+    }
 }
 
 // --- Lower program --------------------------------------------------------
@@ -7056,6 +7135,14 @@ fn Lowerer_lower_func_body(self: &mut Lowerer, func: Func) {
     var ai: i64 = 0;
     while ai < func.annotations.len() {
         var ann: Annotation = func.annotations.get(ai);
+        // OM128: internal monomorphization provenance is metadata, not a
+        // source-level annotation the front end accepts from users.
+        if ann.name == "__generic_origin" && ann.args.len() > 0 {
+            ir_func.generic_origin = ann.args.get(0);
+        }
+        if ann.name == "__generic_args" && ann.args.len() > 0 {
+            ir_func.generic_args = ann.args.get(0);
+        }
         if ann.name == "interrupt" {
             // OM104: the annotation form `@interrupt(N)` is as much an
             // interrupt entry as the `interrupt fn` keyword form (which the

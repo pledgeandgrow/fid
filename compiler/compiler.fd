@@ -3590,11 +3590,9 @@ pub fn build_program_with_path(source: str, source_path: OptStr) -> ResultProgra
 /// This is for kernel/UEFI/bare-metal development where the program
 /// must have ZERO hidden runtime dependencies.
 pub fn build_program_no_std(source: str, source_path: OptStr) -> ResultProgram {
-    // Legacy entry point used by main.fd (--boot / --bare). Those callers do
-    // not pass the --borrowck mode through, so no-std builds reached via this
-    // function skip borrow checking entirely. Callers that have the mode
-    // should use build_program_no_std_borrowck instead.
-    return build_program_no_std_borrowck(source, source_path, "off");
+    // FC62: the no-std entry point has the hosted front end's default too.
+    // Callers with an explicit mode use build_program_no_std_borrowck.
+    return build_program_no_std_borrowck(source, source_path, "on");
 }
 
 /// No-std build that honors the borrow-checker mode ("off", "warn", "on")
@@ -3641,7 +3639,7 @@ pub fn build_program_no_std_borrowck(source: str, source_path: OptStr, borrowck_
             imp_note_imports(user);
             // In no-std mode, skip stdlib merge but DO resolve `use` imports
             // from disk (for multi-module kernels/firmware).
-            var program: Program = user;
+            var program: Program = program_new();
 
             // -- Resolve use imports from disk (no stdlib in no-std mode) ----
             var imported_modules: Vec<Program> = Vec::new();
@@ -3782,26 +3780,77 @@ pub fn build_program_no_std_borrowck(source: str, source_path: OptStr, borrowck_
                 }
             }
 
-            // Apply desugar and default trait methods
-            desugar_layers_models(&mut program);
-            desugar_phase8b(&mut program);
-            ct_sync_target();
-            program = process_gen(program);
-            fill_default_trait_methods(&mut program);
-
-            // Merge imported modules into the program (imports first, user wins)
+            // FC62: merge in the hosted pipeline's order. merge_programs gives
+            // its second argument priority, so the user must be merged last.
             var mi: i64 = 0;
             while mi < imported_modules.len() {
                 program = merge_programs(program, imported_modules.get(mi));
                 mi = mi + 1;
             }
-            // BG34: the imported modules' layer/model/component/system/
-            // state_machine/on declarations, which merge_programs keeps now,
-            // desugared as the user's were above (the user's are gone by
-            // now; a function's query statements are desugared once)
+            program = merge_programs(program, user);
+
+            // The no-std front end runs the same source-to-source passes as a
+            // hosted build. Filter each registered copy as well as the merged
+            // program so type checking cannot see a declaration @cfg removed.
+            g_cfg_features = cfg_ark_features(base_dir);
+            ct_sync_target();
+            apply_cfg_filter(&mut program);
+            var cfgmi: i64 = 0;
+            while cfgmi < imported_modules.len() {
+                var cfg_prog: Program = imported_modules.get(cfgmi);
+                apply_cfg_filter(&mut cfg_prog);
+                imported_modules.set(cfgmi, cfg_prog);
+                cfgmi = cfgmi + 1;
+            }
+            apply_cfg_filter(&mut user);
+            process_derive(&mut program);
+            synthesize_enum_eq(&mut program);
+            synthesize_struct_eq(&mut program);
             desugar_layers_models(&mut program);
             desugar_phase8b(&mut program);
-            // L8E: variadic calls packed, as the main build does
+            program = process_gen(program);
+            var ctg_errors: Vec<str> = comptime_gen_errors();
+            if ctg_errors.len() > 0 {
+                var file_ctg: str = "<stdin>";
+                match source_path {
+                    OptStr::Some(pcg) => {
+                        file_ctg = pcg;
+                    }
+                    OptStr::None => {
+                    }
+                }
+                return ResultProgram::Err(enrich_errors(ctg_errors, source, file_ctg));
+            }
+            program = expand_comptime(program);
+            var cte_errors: Vec<str> = comptime_expand_errors();
+            if cte_errors.len() > 0 {
+                var file_cte: str = "<stdin>";
+                match source_path {
+                    OptStr::Some(pce) => {
+                        file_cte = pce;
+                    }
+                    OptStr::None => {
+                    }
+                }
+                return ResultProgram::Err(enrich_errors(cte_errors, source, file_cte));
+            }
+            synthesize_enum_eq(&mut program);
+            synthesize_struct_eq(&mut program);
+            fill_default_trait_methods(&mut program);
+            program = mono_resolve_turbofish(program, turbofish_all());
+            var tf_errors: Vec<str> = mono_turbofish_errors();
+            if tf_errors.len() > 0 {
+                var file_tf: str = "<stdin>";
+                match source_path {
+                    OptStr::Some(ptf) => {
+                        file_tf = ptf;
+                    }
+                    OptStr::None => {
+                    }
+                }
+                return ResultProgram::Err(enrich_errors(tf_errors, source, file_tf));
+            }
+            // L8E: variadic calls packed, as the main build does.
             program = mono_desugar_variadics(program);
 
             // Typecheck — register imported modules first, then user
@@ -3917,9 +3966,38 @@ pub fn build_program_no_std_borrowck(source: str, source_path: OptStr, borrowck_
             } else {
                 blog_str("[build] No-std: borrow checking skipped (mode=off).\n");
             }
+            // FC62: comptime substitution has the hosted pipeline's two
+            // phases: ordinary functions before mono, concrete generic
+            // instantiations after it. Errors are compile errors in both.
+            program = substitute(program);
+            var cts_errors: Vec<str> = comptime_subst_errors();
+            if cts_errors.len() > 0 {
+                var file_cts: str = "<stdin>";
+                match source_path {
+                    OptStr::Some(pcs) => {
+                        file_cts = pcs;
+                    }
+                    OptStr::None => {
+                    }
+                }
+                return ResultProgram::Err(enrich_errors(cts_errors, source, file_cts));
+            }
             // Monomorphize
             blog_str("[build] No-std: monomorphizing...\n");
             var mono_result: Program = monomorphize(program);
+            mono_result = substitute(mono_result);
+            var cts2_errors: Vec<str> = comptime_subst_errors();
+            if cts2_errors.len() > 0 {
+                var file_cts2: str = "<stdin>";
+                match source_path {
+                    OptStr::Some(pcs2) => {
+                        file_cts2 = pcs2;
+                    }
+                    OptStr::None => {
+                    }
+                }
+                return ResultProgram::Err(enrich_errors(cts2_errors, source, file_cts2));
+            }
             return ResultProgram::Ok(mono_result);
         }
     }
@@ -6773,7 +6851,7 @@ fn ir_cache_key(source: str, source_path: str, borrowck_mode: str) -> i64 {
     g_cfg_features = cfg_ark_features(base_dir);
     val cfg: i64 = cb2_config(0, borrowck_mode, base_dir);
     g_cfg_features = saved_features;
-    return hash_str(int_to_str(hash_source(source)) + "|" + int_to_str(cfg) + "|cr" + p_getenv("FID_C_REACH") + "|la" + p_getenv("FID_LOWER_ALL") + "|ip" + p_getenv("FID_INIT_PRUNE") + "|ci" + p_getenv("FID_C_IROPT") + "|cf" + c_iropt_flag_key() + "|iv" + p_getenv("FID_VERIFY") + "|ov" + p_getenv("FID_OWN_VERIFY"));
+    return hash_str(int_to_str(hash_source(source)) + "|" + int_to_str(cfg) + "|cr" + p_getenv("FID_C_REACH") + "|la" + p_getenv("FID_LOWER_ALL") + "|ra" + p_getenv("FID_C_REGISTER_ALL") + "|ip" + p_getenv("FID_INIT_PRUNE") + "|ci" + p_getenv("FID_C_IROPT") + "|cf" + c_iropt_flag_key() + "|iv" + p_getenv("FID_VERIFY") + "|ov" + p_getenv("FID_OWN_VERIFY"));
 }
 
 /// Compile source to C code.
@@ -8440,18 +8518,18 @@ fn lint_perf_func(f: Func, warnings: &mut Vec<str>) {
 }
 
 // --- OM214: pessimizations the compiler cannot undo --------------------------
-// Two source shapes cost what the optimizer may not take back (proposal 0004
-// ownership): a by-value str/Vec/HashMap parameter the body changes is copied
-// whole at the function's entry (the caller's value is only borrowed), and
-// `x.clone()` in a loop copies all of x each iteration. Both only under
-// `--perf`, with the change that avoids the cost.
+// These source shapes cost what the optimizer may not take back (proposal 0004
+// ownership): assigning a by-value str parameter, explicitly copying a
+// str/Vec/HashMap parameter into a local, and `x.clone()` in a loop. Direct
+// by-value Vec/HashMap mutation is rejected by E079; the valid expensive shape
+// is `var local = parameter` followed by mutation. All diagnostics are under
+// `--perf` and include a source change that avoids the cost.
 
-// the function's by-value collection parameters, and those already warned of
+// the function's by-value owned parameters, and those already warned of
 var g_lp_params: Vec<str> = Vec::new();
 var g_lp_warned: Vec<str> = Vec::new();
 
-/// True for a parameter type the body would copy at entry if it changed it:
-/// `str`, `Vec<T>`, `HashMap<K, V>` taken by value (not `&`/`&mut`).
+/// True for a `str`, `Vec<T>` or `HashMap<K, V>` taken by value (not `&`/`&mut`).
 fn lint_perf_ty_owned(ty: Type) -> bool {
     match ty {
         Type::Str => {
@@ -8481,8 +8559,8 @@ fn lint_perf_in(names: Vec<str>, n: str) -> bool {
     return false;
 }
 
-/// OM214: `name` (a statement's target or a method's receiver) is changed;
-/// a by-value collection parameter is then copied at entry. Once per
+/// OM214: `name` (a statement's target or a method's receiver) is changed.
+/// Assignment to a by-value str parameter requires an owned copy. Once per
 /// parameter.
 fn lint_perf_param_changed(warnings: &mut Vec<str>, fname: str, line: i64, name: str) {
     if !lint_perf_in(g_lp_params.clone(), name) || lint_perf_in(g_lp_warned.clone(), name) {
@@ -8490,6 +8568,34 @@ fn lint_perf_param_changed(warnings: &mut Vec<str>, fname: str, line: i64, name:
     }
     g_lp_warned.push(name);
     lint_perf_warn(warnings, fname, line, "parameter `" + name + "` is changed in the body, so the whole value is copied when the function starts (parameters are borrowed).\n    Fix: take it as `&mut`, or copy it into a local only on the path that changes it.");
+}
+
+/// OM214: `var local = parameter` explicitly owns a complete copy. This also
+/// covers the valid Vec/HashMap mutation idiom; E079 rejects direct mutation
+/// of those by-value parameters. Warn once per source parameter.
+fn lint_perf_param_copied(warnings: &mut Vec<str>, fname: str, line: i64, local: str, oty: OptType, init: &Expr) {
+    // `var raw: i64 = vector` takes the raw word (proposal 0004), not an
+    // owned Vec copy. A known non-owned destination is never this warning.
+    match oty {
+        OptType::Some(ty) => {
+            if !lint_perf_ty_owned(ty) {
+                return;
+            }
+        }
+        OptType::None => {
+        }
+    }
+    match init {
+        Expr::Ident(source) => {
+            if !lint_perf_in(g_lp_params.clone(), source) || lint_perf_in(g_lp_warned.clone(), source) {
+                return;
+            }
+            g_lp_warned.push(source);
+            lint_perf_warn(warnings, fname, line, "initializing `" + local + "` from parameter `" + source + "` makes an explicit copy: the whole value is copied, whether or not the local is changed.\n    Fix: take it as `&mut` if the change must reach the caller; otherwise borrow it for reads, or copy only on the path that changes it.");
+        }
+        _ => {
+        }
+    }
 }
 
 /// True for a method that changes its receiver in place.
@@ -8628,6 +8734,7 @@ fn lint_perf_stmts(body: Vec<Stmt>, fname: str, depth: i64, base_names: Vec<str>
 fn lint_perf_stmt(s: Stmt, fname: str, depth: i64, site: i64, str_names: Vec<str>, warnings: &mut Vec<str>) {
     match s {
         Stmt::Let(n, oty, e, _, _, _, _) => {
+            lint_perf_param_copied(warnings, fname, site, n, oty, &e);
             lint_perf_expr(e, fname, depth, site, str_names.clone(), warnings);
         }
         Stmt::LetTuple(_, e, _, _) => {
@@ -9167,6 +9274,12 @@ fn c_ir_units(module: IrModule) -> IrModule {
 /// Core-name list for reach_keep_set from the cached core program (the same
 /// shape main.fd's lw_keep_set builds for the native emit path).
 fn c_reach_keep_set(program: Program) -> i64 {
+    // OM31: registration for runtime-computed names must happen before the
+    // C backend sees the module. Lower every function or its target has
+    // already disappeared before g_c_register_all can preserve it.
+    if p_getenv("FID_C_REGISTER_ALL") == "1" {
+        return 0;
+    }
     var core_names: Vec<str> = Vec::new();
     match g_stdlib_cache {
         OptProgram::Some(cp) => {
@@ -16384,7 +16497,42 @@ fn incu_canon_own_names(module: &mut IrModule) {
 /// The functions the C runtime or the generated C calls by name without an
 /// IR call (as codegen_c.fd cg_runtime_root).
 fn incu_runtime_root(name: str) -> bool {
-    return name == "Vec_to_str" || name == "HashMap_to_str" || name == "Str_dup" || name == "Str_drop" || name == "Vec_new" || name == "HashMap_new" || name == "Vec_push" || name == "Vec_get" || name == "Vec_set" || name == "Vec_len" || name == "Vec_pop" || name == "Vec_is_empty" || name == "Vec_filled_typed";
+    // OM15: map construction/printing are reachable from typed source uses;
+    // neither is an unconditional runtime root of every incremental unit.
+    return name == "Vec_to_str" || name == "Str_dup" || name == "Str_drop" || name == "Vec_new" || name == "Vec_push" || name == "Vec_get" || name == "Vec_set" || name == "Vec_len" || name == "Vec_pop" || name == "Vec_is_empty" || name == "Vec_filled_typed";
+}
+
+fn incu_map_print_type(ty: IrType) -> bool {
+    match ty {
+        IrType::Opaque(name) => {
+            return name == "HashMap";
+        }
+        IrType::Generic(name, _) => {
+            return name == "HashMap";
+        }
+        _ => {
+            return false;
+        }
+    }
+    return false;
+}
+
+fn incu_value_type(func: IrFunction, id: i64) -> IrType {
+    match IrFunction_get_inst(&func, id) {
+        OptInst::Some(inst) => {
+            return inst_result_type(inst);
+        }
+        OptInst::None => {
+        }
+    }
+    var i: i64 = 0;
+    while i < func.params.len() {
+        if func.params.get(i).id == id {
+            return func.params.get(i).ty;
+        }
+        i = i + 1;
+    }
+    return IrType::I64;
 }
 
 fn incu_live_push(pos: i64, live: i64, work: &mut Vec<i64>, name: str) {
@@ -16461,8 +16609,16 @@ fn incu_live(module: &IrModule) -> i64 {
         var k2: i64 = 0;
         while k2 < we.func.insts.len() {
             match we.func.insts.get(k2).inst {
-                Inst::Call(cn, _, _, _) => {
+                Inst::Call(cn, cargs, _, _) => {
+                    if cn == "print" && cargs.len() > 0 && incu_map_print_type(incu_value_type(we.func, cargs.get(0))) {
+                        incu_live_push(pos, live, &mut work, "HashMap_to_str");
+                    }
                     incu_live_push(pos, live, &mut work, cn);
+                }
+                Inst::Print(_, pty) => {
+                    if incu_map_print_type(pty) {
+                        incu_live_push(pos, live, &mut work, "HashMap_to_str");
+                    }
                 }
                 Inst::ConstFnRef(fr) => {
                     incu_live_push(pos, live, &mut work, c_fn_target(fr));

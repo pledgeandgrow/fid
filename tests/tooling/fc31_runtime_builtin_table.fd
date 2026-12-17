@@ -1,0 +1,65 @@
+// FC31: registered effects come from the builtin table; runtime-only names
+// retain their prefix rules and conservative default. Registration is unique.
+// Expected output:
+// fc31 runtime builtin table: PASS
+use core;
+use compiler::ir;
+use compiler::ast;
+use compiler::lower;
+use compiler::typechecker;
+
+fn fc31_effect(name: str, expected: Effect) {
+    match runtime_effects(name) {
+        OptEffectSet::Some(effects) => {
+            if !EffectSet_contains(&effects, expected) {
+                p_panic("wrong runtime effect for " + name);
+            }
+        }
+        OptEffectSet::None => {
+            p_panic("missing runtime effect for " + name);
+        }
+    }
+}
+
+fn main() -> i64 {
+    fc31_effect("p_print_int", Effect::IO);
+    fc31_effect("p_alloc", Effect::Alloc);
+    fc31_effect("p_vec_push", Effect::Write);
+    fc31_effect("p_tls_get", Effect::Read);
+    fc31_effect("p_tl_set", Effect::Write);
+    fc31_effect("p_task_token", Effect::IO);
+    fc31_effect("p_task_token", Effect::Write);
+    fc31_effect("p_prof_unregistered", Effect::IO);
+    fc31_effect("p_unregistered_future", Effect::Write);
+    match runtime_effects("ordinary_function") {
+        OptEffectSet::Some(_) => {
+            p_panic("a non-runtime function acquired runtime effects");
+        }
+        OptEffectSet::None => {
+        }
+    }
+
+    var lowering: Lowerer = Lowerer_new();
+    Lowerer_register_runtime(&mut lowering);
+    val count: i64 = lowering.module.extern_functions.len();
+    if count < 305 {
+        p_panic("runtime builtin registrations were lost");
+    }
+    var i: i64 = 0;
+    while i < count {
+        if IrModule_extern_pos(&mut lowering.module, lowering.module.extern_functions.get(i).name) != i {
+            p_panic("duplicate runtime extern at " + int_to_str(i));
+        }
+        i = i + 1;
+    }
+    Lowerer_register_runtime(&mut lowering);
+    if lowering.module.extern_functions.len() != count {
+        p_panic("registering the table twice added externs");
+    }
+    val float_at: i64 = IrModule_extern_pos(&mut lowering.module, "p_f64_from_bits");
+    if float_at < 0 || !ir_type_eq(lowering.module.extern_functions.get(float_at).ret, IrType::F64) {
+        p_panic("p_f64_from_bits lost its table signature");
+    }
+    println("fc31 runtime builtin table: PASS");
+    return 0;
+}

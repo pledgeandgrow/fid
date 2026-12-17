@@ -68,8 +68,10 @@ for pass in $PASSES; do
     bad "$pass: no stop line (see $log)"
   elif ! grep -qF "which is no instruction" "$log"; then
     bad "$pass: the message is not the injected fault (see $log)"
+  elif ! grep -qF "invariant values" "$log"; then
+    bad "$pass: the message does not name the violated invariant (see $log)"
   else
-    ok "$pass: stopped, exit $st, pass named"
+    ok "$pass: stopped, exit $st, pass and invariant named"
   fi
 
   # 3. the hook alone does nothing

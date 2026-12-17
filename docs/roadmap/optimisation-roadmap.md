@@ -1,6 +1,6 @@
 # Optimisation Roadmap — only the code a program needs, and a real C mid-end
 
-> Finished goals (5) were moved on Dec 4 2026, unchanged and with their IDs,
+> Finished goals (22) were moved on Dec 4 2026, unchanged and with their IDs,
 > to [done/optimisation-roadmap.md](done/optimisation-roadmap.md). This file keeps the open and partly done ones.
 
 > Created Dec 1 2026, at the user's request: "How can we only use what we
@@ -257,21 +257,6 @@ without a documented reason is also not done.
       runtime feature nodes and feature nodes to their dependencies; lowering,
       codegen and docs use it.
 
-- [~] OM15. Builtin printing and collection dependencies are precise (S).
-      Dec 4, fourth batch (written, not yet built or run): `HashMap_to_str`
-      and `HashMap_new` are C roots only when the live graph has an edge to a
-      `HashMap_*` or `p_map_*` function (codegen_c.fd `cg_runtime_root_now`,
-      flag set in `cg_live_push`; `cg_om15_late` adds them when the worklist
-      runs dry); the OM114 missing-callee check uses the same rule.
-      `FID_C_RT_ROOTS=all` roots them always. Vec's roots stay (the C runtime
-      builds Vecs). Left: the negative test (no map support in a program
-      without maps), the suite on ccompile.
-      Today: `cg_runtime_root` always roots Vec/HashMap/string printing and
-      collection helpers even when unused.
-      Done when: those helpers are rooted only by reachable type/use pairs;
-      negative tests prove HashMap printing support is absent from programs
-      that cannot print or use HashMap.
-
 - [~] OM16. Spawn-by-name analysis is explicit (M).
       Dec 4, fifth batch (written, not yet built or run): a string constant no
       longer roots the function of the same name unless the program can look a
@@ -317,6 +302,8 @@ without a documented reason is also not done.
       lowered nor emitted, and generic-heavy corpus programs shrink without
       semantic change.
 
+## C. A real mid-end on the C path (OM21–OM30)
+
 - [x] OM20. `fid explain --reach` answers “why is this here?” (M).
       Verified Dec 4 with build/r15 (two-step build r14 -> r15a -> r15; `check compiler/main.fd` clean; conformance 1881/1885, the 4 known task-order/native-reference failures; leak gate 23/23): tests/tooling/om20-explain-reach-check.sh PASS (path, exact use, referrers, root reason, emitted/address-taken/collectable states, admission rule, @export root, dead function absent).
       Dec 4, fifth batch (written, not yet built or run): `fid explain
@@ -348,8 +335,6 @@ without a documented reason is also not done.
       Done when: the command prints the shortest root path, admission rules,
       emitted/address-taken/linker-collectable state and the exact use or
       annotation that made a symbol live.
-
-## C. A real mid-end on the C path (OM21–OM30)
 
 - [~] OM21. The C path can run iropt behind a flag (S).
       Dec 4, second batch (written, not yet built or run): `ccompile --iropt` and `dump-c --iropt` do what FID_C_IROPT=1 does (compiler.fd `set_c_iropt`); the flag is in the IR cache key.
@@ -502,16 +487,6 @@ without a documented reason is also not done.
       Done when: `--lib`, object-like outputs, exported functions, interrupt
       entry points and no-main modules use explicit external roots; negative
       pruning still applies to their private implementation.
-
-- [~] OM39. Pruning has a safe fallback and useful diagnostics (S).
-      Today: overly aggressive pruning is hard to debug because missing code
-      appears as link errors, wrong zeros or absent runtime behavior.
-      Progress Dec 1: FID_C_PRUNE=0, FID_C_REACH=0 and FID_LOWER_ALL=1 select whole-program emission, FID_C_PRUNE_DIAG=1 reports live totals, and reach environment is part of the IR cache key; fallback behavior is documented but not yet execution-tested.
-      Progress Dec 4 (written, not yet built or run: no build since the stop of Dec 4): FID_C_PRUNE_DIAG=1 also lists each dropped function (`[c-prune] dropped: <name>`); FID_C_PRUNE_DROP=<name> forces one out of the live set, for testing the OM114 diagnostic; both in docs/verification/kill-switches.md.
-      Done when: `--whole-program`/`FID_C_REACH=0` style fallback is
-      documented and keyed into caches; verbose mode lists dropped symbols;
-      internal missing-callee errors name the reachability edge that was
-      expected.
 
 - [>] OM40. Emitted Fides-generated code is measurably smaller (M). → merged into CN38 (cons-roadmap.md), Dec 4 2026; its text is kept there.
 
@@ -703,18 +678,6 @@ without a documented reason is also not done.
 
 ## F. Portable linker dead stripping (OM51–OM60)
 
-- [~] OM51. Linker garbage-collection capability is detected (S).
-      Dec 4, third batch (written, not yet built or run): `ccompile --size -v`
-      says what section GC it used (gcc/clang `--gc-sections`, Mach-O
-      `-dead_strip`, cl `/Gy /Gw`); with tcc, which has none, `--size` says so
-      on stderr instead of skipping it silently. Left: linker detection beyond
-      the compiler family, WASI.
-      Today: the successful experiment used manual flags; the driver has no
-      portable model of which linker is in use.
-      Done when: the driver detects GNU ld/lld/MSVC/macOS/WASI capability or
-      uses conservative compiler-family defaults, exposes the decision with
-      `-v`, and never passes unsupported flags silently.
-
 - [~] OM52. ELF GCC/clang builds use section GC correctly (S).
       Verified Dec 4 with build/r15 (two-step build r14 -> r15a -> r15; `check compiler/main.fd` clean; conformance 1881/1885, the 4 known task-order/native-reference failures; leak gate 23/23): tests/tooling/om52-section-gc-check.sh ok: hello 351,744 -> 197,632 bytes on Windows, linux_hello 4,415,248 -> 4,206,768 and runs under WSL; callbacks, --lib exports and panic traces unchanged. Still left: a gcc/GNU ld ELF run and the Linux OM7/OM8 gates.
       Today: Linux builds use hardening and linker flags but not
@@ -819,15 +782,6 @@ without a documented reason is also not done.
       sectioning, GC and symbol stripping apply; user `FIDES_CFLAGS` can
       override without cache confusion.
 
-- [~] OM59. Cache and reproducibility keys include stripping decisions (S).
-      Dec 4, second batch (written, not yet built or run): the ccompile artifact key holds `size=sections+gc` under `--size` (main.fd): `-ffunction-sections -fdata-sections` and cl's `/Gy /Gw` were in no key, so `--size --cc-opt 2` could reuse a plain `--cc-opt 2` binary. The stamp key already holds every argument, CC, FIDES_CFLAGS and the FC21 registry. Left: a cache check across the modes, and LTO/visibility flags once they exist.
-      Today: incremental artifacts key on some flags already, but new section,
-      GC, visibility and LTO flags can otherwise collide.
-      Dec 6: om-c-prune-modes-check.sh now proves size/default isolation at the same explicit `--cc-opt 2`, byte-identical same-mode cache hits, and a correct return to the default artifact. The all-flags audit remains open.
-      Done when: every flag affecting bytes or link behavior is in artifact
-      keys; same-input/same-mode builds remain reproducible and different
-      modes never reuse each other's artifacts.
-
 - [ ] OM60. Linker GC delivers a sustained size reduction (M).
       Today: the manual minimal-hello experiment is a 65% reduction versus
       manual normal output.
@@ -843,13 +797,6 @@ without a documented reason is also not done.
       Done when: non-escaping scalars remain ordinary typed C local variables;
       address-taken/ownership cases stay memory-based; generated C is smaller
       and at least as fast.
-
-- [ ] OM62. Redundant stores, reloads and initializations are eliminated (M).
-      Today: values are often zeroed, stored and immediately reloaded even when
-      dataflow already proves the value.
-      Done when: lowering/codegen emits direct SSA-like C temporaries where
-      valid; memory operations drop measurably on corpus programs with no
-      aliasing or ownership regressions.
 
 - [ ] OM63. C types carry more precise information (L).
       Today: much generated code uses `void*`, `int64_t` and casts even for
@@ -944,20 +891,6 @@ without a documented reason is also not done.
       calls, suspension points or debugger-observable boundaries while exact
       panic lines remain correct.
 
-- [~] OM73. Logical frame push/pop overhead is reduced (M).
-      Dec 4, fourth batch (written, not yet built or run): under -g a function
-      whose every instruction is quiet (OM72's list), a branch, a switch or a
-      return pushes no logical frame and stores no line (codegen_c.fd
-      `cg_fn_frameless`, `g_cg_tf` for the push, the three pops and the line
-      stores): no trace can stop in it. Builds without -g push none already
-      (AGENTS.md #15). `FID_C_LINE_ALL=1` keeps every frame. Left: the CN73
-      trace tests under -g, wider elision (leaf functions with loads).
-      Today: every generated function pushes and pops a logical frame, even
-      leaf functions whose physical frames or callers would suffice.
-      Done when: leaf/elidable frames are omitted where trace accuracy is
-      preserved, or represented compactly; inline behavior and CN73 tests are
-      part of the proof.
-
 - [x] OM74. Panic metadata strings are deduplicated and compacted (S).
       Verified Dec 6 with build/ci-audit/fid-final-windows-c/fid.exe (fid 1.0.0+dev, tree 9350205a): dump-c --stats on hello.fd prints "panic file names: 3 distinct, 41 bytes stored (2551 as one literal per function); index 175 bytes (1400 as pointers)" (log build/om10/om74-stats.log), and om-c-prune-modes-check.sh passes "ok om74 stdlib/core.fd stored once in the panic file table".
       Dec 4, fifth batch (written, not yet built or run): the per-function
@@ -998,40 +931,6 @@ without a documented reason is also not done.
       panic correctness, and measures the byte saving separately from linker
       GC.
 
-- [ ] OM77. Trace correctness is independent of inlining choices (M).
-      Today: logical frames were introduced because physical C frames are
-      unreliable after optimization/inlining.
-      Done when: inlining can increase without losing required logical frames;
-      tests cover inlined leaf, cross-function panic, callback and optimized
-      release modes.
-
-- [~] OM78. Profiling anchors and lookup tables are conditional (S).
-      Verified Dec 4 with build/r15 (two-step build r14 -> r15a -> r15; `check compiler/main.fd` clean; conformance 1881/1885, the 4 known task-order/native-reference failures; leak gate 23/23): om42-c-decls-check: a --profile C has the sampler and starts it, `fid profile` builds and runs. Still left: the `__p_prof_anchor` decision (kept: `fid profile --pid` needs it) and co5-profile-pid-check.sh.
-      Dec 4 (written, not yet built or run): what reads each structure was
-      checked. `fid profile`'s sampler (the `#ifdef P_PROFILE` text, 3.5 KB
-      of hello's C, and the two P_PROFILE lines of the C main) is written
-      only into a `ccompile --profile` C, the one build that defines
-      P_PROFILE (codegen_c.fd `cg_om78_sampler_on`,
-      `cg_emit_profile_sampler`; emit_runtime_impl is split there, its tail
-      is `emit_runtime_impl_rest`). Switch: `FID_C_OFF=profsampler`. Kept,
-      each with its reader: `__p_prof_anchor` (and the volatile read of it
-      in `__p_fn_name` that keeps it linked) because `fid profile --pid`
-      may attach to any running C-built program (CO5;
-      co5-profile-pid-check.sh asserts it in a plain build) — it already
-      goes with `--size` (OM48); dropping it by default needs CO5's
-      contract changed (an opt-in such as a build flag), not a C-generator
-      decision. `__p_fns`, `__p_fn_name`, `__p_fn_file_at` and
-      `__p_fn_lines` are read by panic traces, the leak report and the
-      FID_PROF sampler (DB9, `FID_PROF=1 ./prog`, also documented for every
-      build). Check: tests/tooling/om42-c-decls-check.sh (no sampler text in
-      a plain build, the sampler and its start in a --profile C, `fid
-      profile` samples, the anchor and trace tables stay). Left: run it,
-      and co5-profile-pid-check.sh; the anchor decision above.
-      Today: `__p_prof_anchor` and function lookup support are emitted as part
-      of the standard shape.
-      Done when: profiling-only structures are omitted unless profiling or an
-      observable lookup needs them; binary-size and profiler tests both pass.
-
 - [ ] OM79. Panic/unwind dependencies are minimized (M).
       Today: logical traces coexist with platform unwinding, crash handlers,
       embedded longjmp paths and core-filtering logic.
@@ -1069,21 +968,6 @@ without a documented reason is also not done.
       Done when: CLI options or config expose off/fast/size/aggressive Fides
       optimization independently of `--cc-opt`; invalid combinations are
       diagnosed; defaults are documented.
-
-- [ ] OM83. LTO is supported where beneficial (M).
-      Today: single-translation-unit builds already see everything, but
-      incremental/unit builds compile separate objects and cannot optimize
-      across them.
-      Done when: supported toolchains can use LTO for unit builds; compile-time,
-      memory, size and runtime are measured; unsupported combinations fall
-      back safely.
-
-- [ ] OM84. Internal symbols have internal linkage/visibility (M).
-      Today: generated functions and runtime helpers may be globally visible,
-      inhibiting stripping and polluting library ABIs.
-      Done when: non-exported definitions are `static` or hidden where legal;
-      exported library functions remain visible; symbol counts and dynamic
-      lookup behavior are tested.
 
 - [ ] OM85. Incremental units participate in pruning correctly (L).
       Today: `--inc` cuts output per module/unit; explicit object files are
@@ -1340,24 +1224,6 @@ trustworthy". They close before OM31–OM40 may flip to `[x]`.
       user-level symbols at all, not even live ones, so `@export` means nothing
       there yet; that gap is a native-backend issue of its own.
 
-- [~] OM105. Runtime-required symbols are audited automatically (M).
-      Dec 4, fifth batch (written, not yet built or run):
-      tests/tooling/om105-runtime-roots-check.sh reads every `pub fn` of
-      stdlib/core.fd (not `p_`/`__`), finds each one the C runtime calls by
-      name inside the string literals codegen_c.fd writes, and fails on any
-      that `cg_runtime_root` does not root (static, no build). Its first run
-      found `Vec_sort` (the runtime's `p_vec_sort` calls it) missing; it is
-      rooted now, and the check passes with 12 core functions. Left: the
-      generated dispatch's callees (OM114 catches them at C generation), the
-      CI step.
-      Today: `cg_runtime_root` is a hand-maintained list; the handwritten runtime
-      and generated dispatch already reference `Vec_remove`/`Vec_reverse`/
-      `Vec_truncate`, and the list was wrong the first time.
-      Done when: a script extracts every Fides-level symbol the handwritten runtime
-      and generated dispatch can call, compares it with the effective roots, and
-      CI fails on any gap; adding a runtime helper cannot silently drop a symbol
-      again.
-
 - [~] OM106. Write-only globals are eliminated precisely (M).
       Dec 4, fifth batch (written, not yet built or run): a live scalar global
       (integer, float, bool) with a literal initializer whose every GlobalAddr
@@ -1376,13 +1242,6 @@ trustworthy". They close before OM31–OM40 may flip to `[x]`.
       decided, documented and tested; initialization order is unchanged for the
       globals that remain.
 
-- [ ] OM107. Extern interface types are precise (M).
-      Today: one live extern declaration keeps every struct layout in the module
-      because AST types are not translated into IR-level struct usage.
-      Done when: extern parameter/return types are mapped to exact struct layouts,
-      the keep-all fallback is removed, FFI struct-by-value tests pass, and a
-      negative test proves an unrelated layout is absent.
-
 - [~] OM108. Global initializer observability uses effects, not shape (M).
       Today: every non-literal initializer is retained as "potentially observable",
       including pure ones like a Vec constant built at startup.
@@ -1391,14 +1250,6 @@ trustworthy". They close before OM31–OM40 may flip to `[x]`.
       are pruned with their edges; effectful ones keep exact ordering; tests cover
       pure, allocating, I/O and panicking initializers.
 
-- [~] OM109. Dead initializers do not root functions (S).
-      Today: every global initializer is scanned for name edges before liveness,
-      so a string in an unused global's initializer can keep a function alive.
-      Progress Dec 4 (written, not yet built or run: no build since the stop of Dec 4): only observable initializers (calls, allocations past a literal) are roots; a global's other initializer edges are followed when a live instruction names the global (`GlobalAddr` in the worklist, once per global). FID_C_INIT_ROOTS=all restores every initializer as a root. om-c-prune-modes-check.sh: a function named only by a dead global's initializer is absent, one named by a live global's is kept.
-      Done when: only initializers of globals that survive (or are observable)
-      contribute edges; a negative test proves the dead-initializer case; dynamic
-      lookup tests still pass.
-
 - [ ] OM110. Reachability has one shared implementation (L).
       Today: `compiler/reach.fd` (AST), `cg_compute_live` (IR), `cg_unused_link_libs`
       (a second IR traversal), pe88 pruning and iropt deadf each encode roots and
@@ -1406,23 +1257,6 @@ trustworthy". They close before OM31–OM40 may flip to `[x]`.
       Done when: one module defines root kinds and edge kinds with per-stage
       configuration, all five consumers use it or a documented layered interface,
       and a test compares expected sets at each stage on the corpus.
-
-- [~] OM111. Link-library selection consumes the final live graph (S).
-      Today: `cg_unused_link_libs` re-implements its own worklist traversal with
-      slightly different rules from `cg_compute_live`.
-      Progress Dec 4 (written, not yet built or run: no build since the stop of Dec 4): `cg_unused_link_libs(module, graph_ready)` reads the extern set of the emission graph (`g_cg_live_externs`, `cg_live_graph`); its own worklist (`cg_ul_push`) is deleted. The graph is computed with pruning off too, so FID_C_PRUNE=0 still leaves out the library only dead code calls. `ccompile --inc`'s PLINK summary passes `graph_ready=false` and gets the whole module's graph. A library is now also linked when a live function names one of its functions in a string or in inline assembly (before: only a call or a function reference). om-c-prune-modes-check.sh: the live function's library has its PLINK line, the dead one's not, with pruning on and off.
-      Done when: library selection reads the same extern-liveness set computed for
-      emission; the duplicate traversal is deleted; link-line tests for used and
-      unused libraries pass.
-
-- [~] OM112. Repeated compilation in one process is correct (S).
-      Progress Dec 6 (run with build/ci-audit/fid-final-windows-c/fid.exe under Git Bash): om112-serve-repeat-check.sh exits 1 — requests 0, 2, 3, 6 are byte-identical to fresh processes, but all three program-b requests (1, 4, 7) wrote no C even from a fresh ccompile in this environment, and served request 5 (a plain) differs from the fresh process's C only in the panic file-table order (__p_ff1/__p_ff2 swapped: "c.fd" before vs after "stdlib/core.fd"). Gap: the file-table order still depends on serve state (log build/om10/om112.log).
-      Today: `g_cg_live` and the ancillary sets are global mutable state; `fid serve`
-      and the LSP compile many programs in one process.
-      Progress Dec 4 (written, not yet built or run: no build since the stop of Dec 4): `cg_reset_state()` (codegen_c.fd) empties the live sets and resets register-all, `--size`, the OM47/OM48 flags, the OM114 message and the extern function-parameter casts (g_c_ext_fn_params, which grew across requests before); main.fd `serve_reset_backend_state` calls it, and `iro_set_keep_dbg_slots(false)` (OM134's `-g` switch). With pruning off the live sets are now computed rather than left from the request before. tests/tooling/om112-serve-repeat-check.sh: one `fid serve` builds three programs (dead code, a trait object, a spawn by name) eight times with and without `--size`, and each request's C must equal a fresh `fid ccompile`'s byte for byte.
-      Done when: a test compiles alternating pruning/fallback/different programs
-      repeatedly in one process and the generated outputs are byte-identical to
-      fresh-process outputs; no state leaks across compilations.
 
 - [ ] OM113. Incremental and cached C builds prune identically (M).
       Today: `--inc` split units and the IR cache interact with emission order;
@@ -1494,24 +1328,6 @@ trustworthy". They close before OM31–OM40 may flip to `[x]`.
 
 These goals come from the shape of `compiler/iropt.fd`, `compiler/ssa.fd`, `compiler/iropt_me.fd` and the fact that the C and native pipelines still use optimizer output differently. They are about making optimization a reliable compiler layer rather than a collection of passes.
 
-- [~] OM121. Pass pipelines are declarative and inspectable (S).
-      Dec 4, opt-tooling batch: tests/tooling/om121-pipeline-check.py compares
-      order-mode and sorted `FID_IROPT_STATS` pass sets, duplicate names and
-      repeat determinism. Smoke: PASS on tests/midend/fold.fd with
-      build/r14/fid.exe (31 passes, stable first-run order). The declarative
-      backend pipelines and `fid explain` surface remain open.
-      Dec 4, third batch (written, not yet built or run):
-      `FID_IROPT_STATS=order` lists the passes in the order they first ran
-      with how many times each ran (iropt.fd `iro_stats_order`). Left: the
-      backends' pipelines, `fid explain`, a test comparing the list with
-      execution.
-      Today: pass order and interaction are embedded in imperative driver code and environment kill switches.
-      Done when: each backend uses a named pipeline description; `fid explain` can print the exact ordered passes, repetition count and enabled rewrites; tests compare the printed pipeline with execution.
-
-- [ ] OM122. Every pass has an input/output invariant contract (M).
-      Today: individual passes document local intent, but SSA form, block parameters, memory representation and terminator validity are not uniform contracts.
-      Done when: each pass declares required and preserved invariants; a debug pipeline validates them at pass boundaries; violations name the pass and invariant.
-
 - [ ] OM123. Checked arithmetic has one semantic lattice (M).
       Today: checked overflow, wrapping operations, unchecked hints and removable pure arithmetic are encoded in several places.
       Done when: one representation distinguishes may-panic, wrapping, unchecked-proven and poison-free arithmetic; C, native and interpreter tests all agree on edge cases.
@@ -1519,11 +1335,6 @@ These goals come from the shape of `compiler/iropt.fd`, `compiler/ssa.fd`, `comp
 - [ ] OM124. The IR interpreter is the optimization oracle (M).
       Today: backend differential tests are strong, but there is no fast oracle for comparing pre- and post-pass IR on directed inputs.
       Done when: a harness evaluates original and optimized IR on generated inputs, compares results, panics and allocation-visible behavior, and is wired into optimization tests.
-
-- [~] OM125. Pass effectiveness is measured per pass (S).
-      Dec 4, second batch (written, not yet built or run): under FID_IROPT_STATS=1 each per-function pass's line also gives the instructions it removed and added over the functions it changed ("iropt: pass gvn: 12 ms (840 calls, -3120 +410 instructions)"; iropt.fd `iro_pass_delta`). Left: module-level passes (inline, spec, ...) and peak memory.
-      Today: `FID_IROPT_STATS` counts some activity, but there is no standard cost/benefit report.
-      Done when: each pass reports instructions removed, instructions added, compile time and peak memory; the report is stable enough for CI regression comparisons.
 
 - [~] OM126. Optimization reaches deterministic fixed points (M).
       Dec 4, opt-tooling batch: tests/tooling/om126-fixedpoint-check.py hashes
@@ -1537,10 +1348,6 @@ These goals come from the shape of `compiler/iropt.fd`, `compiler/ssa.fd`, `comp
 - [ ] OM127. Pass memory use is bounded by design (M).
       Today: large self-hosted modules already stress commit charge; some analyses clone whole functions or modules.
       Done when: hot passes use indexed bitsets or persistent deltas rather than repeated whole-module copies; a compiler-module benchmark records peak memory before and after.
-
-- [ ] OM128. Generic instances keep useful optimization provenance (M).
-      Today: monomorphized functions carry little information about the source generic, type arguments and duplication cost.
-      Done when: instances record provenance without affecting correctness; reports can group optimization and size cost by generic origin; dead-instance tests remain green.
 
 - [ ] OM129. Inlining uses one cost model everywhere (M).
       Today: profitability heuristics are spread across inline-related passes and backend assumptions.
@@ -1579,6 +1386,10 @@ These goals come from the shape of `compiler/iropt.fd`, `compiler/ssa.fd`, `comp
       builds by default) or a LIMIT/ROUNDS subset as a gate, triage of
       its first failures, and a subset in verify-nightly; then [x].
 
+## M. Scalar, memory and dataflow optimization (OM133–OM145)
+
+`lower.fd` still represents many scalar locals through alloca/load/store memory even when SSA promotion later removes much of it. These goals close the remaining representation and dataflow gaps without weakening zeroization, persistence or panic behavior.
+
 - [x] OM131. Optimization explanations are actionable (S).
       Verified Dec 4 with build/r16 (two-step build r15 -> r16a -> r16; `check compiler/main.fd` clean; conformance 1881/1885, the 4 known task-order/native-reference failures; leak gate 23/23; LSP probes, midend 114 ok, switch-check ok): tests/tooling/om131-explain-reasons-check.sh PASS. Two fixes on the way: its branch cases used functions the mid-end inlines and folds at their only call (nothing missed, so nothing to report): the parameter case is now a function that stays (two calls combined with `-`: a `+` or a self-call is turned into a loop by tail-recursion elimination), the global case a recursive one; and checks.fd explain_slot_param names the parameter when the branch reads a slot whose only store is that parameter.
       Dec 4 (written, not yet built or run): `fid explain <file.fd> --missed [<name>]` (iropt.fd `iropt_explain_missed`; without a name, the program's own functions) prints one line per optimization not made, each naming its constraint (alias, effect, ownership, panic, input, size): scalar replacement of a small local Vec, probed on a copy with LF14's own tests (`iro_vs_dbg` reasons mapped by `iro_vs_constraint`; a Vec that could go says vecsroa is opt-in); each second owner the ownership rule needs (checks.fd `explain_missed_copies`, CP4's reason); each branch iropt_native did not fold, with what its condition depends on (checks.fd `explain_branch_why`: a parameter, a global or slot read, a call, a block parameter); each call it left with the inliner's reason and a `[<kind> constraint]` suffix (`iro_why_constraint`; `iro_not_inlined_why` now names the callee of a blocking call, and a panic call as such); each runtime check kept, with the range analysis' reason. Flag in cli.fd and main.fd fid_known_flags. Test: tests/tooling/om131-explain-reasons-check.sh (FID=; six programs: Vec handed to a call, Vec at an unproved index, branch on a parameter, branch on a global, a Vec copy, a recursive call). Left: build, run the test, fix expectations the build disagrees with.
@@ -1591,10 +1402,6 @@ These goals come from the shape of `compiler/iropt.fd`, `compiler/ssa.fd`, `comp
       Today: optimization coverage is mixed into broad bootstrap tests.
       Done when: `tests/midend/` or an equivalent corpus contains small directed cases per pass with exact IR or generated-output expectations and runs in normal verification.
       Progress Dec 4 (written; corpus run on build/r14/fid.exe, the new tagcse pass not yet built): tests/midend/ holds 16 programs (fold, sccp, gvn, licm, dse, dce, inline, promote, loops (iv/unroll), version, devirt, tailcall, paramrange, forward, matchfacts, tagcse), each with an `// Expected output:` block, a case where its pass fires and edge cases where it must not (aliasing write, `&mut` callee, printing/global-writing call, zero-trip loop with a division by zero, i64 limits, NaN), and `//@ pass: <FID_IROPT_OFF value>` lines; tests/midend/README.md. scripts/midend-check.sh (FID, default release/fid.exe; MIDEND_MODES, MIDEND_OFF) runs each on `run`, `emit` and `emit --nat` (Windows) and rebuilds the native lanes once per `//@ pass:` line with that switch off: 114 ok, 0 failed on r14. Left: run it on a compiler with tagcse built in; hook it into normal verification (verify-nightly / scripts/nattools-gates.sh); IR-level expectations (the corpus checks output only).
-
-## M. Scalar, memory and dataflow optimization (OM133–OM145)
-
-`lower.fd` still represents many scalar locals through alloca/load/store memory even when SSA promotion later removes much of it. These goals close the remaining representation and dataflow gaps without weakening zeroization, persistence or panic behavior.
 
 - [ ] OM133. SSA promotion coverage is complete and reported (M).
       Today: promotion handles plain locals, but unsupported shapes disappear into generic memory behavior with no report.
@@ -1892,20 +1699,6 @@ The native backends already run stronger machine-level passes. These goals make 
       Today: arithmetic legality, checked operations, memory ordering and ABI lowering are rediscovered in separate backends.
       Done when: a shared target-description layer exposes operation costs, widths, alignment and calling constraints; C and native backends consume it consistently.
 
-- [~] OM188. C/native optimization parity is reported automatically (S).
-      Dec 4, sixth batch (written, not yet built or run):
-      tests/tooling/om188-parity-report.py runs the mid-end on each program of
-      tests/opt/corpus and tests/midend on the C path (FID_C_IROPT=1 dump-c)
-      and the native path (emit), reads both `iropt:` stat lines into pass ->
-      functions changed, and reports each pass whose counts differ, with the C
-      object and native executable sizes; tests/opt/parity-notes.txt lists the
-      intentional differences (dead functions, envtrim) and `--check` fails on
-      an unexplained one. Left: running it; operation counts of the final
-      code.
-      Today: it is hard to know whether a missed optimization belongs to the mid-end, C backend or native backend.
-      Done when: a report compares normalized IR and final operation counts per backend on the corpus; intentional differences are annotated.
-      Dec 6: the report now builds and links both paths and prints normalized IR and decoded final-instruction counts. On fold.fd it builds cleanly but reports C IR 145 -> 82 versus native 9042 -> 8011 and 20 unexplained differences. FID_LOWER_ALL=1/FID_PE_PRUNE=0 do not make the populations equivalent: native merges its IR runtime while C links the handwritten C runtime. Whole-module differences therefore remain structural, not evidence of a particular optimizer defect; a common per-function comparison is still needed.
-
 - [~] OM189. ABI behavior has executable oracle tests (M).
       Dec 4, opt-tooling batch: tests/tooling/om189-abi-oracle.py compares
       interpreter, native-emitter and C-backend behavior on the ABI-focused
@@ -1918,6 +1711,13 @@ The native backends already run stronger machine-level passes. These goals make 
 - [ ] OM190. Backend peepholes run after semantic optimization (S).
       Today: target peepholes can duplicate work that a canonical mid-end form would have eliminated everywhere.
       Done when: machine peepholes consume canonical optimized IR and are reserved for target-specific instructions; duplicated mid-end rewrites are removed.
+      Dec 16 investigation: both native drivers already run `iropt` before MIR
+      lowering, and `test_machine_isel.fd` has identical output with `mirfold`
+      on/off under FID_VERIFY=1 using `build/goal-om15/fid-linux5`. However,
+      `ng_peep_fold`'s constant compare/branch/check and extension folds are
+      also the completed TG18 behavior. Removing them merely to satisfy this
+      wording would regress that feature; separating mid-end-duplicated folds
+      from folds of constants introduced by MIR lowering remains necessary.
 
 - [ ] OM191. SIMD lowering has a portable abstraction (L).
       Today: vectorization and `@simd` behavior are split across target-specific encoders and checked-op logic.
@@ -2044,18 +1844,6 @@ Fides' differentiators are effects, capabilities, regions, constant-time/secret 
       boundaries on a directed corpus.
       Today: casts, aliasing, unaligned access, integer conversion and object lifetime are reviewed manually.
       Done when: generated C passes UBSan/ASan/strict-aliasing lanes on a directed corpus; exceptions are isolated behind documented implementation-defined boundaries.
-
-- [~] OM214. The compiler warns about optimization pessimizations it cannot fix (S).
-      Dec 4, fourth batch (written, not yet built or run): `fid lint --perf`
-      also names two costs the optimizer cannot undo (compiler.fd
-      `lint_perf_param_changed`, `lint_perf_ty_owned`): a by-value
-      `str`/`Vec`/`HashMap` parameter the body assigns or changes in place
-      (push, set, insert, remove, ...), which is copied whole at entry, once
-      per parameter; and `x.clone()` in a loop. Each has its Fix line. Left:
-      triage on the stdlib and the compiler (`str_names.clone()` in loops will
-      show), tests.
-      Today: users receive little feedback when source shape defeats ownership, inlining or region optimization.
-      Done when: opt-in diagnostics identify common pessimizations with suggested source changes; no diagnostic fires on the standard library or compiler without triage.
 
 - [ ] OM215. Rewrite rules are mined from real missed optimizations (L).
       Today: rewrite rules are hand-authored from known algebraic shapes.

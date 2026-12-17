@@ -41,6 +41,12 @@ profiling-only C metadata, and `aggressive` prunes and runs the mid-end.
 `--fid-opt size` does not imply the C and linker flags of `--size`; `off`
 rejects `--size` and `--iropt`. See [tool.md](tool.md#builds-and-caches).
 
+On `ccompile --inc`, `--lto` gives GCC, Clang and `zig cc` `-flto` for both
+unit compilation and the final link, allowing cross-unit optimization. The
+option participates in the object and artifact cache keys, so plain and LTO
+objects cannot be mixed. TCC has no LTO: it prints a note and safely builds
+ordinary units instead. Whole-program C builds need no separate LTO flag.
+
 The interpreter (`fid run`) has no modes: it runs the IR as lowered.
 
 ## 2. What every build does
@@ -155,19 +161,65 @@ The default mode is the fast one. Beyond it:
   limits ([simd-annotation.md](simd-annotation.md)).
 - `fid explain f.fd [name]` prints which checks the optimizer removed and
   which it kept, and why (CP3); `fid explain f.fd --alloc` where a
-  function allocates (CP2); `fid lint --perf` quadratic patterns in loops
-  (CP9).
+  function allocates (CP2); `fid lint --perf` reports quadratic loop patterns,
+  explicit whole-value copies of owned parameters, and ownership copies that
+  source changes can avoid (CP9, OM214).
 
 ## 6. The IR optimizer
 
-The mid-end runs on the native paths only: pe_ir (`fid emit` on Windows)
-runs `iropt_native`; the machine layer runs `iropt_native`, then
+The mid-end runs on the native paths by default: pe_ir (`fid emit` on
+Windows) runs `iropt_native_pe`; the machine layer runs `iropt_native`, then
 `rules_run` (rules.fd) and `egraph_run` (egraph.fd); `fid wasm` runs
 `iropt_native_wasm` (inline2 and unroll off unless `FID_IROPT_ON` names
-them). `FID_PE_RULES=1` adds the rules and the e-graph on pe_ir. The C
-path runs none of it. Every pass keeps the program's meaning; when in
-doubt it does nothing. Only functions `main` reaches are optimized
-(`midreach`).
+them). `FID_PE_RULES=1` adds the rules and the e-graph on pe_ir. The C path
+uses its environment-preserving `c` pipeline only with `--iropt` or
+`FID_C_IROPT=1`. Every pass keeps the program's meaning; when in doubt it
+does nothing. Only functions `main` reaches are optimized (`midreach`).
+
+`fid explain f.fd --pipeline native|pe|c|wasm` prints the named pipeline's
+ordered `pipeline-pass` rows, module/function scope, configured repetition,
+the required and preserved invariants, the ordered passes inside `midend`, and
+the enabled rule and e-graph rewrites. Every pass requires and preserves
+`values,cfg,terminators,memory-types`; module boundaries additionally check
+`call-arity`. These names describe only what `irverify.fd` validates: value
+definition/dominance, CFG targets, reachable-block terminators, Store's
+float/word representation and direct-call argument counts. They do not claim
+that this structural verifier proves ownership or panic semantics.
+It reads the same `FID_IROPT_ON`, `FID_IROPT_OFF`, `FID_NAT_OFF`,
+`FID_RULES_OFF` and `FID_EGRAPH_OFF` switches as a build. For example,
+`--pipeline c` never lists `envtrim`, whose signature change the C ABI cannot
+make; `--pipeline wasm` omits inline2 and unroll unless explicitly enabled.
+The report lowers but does not optimize the input. The regression gate
+`tests/tooling/om121-pipeline-check.py` compares its native rows with
+`FID_IROPT_STATS=order` from an actual `fid opt` run.
+
+`fid opt <file> --pipeline native|pe|c|wasm` runs the selected description and
+prints the resulting IR; the default is `native`. The C and Wasm entries apply
+the same ABI and pass-default choices as their real code generators. An unknown
+pipeline is rejected rather than silently running native.
+
+`fid opt <file> --generics` additionally writes generic-instance provenance and
+cost rows to stderr, leaving the optimized IR on stdout unchanged. Each instance
+records the originally requested generic (including `Struct::method` origins),
+its type arguments in declaration order, its before/after IR instruction counts,
+and whether it survived or was pruned. `generic-origin` rows aggregate instance
+counts and instruction deltas by source generic. A specialization keeps the
+origin and arguments of the request that selected it. These sizes measure IR
+instructions, not native machine-code bytes. Provenance is preserved by IR
+serialization, translation-validation snapshots and the optimizer memo key;
+`tests/tooling/om128-generic-provenance-check.py` also exercises cold and warm
+lowered-IR and optimizer caches.
+
+For C/native parity, `tests/tooling/om188-parity-report.py` runs both named
+pipelines on the same lowered module with `envtrim` disabled in both. This is
+necessary because C retains its uniform environment-word ABI. The report
+compares pass activity, per-pass instruction deltas, complete normalized IR,
+and per-function IR operation counts. It separately builds and disassembles
+both linked images. Their instruction totals include different runtime
+implementations—native merges IR runtime functions while C links its
+handwritten runtime—so unequal final totals alone are not optimizer defects.
+`--check` fails on unexplained IR/pass differences or build/disassembly errors;
+`tests/opt/parity-notes.txt` records specific intentional differences.
 
 ### Order (`iropt_native`)
 
@@ -200,8 +252,18 @@ doubt it does nothing. Only functions `main` reaches are optimized
    `vsafecall` (functions that leave every Vec of their caller as it was,
    for the backend's counted-loop proof) and the library-facts file.
 
-`FID_IROPT_STATS=1` prints counts per pass (`=order`: the order they ran);
-`fid emit --time` the time per pass.
+`FID_IROPT_STATS=1` prints a cost/benefit row per pass (`=order`: the order
+passes first ran). Each row contains its aggregate compile time and call count,
+net instructions removed and added over all invocations, and `peak-rss`, the
+largest resident-memory size sampled immediately before or after an invocation
+of that pass. The memory field is per-pass boundary evidence, not a claim that
+all process memory was allocated by that pass; it is `-1` where the OS provides
+no resident-size query. Timing and RSS naturally vary with the host. CI uses
+`tests/tooling/om125-pass-effectiveness-check.py` to compare the deterministic
+pass order, call counts and instruction deltas, validate the measurement
+fields, and prove that reporting does not change optimized IR. Module passes
+such as `spec` and hand-timed function passes use the same counters as the
+ordinary per-function passes. `fid emit --time` prints the time per pass.
 
 ### Defaults
 
@@ -404,8 +466,6 @@ that was expected (OM114), not a wrong result at run time.
 
 - There is no single `-O` level for the Fides mid-end apart from
   `--debug` (OM82); its passes are switched one by one.
-- No link-time optimization across separately compiled units (`ccompile
-  --inc`): a whole-program build already sees everything (OM83).
 - The C path runs no IR optimizer: the C compiler optimizes it.
 - Panic detail is the same in every mode (OM75, OM76 not built).
 - `FID_C_REGISTER_ALL`, the `--size` profiling cut and the dropped-function

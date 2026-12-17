@@ -14,7 +14,7 @@ unknown flag is an error naming the closest known one.
 | Command | What it does |
 |---|---|
 | `run <file> [args]` | Interpret the program. `--leaks` / `--checked-alloc` rebuild it through C with the debug allocator; `--record <trace>` records it for `replay`; `--trace f,g` prints each call of `f` and `g` with arguments and result; `--timeout`, `--max-recursion` |
-| `ccompile` (`compile`) `<file> -o <out>` | Through C and a C compiler (`CC`: zig cc, cl, gcc, clang, tcc). `--target`, `--cc-opt 0\|1\|2\|3\|s`, `--debug`, `--release`, `--size`, `--inc`, `--profile`, `--coverage`, `--leaks`, `--checked-alloc` |
+| `ccompile` (`compile`) `<file> -o <out>` | Through C and a C compiler (`CC`: zig cc, cl, gcc, clang, tcc). `--target`, `--cc-opt 0\|1\|2\|3\|s`, `--debug`, `--release`, `--size`, `--inc` (`--lto` enables cross-unit optimization except on TCC), `--profile`, `--coverage`, `--leaks`, `--checked-alloc` |
 | `emit` / `build <file> -o <out>` | Native, no C compiler: pe_ir on Windows; `--nat` and `--target aarch64-linux\|riscv64-linux\|x86_64-linux\|aarch64-macos\|…` the machine layer (OS-first spellings such as `linux-arm64` also work); `--bare`, `--boot`, `--uefi`, `--elf`; `--via-c` goes through C. `-g`, `--profile-use`, `--validate`, `--checked-alloc`, `--leaks` |
 | `wasm <file> [-o <out>] [--wat]` | WebAssembly (WASI) |
 | `gpu <file> --target spirv\|ptx` | GPU code |
@@ -31,7 +31,7 @@ unknown flag is an error naming the closest known one.
 | `test [<file>]` | A file's `test_*`, `@test` and `bench_*` functions, or the whole `tests/bootstrap/` suite. `--filter`, `--jobs`, `-run <test>/<row>`, `--coverage`, `--fail`; each test runs with `FIDES_TEST_NOW` and `FIDES_TEST_SEED` fixed (`--real-clock` opts out) |
 | `fuzz <file> [--seeds N]` | The file's `fuzz_*(data: Vec<u8>)` targets on N inputs (1000), coverage-guided; failing inputs are kept under `testdata/fuzz/<target>/` and replayed by `fid test` ([fuzzing.md](../guides/fuzzing.md)) |
 | `doctest <file\|dir> [--emit]` | The `/// Example:` blocks as programs |
-| `lint <file> [--perf]` | Unused functions and imports, `unwrap()` outside tests; `--perf`: quadratic patterns in loops |
+| `lint <file> [--perf]` | Unused functions and imports, `unwrap()` outside tests; `--perf`: quadratic loop patterns and avoidable ownership/whole-value copies |
 | `fix <file> [--check]` | Apply the suggested fixes, each kept only when it removes an error |
 | `fmt <file> [--check] [-w]` | Formatter |
 | `explain <file> [<fn>]` | Runtime checks the optimizer removed or kept, and why; `--alloc`: where a function allocates |
@@ -56,7 +56,7 @@ unknown flag is an error naming the closest known one.
 | `profile <file>` | Build with `--profile`, run, print the top functions; `--pid` samples a running program |
 | `bench <file> [-n N]` | Run an executable N times |
 | `tokens`, `ast` (`--json`), `ir`, `dump-c`, `sourcemap` | Front-end dumps; `dump-*` aliases (`dump-tokens`, `dump-ast`, `dump-ir`) |
-| `opt <file> [--fn f]` | The IR after the IR optimizer |
+| `opt <file> [--fn f] [--pipeline native\|pe\|c\|wasm] [--generics]` | The IR after the selected backend's IR optimizer; default `native`; `--generics` reports per-origin instance and IR-instruction costs on stderr |
 | `dump-mir`, `disasm <file\|exe>`, `codegen` | Machine IR after allocation; machine code as instructions; `codegen --elf\|--coff\|--macho <o>` writes an object |
 | `emit-ir <f.fir>` | The machine layer on saved IR |
 | `split-c <c> <prefix> <n>` | Cut generated C into a header and n units (the bootstrap uses it) |

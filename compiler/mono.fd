@@ -2325,11 +2325,11 @@ pub fn mono_method_inst(struct_name: str, gen_func: Func, impl_tps: Vec<str>, su
             if chosen > 0 {
                 val cf: Func = cands.get(chosen);
                 val ssub: Vec<SubstEntry> = infer_subst(spec_param_types(cf), concrete, cf.type_params);
-                return instantiate(g_mono_mspecs.get(at.get(chosen)), ssub, mangled, ctx);
+                return instantiate_with_provenance(g_mono_mspecs.get(at.get(chosen)), ssub, mangled, struct_name + "::" + gen_func.name, mono_generic_args(impl_tps, subst), ctx);
             }
         }
     }
-    return instantiate(gen_func, subst, mangled, ctx);
+    return instantiate_with_provenance(gen_func, subst, mangled, struct_name + "::" + gen_func.name, mono_generic_args(impl_tps, subst), ctx);
 }
 
 var g_mono_va_on: bool = false;
@@ -5353,7 +5353,31 @@ fn mono_touch_guards(arms: Vec<MatchArm>) {
 
 // --- Instantiate a generic function with a concrete substitution ---------
 
+/// OM128: type arguments in declaration order, including unresolved parameters.
+fn mono_generic_args(type_params: Vec<str>, subst: Vec<SubstEntry>) -> str {
+    var args: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < type_params.len() {
+        val tp: str = type_params.get(i);
+        match subst_get(subst, tp) {
+            OptType::Some(ty) => {
+                args.push(type_to_str(ty));
+            }
+            OptType::None => {
+                args.push(tp);
+            }
+        }
+        i = i + 1;
+    }
+    return str_join(args, ",");
+}
+
 pub fn instantiate(gen_func: Func, subst: Vec<SubstEntry>, mangled_name: str, ctx: &mut MonoCtx) -> Func {
+    return instantiate_with_provenance(gen_func, subst, mangled_name, gen_func.name, mono_generic_args(gen_func.type_params, subst), ctx);
+}
+
+/// Keep the requested origin and arguments when a specialization supplies the body.
+fn instantiate_with_provenance(gen_func: Func, subst: Vec<SubstEntry>, mangled_name: str, generic_origin: str, generic_args: str, ctx: &mut MonoCtx) -> Func {
     // L8H: an instantiation of a name with specializations takes the body
     // of the most specific definition whose parameters take its types (the
     // type checker has reported a tie)
@@ -5381,7 +5405,7 @@ pub fn instantiate(gen_func: Func, subst: Vec<SubstEntry>, mangled_name: str, ct
             val chosen: i64 = spec_choose(cands, concrete, &mut tie);
             if chosen > 0 {
                 val sf: Func = cands.get(chosen);
-                return instantiate(sf, infer_subst(spec_param_types(sf), concrete, sf.type_params), mangled_name, ctx);
+                return instantiate_with_provenance(sf, infer_subst(spec_param_types(sf), concrete, sf.type_params), mangled_name, generic_origin, generic_args, ctx);
             }
         }
     }
@@ -5426,6 +5450,12 @@ pub fn instantiate(gen_func: Func, subst: Vec<SubstEntry>, mangled_name: str, ct
     temp_func.has_effect_annotation = gen_func.has_effect_annotation;
     temp_func.is_interrupt = gen_func.is_interrupt;
     temp_func.annotations = gen_func.annotations;
+    var origin_ann: Vec<str> = Vec::new();
+    origin_ann.push(generic_origin);
+    temp_func.annotations.push(Annotation_new("__generic_origin", origin_ann));
+    var args_ann: Vec<str> = Vec::new();
+    args_ann.push(generic_args);
+    temp_func.annotations.push(Annotation_new("__generic_args", args_ann));
     // BG144: each bound with the type its parameter is instantiated with
     // (`__trait_bound` [type, trait]): a call of the bound's method on that
     // type takes the trait's where the type has another method of the name

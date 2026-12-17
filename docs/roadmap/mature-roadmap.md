@@ -88,7 +88,6 @@ continuously proven; compiler-wide evidence alone does not complete an item.
 
 - [ ] MM10. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
 
-
 ## Track 2: interned types
 
 - [ ] MM11. Lifecycle stage 1: inventory current costs and ownership; record a written measurement baseline (M).
@@ -111,7 +110,6 @@ continuously proven; compiler-wide evidence alone does not complete an item.
 
 - [ ] MM20. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
 
-
 ## Track 3: arena allocation
 
 - [ ] MM21. Lifecycle stage 1: inventory current costs and ownership; record a written measurement baseline (M).
@@ -133,7 +131,6 @@ continuously proven; compiler-wide evidence alone does not complete an item.
 - [ ] MM29. Lifecycle stage 9: add a blocking regression gate that preserves the measured improvement (M).
 
 - [ ] MM30. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
-
 
 ## Track 4: compact numeric IR IDs
 
@@ -170,7 +167,6 @@ continuously proven; compiler-wide evidence alone does not complete an item.
 
 - [ ] MM40. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
 
-
 ## Track 5: update-in-place passes
 
 - [ ] MM41. Lifecycle stage 1: inventory current costs and ownership; record a written measurement baseline (M).
@@ -192,7 +188,6 @@ continuously proven; compiler-wide evidence alone does not complete an item.
 - [ ] MM49. Lifecycle stage 9: add a blocking regression gate that preserves the measured improvement (M).
 
 - [ ] MM50. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
-
 
 ## Track 6: serialization boundaries
 
@@ -226,7 +221,6 @@ continuously proven; compiler-wide evidence alone does not complete an item.
 - [ ] MM59. Lifecycle stage 9: add a blocking regression gate that preserves the measured improvement (M).
 
 - [ ] MM60. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
-
 
 ## Track 7: incremental function-level compilation
 
@@ -263,7 +257,6 @@ continuously proven; compiler-wide evidence alone does not complete an item.
 
 - [ ] MM70. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
 
-
 ## Track 8: duplicate-instance coalescing
 
 - [x] MM71. Lifecycle stage 1: inventory current costs and ownership; record a written measurement baseline (M).
@@ -298,7 +291,6 @@ continuously proven; compiler-wide evidence alone does not complete an item.
 
 - [ ] MM80. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
 
-
 ## Track 9: generated-C reduction
 
 - [x] MM81. Lifecycle stage 1: inventory current costs and ownership; record a written measurement baseline (M).
@@ -332,7 +324,6 @@ continuously proven; compiler-wide evidence alone does not complete an item.
 - [ ] MM89. Lifecycle stage 9: add a blocking regression gate that preserves the measured improvement (M).
 
 - [ ] MM90. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
-
 
 ## Track 10: precise reachability and ownership-copy reduction
 

@@ -84,7 +84,14 @@ pub fn ime_wasm_passes_on() {
 /// and FID_IROPT_OFF does not. The passes of IME_DEFAULT_ON are on unless
 /// FID_IROPT_OFF names them.
 pub fn ime_on(name: str) -> bool {
-    if g_ime_wasm_passes != 0 && (name == "inline2" || name == "unroll") {
+    return ime_on_for(name, g_ime_wasm_passes != 0);
+}
+
+/// OM121: the same pass decision for a named backend pipeline. Keeping the
+/// backend as an argument lets `fid explain --pipeline wasm` inspect Wasm
+/// without changing the process-global execution mode.
+pub fn ime_on_for(name: str, wasm: bool) -> bool {
+    if wasm && (name == "inline2" || name == "unroll") {
         var won: str = p_getenv("FID_IROPT_ON");
         var wlist: str = ",";
         if (won as i64) != 0 && str_len(won) > 0 {
@@ -3480,6 +3487,52 @@ fn ime_tv_pass(name: str, f: &mut IrFunction) -> bool {
 /// --validate the result is checked (compiler/tv.fd).
 pub fn ime_rotate_pass(f: &mut IrFunction) -> bool {
     return ime_tv_run("rotate", f);
+}
+
+/// OM121: the enabled entries of ime_function_passes, in execution order.
+/// `forward-after-vecdata` is the conditional second forwarding run below;
+/// naming it separately makes the repetition visible instead of hiding two
+/// executions behind one pass name. The execution and this description both
+/// consult ime_on_for, so FID_IROPT_ON/OFF and Wasm defaults cannot drift.
+pub fn ime_pipeline_steps(wasm: bool) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    if ime_on_for("sra", wasm) {
+        out.push("sra");
+    }
+    if ime_on_for("switch", wasm) {
+        out.push("switch");
+    }
+    if ime_on_for("loops", wasm) {
+        out.push("loops");
+    }
+    if ime_on_for("ivsr", wasm) {
+        out.push("ivsr");
+    }
+    if ime_on_for("unroll", wasm) {
+        out.push("unroll");
+    }
+    if ime_on_for("loadhoist", wasm) {
+        out.push("loadhoist");
+    }
+    if ime_on_for("licmguard", wasm) {
+        out.push("licmguard");
+    }
+    if ime_on_for("forward", wasm) {
+        out.push("forward");
+    }
+    if ime_on_for("matchfacts", wasm) {
+        out.push("matchfacts");
+    }
+    if ime_on_for("vecdata", wasm) {
+        out.push("vecdata");
+        if ime_on_for("forward", wasm) && ime_vb_on() {
+            out.push("forward-after-vecdata");
+        }
+    }
+    if ime_on_for("ssa", wasm) {
+        out.push("ssa");
+    }
+    return out;
 }
 
 pub fn ime_function_passes(f: &mut IrFunction) -> bool {

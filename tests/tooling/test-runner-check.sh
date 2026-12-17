@@ -9,6 +9,8 @@
 #          `// expect-error` (or a *_fail.fd name), not only one of a list
 #          of 74; `fid test --fail` passes it only when the error it names
 #          is printed
+#   FC68   a suite program that prints the wrong value fails on run, ccompile
+#          and emit, and the summary reports each real backend's result
 #   BG456  `fid test <file>` runs `@cold fn test_x()` and does not call a
 #          method `fn test_helper()` of an impl as a test
 #   BG480  a bench_* that prints: its time is read from the harness's own
@@ -98,6 +100,25 @@ if [ "$rc" = 1 ]; then
     ok "BG455 --fail exits 1 (two of three are wrong)"
 else
     bad "BG455 --fail exit $rc (want 1)"
+fi
+
+# --- FC68: output is checked on every real backend ------------------------------
+S68="$OUT/fc68-suite"
+mkdir -p "$S68/tests/bootstrap"
+printf '// Expected output:\n// right\nfn main() {\n    println("wrong");\n}\n' > "$S68/tests/bootstrap/test_wrong_output.fd"
+( cd "$S68" && "$FID" test > "$OUT/fc68.out" 2>&1 < /dev/null ); rc=$?
+out=$(tr -d '\r' < "$OUT/fc68.out")
+if [ "$rc" = 1 ] && printf '%s' "$out" | grep -q "\[FAIL\] test_wrong_output.fd"; then
+    ok "FC68 a wrong value fails fid test"
+else
+    bad "FC68 wrong output: exit $rc, [$(printf '%s' "$out" | grep -m2 'wrong_output\|Results' | tr '\n' '|')]"
+fi
+if printf '%s' "$out" | grep -q '^run:.*0 passed, 1 failed' &&
+   printf '%s' "$out" | grep -q '^ccompile:.*0 passed, 1 failed' &&
+   printf '%s' "$out" | grep -q '^emit:.*0 passed, 1 failed'; then
+    ok "FC68 the summary reports run, ccompile and emit execution"
+else
+    bad "FC68 backend summary: [$(printf '%s' "$out" | grep -E '^(run|ccompile|emit):' | tr '\n' '|')]"
 fi
 
 # --- BG456 -----------------------------------------------------------------------
