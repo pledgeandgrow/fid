@@ -672,3 +672,26 @@
       right on those two, test_midend_inline2_limits,
       test_ssa_exit_bound and test_vec_builtins on
       run and emit.
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## Found by the Dec 18 pass on the small roadmap goals
+
+- [x] BG511. `FID_IROPT_ON=simplify` miscompiles
+  tests/bootstrap/test_ssa_exit_bound.fd (S, wrong result). With only
+  that pass on, `fid emit` of the test prints a garbage word where line
+  5 of its expected output is `4 0` (after a loop); with the pass off
+  it passes. The same on the 13:08 build and on a build of HEAD
+  bcb61b2d. Found Dec 18 by the emit lane of the suite (FC123). Repro:
+  `FID_IROPT_ON=simplify python scripts/verify/expect.py --fid <fid>
+  --backends emit tests/bootstrap/test_ssa_exit_bound.fd`.
+      Dec 18 (build/goal-triage-1218/fid-head/fid.exe):
+      FID_IROPT_ON=simplify on
+      tests/bootstrap/test_ssa_exit_bound.fd prints
+      '4 0' on run, ccompile, emit and nat (emit
+      gave a dead value's address before). The fix:
+      iro_identities makes its replacement map final
+      before iro_apply_map, as iro_gvn does: an
+      entry recorded early can point at a value
+      folded later in block order, because loop
+      copies are appended.

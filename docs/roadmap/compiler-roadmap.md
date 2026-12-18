@@ -1818,14 +1818,6 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
 While closing small goals with a compiler built from the working tree
 (build/wide12, 10:24). The reproducer is in the entry.
 
-- [ ] BG511. `FID_IROPT_ON=simplify` miscompiles
-  tests/bootstrap/test_ssa_exit_bound.fd (S, wrong result). With only
-  that pass on, `fid emit` of the test prints a garbage word where line
-  5 of its expected output is `4 0` (after a loop); with the pass off
-  it passes. The same on the 13:08 build and on a build of HEAD
-  bcb61b2d. Found Dec 18 by the emit lane of the suite (FC123). Repro:
-  `FID_IROPT_ON=simplify python scripts/verify/expect.py --fid <fid>
-  --backends emit tests/bootstrap/test_ssa_exit_bound.fd`.
 - [ ] BG513. A string literal that spells a function's name is
   written without its header in the C path (S, wrong result
   possible). `emit_string_consts` (compiler/codegen_c.fd) keeps
