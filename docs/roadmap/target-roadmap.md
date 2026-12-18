@@ -171,6 +171,8 @@
       aarch64-windows` still refuses with the honest XT14 error rather
       than writing a broken PE. Left: its first run on the hosted
       runner; the emit lane once XT14-XT22 land.
+      Dec 18: windows-arm.yml ran on Dec 5 (runs 47539044484 and 47535556791):
+      the windows-arm64 job fails in both.
 - [ ] XT24. PDB debug info for ARM64 (M): compiler/pdb.fd's records for
       ARM64 registers, so WinDbg and Visual Studio debug the output.
 - [ ] XT25. C callbacks on Windows ARM64 (S): BG166's entry adapters for
@@ -553,15 +555,6 @@
       .so; then [x].
 - [ ] XT74. Debugging on Android (M): DWARF that `lldb` through
       `adb` reads.
-- [~] XT75. CI with the Android emulator (M): an emulator in CI runs the
-      suite through adb.
-      Dec 1: .github/workflows/android.yml written — ubuntu-latest with
-      KVM udev rules, one-stage fid build, sdkmanager installs the API 35
-      x86_64 image, avdmanager creates fid_test, the emulator boots
-      headless (swiftshader), then ALL=1 bash tests/android/adb-test.sh
-      runs the suite through it; per-test results uploaded as an
-      artifact. Not yet run: needs the push (first run will validate
-      sdkmanager/avdmanager details).
 
 ## G. iOS (XT77-XT88)
 
@@ -657,6 +650,9 @@
       `suite`) builds fid in one stage, runs xt_ios_target_check.sh, then
       scripts/ios-sim-test.sh, and puts results.txt in the job summary
       and an artifact. Still needed: its first run, then [x].
+      Dec 18: ios-simulator.yml: the simulator job passed on Dec 13 (run
+      49166902671, 70713a52, started by hand) and failed on the next push (run
+      49190966580, Dec 14, cba6b85e).
 - [~] XT88. Tier 2 (S): platforms.md (PL6) updated; App Store rules
       documented (no JIT, no raw system calls).
       Dec 4: the App Store rules are documented

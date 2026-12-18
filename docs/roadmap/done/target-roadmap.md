@@ -649,3 +649,20 @@
       and platforms.md:53 say so. Done as this entry defines it (the routing);
       an ARM64 PE writer is XT14-XT18. [x]. The script's one failure is XT77's
       (emit-ir of aarch64-ios-simulator: "no machine-layer target ''").
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## F. Android (XT64-XT76)
+
+- [x] XT75. CI with the Android emulator (M): an emulator in CI runs the
+      suite through adb.
+      Dec 1: .github/workflows/android.yml written — ubuntu-latest with
+      KVM udev rules, one-stage fid build, sdkmanager installs the API 35
+      x86_64 image, avdmanager creates fid_test, the emulator boots
+      headless (swiftshader), then ALL=1 bash tests/android/adb-test.sh
+      runs the suite through it; per-test results uploaded as an
+      artifact. Not yet run: needs the push (first run will validate
+      sdkmanager/avdmanager details).
+      Dec 18: android.yml ran twice, green both times: run 50175846471 (Dec
+      17, 7ecb4894) and 49312298299 (Dec 14). The emulator boots and "The
+      suite through adb (XT68)" passes; the per-test results are kept. [x].

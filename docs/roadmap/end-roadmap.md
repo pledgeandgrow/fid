@@ -391,6 +391,10 @@ in memory. This track is where most of the speed is.
       expected-fail), still has no first result (not run: a multi-hour
       job on a shared machine); the other groups' stage-0 blockers were
       not checked.
+      Dec 18: the weekly suite-fid job has run: on Dec 12 (run 48995222855)
+      windows-latest fails and ubuntu-latest is cancelled; on Dec 5 (run
+      47505864514) both fail. So the suite on the self-hosted compiler runs in
+      CI and does not pass yet.
 - [~] A11. `verify-selfhost.sh` baseline restored (S). Saved at 36/47 on all three
       backends. Left: the 11 others are old debugging probes (`probe_*`, removed names,
       the old `str` rule) or run the compiler inside the interpreter, which is slow.
@@ -742,6 +746,8 @@ in memory. This track is where most of the speed is.
       the host's binary, its stamp and the stage-0 directory; ubuntu,
       windows and macos. Wired in scripts/ci-wiring-check.sh. Left: a run
       on all three (needs a push or a dispatch).
+      Dec 18: clean-clone.yml ran once, on Dec 10 (run 48466240039, eadc5bce):
+      the bootstrap fails on ubuntu-latest, windows-latest and macos-latest.
 
 ### C. Generated-code speed (CN21–CN32) (cons)
 

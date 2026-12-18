@@ -642,3 +642,34 @@
       With the Dec 4 run on this machine (AGENTS.md: about 5.4 GiB of commit,
       499 s), the command is written down and has run end to end on both. [x].
       The run of Dec 5 (47505864514) failed early in all three lanes.
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## A. Measurement, correctness and budgets (OM1–OM10)
+
+- [x] OM4. Byte attribution identifies the top offenders (S).
+      Today: `.text` dominates suite hello, but the top runtime families and
+      generated functions are not ranked after optimization.
+      Done when: OM1 ranks the top 50 symbols/sections and classifies them as
+      user, stdlib, runtime, panic/trace, FFI, CRT or linker overhead in CI
+      artifacts for the OM2 corpus.
+      Dec 4: partly validated locally. `build/size/reports/` contains OM2
+      corpus JSON/Markdown reports whose top-50 symbol tables classify user,
+      stdlib, runtime, panic/trace, FFI, CRT/linker and metadata bytes (for
+      example `pe-om2_print.md` attributes 196,608/196,608 code bytes). Not
+      done as worded: the size workflow has never run in CI, so there are no
+      CI artifacts yet.
+      Dec 18: the size workflow has run in CI, green twice: size.yml, run
+      50175848893 (Dec 17, 7ecb4894) and 49312298448 (Dec 14, becefc4c). The
+      artifact of the first (size-50175848893) holds sizes.tsv, summary.md and
+      98 reports of the OM2 corpus on Linux x86_64 that classify the bytes as
+      user, stdlib, runtime, panic/trace and crt. [x].
+- [x] OM6. A size budget gate exists (S).
+      Dec 4: scripts/size/budget-check.sh with tests/opt/size-budget.txt (75 dated lines; fails over +2%, UPDATE=1 needs a REASON); a simulated +2.5% fails it. size.yml gates elf and wasm. Left: a CI run (the budgets were measured on Windows; elf sizes vary by 80 bytes between runs).
+      Today: nothing rejected the roughly 167 KB CN73 suite-hello growth.
+      Done when: CI builds the OM2 corpus in the default optimized mode,
+      records exact sizes, and fails on a regression over 2% unless the entry
+      and budget file carry a dated justification.
+      Dec 18: the CI run it waited for: size.yml passed its budget check on
+      elf and wasm on Dec 14 (run 49312298448) and on Dec 17 (run 50175848893,
+      7ecb4894). [x].

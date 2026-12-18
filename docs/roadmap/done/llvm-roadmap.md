@@ -3037,3 +3037,30 @@
       `pe_pf_bucket` now names the landed row `__fid_entry` directly
       instead of trusting the cached bucket. Still open: a run on a real
       macOS host, pprof protobuf output.
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+### Track VF — Verification, in place of years (competitive)
+
+- [x] VF1. A random program generator in the spirit of Csmith: all three backends
+      must agree (release M9 is the start) (L).
+      Done (Nov 3): `scripts/fuzz/gen_programs.py` — seeded programs with
+      arithmetic, branches, loops, calls and `Vec`s, run on `run`, `emit` and
+      `ccompile`; disagreements kept with each output. 40 programs, 0
+      disagreements. `scripts/fuzz/nightly.sh` and a `checked` backend
+      (release M9) written Nov 4, not run. Nov 15: `gen_programs.py --rich`
+      adds a struct (literal, field writes, copies), an enum with payloads
+      taken apart by `match`, strings and f64 arithmetic (a seed without
+      `--rich` gives the same program as before); nightly.sh runs both, and
+      `.github/workflows/verify-nightly.yml` schedules it every night (seed
+      = date). Not run yet. Left: the first runs and long runs.
+      Nov 17: first runs and the long run, docs/verification/README.md:
+      300 programs alone and 2,000 in batches (1,550 also on the
+      interpreter), with stage 0. Found M24 (promote, emit) and M25
+      (checked allocator, Vec tag probe); 11 more were `q4` names stage 0
+      rejects. Left: the Linux half of nightly.sh and a run with a current
+      compiler.
+      Dec 18: both leftovers have their run. The nightly `fuzz` job on
+      ubuntu-latest builds fid from the pushed commit and runs "VF1 random
+      programs, every backend" (the Linux half): success on run 50012410373
+      (Dec 17, becefc4c) and on 49809596591 (Dec 16), no finding. [x].
