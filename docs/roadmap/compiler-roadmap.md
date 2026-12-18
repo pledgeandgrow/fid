@@ -1275,6 +1275,16 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       the whole check passes (20 ok). Proposed, not built: under -g `ssa`
       stays off (a g_ime_dbg_build flag main.fd sets), as dalloca already
       does for a named local.
+      Dec 18 (a compiler built from HEAD bcb61b2d plus the fix, one
+      stage with zig cc: build/goal-triage-1218/patchbuild/fid-dev.exe):
+      under -g (or FID_PE_DEBUG) the mid-end's ssa pass stays off
+      (iropt_me.fd g_ime_dbg_build, which main.fd sets;
+      FID_IROPT_OFF=ssa does the same by hand), so a statement that is
+      only a copy keeps the store its .debug_line row needs.
+      tests/nattools/pe_dbg_vars_check.sh: 20 passed, 0 failed, the -g
+      debugger run included. tests/nattools/dbg_decl_lines_check.py: 5
+      targets, 0 failed. Left: what the notes above still name, the
+      PDB's inline sites.
 
 ## Moved here on Dec 4 2026 from cons-roadmap.md
 
