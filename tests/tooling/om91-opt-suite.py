@@ -9,14 +9,18 @@ fid binary.  A test may override inference with comments:
     //@ layer: reach|midend|c-backend|runtime|link
     //@ kind: positive|negative|mode-matrix
     //@ pass: <FID_IROPT_OFF value>     (as tests/midend uses)
+    //@ needs-native: yes              no `fid run` lane: the interpreter
+                                      does not do what the test needs
 
-Positive tests must have an // Expected output: block.  Negative tests must
-carry `// expect-error:` or `//! error:`.  Mode-matrix tests are run once in
-the interpreter and once per declared pass through `fid emit` with
-FID_IROPT_OFF set (the interpreter does not run the mid-end); output must
-not change.
+Positive tests must have an // Expected output: block, and may say
+`// Expected exit: N` (0 unless said) for a program that ends in a panic.
+Negative tests must carry `// expect-error:` or `//! error:`.  Mode-matrix
+tests are run once in the interpreter and once per declared pass through
+`fid emit` with FID_IROPT_OFF set (the interpreter does not run the
+mid-end); output must not change.
 """
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -26,6 +30,21 @@ from opt_gate_common import ROOT, find_fid, no_fid, expected_output, metadata, r
 DIRS = [('tests/opt/corpus', 'c-backend'), ('tests/opt/roots', 'reach'), ('tests/midend', 'midend')]
 LAYERS = {'reach', 'midend', 'c-backend', 'runtime', 'link'}
 KINDS = {'positive', 'negative', 'mode-matrix', 'structural'}
+EXIT_LINE = re.compile(r'(?m)^//\s*Expected exit:\s*(-?\d+)\s*$')
+
+
+def expected(path):
+    """(text, exit status) a test must produce.
+
+    opt_gate_common.expected_output reads every `// ` line after the
+    expected-output marker, so an `// Expected exit: N` line under it lands
+    in the text; it is taken out here and becomes the status to check."""
+    text = expected_output(path)
+    m = EXIT_LINE.search(path.read_text(encoding='utf-8', errors='replace'))
+    code = int(m.group(1)) if m else 0
+    if text is not None and m:
+        text = re.sub(r'(?m)^Expected exit:\s*-?\d+\n?', '', text)
+    return text, code
 
 
 def discover():
@@ -36,7 +55,8 @@ def discover():
             layer = (md.get('layer', [default_layer])[0]).lower()
             default_kind = 'structural' if layer == 'reach' else ('mode-matrix' if md.get('pass') else 'positive')
             kind = (md.get('kind', [default_kind])[0]).lower()
-            rows.append({'path': p, 'rel': str(p.relative_to(ROOT)), 'layer': layer, 'kind': kind, 'passes': md.get('pass', [])})
+            rows.append({'path': p, 'rel': str(p.relative_to(ROOT)), 'layer': layer, 'kind': kind, 'passes': md.get('pass', []),
+                         'native': bool(md.get('needs-native'))})
     return rows
 
 
@@ -73,10 +93,10 @@ def run_rows(rows, fid, modes):
     failures = 0
     total = 0
     for r in rows:
-        want = expected_output(r['path'])
+        want, want_rc = expected(r['path'])
         if want is None:
             continue
-        labels = [('run', {})]
+        labels = [] if r['native'] else [('run', {})]
         if 'emit' in modes:
             labels.append(('emit', {}))
         for p in r['passes']:
@@ -92,7 +112,7 @@ def run_rows(rows, fid, modes):
                     rc, out, err, _ = run([exe], env=extra)
             else:
                 rc, out, err, _ = run([fid, 'run', r['rel']], env=extra)
-            ok = rc == 0 and clean_text(out) == clean_text(want)
+            ok = rc == want_rc and clean_text(out) == clean_text(want)
             print(('ok   ' if ok else 'FAIL ') + r['rel'] + ' ' + label)
             if not ok:
                 failures += 1

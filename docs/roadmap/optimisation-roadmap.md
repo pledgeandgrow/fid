@@ -1067,6 +1067,15 @@ without a documented reason is also not done.
       Done when: `tests/opt/` contains positive, negative and mode-matrix
       tests grouped by optimization layer; `fid test` or CI runs them without
       relying on manual shell archaeology.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): tests/tooling/om91-opt-suite.py --run --modes run,emit: 110 ok,
+      0 failed. The first run had 3 failures, both in the tooling: the runner
+      did not honour `// Expected exit:` (om2_panic.fd ends in its panic, exit
+      1) and had no way to keep a test off the interpreter (om2_sockets.fd:
+      `fid run` opens no TCP socket since FC77). It now does (`//@
+      needs-native: yes`). Wired as the `opt` job of
+      .github/workflows/verify-nightly.yml; scripts/ci-wiring-check.sh: every
+      gate is wired. Left: the first nightly run after a push, then [x].
 
 - [ ] OM92. Differential fuzzing covers optimized C output (L).
       Today: fuzzing exists elsewhere, but optimized/unoptimized C-output

@@ -41,6 +41,7 @@
 #         library for qemu-user, REQUIRE_LOADER=1 (no dynamic test skipped)
 #   FC17  verify-nightly.yml gates: scripts/nattools-gates.sh, with the
 #         Linux skip list it reads
+#   OM91  verify-nightly.yml opt: tests/tooling/om91-opt-suite.py --run
 #   CN9   clean-clone.yml: RELEASE=1 bootstrap.sh from a fresh checkout on
 #         ubuntu, windows and macos, then release-fresh.sh
 #   CN11  suite-all.yml conformance: expect.py on run,ccompile,emit,nat
@@ -249,6 +250,7 @@ need CE4 $W/main.yml "run: FID=./release/fid-dev bash tests/tooling/ce4-asm-regi
 # FC17, CN9, CN11 (Dec 4)
 need FC17 $W/verify-nightly.yml 'bash scripts/nattools-gates.sh "$FID"'
 need FC17 tests/nattools/linux-skips.txt "pe_ir"
+need OM91 $W/verify-nightly.yml 'om91-opt-suite.py --fid "$FID" --run'
 need CN9 $W/clean-clone.yml "run: RELEASE=1 ./scripts/bootstrap.sh"
 need CN9 $W/clean-clone.yml "run: bash scripts/release-fresh.sh"
 need CN9 $W/clean-clone.yml "- os: macos-latest"
