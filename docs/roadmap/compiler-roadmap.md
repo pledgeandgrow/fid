@@ -561,6 +561,28 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       describes; each of the other five alone leaves it unchanged. So five
       can go into IME_DEFAULT_ON, with a build and a suite run to record, and
       ipcp has to be fixed or deleted.
+      Dec 18 (a compiler built from HEAD bcb61b2d with the six passes on
+      by default, one stage with zig cc:
+      build/goal-triage-1218/fid-patch/fid-final.exe; and the 13:08
+      build of build/goal-vec-native without them): not default-on. The
+      emit lane of the suite (scripts/suite-all.sh
+      native:x86_64-windows-pe, 1,473 tests reached before the 90-minute
+      cap: 1,415 passed, 46 skipped by the lane, 7 not built on this
+      backend for reasons of their own) failed four tests, and each
+      passes with FID_IROPT_OFF naming one pass: switch miscompiles
+      tests/bootstrap/test_midend_inline2_limits.fd, test_machine_rvc.fd
+      and test_std_haptics.fd; simplify miscompiles
+      test_ssa_exit_bound.fd; ipcp shares the last two with switch
+      (BG510, BG511, BG512). The first two fail the same way with only
+      that pass on, on the 13:08 build too. branchfold, rotate and ivsr
+      broke nothing in that lane, but the 37 programs of
+      tests/tooling/midend-optin-check.sh were not enough to see these
+      four: the passes stay opt-in until their bugs are fixed. Kept:
+      ipcp no longer takes a candidate among the functions machine code
+      calls by name (iropt.fd: !ir_dfe_root), which was the miscompile
+      of test_vec_builtins.fd; with only ipcp on, that test,
+      test_machine_rvc.fd, test_std_haptics.fd and
+      test_midend_inline2_limits.fd pass.
 - [ ] FC124. Keep one inliner, one forwarder and one induction-variable pass (L, health).
       Two IV strength reductions (`iro_iv` iropt.fd:2550; `ime_strength_reduce` iropt_me.fd:1675, "0 products"), three store-to-load forwarders (`iro_promote` :5777, `ime_forward`, `eg_forward` egraph.fd:1942), two inliners.
       Done when: one of each remains with identical suite verdicts and no `SUITE=game` regression.
@@ -1775,3 +1797,33 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
 
 While closing small goals with a compiler built from the working tree
 (build/wide12, 10:24). The reproducer is in the entry.
+
+- [ ] BG510. `FID_IROPT_ON=switch` miscompiles
+  tests/bootstrap/test_midend_inline2_limits.fd (S, wrong result).
+  With only that mid-end pass on, `fid emit` of the test prints `23`
+  where line 4 of its expected output is `2048`; with the pass off the
+  test passes. The same on the 13:08 build of the working tree
+  (build/goal-vec-native/fid-final-opt.exe) and on a build of HEAD
+  bcb61b2d. Found Dec 18 by the emit lane of the suite, in the attempt
+  to close FC123; the pass stays opt-in. Repro:
+  `FID_IROPT_ON=switch python scripts/verify/expect.py --fid <fid>
+  --backends emit tests/bootstrap/test_midend_inline2_limits.fd`.
+- [ ] BG511. `FID_IROPT_ON=simplify` miscompiles
+  tests/bootstrap/test_ssa_exit_bound.fd (S, wrong result). With only
+  that pass on, `fid emit` of the test prints a garbage word where line
+  5 of its expected output is `4 0` (after a loop); with the pass off
+  it passes. The same on the 13:08 build and on a build of HEAD
+  bcb61b2d. Found Dec 18 by the emit lane of the suite (FC123). Repro:
+  `FID_IROPT_ON=simplify python scripts/verify/expect.py --fid <fid>
+  --backends emit tests/bootstrap/test_ssa_exit_bound.fd`.
+- [ ] BG512. ipcp and switch on together miscompile two tests that
+  each leaves right (M, wrong result). With branchfold, simplify,
+  rotate, switch, ivsr and ipcp all on, `fid emit` of
+  tests/bootstrap/test_machine_rvc.fd prints `zero` where line 7
+  expects `other`, and of test_std_haptics.fd `11 ms amp 102` where
+  line 13 expects `12 ms amp 179`; with only ipcp on, only switch on,
+  or all six but either of the two, both pass. Measured Dec 18 on a
+  build of HEAD bcb61b2d with the six on by default. Repro:
+  `FID_IROPT_ON=ipcp,switch python scripts/verify/expect.py --fid <fid>
+  --backends emit tests/bootstrap/test_machine_rvc.fd
+  tests/bootstrap/test_std_haptics.fd`.
