@@ -524,3 +524,37 @@
       program, 0 failed, "every block was freed"); with
       test_bg431_closure_capture_leak and test_bg431_escaping_closures it
       passes on run, ccompile, emit and --nat. [x].
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## Front end and interpreter (interp, parser, lexer, token, ast, ast_ser, flat_ast, fmt, comptime_eval)
+
+- [x] FC77. Stop faking SQLite and TCP sockets under `fid run` (M, bug).
+      Dec 4 (written, not yet built or run): under `fid run`, `p_net_connect`/`read`/`write`, the TCP socket calls (listen, accept, read, write; close stays a no-op) and every `p_sqlite3_*` panic with "<name>: ... needs a native build: `fid run` does not open one" (interp.fd `interp_needs_native`). Check: tests/tooling/fc77-run-no-fakes-check.sh. Left: run it, and test_sqlite and tests/net on run.
+      `p_sqlite3_*` return SQLITE_OK/DONE with no rows (interp.fd:14160-14183); listen and accept return 1 and 2, reads are empty (:13914-13935); `p_net_read` always yields 13 bytes (:13020-13060); `p_process_*` already calls the host runtime (:9660-9675).
+      Done when: tests/net and test_sqlite give the ccompile output on run or fail loudly with "needs a native build", and no handler returns a made-up success. Related: CN92.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): the gate's own SQL program named the private type `SQLite` (E078),
+      so it never reached the call. Fixed (no annotation), and the gate now
+      also runs 19 SQLite and socket programs of the suite under `fid run`:
+      27 ok, 1 failed. test_sqlite, test_sqlite_params, test_pe_sqlite,
+      http2_live, real_connect and send_file stop with "needs a native
+      build"; seven tests/net programs stop at an extern "C" call ("requires
+      native FFI"); unix_echo and six socket tests print their expected
+      output (expect.py on run; six of them through ccompile too). Left, the
+      one failure: `p_socket_poll` under `fid run` panics "Unknown runtime
+      function" (test_bg205_socket_poll_fd_range): route it through
+      interp_needs_native in compiler/interp.fd, then [x]. Also seen:
+      test_parse_header_sqlite.fd does not type-check on either build (E079:
+      sqlite3_h.fd declares int results as i32 and its constants as i64).
+      Dec 18, the cause (read, and probes, with a copy of
+      build/wide12/fid-dev.exe): compiler/interp.fd `Interpreter_call_runtime`
+      has no case for p_socket_poll (ten call sites in stdlib/async.fd) or
+      p_socket_nonblock (async.fd:68); both fall through to "Unknown runtime
+      function". The list of TCP calls that stop with "needs a native build"
+      (interp.fd, the line `name == "p_socket_listen"`) is one line: the two
+      names added there make a poll under `fid run` stop as FC77 asks. Proof
+      after the build: tests/tooling/fc77-run-no-fakes-check.sh (27 ok, 1
+      FAIL today) and `fid run
+      tests/bootstrap/test_bg205_socket_poll_fd_range.fd`.
+      Dec 18 (a compiler built from HEAD bcb61b2d plus the fix, one stage with zig cc and a copy of build/goal-vec-native/fid-final-opt.exe as stage 0: build/goal-triage-1218/patchbuild/fid-dev.exe): compiler/interp.fd names p_socket_poll and p_socket_nonblock in the list of the calls that stop with "needs a native build". tests/tooling/fc77-run-no-fakes-check.sh: PASS. `fid run tests/bootstrap/test_bg205_socket_poll_fd_range.fd` now stops with "Panic: p_socket_poll: a TCP socket needs a native build: `fid run` does not open one (build with `fid ccompile` or `fid emit`)", where it said "Unknown runtime function".

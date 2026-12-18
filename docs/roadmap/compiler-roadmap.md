@@ -228,34 +228,6 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       Dec 4, second batch (written, not yet built or run): when the interpreter cannot interleave tasks (a natively built fid's runtime answers -2 for task stacks, or tasks already run on several workers) it says so once on stderr, that tasks run to their end and order-dependent output can differ from a C-built fid (interp.fd `itask_eager_warn`; FID_ITASK_QUIET=1 silences it). Left: the interleaving itself under an emit-built fid.
       `itask_mode` (interp.fd:12186-12217) interleaves only when the host answers `p_thread_spawn("__p_co_stack")`; the native runtimes return -2 (stdlib/pe_runtime/conc.fd:2303-2309), so an `emit`-built fid runs every interpreted task to its end and the reference oracle prints different output for test_task_interleave, test_chan_send_waits_full and test_async_first_wait.
       Done when: test_task_interleave prints the same under a C-built and an emit-built fid (the suite reference no longer has to be C-built), and any eager fallback warns on stderr.
-- [~] FC77. Stop faking SQLite and TCP sockets under `fid run` (M, bug).
-      Dec 4 (written, not yet built or run): under `fid run`, `p_net_connect`/`read`/`write`, the TCP socket calls (listen, accept, read, write; close stays a no-op) and every `p_sqlite3_*` panic with "<name>: ... needs a native build: `fid run` does not open one" (interp.fd `interp_needs_native`). Check: tests/tooling/fc77-run-no-fakes-check.sh. Left: run it, and test_sqlite and tests/net on run.
-      `p_sqlite3_*` return SQLITE_OK/DONE with no rows (interp.fd:14160-14183); listen and accept return 1 and 2, reads are empty (:13914-13935); `p_net_read` always yields 13 bytes (:13020-13060); `p_process_*` already calls the host runtime (:9660-9675).
-      Done when: tests/net and test_sqlite give the ccompile output on run or fail loudly with "needs a native build", and no handler returns a made-up success. Related: CN92.
-      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
-      tree): the gate's own SQL program named the private type `SQLite` (E078),
-      so it never reached the call. Fixed (no annotation), and the gate now
-      also runs 19 SQLite and socket programs of the suite under `fid run`:
-      27 ok, 1 failed. test_sqlite, test_sqlite_params, test_pe_sqlite,
-      http2_live, real_connect and send_file stop with "needs a native
-      build"; seven tests/net programs stop at an extern "C" call ("requires
-      native FFI"); unix_echo and six socket tests print their expected
-      output (expect.py on run; six of them through ccompile too). Left, the
-      one failure: `p_socket_poll` under `fid run` panics "Unknown runtime
-      function" (test_bg205_socket_poll_fd_range): route it through
-      interp_needs_native in compiler/interp.fd, then [x]. Also seen:
-      test_parse_header_sqlite.fd does not type-check on either build (E079:
-      sqlite3_h.fd declares int results as i32 and its constants as i64).
-      Dec 18, the cause (read, and probes, with a copy of
-      build/wide12/fid-dev.exe): compiler/interp.fd `Interpreter_call_runtime`
-      has no case for p_socket_poll (ten call sites in stdlib/async.fd) or
-      p_socket_nonblock (async.fd:68); both fall through to "Unknown runtime
-      function". The list of TCP calls that stop with "needs a native build"
-      (interp.fd, the line `name == "p_socket_listen"`) is one line: the two
-      names added there make a poll under `fid run` stop as FC77 asks. Proof
-      after the build: tests/tooling/fc77-run-no-fakes-check.sh (27 ok, 1
-      FAIL today) and `fid run
-      tests/bootstrap/test_bg205_socket_poll_fd_range.fd`.
 - [ ] FC78. Call `extern "C"` functions under `fid run` through the host loader (L, feature).
       Any extern without a stub is the FFI panic (interp.fd:9680-9700); `p_dl_call` (:13430) takes one integer argument while `p_dl_load`/`p_dl_find` already reach the host loader (:13446-13470).
       Done when: `sys_cpu_count()` and a libm call give native results under `fid run`, the panic left only for by-value struct signatures.
