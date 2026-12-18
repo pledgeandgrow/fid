@@ -20,9 +20,13 @@
 #   CC=<compiler>    default zig cc
 #   SRC=<program>    default tests/bootstrap/hello.fd
 #   OUT=<dir>        default build/om116 (the executables are kept)
+#   TARGET=<target>  build for another target with `--target` instead of this
+#                    host (x86_64-linux, aarch64-linux, riscv64-linux): the
+#                    rows are labelled with it, and on Windows the
+#                    executables run in WSL (under qemu-user for the last two)
 # Exit status: the number of builds that failed or printed something else.
 set -u
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../.." || exit 1
 FID="${1:-${FID:-release/fid.exe}}"
 export CC=${CC:-zig cc}
 SRC=${SRC:-tests/bootstrap/hello.fd}
@@ -41,6 +45,34 @@ case "$(uname -s)" in
     *) EXE=; HOST="$(uname -s) $(uname -m)" ;;
 esac
 
+# TARGET: what runs an executable of that target (nothing: this host), and
+# the flag of every build
+TARGS=()
+RUNNER=()
+if [ -n "${TARGET:-}" ]; then
+    TARGS=(--target "$TARGET")
+    EXE=
+    HOST="$TARGET"
+    case "$(uname -s) ($(uname -m))" in
+        MINGW*|MSYS*|CYGWIN*)
+            case "$TARGET" in
+                x86_64-linux) RUNNER=(wsl.exe --) ;;
+                aarch64-linux) RUNNER=(wsl.exe -- qemu-aarch64) ;;
+                riscv64-linux) RUNNER=(wsl.exe -- qemu-riscv64) ;;
+            esac
+            ;;
+        *" (aarch64)"|*" (riscv64)") ;;
+        *) case "$TARGET" in
+               aarch64-linux) RUNNER=(qemu-aarch64) ;;
+               riscv64-linux) RUNNER=(qemu-riscv64) ;;
+           esac
+           ;;
+    esac
+fi
+
+# the path of a file as WSL names it (C:/x/y -> /mnt/c/x/y)
+linpath() { cygpath -m "$1" | sed -E 's|^([A-Za-z]):|/mnt/\L\1|'; }
+
 fails=0
 "$FID" run "$SRC" > "$OUT/ref.out" 2>&1
 ver=$("$FID" version 2>/dev/null | head -1)
@@ -55,44 +87,59 @@ row() {
         fails=$((fails + 1))
         return
     fi
-    "$exe" > "$OUT/$name.out" 2>&1
+    if [ ${#RUNNER[@]} -gt 0 ]; then
+        MSYS_NO_PATHCONV=1 "${RUNNER[@]}" "$(linpath "$exe")" > "$OUT/$name.out" 2>&1
+    else
+        "$exe" > "$OUT/$name.out" 2>&1
+    fi
     local code=$?
     local same=same
-    if [ $code -ne 0 ] || ! cmp -s "$OUT/ref.out" "$OUT/$name.out"; then
+    # a WSL run ends its lines with LF where the Windows ones end with CRLF
+    if [ $code -ne 0 ] || ! cmp -s <(tr -d '\r' < "$OUT/ref.out") <(tr -d '\r' < "$OUT/$name.out"); then
         same="DIFFERS (exit $code)"
         fails=$((fails + 1))
     fi
     echo "| $(date +%Y-%m-%d) | $HOST | $name | $(bytes "$exe") | $same | $how |"
 }
 
-echo "OM116: $SRC with $FID ($ver, tree $commit), CC=$CC"
+echo "OM116: $SRC with $FID ($ver, tree $commit), CC=$CC${TARGET:+, --target $TARGET}"
 echo ""
 echo "| date | host | build | bytes | output vs fid run | how |"
 echo "|---|---|---|---|---|---|"
 
 FID_C_PRUNE=0 FID_C_RT_ROOTS=all FID_C_STR_ROOTS=all FID_C_WO_GLOBALS=0 \
-    "$FID" ccompile "$SRC" -o "$OUT/before$EXE" > "$OUT/before.log" 2>&1
+    "$FID" ccompile "$SRC" "${TARGS[@]}" -o "$OUT/before$EXE" > "$OUT/before.log" 2>&1
 row before "$OUT/before$EXE" "FID_C_PRUNE=0 FID_C_RT_ROOTS=all FID_C_STR_ROOTS=all FID_C_WO_GLOBALS=0 fid ccompile"
 
-"$FID" ccompile "$SRC" -o "$OUT/pruned$EXE" > "$OUT/pruned.log" 2>&1
+"$FID" ccompile "$SRC" "${TARGS[@]}" -o "$OUT/pruned$EXE" > "$OUT/pruned.log" 2>&1
 row pruned "$OUT/pruned$EXE" "fid ccompile"
 
-"$FID" ccompile "$SRC" --size -o "$OUT/size$EXE" > "$OUT/size.log" 2>&1
+"$FID" ccompile "$SRC" --size "${TARGS[@]}" -o "$OUT/size$EXE" > "$OUT/size.log" 2>&1
 row size "$OUT/size$EXE" "fid ccompile --size"
 
 strip_tool=""
 for s in strip llvm-strip; do
     if command -v "$s" > /dev/null 2>&1; then strip_tool=$s; break; fi
 done
+if [ ${#RUNNER[@]} -gt 0 ] && [ "${RUNNER[0]}" = wsl.exe ]; then
+    # the executable is a Linux file: WSL's own strip
+    strip_tool="wsl strip"
+fi
 if [ -n "$strip_tool" ] && [ -f "$OUT/size$EXE" ]; then
     cp "$OUT/size$EXE" "$OUT/size-s$EXE"
-    if "$strip_tool" "$OUT/size-s$EXE" 2>/dev/null; then
+    stripped=1
+    if [ "$strip_tool" = "wsl strip" ]; then
+        MSYS_NO_PATHCONV=1 wsl.exe -- strip "$(linpath "$OUT/size-s$EXE")" 2>/dev/null || stripped=0
+    else
+        "$strip_tool" "$OUT/size-s$EXE" 2>/dev/null || stripped=0
+    fi
+    if [ $stripped = 1 ]; then
         row size-s "$OUT/size-s$EXE" "fid ccompile --size, then $strip_tool"
     fi
 fi
 
-"$FID" emit "$SRC" -o "$OUT/native$EXE" > "$OUT/native.log" 2>&1
-row native "$OUT/native$EXE" "fid emit"
+"$FID" emit "$SRC" "${TARGS[@]}" -o "$OUT/native$EXE" > "$OUT/native.log" 2>&1
+row native "$OUT/native$EXE" "fid emit${TARGET:+ --target $TARGET}"
 
 if [ -f "$OUT/before$EXE" ] && [ -f "$OUT/size$EXE" ]; then
     b=$(bytes "$OUT/before$EXE"); s=$(bytes "$OUT/size$EXE")

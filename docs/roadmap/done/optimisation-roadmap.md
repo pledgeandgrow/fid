@@ -945,3 +945,36 @@
       outside a gate), the 17 OM2 feature tests on ccompile and emit and
       FID_C_PRUNE_DROP's refusal at generation time (Dec 18, above), the
       Done-when holds. [x].
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## K. Pruning validation and hardening (OM101–OM120)
+
+- [x] OM116. Final executable size evidence exists (S).
+      Dec 4, sixth batch (written, not yet built or run):
+      tests/tooling/om116-hello-size.sh builds hello with `fid ccompile`
+      before the size work (FID_C_PRUNE=0 and the three OM switches that
+      restore old behavior), pruned, --size, --size then stripped, and with
+      `fid emit`, checks each prints what `fid run` prints, and prints
+      markdown rows (date, host, build, bytes) for this file's measurement
+      table. Left: running it on Windows x64 and Linux x86_64 and recording
+      the rows.
+      Today: only generated-C size is measured; the pruned hello executable has never
+      been produced because the validating compiler is missing.
+      Done when: compiler-driven minimal hello executable size is measured on Windows
+      x64 and Linux x86_64 and recorded in this file's measurement table, before and
+      after, with identical program output.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): tests/tooling/om116-hello-size.sh: 0 failed on Windows x64; the
+      rows are in the measurement table at the end of this file (before
+      396,800; pruned 166,912; `--size` 112,640; stripped 112,640; native
+      `emit` 221,543 bytes; each prints what `fid run` prints). Left: the
+      Linux x86_64 rows.
+      Dec 18 (a copy of build/wide12/fid-dev.exe, built 10:24 from the working
+      tree; tests/tooling/om116-hello-size.sh with its new `TARGET=x86_64-linux`
+      option: zig cc builds for that target, WSL runs and strips): 0 failed.
+      The Linux x86_64 rows are in the measurement table (before 6,911,328;
+      pruned 3,568,160; `--size` 131,592; stripped 131,592; native
+      `emit --target x86_64-linux` 424,944 bytes; each prints what `fid run`
+      prints). With no TARGET the Windows rows are as before (396,800 /
+      166,912 / 112,640 / 112,640 / 221,543).

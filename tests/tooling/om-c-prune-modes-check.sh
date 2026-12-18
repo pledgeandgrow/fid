@@ -129,6 +129,19 @@ if "$FID" ccompile "$TMP/om47.fd" -o "$TMP/om47.exe" > /dev/null 2>&1 && [ "$("$
 else
     bad "om47 a program calling a bare primitive does not build"
 fi
+# OM47, the Linux side. The C path writes one C text for every hosted target
+# (the platforms are #if blocks in it), so the grep above covers Linux too;
+# Linux's own part is that the link and the run work there. On Windows the
+# program is built for x86_64-linux and run in WSL when WSL answers.
+if command -v wsl.exe > /dev/null 2>&1 && [ "$(timeout 60 wsl.exe -e sh -c 'echo wsl-ok' 2>/dev/null | tr -d '\r')" = "wsl-ok" ]; then
+    linpath=$(cygpath -m "$TMP" | sed -E 's|^([A-Za-z]):|/mnt/\L\1|')/om47lin
+    if "$FID" ccompile "$TMP/om47.fd" --target x86_64-linux -o "$TMP/om47lin" > /dev/null 2>&1 \
+        && [ "$(MSYS_NO_PATHCONV=1 timeout 60 wsl.exe -- "$linpath" 2>/dev/null | tr -d '\r')" = "sent" ]; then
+        ok "om47 a program that calls p_serial_putc builds and runs for x86_64-linux"
+    else
+        bad "om47 a program calling a bare primitive does not build or run for x86_64-linux"
+    fi
+fi
 
 # OM74: each panic file name is stored once
 n_core=$(grep -c '^static const char __p_ff[0-9]*\[\] = "stdlib/core.fd";' "$TMP/hello.c")

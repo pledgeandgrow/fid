@@ -536,6 +536,12 @@ without a documented reason is also not done.
       or DB code. test_ml_full.fd passes on run and ccompile; test_grad_rules
       and test_tensor_create on ccompile; tests/tp/check.sh: 5 of 5. Left:
       the selection through the OM14 graph, and the Linux half.
+      Dec 18 (the same copy, `--target x86_64-linux`): the Linux half. One C
+      text for every hosted target: hello's C has 0 of p_tensor_, p_autograd_,
+      __p_tp_, p_json_, p_db_ and p_ecs_; test_ml_full's has p_tensor_ (36
+      names), p_autograd_ (3) and __p_tp_ (30). test_ml_full.fd passes on
+      x86_64-linux (zig cc, run in WSL). Left: the selection through the OM14
+      graph.
 
 - [~] OM44. Networking is a separately selected feature (M).
       Dec 4, eighth batch (written, not yet built or run): the socket runtime
@@ -563,6 +569,14 @@ without a documented reason is also not done.
       p_net_* functions and, ungated in emit_runtime_impl_rest, p_co_accept,
       __p_co_nonblock(_once) and the __p_ft_*/p_io_spawn helpers. Left: that
       residue and the Linux half.
+      Dec 18 (the same copy, `--target x86_64-linux`): the Linux half. The C
+      path writes one C text for every hosted target (the platforms are `#if`
+      blocks in it: 120 `_WIN32`, 26 `__linux__`), so hello's C is on Linux
+      what the note above says of Windows. om2_sockets.fd,
+      test_socket_write_closed_peer.fd and test_http.fd pass on x86_64-linux
+      (zig cc, run in WSL; 3 of 3 files). om2_sockets' C is 23,559 bytes over
+      hello's (p_socket_ 10 names, p_unix_ 3, __p_zc_send_file,
+      p_co_connect/send/recv). Left: the residue.
 
 - [~] OM45. Concurrency is a separately selected feature (M).
       Dec 4, eighth batch (written, not yet built or run): channels go first:
@@ -619,6 +633,20 @@ without a documented reason is also not done.
       Windows: the hosted hello C has no port I/O, MSR, APIC or
       physical-memory primitive, and a program that calls p_serial_putc still
       builds and runs. Left: the Linux side (no Linux on this machine).
+      Dec 18 (the same copy): the Linux side. One C text for every hosted
+      target, so the hello C without port I/O, MSR, APIC or physical-memory
+      primitives is Linux's too; of the primitives `cg_is_bare_prim` names
+      none is in it (0 call or definition sites of its 18 names and 10
+      families). A program that calls `p_serial_putc` builds for
+      `--target x86_64-linux` and prints `sent` in WSL; WSL works on this
+      machine now, and om-c-prune-modes-check.sh runs that check where WSL
+      answers. Not done: a second group of kernel and hardware stubs is still
+      written into every hosted program, outside the list the gate knows:
+      p_lgdt, p_enter_user_mode, p_pit_set_frequency, p_hpet_read,
+      p_hpet_write, p_syscall_set_handler, p_ring3_enter, p_context_save,
+      p_context_restore, p_pci_read, p_pci_write, p_ata_read, p_ata_write,
+      p_acpi_shutdown, p_fb_init, p_fb_plot, p_fb_fill (17 stubs after the
+      p_sensitive_* ones). Left: the gate for those.
 
 - [~] OM49. The always-required runtime core is minimal (M).
       Dec 4, eighth batch (written, not yet built or run): the minimal hosted
@@ -742,6 +770,13 @@ without a documented reason is also not done.
       (before the pruning and GC work: 396,800), under the 260 KB; `--size`
       gives 112,640 (tests/tooling/om116-hello-size.sh). Left: Linux x86_64
       and the correctness gates on that build.
+      Dec 18 (the same copy and script): the default `fid ccompile` hello for
+      Linux x86_64 is 3,568,160 bytes, over the 260 KB. About 3.3 MB of it is
+      DWARF that zig cc's libc and unwinder objects bring into the ELF (the
+      compiler passes no -g). Stripped, that build is 169,496 bytes; `--size`
+      is 131,592 before stripping. Left: a decision on the default Linux link
+      (drop that debug information unless -g is given, or measure the goal
+      stripped), and the correctness gates on that build.
 
 ## G. Generate better C (OM61–OM70)
 
@@ -1184,27 +1219,6 @@ trustworthy". They close before OM31–OM40 may flip to `[x]`.
       itself reports the callee, the caller, the edge kind that should have rooted
       it (string/fnref/dyn/runtime/callback/export/global-init) and the
       `FID_C_PRUNE=0` workaround, before any C compiler runs.
-
-- [~] OM116. Final executable size evidence exists (S).
-      Dec 4, sixth batch (written, not yet built or run):
-      tests/tooling/om116-hello-size.sh builds hello with `fid ccompile`
-      before the size work (FID_C_PRUNE=0 and the three OM switches that
-      restore old behavior), pruned, --size, --size then stripped, and with
-      `fid emit`, checks each prints what `fid run` prints, and prints
-      markdown rows (date, host, build, bytes) for this file's measurement
-      table. Left: running it on Windows x64 and Linux x86_64 and recording
-      the rows.
-      Today: only generated-C size is measured; the pruned hello executable has never
-      been produced because the validating compiler is missing.
-      Done when: compiler-driven minimal hello executable size is measured on Windows
-      x64 and Linux x86_64 and recorded in this file's measurement table, before and
-      after, with identical program output.
-      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
-      tree): tests/tooling/om116-hello-size.sh: 0 failed on Windows x64; the
-      rows are in the measurement table at the end of this file (before
-      396,800; pruned 166,912; `--size` 112,640; stripped 112,640; native
-      `emit` 221,543 bytes; each prints what `fid run` prints). Left: the
-      Linux x86_64 rows.
 
 - [ ] OM118. Pruning is tier-one cross-platform (M).
       Today: all pruning evidence is Windows-only; Linux behavior is unmeasured.
@@ -1831,10 +1845,17 @@ printed what `fid run` prints.
 | 2026-12-18 | Windows x64 | size | 112640 | same | fid ccompile --size |
 | 2026-12-18 | Windows x64 | size-s | 112640 | same | fid ccompile --size, then strip |
 | 2026-12-18 | Windows x64 | native | 221543 | same | fid emit |
+| 2026-12-18 | x86_64-linux | before | 6911328 | same | FID_C_PRUNE=0 FID_C_RT_ROOTS=all FID_C_STR_ROOTS=all FID_C_WO_GLOBALS=0 fid ccompile |
+| 2026-12-18 | x86_64-linux | pruned | 3568160 | same | fid ccompile |
+| 2026-12-18 | x86_64-linux | size | 131592 | same | fid ccompile --size |
+| 2026-12-18 | x86_64-linux | size-s | 131592 | same | fid ccompile --size, then wsl strip |
+| 2026-12-18 | x86_64-linux | native | 424944 | same | fid emit --target x86_64-linux |
 
 The Windows rows come from a copy of build/wide9/fid-dev.exe (Dec 18,
-03:17, `fid 0.8.9+dev`). Linux x86_64 is not measured yet: it needs a
-Linux build of `fid`.
+03:17, `fid 0.8.9+dev`); the Linux x86_64 ones from a copy of
+build/wide12/fid-dev.exe (Dec 18, 10:24) with `TARGET=x86_64-linux`:
+zig cc builds for that target on Windows, and WSL runs the executables
+and strips the last row.
 
 ### A realistic program (OM117)
 
