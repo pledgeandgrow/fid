@@ -1,0 +1,74 @@
+// VF5, the e-graph's double rule on the Linux targets (compiler/egraph.fd
+// EGR_DOUBLE; `FID_NAT_OFF=egraph` turns the whole pass off,
+// `FID_NAT_MUTATE=egdouble` makes the rule rewrite `x * 2` into `x - x`,
+// which is 0). The rule can only apply where the e-graph models the
+// multiply: eg_function adds a binary node only when both operands have
+// the operand-side type of the result (BG259), and the literal of a
+// multiply of a narrow type keeps its i64 type in the IR (`ConstInt ; i64`
+// in front of a u8/u16/u32/u64 BinOp), so `x * 2` of any other width than
+// i64 never gets a node on any target. That is why egdouble SURVIVED
+// test_verify_nat_egraph.fd on the Linux targets: its only `x * 2` is
+// ident_u8's u8 one (its nat kill is a pe_runtime function the mutant
+// breaks, not those shapes). Here the multiplies are i64 of values the
+// compiler cannot know, so under the mutant the class of `x * 2` joins
+// `x - x` and, through EGR_SAME, the constant 0, and the cheapest member
+// is extracted: every `dbl` line prints 0 where its number is printed.
+// `narrow8` / `narrow32` are the shapes the rule never sees (their
+// literals are wider than the multiply): they must stay. Under
+// FID_NAT_MUTATE=egdouble on the Linux targets the three lines print
+// 0 0 0, 0 3 and 88 88 (a nat build dies in the runtime instead).
+//
+//@ env: FID_IROPT_OFF=fold,sccp,gvn,promote,branchfacts,licm,iv
+//
+// Expected output:
+// 88 88 88
+// -88 88091
+// 88 88
+
+// (loop counts that depend on the operands: never unrolled or inlined)
+fn opaque(k: i64) -> i64 {
+    var s: i64 = 0;
+    var i: i64 = 0;
+    while i < k {
+        s = s + 1;
+        i = i + 1;
+    }
+    return s;
+}
+
+fn dbl(x: i64) -> i64 {
+    return x * 2;
+}
+
+@wrapping
+fn dbl_wrap(x: i64) -> i64 {
+    return x * 2;
+}
+
+fn dbl_flip(x: i64) -> i64 {
+    return 2 * x;
+}
+
+// the doubled value live across a call, used twice after it
+fn dbl_keep(x: i64, k: i64) -> i64 {
+    var d: i64 = x * 2;
+    var o: i64 = opaque(k);
+    return d * 1000 + d + o;
+}
+
+@wrapping
+fn narrow8(x: u8) -> i64 {
+    return (x * 2) as i64;
+}
+
+@wrapping
+fn narrow32(x: u32) -> i64 {
+    return (x * 2) as i64;
+}
+
+fn main() {
+    val a: i64 = opaque(44);
+    println(int_to_str(dbl(a)) + " " + int_to_str(dbl_wrap(a)) + " " + int_to_str(dbl_flip(a)));
+    println(int_to_str(dbl(0 - a)) + " " + int_to_str(dbl_keep(a, 3)));
+    println(int_to_str(narrow8(44)) + " " + int_to_str(narrow32(44)));
+}

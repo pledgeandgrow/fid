@@ -1,0 +1,84 @@
+// VF5, the machine layer's argument-register hints on AArch64
+// (compiler/nat_ir.fd RA7, ng_arg_hints; `FID_NAT_OFF=arghint` turns them
+// off, `FID_NAT_MUTATE=arghint` makes them blind: ng_arg_fit ignores the
+// implicit uses and the implicit writes, so a range may take an argument
+// register where a call uses it without naming it). On AArch64 the
+// implicit uses and writes a call makes are ng_implicit_regs'/
+// ng_implicit_writes' whole candidate set (x0..x7): test_verify_nat_
+// arghint.fd kills the mutant there only through the x86-64 divisions and
+// shifts (rdx, rcx), which AArch64 does not have, so it SURVIVED on
+// --target aarch64-linux. The shape the mutant misplaces here is the
+// across shape of tests/bootstrap/test_machine_arghint.fd: a value a
+// result copy ties to the result register and an operand copy ties to an
+// argument register. Its hull holds the producing call in its first
+// position (imp = the candidates: the fit of the base rejects it there)
+// and the operand copy is its segment's end, so with the mutant the fit
+// of the next register the operand copy names passes — vec_sz_set's v97
+// takes x1 this way, over a call-free stretch, which is why the output
+// stayed the same. Here the stretch between the two copies holds a call:
+// outer computes v (a result copy), then calls f5 — five arguments, so
+// its setup writes x0..x4 and never x5 — and then sends v out as the
+// SIXTH argument of g6, whose operand copy is the segment's end. With the
+// mutant the fit of x5 over that hull skips the implicit uses of the two
+// calls and gives v x5; f5's own six-argument call to g6 writes x5 there,
+// so v read for the last operand of the outer g6 call is what that
+// argument setup left (7). Without the mutant x5 is never v's (the
+// implicit uses of f5's call), and the printed values are these. Under
+// FID_NAT_MUTATE=arghint on aarch64-linux the lines print 252859, 223409
+// and 217507 (mix, whose result is no call operand, stays).
+//
+//@ env: FID_IROPT_OFF=inline,inline2
+//
+// Expected output:
+// 443363
+// 211216
+// 217507
+
+// (loop counts that depend on the operands: never unrolled or inlined)
+fn mix(a: i64, b: i64) -> i64 {
+    var s: i64 = a;
+    var i: i64 = 0;
+    var n: i64 = 2 + (a & 1);
+    while i < n {
+        s = (s * 31 + b + i) % 1000003;
+        i = i + 1;
+    }
+    return s;
+}
+
+fn work(a: i64, b: i64) -> i64 {
+    var s: i64 = a;
+    var i: i64 = 0;
+    var n: i64 = 2 + (a & 1);
+    while i < n {
+        s = (s * 23 + b + i) % 1000033;
+        i = i + 1;
+    }
+    return s;
+}
+
+// six arguments: the setup writes x0..x5 wherever this call is made
+fn g6(a: i64, b: i64, c: i64, d: i64, e: i64, f2: i64) -> i64 {
+    return work(a + f2, b + c + d + e);
+}
+
+// five arguments: the setup writes x0..x4, never x5 by name — but the
+// six-argument call inside writes x5
+fn f5(a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
+    return g6(a, b, c, d, e, 7);
+}
+
+// v is the result of mix (a result copy ties it to the result register
+// x0), then live across the f5 call, then the sixth argument of g6 (an
+// operand copy ties it to x5, the segment's end)
+fn outer(a: i64, b: i64) -> i64 {
+    val v: i64 = mix(a, b);
+    val m: i64 = f5(a, b, 3, 4, 5);
+    return g6(a, b, m, 1, 2, v);
+}
+
+fn main() {
+    println(int_to_str(outer(11, 13)));
+    println(int_to_str(outer(9, 8)));
+    println(int_to_str(mix(7, 9)));
+}

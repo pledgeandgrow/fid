@@ -1,0 +1,123 @@
+// VF5, live-range splitting in the machine layer's allocator on AArch64
+// (compiler/nat_ir.fd RA4, ng_mir_alloc_split; `FID_NAT_OFF=split` turns
+// it off, `FID_NAT_MUTATE=split` leaves the stores at a loop's exits out
+// of the split plan, ng_split_plan's `mutate`). test_verify_nat_split.fd
+// is inert on --target aarch64-linux: its `wide` keeps twelve values live
+// across calls, which AArch64's ten callee-saved registers (x19..x28)
+// nearly hold, and the plan's split costs more than plain spilling there,
+// so the plan is not kept and the image does not change. This file keeps
+// twenty values live across calls — ten past the callee-saved registers —
+// and then reads and writes all of them in a call-free loop inside two
+// more: at the innermost loop's depth the unsplit slot accesses cost
+// their weight times five hundred, so the plan's pieces (loaded on the
+// ways in, stored on the ways out, the values are live after the loop)
+// are many and the loop keeps most of them in registers. The split runs
+// with FID_NAT_ON=splitall, which keeps every plan; without it the kept
+// decision is on a knife's edge on AArch64 — the cost-gated base plan
+// wins by a hair, but the mutant's plan, whose pieces die at the loop
+// exit and so allocate worse, loses it and the mutant SURVIVED. With
+// every plan kept the mutant's exit stores are missing for real: the
+// reads after the loop see the slots of before it, and the program dies
+// in the string code of main's last line.
+//
+//@ env: FID_IROPT_OFF=inline,inline2 FID_NAT_ON=splitall
+//
+// Expected output:
+// 10876774
+// 1380195
+// 10511425
+
+// (a loop count that depends on the operands: never unrolled or inlined)
+fn mix(a: i64, b: i64) -> i64 {
+    var s: i64 = a;
+    var i: i64 = 0;
+    var n: i64 = 2 + (a & 1);
+    while i < n {
+        s = (s * 23 + b + i) % 1000033;
+        i = i + 1;
+    }
+    return s;
+}
+
+fn wide(seed: i64, rounds: i64) -> i64 {
+    var v1: i64 = mix(seed, 1);
+    var v2: i64 = mix(seed, 2);
+    var v3: i64 = mix(seed, 3);
+    var v4: i64 = mix(seed, 4);
+    var v5: i64 = mix(seed, 5);
+    var v6: i64 = mix(seed, 6);
+    var v7: i64 = mix(seed, 7);
+    var v8: i64 = mix(seed, 8);
+    var v9: i64 = mix(seed, 9);
+    var v10: i64 = mix(seed, 10);
+    var v11: i64 = mix(seed, 11);
+    var v12: i64 = mix(seed, 12);
+    var v13: i64 = mix(seed, 13);
+    var v14: i64 = mix(seed, 14);
+    var v15: i64 = mix(seed, 15);
+    var v16: i64 = mix(seed, 16);
+    var v17: i64 = mix(seed, 17);
+    var v18: i64 = mix(seed, 18);
+    var v19: i64 = mix(seed, 19);
+    var v20: i64 = mix(seed, 20);
+    var i: i64 = 0;
+    while i < rounds {
+        var j: i64 = 0;
+        while j < rounds {
+            var k: i64 = 0;
+            while k < rounds {
+                v1 = (v1 + v2 * 3 + k) % 1000033;
+                v2 = (v2 + v3 + v1) % 1000033;
+                v3 = (v3 * 5 + v4) % 1000033;
+                v4 = (v4 + v5 + k) % 1000033;
+                v5 = (v5 * 7 + v6) % 1000033;
+                v6 = (v6 + v7 + v2) % 1000033;
+                v7 = (v7 + v8 * 3 + k) % 1000033;
+                v8 = (v8 + v9 + v3) % 1000033;
+                v9 = (v9 * 5 + v10) % 1000033;
+                v10 = (v10 + v11 + v6) % 1000033;
+                v11 = (v11 * 7 + v12) % 1000033;
+                v12 = (v12 + v13 + v9) % 1000033;
+                v13 = (v13 + v14 * 3 + k) % 1000033;
+                v14 = (v14 + v15 + v12) % 1000033;
+                v15 = (v15 * 5 + v16) % 1000033;
+                v16 = (v16 + v17 + k) % 1000033;
+                v17 = (v17 * 7 + v18) % 1000033;
+                v18 = (v18 + v19 + v15) % 1000033;
+                v19 = (v19 + v20 * 3 + k) % 1000033;
+                v20 = (v20 + v1 + v18) % 1000033;
+                v1 = (v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9 + v10 + v11 + v12 + v13 + v14 + v15
+                    + v16 + v17 + v18 + v19 + v20 + k) % 1000033;
+                k = k + 1;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9 + v10 + v11 + v12 + v13 + v14 + v15 + v16
+        + v17 + v18 + v19 + v20;
+}
+
+fn runs(seed: i64, n: i64) -> i64 {
+    var u: i64 = mix(seed, 21);
+    var v: i64 = mix(seed, 22);
+    var w: i64 = mix(seed, 23);
+    var i: i64 = 0;
+    while i < n {
+        u = (u + 13) % 1000033;
+        v = (v + u) % 1000033;
+        w = (w + v * 2) % 1000033;
+        u = (u + w) % 1000033;
+        v = (v + mix(seed, i)) % 1000033;
+        w = (w + 7) % 1000033;
+        u = (u + v) % 1000033;
+        i = i + 1;
+    }
+    return u + v + w;
+}
+
+fn main() {
+    println(int_to_str(wide(7, 40)));
+    println(int_to_str(runs(9, 30)));
+    println(int_to_str(wide(13, 25) + runs(15, 10)));
+}

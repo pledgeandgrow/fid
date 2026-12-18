@@ -3064,3 +3064,118 @@
       ubuntu-latest builds fid from the pushed commit and runs "VF1 random
       programs, every backend" (the Linux half): success on run 50012410373
       (Dec 17, becefc4c) and on 49809596591 (Dec 16), no finding. [x].
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+### Track VF — Verification, in place of years (competitive)
+
+- [x] VF5. Each optimization has a test that fails if the pass is wrong (M).
+      Nov 22 audit: the "left" tests now exist (49fb2b9):
+      test_verify_opt_dse_sccp_iv, _ipcp_gconst, _promote_facts,
+      _spec_devirt_icf. Remaining: hofspec/branchfacts/closuredevirt/iv,
+      the machine layer's kill-switches, one full expect.py pass on all
+      backends.
+      Nov 25 validation: that "remaining" line was stale. The named
+      passes are covered by test_verify_opt_spec_devirt_icf (hofspec and
+      closuredevirt), test_verify_opt_promote_facts plus
+      test_verify_opt_branchfacts_cdev_iv (branchfacts), and
+      test_verify_opt_dse_sccp_iv plus _branchfacts_cdev_iv (iv). The
+      host-side VF5 sweep passes: 33 of 33 test_opt/test_verify_peir/
+      test_verify_opt/test_verify_nat/test_verify_vf5_global_shadow files
+      on run,ccompile,emit,nat with release/fid-dev.exe.
+      nat-pass-reach.py --target nat: every off-switch run that changes an
+      image keeps the output; the run-time mutant pass kills most mutants
+      but arghint, split and brandor still SURVIVE (fcallee,
+      brxblock, ldext, egsame and egzero are inert). rmw is now killed by
+      test_verify_nat_addshl.fd's bump_acc case (field read-modify-write
+      through &mut: +, |, ^ and -; 1 of 1 on run,ccompile,emit,nat, and
+      nat-pass-reach --mutants --only test_verify_nat_addshl.fd reports
+      rmw killed). brandor triage: plain boolean conditions lower as
+      control flow; assigning or nesting them forms CSELs, but those
+      values feed arithmetic/selects rather than the exact dead
+      boolean-to-branch shape ng_fuse_andor rewrites, so the mutant still
+      needs either a more precise integration shape or a unit-level probe. x86_64-linux/aarch64-linux expect.py could not run
+      here: wsl.exe exists but no distribution is installed (its French
+      "aucune distribution installée" error was the program output), so
+      the cross-machine-layer validation remains a Linux/WSL host item.
+      Done (Nov 7): `tests/bootstrap/test_opt_{fold,inline,dce,gvn,tailcall,
+      licm,ranges,ranges_pop_fail,regalloc}.fd`, each a program whose output
+      changes when its pass is wrong (unsigned folds, argument order, values
+      reused across writes, zero-trip loops, swaps live across calls),
+      checked against the interpreter, which runs no optimizer. All pass on
+      run, ccompile and emit. Writing them found M4 (the C path drops the
+      bounds check of `0..v.len() + 1`) and M5 (array literals). VF7 checks
+      that the tests catch broken passes. Nov 15: one test per `PEIR_*`
+      switch — `tests/bootstrap/test_verify_peir_{coalesce,volatile,xmm,
+      rotate}.fd` (`PEIR_GLOBAL_RA` is test_opt_regalloc, `PEIR_RANGES`
+      test_opt_ranges) — and `test_verify_opt_dse_sccp_iv.fd` for three
+      iropt passes that had none; not run yet. Left: tests for the other
+      iropt passes (ipcp, promote, spec, hofspec, devirt, icf, gconst,
+      branchfacts, ...) and the machine layer's (kill-switches.md).
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): arghint and split are killed. tests/bootstrap/
+      test_verify_nat_arghint.fd (parameters over a division and a shift, an
+      operand over two calls) and test_verify_nat_split.fd (twelve spilled
+      values, a call-free loop, a mid-loop leave) pass expect.py on run,
+      ccompile, emit and nat; tests/tooling/vf5-nat-switch-check.sh (0
+      failed) and scripts/verify/nat-pass-reach.py --mutants, which has a row
+      for each now, report both reached with the pass off and the output
+      unchanged, and both mutants killed. Left: brandor, which needs the
+      exact CSEL-to-branch shape.
+      Dec 18 (the same copy): brandor is killed.
+      tests/bootstrap/test_verify_nat_brandor.fd: a two-compare boolean
+      assigned, then the one branch that reads it, both arms returning (an
+      arm that only assigns is select-formed again and leaves no branch);
+      Vec-fed operands, a statement between the assign and the branch, a
+      loop-head branch, a u32 `||`. expect.py 4 of 4 on run, ccompile, emit
+      and nat; scripts/verify/nat-pass-reach.py has a row for it:
+      FID_NAT_OFF=brandor changes the image and keeps the output,
+      FID_NAT_MUTATE=brandor flips two lines (the u32 `||` and the Vec-fed
+      `&&`). The whole matrix the same day: 21 mutants killed, 31 off-switch
+      rows reached with the output unchanged, 6 not reached (ipra, brfuse
+      twice, egraph, misc, unchecked_fail). arghint, split and brandor are
+      killed by their own tests now and left the rows of the first three
+      tests. Inert, so no test reaches what they change: fcallee, brxblock,
+      ldext, egsame, egzero. Left: those five, and the Linux machine-layer
+      lanes.
+      Dec 18 (a copy of build/wide12/fid-dev.exe, 10:24, then a copy of
+      build/goal-vec-native/fid-final-opt.exe, 13:08): the five have tests,
+      tests/bootstrap/test_verify_nat_{fcallee,brxblock,ldext,egsame,egzero}
+      .fd: 5 of 5 on run, ccompile, emit and nat, and
+      scripts/verify/nat-pass-reach.py kills each (ldext, egsame, egzero and
+      brxblock on --target nat; fcallee on aarch64-linux, the callee-saved
+      float pool being empty on x86-64). The Linux machine-layer lanes run
+      from this machine now (WSL): with the 10:24 copy 40 of the 41 files
+      pass on x86_64-linux and on aarch64-linux; the 41st,
+      test_verify_nat_addshl.fd, printed a wrong Vec<i32> sum on nat,
+      x86_64-linux and aarch64-linux there, which is a defect of that build
+      alone: with the 13:08 copy it passes on all seven backends. The
+      matrix on the three targets: 100 off-switch rows reached with the
+      output unchanged, 23 not reached, none changed; 68 mutant rows
+      killed. Not killed: egdouble on x86_64-linux and aarch64-linux (its
+      test kills it on nat), arghint on aarch64-linux. Inert on
+      aarch64-linux: split and addshl's four mutants. Left: egdouble and
+      arghint on the Linux targets.
+      Dec 18 (a copy of the first build of HEAD bcb61b2d plus the
+      batched fixes, build/goal-triage-1218/fid-patch/fid-29.exe, built
+      from C; the machine layer is that of the later build): the
+      Linux-target survivors have tests.
+      tests/bootstrap/test_verify_nat_egdouble_lin.fd kills egdouble on
+      --target nat, x86_64-linux, aarch64-linux and riscv64-linux
+      (multiplies by 2 of i64 values: the first test's only one is a u8,
+      which the e-graph never models); test_verify_nat_arghint_arm.fd
+      kills arghint on aarch64-linux and riscv64-linux (a call between
+      the result copy and the operand copy whose callee writes that
+      register); test_verify_nat_split_arm.fd kills split on
+      aarch64-linux and has its own `//@ env: FID_NAT_ON=splitall`. Each
+      passes expect.py on the seven backends and targets.
+      scripts/verify/nat-pass-reach.py has a row for each, and a row's
+      third element now names the targets a mutant's row is built on
+      (egdouble of the first egraph test: nat; arghint and split of the
+      first tests: nat and x86_64-linux). The whole matrix with that
+      compiler exits 0 on --target nat, x86_64-linux, aarch64-linux and
+      riscv64-linux: 95 mutant rows killed and none survived (12 inert
+      where the target has no such pass: addshl's four on aarch64 and
+      riscv64, brandor and fcallee on some); 176 off-switch rows, 142
+      reached with the output unchanged, 34 not reached, none changed.
+      The 41 test files of VF5 pass on x86_64-linux and aarch64-linux.
