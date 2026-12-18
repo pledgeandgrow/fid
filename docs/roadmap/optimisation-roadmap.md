@@ -327,6 +327,17 @@ without a documented reason is also not done.
       Done when: `FID_C_IROPT=1` or `--iropt` runs the same pass manager before
       C generation, records pass timings/statistics, and leaves the default
       byte output unchanged until later goals enable it.
+      Dec 18 (fid-patch/fid-29.exe): --iropt and FID_C_IROPT=1 do the
+      same. hello's C is the same bytes by default, twice and with
+      FID_C_IROPT=0 (617,115; 616,773 with --iropt). `ccompile --iropt
+      --time` has an iropt row (70 ms) with one row per pass, and
+      FID_IROPT_STATS=1 prints iropt's statistics (54 lines on hello).
+      116 tests of tests/bootstrap (test_opt_, test_midend_, test_vec_,
+      test_struct_, test_generic, test_match_ and test_closure) on
+      ccompile: 116 pass by default, 114 with FID_C_IROPT=1; the two are
+      test_midend_inline2_limits (BG510) and test_midend_memo (BG517,
+      filed). Left: the suite run on ccompile with it on once the two are
+      built, and OM22's audit.
 
 - [ ] OM22. Mid-end passes are audited for C-backend assumptions (M).
       Today: several passes were written for native backends and may rely on
