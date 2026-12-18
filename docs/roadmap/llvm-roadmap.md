@@ -1740,24 +1740,24 @@ it replaces that file's lowering.
       tests. Inert, so no test reaches what they change: fcallee, brxblock,
       ldext, egsame, egzero. Left: those five, and the Linux machine-layer
       lanes.
-            Dec 18 (a copy of build/wide12/fid-dev.exe, 10:24, then a copy of
-            build/goal-vec-native/fid-final-opt.exe, 13:08): the five have tests,
-            tests/bootstrap/test_verify_nat_{fcallee,brxblock,ldext,egsame,egzero}
-            .fd: 5 of 5 on run, ccompile, emit and nat, and
-            scripts/verify/nat-pass-reach.py kills each (ldext, egsame, egzero and
-            brxblock on --target nat; fcallee on aarch64-linux, the callee-saved
-            float pool being empty on x86-64). The Linux machine-layer lanes run
-            from this machine now (WSL): with the 10:24 copy 40 of the 41 files
-            pass on x86_64-linux and on aarch64-linux; the 41st,
-            test_verify_nat_addshl.fd, printed a wrong Vec<i32> sum on nat,
-            x86_64-linux and aarch64-linux there, which is a defect of that build
-            alone: with the 13:08 copy it passes on all seven backends. The
-            matrix on the three targets: 100 off-switch rows reached with the
-            output unchanged, 23 not reached, none changed; 68 mutant rows
-            killed. Not killed: egdouble on x86_64-linux and aarch64-linux (its
-            test kills it on nat), arghint on aarch64-linux. Inert on
-            aarch64-linux: split and addshl's four mutants. Left: egdouble and
-            arghint on the Linux targets.
+      Dec 18 (a copy of build/wide12/fid-dev.exe, 10:24, then a copy of
+      build/goal-vec-native/fid-final-opt.exe, 13:08): the five have tests,
+      tests/bootstrap/test_verify_nat_{fcallee,brxblock,ldext,egsame,egzero}
+      .fd: 5 of 5 on run, ccompile, emit and nat, and
+      scripts/verify/nat-pass-reach.py kills each (ldext, egsame, egzero and
+      brxblock on --target nat; fcallee on aarch64-linux, the callee-saved
+      float pool being empty on x86-64). The Linux machine-layer lanes run
+      from this machine now (WSL): with the 10:24 copy 40 of the 41 files
+      pass on x86_64-linux and on aarch64-linux; the 41st,
+      test_verify_nat_addshl.fd, printed a wrong Vec<i32> sum on nat,
+      x86_64-linux and aarch64-linux there, which is a defect of that build
+      alone: with the 13:08 copy it passes on all seven backends. The
+      matrix on the three targets: 100 off-switch rows reached with the
+      output unchanged, 23 not reached, none changed; 68 mutant rows
+      killed. Not killed: egdouble on x86_64-linux and aarch64-linux (its
+      test kills it on nat), arghint on aarch64-linux. Inert on
+      aarch64-linux: split and addshl's four mutants. Left: egdouble and
+      arghint on the Linux targets.
 - [~] VF6. Translation validation: a checker proves each optimized function matches
       Nov 22 audit: the Nov 21 failure is largely fixed — build/
       tv-check-rerun.out: 22 faults caught none missed, 0 rejected, SMT

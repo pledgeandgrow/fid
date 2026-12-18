@@ -353,12 +353,12 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       or VirtualProtect around the loader's writes).
       `pe_build_file_img` (pe_ir_enc.fd:2914) sets `dll_chars: 0`, `.rdata` is writable, the base is fixed with no .reloc (pe_ir.fd:1548, 1862); `nat_pe` (nat_enc.fd:3672, :2822) strips relocations. `img_pe_base_relocs` already exists for EFI (pe_ir_enc.fd:2870-2883).
       Done when: llvm-readobj shows DYNAMIC_BASE, HIGH_ENTROPY_VA, NX_COMPAT and a .reloc directory on hello built both ways, two runs load at different bases, and the Windows lanes are unchanged. Related: TG14.
-            Dec 18 (the same copy): tests/nattools/fc95_aslr_check.sh: 0 header
-            checks failed, 18 same, 0 differ, 0 build failures, 2 of 2 backends
-            with moving bases (llvm-readobj: DYNAMIC_BASE, HIGH_ENTROPY_VA,
-            NX_COMPAT and a .reloc directory on emit and --nat; a string literal
-            at 4 different addresses over 4 runs on each, 1 in the fixed image).
-            Left: the Windows lanes, emit and --nat, with ASLR on.
+      Dec 18 (the same copy): tests/nattools/fc95_aslr_check.sh: 0 header
+      checks failed, 18 same, 0 differ, 0 build failures, 2 of 2 backends
+      with moving bases (llvm-readobj: DYNAMIC_BASE, HIGH_ENTROPY_VA,
+      NX_COMPAT and a .reloc directory on emit and --nat; a string literal
+      at 4 different addresses over 4 runs on each, 1 in the fixed image).
+      Left: the Windows lanes, emit and --nat, with ASLR on.
 - [x] FC96. A byte oracle for pe_ir's x86-64 encoder (M, test).
       Verified Dec 6 with build/batch50/fid-batch5.exe: scripts/enc-oracle.py --pe compares 824 forms in individual ELF sections against Clang and reports 0 mismatches (7 accepted one-byte-longer empty-REX forms); the natgate job in .github/workflows/main.yml runs the check. Accumulator-specific ALU forms, cmp operand order and redundant movsd REX.W prefixes were corrected on the way.
       The enc-oracle scripts call nat_enc only; pe_ir_enc's 158 `PeirEnc_*` encoders have none, and BG88-BG92 (REX, VEX, rbp-as-RIP) were found by reading.
@@ -402,12 +402,12 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       Left: build, run the check and the Windows emit lane with and without
       the switch, measure hello's and the compiler's .text; relaxing `-g`
       functions (remap lrows, dbg_ends, the inlined runs) is a follow-up.
-            Dec 18 (the same copy): tests/nattools/fc100_relax_check.sh: 8
-            same, 0 differ, 0 build failures; hello's .text 1,588,736 ->
-            1,540,096 bytes (raw), 88,892 bytes of jumps taken out; the panic
-            lines are the same both ways. Left: SELF=1 (the compiler's own
-            .text both ways, two native self-compiles) and the Windows emit lane
-            with FID_PE_OFF=relax on and off.
+      Dec 18 (the same copy): tests/nattools/fc100_relax_check.sh: 8
+      same, 0 differ, 0 build failures; hello's .text 1,588,736 ->
+      1,540,096 bytes (raw), 88,892 bytes of jumps taken out; the panic
+      lines are the same both ways. Left: SELF=1 (the compiler's own
+      .text both ways, two native self-compiles) and the Windows emit lane
+      with FID_PE_OFF=relax on and off.
 - [ ] FC103. Retire `fid build-x86` and its x86.fd, elf64.fd and linker.fd (M, health).
       Only `build-x86` reaches them (compiler.fd:46-48, 9662; main.fd:253, ~6.6K lines); x86.fd emits placeholders for MakeDyn/DynCall/TryUnwrap/asm (:858-941), elf64 turns unknown instructions into NOPs (:1787, :2128), the linker drops RELA addends (:729, :768).
       Done when: the modules are deleted, `fid build-x86` names `emit --target x86_64-linux`, and the fixpoint holds. Related: MI18.
@@ -416,13 +416,13 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       Partly done Dec 2: the import directory size is (descriptors + 1) * 20. Left: importing only the names a program uses (IAT slots are indexed statically).
       `img_pe_dir(&mut dirs, 1, import_dir_rva, 20)` (pe_ir_enc.fd:2915) declares one descriptor though there are three; all 59 kernel32 and 82 msvcrt names go into every executable (:2085, :2164, :2371-2374).
       Done when: llvm-readobj agrees with the descriptor count, hello's import table shrinks, and the Windows lane is unchanged.
-            Dec 18 (a copy of build/goal-vec-native/fid-final-opt.exe, built
-            13:08 from the working tree): the import table of hello as
-            tests/nattools/fc107_pe_imports_check.py reads it: 20 descriptors
-            (kernel32.dll, msvcrt.dll), 81 names, directory 420 bytes; with
-            FID_PE_OFF=impprune 2 descriptors, 141 names, 60 bytes.
-            llvm-readobj --coff-imports lists the same 20 descriptors and 81
-            symbols of that image. Left: the Windows emit lane.
+      Dec 18 (a copy of build/goal-vec-native/fid-final-opt.exe, built
+      13:08 from the working tree): the import table of hello as
+      tests/nattools/fc107_pe_imports_check.py reads it: 20 descriptors
+      (kernel32.dll, msvcrt.dll), 81 names, directory 420 bytes; with
+      FID_PE_OFF=impprune 2 descriptors, 141 names, 60 bytes.
+      llvm-readobj --coff-imports lists the same 20 descriptors and 81
+      symbols of that image. Left: the Windows emit lane.
 - [x] FC108. Fix by-value fixed arrays past ~28 KB on pe_ir (known-bugs 2g.23) (M, bug).
       Verified Dec 6 with build/batch50/fid-batch3.exe: test_fc108_large_array_value.fd passes a 4,000-element `[i64; 4000]` by value and prints 210 on run, ccompile, emit and --nat.
       known-bugs.md:1422: `[i64; N]` passed by value truncates past index ~3500 and reads out of bounds; no fix note, no roadmap entry.
