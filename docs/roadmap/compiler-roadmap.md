@@ -1902,3 +1902,24 @@ While closing small goals with a compiler built from the working tree
   has no `Vec_reserve`, and the C runtime's `__p_vec_grow`
   owns the layout) or a byte buffer for the readers; then
   the time and the peak in a test.
+- [ ] BG516. A panic inside a chain of one-line functions is placed
+  in the outermost one, without the lines of the others (M, wrong
+  output). tests/tooling/om8/nested.fd (inner, middle, outer, main)
+  built with `fid ccompile` (zig cc 0.16.0, -O2, Windows) prints
+  "Panic: Vec index out of bounds at tests/tooling/om8/nested.fd:16
+  in main", then "Vec_get (stdlib/core.fd)" and "main at
+  tests/tooling/om8/nested.fd:16". Wanted: the place nested.fd:4 in
+  inner, then middle at :8, outer at :12 and main at :20. The C has
+  the rows (P_L(-1,0) for inner, P_L(8,1), P_L(12,2), P_L(20,3)):
+  clang inlines the three static functions into main_entry and moves
+  the slow branch (the call of Vec_get) after main's last row, so the
+  walk from the panic's address meets a row of main first.
+  line.fd loses main's line the same way, and under FID_C_IROPT=1 the
+  place of compute. thread.fd and CN73's 60 checks pass. The same
+  with release/stage0/fid.exe (Dec 5), build/wide12/fid-dev.exe and
+  the builds of Dec 18: tests/tooling/
+  om8-panic-modes-check.sh, MODES="pruned whole iropt iropt-whole",
+  fails 22 checks; in its size mode 10. Not a regression of Dec 18,
+  and the check runs in no gate. Found Dec 18 while measuring OM76.
+  Left: the walk from a cold block (start at the row of the code the
+  panicking function was inlined from), then the check in a gate.

@@ -866,6 +866,20 @@ without a documented reason is also not done.
       docs/reference/optimization.md no longer says a trace is the same in
       every mode. Left: the place row under --size, the line table's bytes,
       and the trade written down.
+      Dec 18 (fid-patch/fid-29.exe, zig cc 0.16.0,
+      Windows): tests/tooling/om8-panic-modes-check.sh
+      fails in every mode, not only in size: 22
+      checks in pruned, whole, iropt and
+      iropt-whole, 10 in size; the same with
+      release/stage0/fid.exe of Dec 5 and
+      build/wide12/fid-dev.exe. The default modes
+      lose the place and the frames of a chain of
+      one-line functions (BG516). Of the size
+      mode's ten, its own are line.fd's place
+      (compute, line 12) and main's line; the rest
+      are BG516's. Left as before: the place row
+      under --size, the line table's bytes, the
+      trade written down.
 
 - [ ] OM79. Panic/unwind dependencies are minimized (M).
       Today: logical traces coexist with platform unwinding, crash handlers,
