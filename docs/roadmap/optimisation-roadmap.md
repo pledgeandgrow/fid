@@ -1495,6 +1495,19 @@ The handwritten runtime is correct but conservative. These goals reduce fixed pe
       justify each class.
       Today: some helpers are handwritten C, some are Fides functions, and some are special-cased by codegen without a unified cost rationale.
       Done when: hot helpers are classified as always-inline, compiler-inline, runtime-call or cold; measurements justify each class.
+      Dec 18 (the same build; `fid profile` of bench/fides: fib,
+      loop and sieve, 2,349 samples; hashmap and tmpstr ran under a
+      millisecond and gave none): the samples sit in main (1,973),
+      fib (360), vec_fill_at (15) and Vec_drop_inplace (1);
+      counting a sample for every frame of its stack adds only
+      Vec_init_filled (15). No runtime-call helper of the hot list
+      is in the samples: the hot helpers are folded into their
+      callers (Vec_get, Vec_push and the rest the C generator
+      writes inline), and the runtime-call class of HashMap_get,
+      HashMap_insert, HashMap_contains, p_print_* and p_to_str has
+      nothing to answer to in this corpus. Left: a profile of a
+      program that calls them (a HashMap or string bench long
+      enough to sample).
 
 - [ ] OM180. Typed Vec fast paths cover all scalar element kinds (M).
       Today: typed vector inlining is partial and depends on layout-code recognition.

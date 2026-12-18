@@ -20,7 +20,7 @@ subject. Goals moved in from other files keep their IDs (CN, VF, CS, PL, BG,
 
 | Subject | File | New IDs: next free |
 |---------|------|--------------------|
-| Compiler: front end, checks, language depth, stdlib, tools, interop, and bugs | [compiler-roadmap.md](compiler-roadmap.md) | **FC151**; a bug: **BG514** |
+| Compiler: front end, checks, language depth, stdlib, tools, interop, and bugs | [compiler-roadmap.md](compiler-roadmap.md) | **FC151**; a bug: **BG515** |
 | Speed of generated code | [optimisation-roadmap.md](optimisation-roadmap.md) | **OM221** |
 | Native backends, machine layer, compile speed, debug info, verification | [llvm-roadmap.md](llvm-roadmap.md) | per track: MI31, ME31, LF26, TG24, RA21, WP21, SP21, DB11; verification **RL26** |
 | Compiler memory use, incremental compilation and implementation scalability | [mature-roadmap.md](mature-roadmap.md) | **MM101** |

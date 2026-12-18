@@ -370,6 +370,16 @@ in memory. This track is where most of the speed is.
       the stderr key line, "want"/"expected" in place of "C". Left:
       tests/tools/fuzz_nightly/check.sh (1 same, 1 differ before) to
       show 2 same.
+      Dec 18 (build/goal-triage-1218/fid-patch/fid-29.exe):
+      tests/tools/fuzz_nightly/check.sh: 1 same, 1 differ. The runs
+      and the kept files are the same (seeds 7 and 8, plain and
+      rich); the triage step differs on seed 8, whose program the
+      compiler refuses (`if 87 > 214 {`, BG514): triage.py groups it
+      with seed 7 under `...: no errors (N ms)` and prints want
+      '15822'; the port prints the error's text and want ''. Left:
+      which of the two is right for a seed that does not compile,
+      then the port or the script; and `--gen` in the variants and
+      coverage ports.
 
 ## Moved here on Dec 4 2026 from release-roadmap.md
 

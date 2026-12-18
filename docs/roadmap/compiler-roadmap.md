@@ -1866,3 +1866,17 @@ While closing small goals with a compiler built from the working tree
   the sanitizer shard's report for VF14. Repro: `fid dump-c
   tests/bootstrap/test_std_grpc.fd | grep -n '_str59'` shows the
   plain array and its two uses as a `str`.
+- [ ] BG514. A comparison of two integer literals is typed by the
+  narrower one (S, wrong rejection). `fn main() { if 87 > 214 {
+  println(1); } }` does not compile: error[E079], "the literal
+  does not fit in i8" (`if 200 > 100000`: i16), while `87 > 100`
+  and `87 + 214` do. reference.md 3.4 says a literal without a
+  context takes the smallest type that holds it, and that an
+  expression of only literals is an i64; for a comparison the
+  compiler applies the first. Found Dec 18 by
+  tests/tools/fuzz_nightly/check.sh (seed 8 of its `kept` run:
+  the generator's model prints 15822, the compiler refuses the
+  program), the same on release/fid.exe (0.8.8) and two builds
+  of Dec 18. Repro: the line above under `fid check`. Left: the
+  rule first (i64 for a comparison of two literals, as for `+`),
+  then the comparison's typing in the type checker.
