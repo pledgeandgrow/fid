@@ -8,6 +8,11 @@
 # p_* and __* names are left out (the C runtime defines those itself), and
 # so is Fides code joined onto the strings (`" + int_to_str(n) + "`): only
 # the text inside the quotes is C.
+# BG517: the same for the bodies the generator writes itself
+# (fast_core_vec_body and fast_zero_copy_body: `out.push("...")`). Each core
+# function such a body names must be in that body's list in
+# `cg_fast_body_callees`, the edge cg_live_graph adds for it: once iropt
+# has inlined the callee everywhere, no IR call reaches it.
 # Usage: bash tests/tooling/om105-runtime-roots-check.sh
 set -u
 cd "$(dirname "$0")/../.." || exit 1
@@ -52,6 +57,61 @@ def literal_calls(lines):
                     first[name] = i
     return first
 
+def fast_body_calls(lines):
+    # Core functions the bodies written with out.push("...") call by name:
+    # {the body's function: {what it calls}}. One body per `name == "..."`.
+    lit = re.compile(r'"((?:[^"\\]|\\.)*)"')
+    calls, cur, on = {}, None, False
+    for line in lines:
+        if line.startswith('fn fast_core_vec_body(') or line.startswith('fn fast_zero_copy_body('):
+            on, cur = True, None
+            continue
+        if on and line.startswith('}'):
+            on = False
+        if not on or line.lstrip().startswith('//'):
+            continue
+        m = re.search(r'\bif name == "([A-Za-z0-9_]+)"', line)
+        if m:
+            cur = m.group(1)
+            calls.setdefault(cur, set())
+        if cur is None or 'out.push(' not in line:
+            continue
+        for text in lit.findall(line[line.index('out.push('):]):
+            for name in re.findall(r'\b([A-Za-z_][A-Za-z0-9_]*)\(', text):
+                if name in core_fns:
+                    calls[cur].add(name)
+    return calls
+
+def fast_body_lists(text):
+    # {the body's function: {the callees listed for it}} of
+    # cg_fast_body_callees.
+    lists, cur, on = {}, None, False
+    for line in text.splitlines():
+        if line.startswith('fn cg_fast_body_callees('):
+            on = True
+            continue
+        if on and line.startswith('}'):
+            break
+        if not on:
+            continue
+        m = re.search(r'\bif name == "([A-Za-z0-9_]+)"', line)
+        if m:
+            cur = m.group(1)
+            lists.setdefault(cur, set())
+        m = re.search(r'out\.push\("([A-Za-z0-9_]+)"\)', line)
+        if m and cur is not None:
+            lists[cur].add(m.group(1))
+    return lists
+
+def fast_body_errors(calls, lists):
+    errors = []
+    for fn in sorted(set(calls) | set(lists)):
+        for name in sorted(calls.get(fn, set()) - lists.get(fn, set())):
+            errors.append(f'FAIL {fn}: its generated body calls {name}, which cg_fast_body_callees does not list (BG517)')
+        for name in sorted(lists.get(fn, set()) - calls.get(fn, set())):
+            errors.append(f'FAIL cg_fast_body_callees: lists {name} for {fn}, whose generated body does not call it')
+    return errors
+
 def dispatch_errors(text):
     # CallPtr emits calls through names computed at run time. Its candidate
     # population must therefore be live already; cg_runtime_root cannot list
@@ -75,6 +135,10 @@ roots = runtime_roots(cg)
 if not roots:
     print('FAIL: no cg_runtime_root list in compiler/codegen_c.fd'); sys.exit(1)
 first = literal_calls(cg)
+fast = fast_body_calls(cg)
+lists = fast_body_lists(cg_text)
+if not lists:
+    print('FAIL: no cg_fast_body_callees list in compiler/codegen_c.fd'); sys.exit(1)
 
 if os.environ.get('SELFTEST') == '1':
     if 'Vec_sort' not in roots or 'Vec_sort' not in first:
@@ -85,19 +149,29 @@ if os.environ.get('SELFTEST') == '1':
     probe = cg_text.replace('if name != "" && cg_is_live(name)', 'if name != ""', 1)
     if not any('CallPtr candidates' in error for error in dispatch_errors(probe)):
         print('FAIL: self-test did not detect an unguarded CallPtr candidate'); sys.exit(1)
-    print('ok   self-test: a missing literal root and an unguarded dispatch are fatal')
+    if 'rg_vec_fit' not in fast.get('Vec_push', set()) or 'rg_vec_fit' not in lists.get('Vec_push', set()):
+        print('FAIL: self-test fixture no longer exercises Vec_push and rg_vec_fit'); sys.exit(1)
+    broken = {fn: set(v) for fn, v in lists.items()}
+    broken['Vec_push'].discard('rg_vec_fit')
+    if not any('calls rg_vec_fit' in error for error in fast_body_errors(fast, broken)):
+        print('FAIL: self-test did not detect a callee missing from cg_fast_body_callees'); sys.exit(1)
+    print('ok   self-test: a missing literal root, an unguarded dispatch and a missing body callee are fatal')
 
 fail = False
 for name in sorted(first):
     if name not in roots:
         print(f'FAIL {name}: called from the C runtime (compiler/codegen_c.fd:{first[name]}) but not in cg_runtime_root')
         fail = True
+for error in fast_body_errors(fast, lists):
+    print(error)
+    fail = True
 for error in dispatch_errors(cg_text):
     print('FAIL generated dispatch: ' + error)
     fail = True
 if fail:
     print('FAILED'); sys.exit(1)
 print(f'ok   {len(first)} core functions the C runtime calls by name: each a cg_runtime_root')
+print(f'ok   {sum(len(v) for v in fast.values())} core functions the generated Vec bodies call by name: each in cg_fast_body_callees')
 print('ok   generated CallPtr and DynCall callees are covered by live-graph edges')
 print('PASS')
 PYEOF

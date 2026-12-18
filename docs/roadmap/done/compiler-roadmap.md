@@ -729,3 +729,41 @@
       detect_leaks=0) the program runs to its end
       with no report and the 31 lines `fid run`
       prints.
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## Found by the Dec 18 pass on the small roadmap goals
+
+- [x] BG517. The C liveness leaves out a function that the generator's
+  own body calls (M, the C does not build). With FID_C_IROPT=1,
+  tests/bootstrap/test_midend_memo.fd does not compile: "call to
+  undeclared function 'rg_vec_fit'" (the same on fid-1308 and on
+  fid-patch/fid-29.exe). fast_core_vec_body writes the bodies of
+  Vec_push and Vec_set itself and names rg_vec_fit in them; iropt
+  inlines rg_vec_fit into Vec_push, no IR call reaches it any more,
+  and cg_live_graph, which follows IR calls, leaves its definition
+  out of the C. FID_C_PRUNE=0 builds, and so does
+  FID_IROPT_OFF=inline2. Found Dec 18 with the 116-program sample of
+  the OM21 note. Written the same day, with the build of
+  build/goal-triage-1218 (not yet run): cg_live_graph adds the
+  callees of the bodies fast_core_vec_body writes (Vec_push, Vec_set,
+  Vec_pop and Vec_filled_typed: cg_fast_body_callees). Left: that
+  build and its run; the same names among deadf's roots if a program
+  loses one there; a check that keeps the table whole.
+      Dec 18 (build/goal-triage-1218/fid-head/fid.exe):
+      with FID_C_IROPT=1 tests/bootstrap/test_midend_memo.fd
+      builds and passes, and the 116-program sample
+      of the OM21 note passes 116 on ccompile (114
+      with fid-patch/fid-29.exe). cg_live_graph adds
+      the callees of the bodies fast_core_vec_body
+      writes (cg_fast_body_callees). The IR
+      dead-function pass keeps those names: with
+      the pruning off (FID_C_PRUNE=0) the test's
+      C still defines rg_vec_fit. The table is
+      kept whole by the second rule of
+      tests/tooling/om105-runtime-roots-check.sh: a
+      generated body that names a core function
+      its list does not have fails it, and so
+      does a listed name the body no longer
+      calls; SELFTEST=1 removes one and looks
+      for the failure.

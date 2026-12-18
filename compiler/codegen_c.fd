@@ -7395,6 +7395,36 @@ fn cg_om17_dyn_target(fname: str, method: str) -> bool {
     return HashMap_contains(g_c_dyn_types, str_slice(fname, 0, cut));
 }
 
+/// BG517: the IR functions the body fast_core_vec_body writes for `name`
+/// calls by name. They are edges of the C liveness as a call is: once
+/// iropt has inlined one everywhere, no IR call reaches it, and its
+/// definition would be left out of a C that still calls it.
+fn cg_fast_body_callees(name: str) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    if name == "Vec_push" {
+        out.push("vec_own");
+        out.push("rg_vec_fit");
+    }
+    if name == "Vec_set" {
+        out.push("vec_own");
+        out.push("rg_vec_fit");
+        out.push("vec_sz_set");
+        out.push("vec_tid");
+        out.push("vec_elem_drop");
+    }
+    if name == "Vec_pop" {
+        out.push("vec_pop_empty");
+        out.push("vec_sz_pop");
+        out.push("vec_tid");
+        out.push("vec_elem_dup");
+    }
+    if name == "Vec_filled_typed" {
+        out.push("Vec_new_typed");
+        out.push("vec_elem_dup");
+    }
+    return out;
+}
+
 fn cg_live_graph(module: IrModule) -> i64 {
     if g_cg_live == 0 {
         g_cg_live = HashMap_new();
@@ -7545,6 +7575,17 @@ fn cg_live_graph(module: IrModule) -> i64 {
         }
         var func: IrFunction = module.functions.get(at).func;
         val why_caller: str = module.functions.get(at).name;
+        // BG517: a body the generator writes itself names its callees
+        var sb: Vec<str> = cg_fast_body_callees(why_caller);
+        var si: i64 = 0;
+        while si < sb.len() {
+            if g_cg_why_on {
+                cg_why_set(why_caller, "call");
+                cg_why_use_set("is called by the C generator's own body for " + why_caller);
+            }
+            cg_live_push_from(pos, &mut work, why_caller, sb.get(si));
+            si = si + 1;
+        }
         // A map can be reachable through a value's type before any direct
         // HashMap call (notably the result of Vec_pop on an empty Vec).
         var om15p: i64 = 0;

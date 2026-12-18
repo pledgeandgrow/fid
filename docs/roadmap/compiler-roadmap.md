@@ -1885,19 +1885,3 @@ While closing small goals with a compiler built from the working tree
   and the check runs in no gate. Found Dec 18 while measuring OM76.
   Left: the walk from a cold block (start at the row of the code the
   panicking function was inlined from), then the check in a gate.
-- [ ] BG517. The C liveness leaves out a function that the generator's
-  own body calls (M, the C does not build). With FID_C_IROPT=1,
-  tests/bootstrap/test_midend_memo.fd does not compile: "call to
-  undeclared function 'rg_vec_fit'" (the same on fid-1308 and on
-  fid-patch/fid-29.exe). fast_core_vec_body writes the bodies of
-  Vec_push and Vec_set itself and names rg_vec_fit in them; iropt
-  inlines rg_vec_fit into Vec_push, no IR call reaches it any more,
-  and cg_live_graph, which follows IR calls, leaves its definition
-  out of the C. FID_C_PRUNE=0 builds, and so does
-  FID_IROPT_OFF=inline2. Found Dec 18 with the 116-program sample of
-  the OM21 note. Written the same day, with the build of
-  build/goal-triage-1218 (not yet run): cg_live_graph adds the
-  callees of the bodies fast_core_vec_body writes (Vec_push, Vec_set,
-  Vec_pop and Vec_filled_typed: cg_fast_body_callees). Left: that
-  build and its run; the same names among deadf's roots if a program
-  loses one there; a check that keeps the table whole.
