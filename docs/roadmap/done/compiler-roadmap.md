@@ -557,4 +557,14 @@
       after the build: tests/tooling/fc77-run-no-fakes-check.sh (27 ok, 1
       FAIL today) and `fid run
       tests/bootstrap/test_bg205_socket_poll_fd_range.fd`.
-      Dec 18 (a compiler built from HEAD bcb61b2d plus the fix, one stage with zig cc and a copy of build/goal-vec-native/fid-final-opt.exe as stage 0: build/goal-triage-1218/patchbuild/fid-dev.exe): compiler/interp.fd names p_socket_poll and p_socket_nonblock in the list of the calls that stop with "needs a native build". tests/tooling/fc77-run-no-fakes-check.sh: PASS. `fid run tests/bootstrap/test_bg205_socket_poll_fd_range.fd` now stops with "Panic: p_socket_poll: a TCP socket needs a native build: `fid run` does not open one (build with `fid ccompile` or `fid emit`)", where it said "Unknown runtime function".
+      Dec 18 (a compiler built from HEAD bcb61b2d plus the fix, one
+      stage with zig cc and a copy of
+      build/goal-vec-native/fid-final-opt.exe as stage 0:
+      build/goal-triage-1218/patchbuild/fid-dev.exe): compiler/interp.fd
+      names p_socket_poll and p_socket_nonblock in the list of the calls
+      that stop with "needs a native build".
+      tests/tooling/fc77-run-no-fakes-check.sh: PASS. `fid run
+      tests/bootstrap/test_bg205_socket_poll_fd_range.fd` now stops with
+      "Panic: p_socket_poll: a TCP socket needs a native build: `fid
+      run` does not open one (build with `fid ccompile` or `fid emit`)",
+      where it said "Unknown runtime function".
