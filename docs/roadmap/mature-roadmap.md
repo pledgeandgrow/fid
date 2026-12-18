@@ -121,6 +121,21 @@ continuously proven; compiler-wide evidence alone does not complete an item.
 - [ ] MM24. Lifecycle stage 4: integrate the mechanism into the main copy/string/scan-heavy path (L).
 
 - [ ] MM25. Lifecycle stage 5: enforce correctness invariants with verifier, leak, race and conformance gates (M).
+      Dec 18 (fid-patch/fid-29.exe): tests/tooling/mm-arena-check.sh,
+      0 failure(s) in 4 minutes: the runtime
+      windows on C, the interpreter and emit with
+      retained results; four workers' scoped marks
+      over 8 process runs, and the interpreter's
+      fallback; native allocation with the arena
+      on and off gives byte-identical executables
+      for hello (540 windows), test_vec_builtins
+      (603) and test_mono (1,030), none missing its
+      mark; the warm import and IR caches replay
+      byte-identical C with the arena on, on and
+      off; the C leak report is the same on and off
+      (41 blocks, 1,656 bytes). No workflow and no
+      other script runs mm-arena-check.sh: it is a
+      gate that nothing blocks on (MM29).
 
 - [ ] MM26. Lifecycle stage 6: make serialization or deterministic ordering stable across processes and platforms (M).
 
