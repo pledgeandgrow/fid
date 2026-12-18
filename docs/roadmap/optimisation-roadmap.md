@@ -237,23 +237,6 @@ without a documented reason is also not done.
       runtime feature nodes and feature nodes to their dependencies; lowering,
       codegen and docs use it.
 
-- [~] OM16. Spawn-by-name analysis is explicit (M).
-      Dec 4, fifth batch (written, not yet built or run): a string constant no
-      longer roots the function of the same name unless the program can look a
-      function up by name: a live call to a
-      `p_thread_`/`p_executor_`/`p_co_`/`p_spawn`/`p_task_`/`p_gt_`/`p_par`/`p_async`/`p_dl`/`p_reflect`
-      builtin, `fides_call`, a name holding `spawn`, `by_name` or `_named`, or
-      any indirect call (codegen_c.fd `cg_om16_is_lookup`,
-      `cg_om16_roots_now`). Strings seen before such a call are kept pending
-      and rooted when one appears (`cg_om16_late`, run with OM15's late roots
-      when the worklist is dry). FID_C_STR_ROOTS=all is the old rule. Left:
-      tests for constant, concatenated and external names, and the documented
-      fallback (FID_C_REGISTER_ALL=1) for names built at run time.
-      Today: any short string constant can keep a same-named function alive.
-      Done when: constants that cannot flow to spawn/executor lookup do not
-      root functions; constant, concatenated and external-name cases are
-      tested; dynamic external names select a documented fallback.
-
 - [~] OM17. Trait and closure reachability is precise (M).
       Dec 4, seventh batch (written, not yet built or run): a dyn call `.m()`
       keeps only `<T>_m` for the dyn types T on the C path (codegen_c.fd
@@ -423,14 +406,6 @@ without a documented reason is also not done.
       Done when: prototypes are emitted only for emitted functions, required
       externs and runtime entry points; generated C compiles with strict
       missing-prototype warnings enabled where supported.
-
-- [~] OM33. Dead globals and initialization work are pruned (M).
-      Today: global initialization can retain values, functions and runtime
-      support even when the globals themselves are unread.
-      Progress Dec 1: literal-initialized globals unmentioned by live instructions or inline assembly are omitted, with complex initializers conservatively retained as potentially observable; write-only global analysis is still incomplete.
-      Done when: unread mutable/immutable globals and their initializer edges
-      are omitted unless observable; initialization order and side effects are
-      preserved by construction and tests.
 
 - [x] OM34. Dead string constants are pruned (S).
       Verified Dec 6 with build/ci-audit/fid-final-windows-c/fid.exe (fid 1.0.0+dev, tree 9350205a): om-c-prune-modes-check.sh reports hello's C at 680798 bytes pruned vs 1595998 whole (FID_C_PRUNE=0), 915200 bytes saved, and fails when the pruned C is not smaller (log build/om10/om-c-prune2.log).
@@ -1173,24 +1148,6 @@ trustworthy". They close before OM31–OM40 may flip to `[x]`.
       user-level symbols at all, not even live ones, so `@export` means nothing
       there yet; that gap is a native-backend issue of its own.
 
-- [~] OM106. Write-only globals are eliminated precisely (M).
-      Dec 4, fifth batch (written, not yet built or run): a live scalar global
-      (integer, float, bool) with a literal initializer whose every GlobalAddr
-      in live code is only a Store's pointer leaves the C: the GlobalAddr is
-      `0`, the Store nothing (codegen_c.fd `cg_om106_compute`,
-      `cg_store_write_only`). Kept: under -g, without main, in a library
-      build, under FID_C_REGISTER_ALL, and a global another global's
-      initializer, an asm template or a PersistLoad/PersistSave names.
-      FID_C_WO_GLOBALS=0 keeps them all. Heap-typed globals are not touched
-      (their drop and leak semantics stay as they are). Left: tests, and the
-      decision on heap-typed globals.
-      Today: any `GlobalAddr` mention keeps a global, so a global that is only
-      ever stored to is retained; complex initializers are all conservatively kept.
-      Done when: store-only scalar globals are pruned; drop, leak-check and
-      allocator-observability semantics for heap-typed globals are explicitly
-      decided, documented and tested; initialization order is unchanged for the
-      globals that remain.
-
 - [~] OM108. Global initializer observability uses effects, not shape (M).
       Today: every non-literal initializer is retained as "potentially observable",
       including pure ones like a Vec constant built at startup.
@@ -1223,13 +1180,6 @@ trustworthy". They close before OM31–OM40 may flip to `[x]`.
       itself reports the callee, the caller, the edge kind that should have rooted
       it (string/fnref/dyn/runtime/callback/export/global-init) and the
       `FID_C_PRUNE=0` workaround, before any C compiler runs.
-
-- [ ] OM115. Pruning composes with the future C mid-end (M).
-      Today: OM31 speaks of the "post-mid-end live set" but no mid-end runs on the
-      C path yet; when OM21–OM30 land the ordering question reopens.
-      Done when: with the C mid-end enabled, liveness is computed after the final
-      mid-end pipeline, pre- and post-mid-end pruning are both tested, and no test
-      shows a function optimized away yet still emitted or vice versa.
 
 - [~] OM116. Final executable size evidence exists (S).
       Dec 4, sixth batch (written, not yet built or run):
