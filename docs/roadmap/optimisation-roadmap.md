@@ -1003,46 +1003,6 @@ without a documented reason is also not done.
       IR verification, translation validation, rule proof or documented manual
       reasoning; the matrix is visible in docs.
 
-- [~] OM94. Miscompile triage can isolate the optimization layer quickly (M).
-      Dec 4, opt-tooling batch: tests/tooling/om94-miscompile-triage.py
-      implements the one-command layer/pass matrix and writes a reproduction
-      bundle with source, matrix metadata and per-configuration logs. Validation
-      on tests/bootstrap/hello.fd with build/r14/fid.exe ran the layer rows plus
-      pass-off-fold and isolated `c-iropt` as the first bad configuration: the
-      experimental C mid-end emits arity-mismatched vec_* calls and clang rejects
-      the C. Bundles: build/om94-hello and build/om94-hello-pass. The matrix is
-      therefore end-to-end evidence, but broader runtime-feature rows and a full
-      default pass sweep remain unmeasured.
-      Today: a failure could come from reachability, iropt, codegen, runtime
-      selection, linker GC or toolchain flags.
-      Done when: one command builds a matrix disabling one layer/pass at a
-      time, records the first bad configuration, and emits a reproduction
-      bundle suitable for `docs/verification/miscompile-log.md`.
-      Dec 4 (written; one real run): OM94's one command is
-      scripts/miscompile-triage.py (documented in
-      docs/verification/miscompile-log.md). It builds and runs a program with
-      one layer, then one pass, off at a time: front-end shortcuts
-      (FID_MONO_FULL, FID_CT_FULL, FID_OWN_MOVE_OFF ...), reachability,
-      every default-on iropt pass, rules and e-graph families,
-      pe_ir/nat_ir/C-generator passes, the C `-O` level and linker GC
-      (FID_C_GC=0), plus FID_VERIFY=each and FID_VALIDATE=1 rows; pass
-      lists are read from the source as switch-check.sh reads them. By
-      default only whole-layer rows run and a layer whose row fixes the
-      output is expanded pass by pass (`--full` runs all, `--only`
-      filters, `--jobs`, `--timeout`, `--keep`, `--dry-run`). It names
-      the first fixing configuration and pass in matrix order and writes
-      a bundle under build/triage/ (the program, expected output, fid
-      version and SHA-256, every run's command, environment and output,
-      matrix.tsv, results.json, repro.sh and a ready miscompile-log.md
-      row). Checked with a stub compiler (layered and full modes, build
-      failures, the ccompile `--cc-opt 0` case, the "base right" and
-      "nothing fixes" ends), and once with build/r11/fid.exe on emit
-      (test_ai97_tinyml_host.fd: "the base build is right", after a fix
-      so a relative --fid path works from the per-run folders). Still
-      needed: a run on a known pass-sensitive repro on emit, --nat,
-      ccompile and a Linux target (the default WSL/qemu runners), and a
-      tests/tooling check script with the stub; then [x].
-
 - [ ] OM95. Optimization does not explode compile time or memory (M).
       Today: C compilation of very large units already forces `-O0` fallbacks;
       extra analysis can make self-hosting worse.

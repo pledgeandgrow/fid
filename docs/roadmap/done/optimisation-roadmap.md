@@ -1064,3 +1064,64 @@
       p_serial_putc and p_pci_read builds and prints `sent 0` on Windows
       and for x86_64-linux in WSL. The C path writes one C text for
       every hosted target, so Linux's C is the same.
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## J. Verification, architecture and end state (OM91–OM100)
+
+- [x] OM94. Miscompile triage can isolate the optimization layer quickly (M).
+      Dec 4, opt-tooling batch: tests/tooling/om94-miscompile-triage.py
+      implements the one-command layer/pass matrix and writes a reproduction
+      bundle with source, matrix metadata and per-configuration logs. Validation
+      on tests/bootstrap/hello.fd with build/r14/fid.exe ran the layer rows plus
+      pass-off-fold and isolated `c-iropt` as the first bad configuration: the
+      experimental C mid-end emits arity-mismatched vec_* calls and clang rejects
+      the C. Bundles: build/om94-hello and build/om94-hello-pass. The matrix is
+      therefore end-to-end evidence, but broader runtime-feature rows and a full
+      default pass sweep remain unmeasured.
+      Today: a failure could come from reachability, iropt, codegen, runtime
+      selection, linker GC or toolchain flags.
+      Done when: one command builds a matrix disabling one layer/pass at a
+      time, records the first bad configuration, and emits a reproduction
+      bundle suitable for `docs/verification/miscompile-log.md`.
+      Dec 4 (written; one real run): OM94's one command is
+      scripts/miscompile-triage.py (documented in
+      docs/verification/miscompile-log.md). It builds and runs a program with
+      one layer, then one pass, off at a time: front-end shortcuts
+      (FID_MONO_FULL, FID_CT_FULL, FID_OWN_MOVE_OFF ...), reachability,
+      every default-on iropt pass, rules and e-graph families,
+      pe_ir/nat_ir/C-generator passes, the C `-O` level and linker GC
+      (FID_C_GC=0), plus FID_VERIFY=each and FID_VALIDATE=1 rows; pass
+      lists are read from the source as switch-check.sh reads them. By
+      default only whole-layer rows run and a layer whose row fixes the
+      output is expanded pass by pass (`--full` runs all, `--only`
+      filters, `--jobs`, `--timeout`, `--keep`, `--dry-run`). It names
+      the first fixing configuration and pass in matrix order and writes
+      a bundle under build/triage/ (the program, expected output, fid
+      version and SHA-256, every run's command, environment and output,
+      matrix.tsv, results.json, repro.sh and a ready miscompile-log.md
+      row). Checked with a stub compiler (layered and full modes, build
+      failures, the ccompile `--cc-opt 0` case, the "base right" and
+      "nothing fixes" ends), and once with build/r11/fid.exe on emit
+      (test_ai97_tinyml_host.fd: "the base build is right", after a fix
+      so a relative --fid path works from the per-run folders). Still
+      needed: a run on a known pass-sensitive repro on emit, --nat,
+      ccompile and a Linux target (the default WSL/qemu runners), and a
+      tests/tooling check script with the stub; then [x].
+      Dec 18 (build/goal-triage-1218/fid-patch/fid-final.exe,
+      a build of Dec 18 whose default-on list holds the six opt-in
+      passes; its source tree given as --src): the known repro is
+      BG510, tests/bootstrap/test_midend_inline2_limits.fd. On emit
+      (126 s, 60 rows), --nat (136 s, 61 rows), x86_64-linux through
+      the tool's own WSL runner (144 s) and ccompile with the C
+      optimizer on (--env FID_C_IROPT=1, 349 s) the tool names the
+      iropt layer and a pass each time: iropt-inline2 is the first
+      row in matrix order that prints 2048 again and iropt-switch
+      the one after it (both RIGHT, the FID_VALIDATE=1 row too: the
+      validator rejects the switch pass). Without FID_C_IROPT=1 the
+      C build is right, and the tool says so and stops. The stub
+      check is tests/tooling/om94-triage-stub-check.py: 9 ok in
+      28 s (the layer and the pass in layered mode and in --full, a
+      build that fails in three FID_C_GC=0 rows while the pass is
+      still named, the C compiler's -O level, the base-right and the
+      nothing-fixes ends).

@@ -1136,6 +1136,11 @@ weights.
       equals Opacus's RDP accountant within 1e-6, and a step that would
       cross the budget is refused.
       Dec 4 (written; run on `fid run` only): stdlib/dp_sgd.fd (stdlib/dp.fd stays the runtime shim) adds per-example clipping (Opacus's min(1, C/(norm+1e-6))), Gaussian noise sigma·C on the sum and the mean over the expected batch size (`dp_noised_grad`, seeded `dp_noised_grad_seeded`), Opacus's RDP accountant for the subsampled Gaussian ported function for function (`dp_compute_rdp` with integer and fractional orders, log erfc from Cody's rational functions, the default orders, the improved RDP-to-(ε, δ) conversion in `dp_privacy_spent`), `DpAccountant` with `dp_epsilon` and `dp_step_allowed`, and `DpSgd`, which reports epsilon at each step and refuses a step that would cross the target (parameters and accountant unchanged). tests/ml/test_dp_sgd.fd passes 71 cases on `fid run` (epsilon within 3.6e-14, the MNIST setting's 2.5966 to the last bit; gradient within 1e-12) against tests/ml/oracle/dp_sgd.json, written by gen_dp.py from Opacus 1.x's formulas copied into it, since opacus is not installed (gen_dp.py asserts agreement with Opacus within 1e-9 when it is). Still needed: regenerate with opacus installed, tests/ml/check.sh dp_sgd on ccompile and emit, and `@dp(epsilon=N)` wired to the accountant in the compiler; then [x].
+      Dec 18 (the same build): tests/ml/test_dp_sgd.fd passes on
+      run, ccompile, emit and --nat: `PASS dp_sgd 71 cases`, the
+      worst epsilon difference from the RDP accountant
+      0.00000000000003552713678800501. Left: the oracle regenerated
+      with Opacus, and @dp(epsilon=N) wired to the accountant.
 
 - [~] AI64. The same output bytes everywhere (M).
       The same model, prompt, seed and device give the same output across
@@ -1384,6 +1389,13 @@ trained in Fides, and a run that resumes bit for bit.
       sklearn). 165 cases pass on emit and ccompile, bit for bit.
       Open: random forest, Gaussian mixture.
       Dec 4 (written; the new cases run in a scratch program): stdlib/learn.fd gets the two missing algorithms. The random forest (`rf_fit_with` with given bootstrap rows and feature orders, `rf_fit(seed)` with the stdlib's RngState; `tree_fit_weighted` copies sklearn's weighted best-split search, `tree_fit` unchanged) equals sklearn's RandomForestClassifier(max_features=None, max_depth=3, 5 trees): trees bit for bit, predict_proba within 1e-12, predict exact. The full-covariance Gaussian mixture (`gmm_fit_from`, `gmm_fit`, EM with sklearn's stopping rule) equals GaussianMixture started from the same KMeans centres: weights, means and covariances within 1e-6, iteration count, lower bound and labels exact. tests/ml/oracle/gen_learn.py has "forest" and "gmm" cases (regenerated with scikit-learn 1.9.1; the 13 earlier cases unchanged) and tests/ml/test_learn.fd checks them; both files pass `fid check`. The new cases pass with their data inlined (8.6 s on `fid run`); the whole test_learn.fd did not finish within 300 s on the interpreter (it was checked on emit and ccompile before). Still needed: run test_learn.fd on emit and ccompile; a forest with max_features < d is not compared (sklearn's tree RNG is not reproduced), and `gmm_fit` with learn.fd's own k-means has no oracle case; then [x].
+      Dec 18 (build/goal-triage-1218/fid-patch/fid-29.exe, a
+      one-stage build of Dec 18): tests/ml/test_learn.fd prints
+      `PASS learn 605 of 605 cases` and exits 0 on ccompile, emit
+      and --nat; under `fid run` it does not end in 300 s (the
+      interpreter, as on Dec 4). Left: a forest with max_features
+      below d and an oracle case for `gmm_fit` with learn.fd's own
+      k-means.
 
 - [~] AI85. The data pipeline (L).
       A `Dataset` trait with map, filter, shuffle, batch, decoding in

@@ -1064,6 +1064,16 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       FreeLibrary undefined). Left: the COFF path, a run with
       llvm-readobj/objdump/dwarfdump installed.
       Nov 21 (5fb5516, 2g.110): COFF objects name their imports — nat_coff_imports writes undefined symbols, ADDR64 relocations and /DEFAULTLIB: directives (coff_obj_imports_check.sh).
+      Dec 18 (the same build): scripts/image-check.sh over the
+      default programs and every writer: 226 checks passed, 0
+      failed, in 180 s. Readers: llvm-readobj, llvm-objdump and
+      llvm-dwarfdump (LLVM 21, installed since), dumpbin and
+      objdump, readelf through WSL, image-lint.py, macho-check.py
+      and check_efi.py; images: ELF for the three Linux targets and
+      the objects, PE from pe_ir and --nat, Mach-O for both macOS
+      targets, the UEFI application and the COFF object. Not
+      installed: otool (a Mac). Left: loading the macOS images on a
+      Mac; the other targets load in their cross-test lanes.
 - [>] RL11. Mutation testing of the backend: a deliberately broken rule or pass → merged into VF7 (competitive-roadmap.md), Dec 4 2026; its text is kept there.
 - [>] RL12. Line and branch coverage of `compiler/mir*.fd` and every target over → merged into VF8 (competitive-roadmap.md), Dec 4 2026; its text is kept there.
 - [~] RL14. The fixpoint built by our own backend: stage 2 == stage 3 through
