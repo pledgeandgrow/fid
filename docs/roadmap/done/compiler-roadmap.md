@@ -695,3 +695,37 @@
       entry recorded early can point at a value
       folded later in block order, because loop
       copies are appended.
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## Found by the Dec 18 pass on the small roadmap goals
+
+- [x] BG513. A string literal that spells a function's name is
+  written without its header in the C path (S, wrong result
+  possible). `emit_string_consts` (compiler/codegen_c.fd) keeps
+  string literals and function references (ConstFnRef) in one
+  table keyed by text. A literal is written as a struct with
+  [P_STR_STATIC_C][length] before its bytes, a function name as a
+  plain `static const char _strN[]`. When both have the same text,
+  the one emitted second reuses the first: in
+  tests/bootstrap/test_std_grpc.fd `_str59` is "sum" as a
+  function name, and the literal "sum" takes the plain array, so
+  `p_str_length` reads the header 16 bytes in front of a global.
+  ASan in the nightly run 50257846974 (Dec 18):
+  global-buffer-overflow in p_str_hdr_len from Str_concat_into,
+  p_round_user. Without ASan the read lands in the neighbouring
+  global and the length comes from the fallback; a header that
+  happens to lie there would be believed. Found Dec 18 reading
+  the sanitizer shard's report for VF14. Repro: `fid dump-c
+  tests/bootstrap/test_std_grpc.fd | grep -n '_str59'` shows the
+  plain array and its two uses as a `str`.
+      Dec 18 (build/goal-triage-1218/fid-head/fid.exe):
+      the C of tests/bootstrap/test_std_grpc.fd has
+      no plain char array for a function name (13
+      before; 341 literals, each with its header),
+      and the test passes on run, ccompile, emit and
+      nat. Under the address sanitizer (gcc 13.3 in
+      WSL, -O1 -g -fsanitize=address,
+      detect_leaks=0) the program runs to its end
+      with no report and the 31 lines `fid run`
+      prints.

@@ -1818,25 +1818,6 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
 While closing small goals with a compiler built from the working tree
 (build/wide12, 10:24). The reproducer is in the entry.
 
-- [ ] BG513. A string literal that spells a function's name is
-  written without its header in the C path (S, wrong result
-  possible). `emit_string_consts` (compiler/codegen_c.fd) keeps
-  string literals and function references (ConstFnRef) in one
-  table keyed by text. A literal is written as a struct with
-  [P_STR_STATIC_C][length] before its bytes, a function name as a
-  plain `static const char _strN[]`. When both have the same text,
-  the one emitted second reuses the first: in
-  tests/bootstrap/test_std_grpc.fd `_str59` is "sum" as a
-  function name, and the literal "sum" takes the plain array, so
-  `p_str_length` reads the header 16 bytes in front of a global.
-  ASan in the nightly run 50257846974 (Dec 18):
-  global-buffer-overflow in p_str_hdr_len from Str_concat_into,
-  p_round_user. Without ASan the read lands in the neighbouring
-  global and the length comes from the fallback; a header that
-  happens to lie there would be believed. Found Dec 18 reading
-  the sanitizer shard's report for VF14. Repro: `fid dump-c
-  tests/bootstrap/test_std_grpc.fd | grep -n '_str59'` shows the
-  plain array and its two uses as a `str`.
 - [ ] BG514. A comparison of two integer literals is typed by the
   narrower one (S, wrong rejection). `fn main() { if 87 > 214 {
   println(1); } }` does not compile: error[E079], "the literal
