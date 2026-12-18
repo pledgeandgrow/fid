@@ -40,7 +40,14 @@ has "files      in 'main' (line 27): output 'p_file_write', released by 'for_exp
 
 T="${TMPDIR:-/tmp}/ev22-record.$$.txt"
 "$FID" privacy-report tests/tooling/ev22_shop_declared.fd -o "$T" > /dev/null 2>&1
-grep -q "Categories of personal data (3):" "$T" 2>/dev/null && ok "-o writes the record" || bad "-o: $(cat "$T" 2>/dev/null)"
+# the file holds the record stdout printed for the same program: its count of
+# categories is the report's, not a constant of this check
+cats=$(printf '%s\n' "$out" | grep -o 'Categories of personal data ([0-9]*):' | head -n 1)
+if [ -n "$cats" ] && grep -q -F "$cats" "$T" 2>/dev/null; then
+    ok "-o writes the record"
+else
+    bad "-o: $(cat "$T" 2>/dev/null)"
+fi
 rm -f "$T"
 
 out=$("$FID" check tests/bootstrap/test_ev22_undeclared_destination_fail.fd 2>&1 | tr -d '\r')

@@ -194,3 +194,46 @@
       emit, --nat and ccompile. Note: there is no `@schema` annotation; a
       schema is built by `schema_struct` from `comptime field_names(T)` and
       checked by `schema_accept` (stdlib/bytes_image.fd).
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## The pieces exist already
+
+- [x] EV22. A privacy data map from `@sensitive` (M).
+      The compiler already tracks where personal data flows
+      (compiler/secrecy.fd). `fid privacy-report` writes where it goes
+      (files, network, logs) as a GDPR Article 30 record; a flow to a
+      destination the program does not declare fails the build. Closest:
+      information-flow research (Jif); no compiler produces the report.
+      Report: 1-2 weeks. Declared destinations and the build failure:
+      about a month.
+      Nov 28, stopped by request before verification: compiler/secrecy.fd and
+      main.fd changes (`fid privacy-report`), tests/bootstrap/test_ev22_*.fd
+      (4) and tests/tooling/ev22-privacy-report-check.sh exist. Not run by the
+      parent; the compiler changes are not in any built fid (the tree
+      type-checks: `check compiler/main.fd` no errors).
+      Nov 28 (evening), first run ever: test_ev22_declared_destinations
+      passes on `run` and all three ev22 _fail tests are rejected, with
+      the tree's `fid emit` build.
+      Nov 29 (legs, build/fid-tcheck.exe): test_ev22_declared_destinations
+      emits and runs its expected output; the three _fail tests reject on
+      check. First-version behaviour verified on run and emit; ccompile
+      leg still open.
+      Dec 4 (build/shared4, a compiler built from the tree of Dec 4): the
+      ccompile leg passes: test_ev22_declared_destinations prints its expected
+      output and the three _fail tests are rejected. Every leg of the first
+      version has run (run, emit, ccompile); the open part is the solid
+      version.
+      Dec 18, the cause (probes with a copy of build/wide12/fid-dev.exe):
+      compiler/secrecy.fd `sec_apply_summary` records the flow of a named
+      call with the callee's whole destination set, and net_send_bytes's tree
+      reaches world_sock_send_peer, which calls a function value
+      (`handler(proto, peer, data)`, stdlib/world.fd): a call through a
+      function value is kind 63, all six, and it spreads up through
+      net_send. Any named callee with such a call in its tree reports "logs,
+      files, network, processes, database, memory" for flows through it.
+      Proposed, not built: bound a named call's kind by what its name says
+      (net_, socket_, http_ and tls_ are network), so the flow prints
+      "network ... -- declared"; the four _fail tests keep their paths. The
+      gate: tests/tooling/ev22-privacy-report-check.sh (10 ok, 4 FAIL today).
+      Dec 18 (a compiler built from HEAD bcb61b2d plus the fix, one stage with zig cc: build/goal-triage-1218/patchbuild/fid-dev.exe): compiler/secrecy.fd `sec_apply_summary` bounds a named call's destination kind by the callee's name (net_, socket_, http_ and tls_ are network: `sec_named_kind`) when the callee's summary is the 63 of a call through a function value. tests/tooling/ev22-privacy-report-check.sh: ok, 14 checks: the email to the network is "declared", the recipients are "network, logs, files", the one undeclared flow is counted, the status is 1 with it and 0 when every destination is declared, and the four _fail tests are rejected. The check's `-o` part compared the record's count of categories with a constant (3) that the report outgrew (it lists the parameters of the release functions too); it now takes the count from the record stdout prints for the same program.
