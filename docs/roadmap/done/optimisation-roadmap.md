@@ -533,3 +533,33 @@
       12 ownership rebinding helpers, 26 loop clones and 9 read-only cases), with
       no suppressions. The report also records 14 unrelated standalone-file lint
       failures rather than presenting those files as clean.
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## E. Split the C runtime by feature (OM41–OM50)
+
+- [x] OM41. The handwritten runtime is inventoried (S).
+      Dec 4, sixth batch (written, not yet built or run):
+      tests/tooling/om41-runtime-inventory.py reads codegen_c.fd statically
+      and lists each C function and file-scope variable of the runtime with
+      its feature (23 features: concurrency, ml, file, process-env, alloc,
+      alloc-observability, panic-trace, json, string, profiling, net, db, vec,
+      limits, math, map, ecs, secrets, time, runtime-core, bare-metal, print,
+      checked-arith), approximate bytes, the generator condition and
+      preprocessor guards around it, whether code outside the runtime can call
+      it, and the features it calls; `--check` fails on a function with no
+      feature (PASS: 573 functions, 153 variables, about 292 KB of C). Left:
+      the feature graph is by name prefix, not checked against what each
+      feature really needs.
+      Today: runtime implementation is a long monolith covering vectors,
+      maps, strings, files, sockets, tasks, process control, hardware access,
+      panic, profiling and platform shims.
+      Done when: every runtime function/global is assigned to a feature node
+      with dependencies, platform constraints, externally visible entry points
+      and approximate byte cost.
+      Dec 18: `python tests/tooling/om41-runtime-inventory.py --check` on the
+      current tree: PASS, every runtime function has a feature. The inventory
+      lists 581 functions, 157 variables, about 305,703 bytes of C, each with
+      its feature, bytes, generator condition, guards, whether code outside
+      the runtime calls it and the features it calls. [x]. The feature graph
+      stays by name prefix; OM14 is the precise one.

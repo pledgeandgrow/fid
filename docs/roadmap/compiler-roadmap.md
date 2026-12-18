@@ -105,19 +105,6 @@ programs today. Fix them first.
       Dec 4 (written, not yet built or run): `ir_verify` now also rejects an empty reachable block, an instruction after a terminator, a reachable block with no terminator, a Store of a float as a word or a word as a float (by the store's type or the pointer's pointee), and a call to a module function with the wrong argument count (`p_`/`__` builtins skipped); the checks are kept narrow so that real IR does not trip them. New `ir_verify_function`, `ir_verify_on`, `ir_verify_each_on`; irverify.fd no longer imports iropt. tests/selfhost/test_irverify.fd: the four classes it asserted silent are now asserted caught (test_fc23). Left: run test_irverify on run and C, and the `--nat` suite under FID_VERIFY=1 against the run without it.
       `ir_verify` (irverify.fd:41-169) checks membership, def-before-use, dominance and targets; terminator rules live in a second verifier, `IrModule_verify` (ir.fd:4302), reached only by `fid verify`; neither checks operand types. ME4 is marked done for "types, dominance, terminators, block parameters".
       Done when: FID_VERIFY=1 rejects a missing terminator, an instruction after one, a Store type mismatch and a wrong call arity, and the `--nat` suite under FID_VERIFY=1 matches the run without it. Related: ME4.
-- [~] FC24. Verify the IR on the C path, after each pass, and after switch forming (M, test).
-      Dec 4, fifth batch (written, not yet built or run):
-      FID_VERIFY_INJECT=<pass> (iropt.fd `iro_inject_bad`, read only under
-      FID_VERIFY=each) gives the first function a per-function pass leaves a
-      bad rewrite (its first block lists a value that is no instruction), and
-      tests/tooling/fc24-verify-inject-check.sh checks that the build then
-      stops, writes no image and names the pass, that FID_VERIFY=each alone
-      builds, and that the switch alone changes nothing. Left: running it, the
-      suite-all.yml ccompile lane under FID_VERIFY=1.
-      Dec 4, second batch (written, not yet built or run): under FID_VERIFY=each the machine layer also verifies each function right after `IrFunction_form_switches` (nat_ir.fd `ng_verify_switches`, both queue loops) and stops naming that step.
-      Dec 4 (written, not yet built or run): `FID_VERIFY=each` verifies after every iropt pass (iropt.fd `iro_verify_each`/`iro_verify_fn_each`, 27 sites, per function for the in-loop passes and for `iro_time` when a pass changed something) and stops naming the pass; FID_VERIFY=1 verifies ccompile's module after lowering (compiler.fd, the C lowering, `g_c_reach`) and after OM21's iropt. Left: the suite-all.yml ccompile lane under FID_VERIFY=1 (that file is being edited by others), after switch forming, and an injected-rewrite check.
-      `ir_verify` runs only on the native paths (main.fd:7787, :9458-9490, :9766-9785, :10751); never for ccompile, dump-c or run, never after individual iropt passes or `IrFunction_form_switches`/`without_switches` (ir.fd:5653).
-      Done when: `FID_VERIFY=each` names the pass of an injected bad rewrite, and the ccompile lane runs with FID_VERIFY=1 in suite-all.yml. Related: ME4.
 - [ ] FC26. Lower from the type checker's expression types instead of re-inferring them (L, health).
       `Lowerer_infer_expr_type` (421 lines) and `Lowerer_infer_expr_ast_type` (394) re-infer types, falling back to I64 (lower.fd:2768-2782; `Expr::Index` treats any I64 as a Vec, :17865, :22828); this caused bugs-roadmap entries at :1745, :3670, :3703, :9798 and the dyn-call leak (:16254).
       Done when: both functions are gone, the fixpoint and conformance hold, and the leak gate passes.
@@ -521,6 +508,10 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       (closuredevirt, dynspec, fielddevirt, vecsroa, envtrim, quietcall,
       version, deadf, rules and egraph) are caught with none missed.
       Still needed: the SUITE=1 false-rejection lane; then [x].
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree, `fid 0.8.9+dev`): tests/tooling/tv-check.sh: 25 OK, 0 failed; the
+      ten injections are caught, none missed. The Done-when holds. Still
+      needed before [x]: the SUITE=1 false-rejection lane.
 - [~] FC122. Evaluate floats and u64 mul/div in the translation validator (M, test).
       The evaluator models f64/f32, conversions and exact u64 multiply/divide/remainder; it now also handles ConstFloat and C-style float remainder in constant folding.
       Done when: `FID_VALIDATE=1 emit` of nbody checks its functions and rejects an injected float fault. Related: VF6.
@@ -532,6 +523,13 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       9 injected float faults caught. Spectral (8 accepted results) and
       mandelbrot (4) also keep their expected output with 0 rejected.
       Still needed: the SUITE=1 false-rejection lane; then [x].
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree, `fid 0.8.9+dev`): `FID_VALIDATE=1 emit
+      tests/verify/tv_float_nbody.fd`: 850 pass results checked, 0 rejected,
+      752 not checkable; tv-check.sh: tv_float_nbody keeps its output (70 tvf_
+      and 18 nbody results accepted) and 18 injected float faults are caught,
+      none missed. The Done-when holds. Still needed before [x]: the SUITE=1
+      lane.
 - [ ] FC123. Settle the six passes marked done but still opt-in (M, health).
       branchfold, simplify, ipcp and rotate need `FID_IROPT_ON` (iropt.fd:224-260); switch and ivsr are missing from `IME_DEFAULT_ON` (iropt_me.fd:206); their entries ME12, ME14, ME23, ME28, WP13 are marked done.
       Done when: each is default-on with a suite run recorded, or deleted. Related: RL3.
@@ -580,16 +578,17 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       `ark_update_index` (ark.fd:1474-1486) trusts whatever git returns; index lines (`ark_index_line`, :1510) carry no signature.
       Done when: a fixture with one tampered line is rejected with a clear error and a signed fixture passes. Related: N6, CD6.
       Dec 4 (written, not run): an index file <name> is signed by <name>.sig, the Ed25519 signature (stdlib/ed25519.fd) of its bytes in hex. ark trusts the key in ARK_INDEX_KEY, else ~/.ark/index-key, never one from the index; with a key every read (ark_index_lookup, ark_index_has, ark_index_versions, through ark_index_read) fails on a missing or wrong signature with an error naming the file; with none the index reads as before unless ARK_REQUIRE_SIGNED=1. `ark index-sign <dir> [name...]` signs with ARK_INDEX_SEED, `ark index-key` prints its public key, and publish/yank re-sign the file they change when the seed is set. Test: tests/bootstrap/test_fc144_ark_index_sig.fd (RFC 8032 test 1, a signed file passes, one changed line and an unsigned file rejected, no key, required key). Still needed: run the test and tests/ark/ark-safety.sh; sign the default registry (pledgeandgrow/pacts) and ship its public key with fid, so the default index is checked without setting anything; then [x].
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree, `fid 0.8.9+dev`): tests/bootstrap/test_fc144_ark_index_sig.fd: 4
+      of 4 (tampered error, unsigned rejected, no key reads, required no key
+      rejected); tests/ark/ark-safety.sh: 8 of 8. The Done-when holds. Left
+      before [x]: sign the default registry and ship its public key with fid
+      (ARK_INDEX_SEED is the maintainer's).
 - [x] FC145. Report the user's own code per file in veil, with `--fail-under` (M, feature).
       Verified Dec 6 with build/batch50/fid-batch3.exe: tests/tooling/fc145-veil-files-check.sh passes all seven assertions; both user modules appear with their own percentages, stdlib/core are absent, and --fail-under 100 exits 1 on partial coverage.
       `vl_cover_module` (veil.fd:572-616) reports every lowered function (mostly core); reports take one source text; no threshold flag.
       Done when: veil of a two-module program lists both files with their own percentages, core absent; `--fail-under 100` exits 1 on partial coverage. Related: CT8, AD1.
       Dec 4 (written, not run): `fid veil --files` (and tools/veil.fd) adds a Per-File Coverage table, one row per file of the program's own (ir_fn_src_file; the stdlib directory, /stdlib/ and /ark_modules/ left out) with its functions and lines, and a total of those files; in HTML the same table before </body>. `--fail-under N` implies --files and exits 1 when the user files' line coverage is under N percent. The default report is unchanged (AD1 parity with src/veil.rs). Still needed: run veil on a two-module program (both files listed, core absent) and `--fail-under 100` on partial coverage (exit 1), add that as a tests/tooling check, then [x].
-
-- [~] FC146. Step into imported modules in `fid debug`, with conditional breakpoints and frames (M, feature).
-      debugger.fd:21-22: stepping covers the input file only; `Debugger_parse_bp_spec` (:93-106) has no conditions; no `up`/`down`/`frame` (:1386-1470); `print` takes a name only (:1107).
-      Done when: fid-debug-session-check.sh breaks in an imported module under a condition and prints `p.a` from a parent frame. Related: TL5.
-      Dec 4 (written, not run): the session steps through the functions of every module the program imports from outside the standard library (user_fns grown from ir_fn_src_file after lowering), each frame listed from its own file (frame_files, sources read once; an imported file shown by its file name); `break <spec> if <cond>` and `condition <n> [<cond>]` (`<path> == != < > <= >= <value>`, or `<path>` alone; a condition that names nothing stops with a note); `up`/`down`/`frame [n]` select a caller, whose values are kept as they were at the call, and print / info locals|args / list then read it; `print p.a.b` follows a field path. A bare line number is a line of the input file only, `geo.fd:9` of that file. fid-debug-session-check.sh gets session 4 (mods.fd with geo.fd beside it: a conditional breakpoint in geo.fd, bt over both files, up and `print p.a`, down). Still needed: run the check (its transcript is written by hand: the exact names an imported function lowers to are not checked yet), then [x].
 
 ## Across the compiler
 
@@ -979,6 +978,9 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       claims the grammar is fetched at rev "main" (extension.toml pins
       the generated-parser commit). Left: Zed/Neovim/Emacs/Helix run only
       in CI or their respective editors; no local in-editor Zed test.
+      Dec 18: editors/tree-sitter-fides/src/parser.c is tracked and
+      editors/zed/extension.toml:14 pins rev d55a66da. Unchanged: no editor is
+      installed here, so Zed and Neovim run only in CI (editors.yml).
 
 ## Moved here on Dec 4 2026 from complaint-roadmap.md
 
@@ -1222,6 +1224,16 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       built by ng_inl_decl_init on the main thread (from ng_inl_setup),
       and the workers read g_ng_decl_map and g_ng_inl_fndata inside
       `unsafe` with a SAFETY note, as nat_ir's other read-only globals.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree, `fid 0.8.9+dev`): tests/nattools/dbg_decl_lines_check.py: 5
+      targets, 0 failed (the machine layer). tests/nattools/pe_dbg_vars_check.sh:
+      19 passed, 1 failed, the `-g` debugger run: `@main_print` (line 55) and
+      `@main_sum` (line 60) have no row in .debug_line, are hit 0 times, 0 of
+      14 expected values. The Dec 8 release/fid-dev.exe on the same script:
+      14 passed, 2 failed (`emit -g` stops in iropt_native). So the pe_ir `-g`
+      half fails on the current tree; it passed on Nov 29 (build/cur/fid.exe).
+      Left: find what changed (pe_ir.fd, the inliner's line rows), then PDB
+      S_INLINESITE.
 
 ### Medium (bugs)
 
@@ -1287,9 +1299,6 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
 ## Moved here on Dec 4 2026 from cons-roadmap.md
 
 > These goals kept their IDs and their whole text; cons-roadmap.md keeps a `[>]` line for each.
-
-### E. Type soundness and the safety model (CN43–CN56) (cons)
-
 
 ### Found by the Nov 28 ML batch (AI1, AI11, AI25/26, AI56, AI72-75, AI80/81) (bugs)
 
@@ -1451,6 +1460,9 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       1,883) shows no failure of CN51's. Left before [x]: the whole suites on
       a compiler with the Dec 4 tree (stopped Dec 4) and CN83's reference
       sweep.
+      Dec 18: grep: docs/reference/reference.md has no "parsed and not checked"
+      or "not implemented" sentence outside the legend at :10. Not run: the
+      whole suites and CN83's reference sweep, still left before [x].
 - [ ] CN52. Threads share only what is `@send`; locks are typed (M).
       Finishes BG235; decides BG256.
       Today: `spawn` arguments must be `@send` and are deep copies (CA5),

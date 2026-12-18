@@ -410,3 +410,38 @@
       `scripts/verify/co2_trace.sh`). Left: file reads, sockets (net), the
       HTTP server side, sqlite; a `fid run --trace-spans` flag; parent/child
       span ids.
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## Lowering and the IR (lower, ir, ssa, irverify, ir_ser)
+
+- [x] FC24. Verify the IR on the C path, after each pass, and after switch forming (M, test).
+      Dec 4, fifth batch (written, not yet built or run):
+      FID_VERIFY_INJECT=<pass> (iropt.fd `iro_inject_bad`, read only under
+      FID_VERIFY=each) gives the first function a per-function pass leaves a
+      bad rewrite (its first block lists a value that is no instruction), and
+      tests/tooling/fc24-verify-inject-check.sh checks that the build then
+      stops, writes no image and names the pass, that FID_VERIFY=each alone
+      builds, and that the switch alone changes nothing. Left: running it, the
+      suite-all.yml ccompile lane under FID_VERIFY=1.
+      Dec 4, second batch (written, not yet built or run): under FID_VERIFY=each the machine layer also verifies each function right after `IrFunction_form_switches` (nat_ir.fd `ng_verify_switches`, both queue loops) and stops naming that step.
+      Dec 4 (written, not yet built or run): `FID_VERIFY=each` verifies after every iropt pass (iropt.fd `iro_verify_each`/`iro_verify_fn_each`, 27 sites, per function for the in-loop passes and for `iro_time` when a pass changed something) and stops naming the pass; FID_VERIFY=1 verifies ccompile's module after lowering (compiler.fd, the C lowering, `g_c_reach`) and after OM21's iropt. Left: the suite-all.yml ccompile lane under FID_VERIFY=1 (that file is being edited by others), after switch forming, and an injected-rewrite check.
+      `ir_verify` runs only on the native paths (main.fd:7787, :9458-9490, :9766-9785, :10751); never for ccompile, dump-c or run, never after individual iropt passes or `IrFunction_form_switches`/`without_switches` (ir.fd:5653).
+      Done when: `FID_VERIFY=each` names the pass of an injected bad rewrite, and the ccompile lane runs with FID_VERIFY=1 in suite-all.yml. Related: ME4.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree, `fid 0.8.9+dev`): tests/tooling/fc24-verify-inject-check.sh: 0
+      failed (under FID_VERIFY=each the build stops with exit 1 and names the
+      pass; FID_VERIFY_INJECT alone builds). The ccompile lanes run under
+      FID_VERIFY=1 (.github/workflows/main.yml:632 and :1178). [x].
+
+## Tools: ark, lsp, debugger, scribe, veil, cparser
+
+- [x] FC146. Step into imported modules in `fid debug`, with conditional breakpoints and frames (M, feature).
+      debugger.fd:21-22: stepping covers the input file only; `Debugger_parse_bp_spec` (:93-106) has no conditions; no `up`/`down`/`frame` (:1386-1470); `print` takes a name only (:1107).
+      Done when: fid-debug-session-check.sh breaks in an imported module under a condition and prints `p.a` from a parent frame. Related: TL5.
+      Dec 4 (written, not run): the session steps through the functions of every module the program imports from outside the standard library (user_fns grown from ir_fn_src_file after lowering), each frame listed from its own file (frame_files, sources read once; an imported file shown by its file name); `break <spec> if <cond>` and `condition <n> [<cond>]` (`<path> == != < > <= >= <value>`, or `<path>` alone; a condition that names nothing stops with a note); `up`/`down`/`frame [n]` select a caller, whose values are kept as they were at the call, and print / info locals|args / list then read it; `print p.a.b` follows a field path. A bare line number is a line of the input file only, `geo.fd:9` of that file. fid-debug-session-check.sh gets session 4 (mods.fd with geo.fd beside it: a conditional breakpoint in geo.fd, bt over both files, up and `print p.a`, down). Still needed: run the check (its transcript is written by hand: the exact names an imported function lowers to are not checked yet), then [x].
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree, `fid 0.8.9+dev`): tests/tooling/fid-debug-session-check.sh: quit1,
+      eof1 and mods1 print their transcripts as expected (session 4: a
+      conditional breakpoint in the imported geo.fd, bt over both files, up
+      and `print p.a`). The hand-written transcript matched. [x].

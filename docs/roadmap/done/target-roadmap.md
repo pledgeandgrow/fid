@@ -624,3 +624,28 @@
       exception <cause>, pc 0x<pc>" and exits 1. Not supported: IRQ/FIQ/
       SError handling (reported as unhandled), saving FPSR/FPCR and fcsr,
       nested exceptions.
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## B. Windows ARM64 native (XT14-XT27)
+
+- [x] XT22. `--target aarch64-windows` on the no-toolchain path (S):
+      main.fd sends it to the machine layer, not to C; cross-compilation.md
+      updated.
+      Nov 27 (fid built from the Nov 27 evening tree, zig, 6 of 8 units at
+      -O2): `--target aarch64-windows` (also `windows-arm64`,
+      `arm64-windows`, with or without --nat, and emit-ir) goes to the
+      machine layer and is refused with rc 1, naming XT14 and writing no
+      file; never an x86-64 PE, never the C route
+      (tests/nattools/xt_ios_target_check.sh ok; cross-compilation.md and
+      platforms.md updated). Left: it builds nothing until the PE writer
+      has ARM64 (XT14-XT18); the check then wants machine 0xAA64.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree, `fid 0.8.9+dev`): the XT22 part of
+      tests/nattools/xt_ios_target_check.sh: `--target aarch64-windows`,
+      `windows-arm64`, `arm64-windows` and `aarch64-windows --nat` fail naming
+      XT14, never through C, and write no file; `emit-ir --target
+      aarch64-windows` fails naming XT14 too. cross-compilation.md:24 and :92
+      and platforms.md:53 say so. Done as this entry defines it (the routing);
+      an ARM64 PE writer is XT14-XT18. [x]. The script's one failure is XT77's
+      (emit-ir of aarch64-ios-simulator: "no machine-layer target ''").

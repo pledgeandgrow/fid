@@ -163,17 +163,6 @@
       x18.
 - [ ] XT21. Floats and SIMD (M): NEON for `@simd` and float registers,
       the callee-saved v8-v15 rules on Windows.
-- [~] XT22. `--target aarch64-windows` on the no-toolchain path (S):
-      main.fd sends it to the machine layer, not to C; cross-compilation.md
-      updated.
-      Nov 27 (fid built from the Nov 27 evening tree, zig, 6 of 8 units at
-      -O2): `--target aarch64-windows` (also `windows-arm64`,
-      `arm64-windows`, with or without --nat, and emit-ir) goes to the
-      machine layer and is refused with rc 1, naming XT14 and writing no
-      file; never an x86-64 PE, never the C route
-      (tests/nattools/xt_ios_target_check.sh ok; cross-compilation.md and
-      platforms.md updated). Left: it builds nothing until the PE writer
-      has ARM64 (XT14-XT18); the check then wants machine 0xAA64.
 - [~] XT23. A CI runner for Windows ARM64 (M): GitHub's windows-11-arm
       runner or an emulated one; the suite on it.
       Done: .github/workflows/windows-arm.yml - windows-11-arm, builds

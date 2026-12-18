@@ -492,26 +492,6 @@ without a documented reason is also not done.
 
 ## E. Split the C runtime by feature (OM41–OM50)
 
-- [~] OM41. The handwritten runtime is inventoried (S).
-      Dec 4, sixth batch (written, not yet built or run):
-      tests/tooling/om41-runtime-inventory.py reads codegen_c.fd statically
-      and lists each C function and file-scope variable of the runtime with
-      its feature (23 features: concurrency, ml, file, process-env, alloc,
-      alloc-observability, panic-trace, json, string, profiling, net, db, vec,
-      limits, math, map, ecs, secrets, time, runtime-core, bare-metal, print,
-      checked-arith), approximate bytes, the generator condition and
-      preprocessor guards around it, whether code outside the runtime can call
-      it, and the features it calls; `--check` fails on a function with no
-      feature (PASS: 573 functions, 153 variables, about 292 KB of C). Left:
-      the feature graph is by name prefix, not checked against what each
-      feature really needs.
-      Today: runtime implementation is a long monolith covering vectors,
-      maps, strings, files, sockets, tasks, process control, hardware access,
-      panic, profiling and platform shims.
-      Done when: every runtime function/global is assigned to a feature node
-      with dependencies, platform constraints, externally visible entry points
-      and approximate byte cost.
-
 - [x] OM42. Runtime declarations are emitted on demand (S).
       Verified Dec 4 with build/r15 (two-step build r14 -> r15a -> r15; `check compiler/main.fd` clean; conformance 1881/1885, the 4 known task-order/native-reference failures; leak gate 23/23): tests/tooling/om42-c-decls-check.sh 0 failures (7 programs build and run as with every declaration; -g keeps every declaration).
       Dec 4, sixth batch (written, not yet built or run): the ECS runtime's
