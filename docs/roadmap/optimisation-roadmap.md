@@ -129,6 +129,19 @@ without a documented reason is also not done.
       Done when: the CN73 harness plus nested, foreign-thread and nonzero-line
       panic cases pass in every default optimization mode; any relaxed mode is
       explicit and off by default.
+      Dec 18 (a copy of build/wide12/fid-dev.exe, built 10:24): the first run
+      of tests/tooling/om8-panic-modes-check.sh, all five modes: 26 ok, 32
+      failed (pruned 5, whole 5, iropt 6, iropt-whole 6, size 10). In every
+      mode the nested program fails: a panic in `inner`, called through
+      middle and outer, is reported as "at nested.fd:16 in main" (the line of
+      the first call; the panicking call is on 17), with the frames Vec_get
+      and main only. At -O2 zig inlines the three functions, so the machine
+      stack has no frame and no place for them (the lane the notes of CN73
+      and OM75 name). The line program loses main's line in every mode and
+      its own place under iropt and --size. Not new: release/fid.exe
+      (0.8.8-unstable) fails the same cases in the pruned mode, and CN73's
+      harness besides. Left: a frame and a place for a function the C
+      compiler inlines, and the size mode (OM76).
 
 - [~] OM9. Dynamic and indirect reachability behavior is gated (M).
       Dec 4, sixth batch (written, not yet built or run):
@@ -843,6 +856,17 @@ without a documented reason is also not done.
       Done when: C `--size` has documented metadata tradeoffs, preserves basic
       panic correctness, and measures the byte saving separately from linker
       GC.
+      Dec 18 (the same copy; om8-panic-modes-check.sh in its size mode): 10
+      checks fail. As designed, a panic under `--size` has no caller frame.
+      Not as the Dec 4 note says, the nested and line programs lose the
+      panicking function's own place too: "Panic: Division by zero at line
+      12" without " at line.fd:12 in compute" (the four CN73 programs and
+      thread.fd keep theirs). The same 10 fail on release/fid.exe
+      (0.8.8-unstable). Of the bytes apart from -Os and the linker only the
+      profiler part is measured (OM48); the line table's own is not.
+      docs/reference/optimization.md no longer says a trace is the same in
+      every mode. Left: the place row under --size, the line table's bytes,
+      and the trade written down.
 
 - [ ] OM79. Panic/unwind dependencies are minimized (M).
       Today: logical traces coexist with platform unwinding, crash handlers,

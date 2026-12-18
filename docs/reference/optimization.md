@@ -95,13 +95,17 @@ checker counts a non-zero exit as a failed step.)
 
 - `-g` adds each frame's local values to the trace on the native paths
   (CE8; `emit -g` on pe_ir, the Linux targets and `--nat`).
-- What a panic prints does not depend on the build mode. `ccompile --panic
-  compact|minimal` (OM75) prints less on purpose: compact keeps each
-  frame's function and file without the call-site rows, minimal prints the
-  message and its line only; an unknown mode is refused. Under `--size`
-  the C keeps a line table without the call-site rows (OM76), which has
-  no test of its own. The three panic modes are tested by
-  tests/tooling/om75-panic-modes-check.sh.
+- A panic's message, place and frames are meant not to depend on the
+  optimization mode. `ccompile --panic compact|minimal` (OM75) prints less
+  on purpose: compact keeps each frame's function and file without the
+  call-site rows, minimal prints the message and its line only; an unknown
+  mode is refused. The three panic modes are tested by
+  tests/tooling/om75-panic-modes-check.sh. Two things still change a trace
+  (tests/tooling/om8-panic-modes-check.sh, OM8 and OM76): at `-O2` the C
+  compiler inlines small functions, so a panic in one of them is reported
+  in its caller, at that caller's call line; and under `--size`, which
+  keeps a line table without the call-site rows, the caller frames are
+  gone, and so is the place of a small panicking function.
 
 ## 4. Size
 
@@ -517,8 +521,9 @@ that was expected (OM114), not a wrong result at run time.
 - The C path runs no IR optimizer: the C compiler optimizes it.
 - `--panic compact|minimal` (OM75) is checked by
   tests/tooling/om75-panic-modes-check.sh, on the C path; the smaller line
-  table of `--size` (OM76) has no test of its own, and the suite's own
-  tests all run with `--panic full`.
+  table of `--size` (OM76) is run by the size mode of
+  tests/tooling/om8-panic-modes-check.sh, which fails there today (OM8),
+  and the suite's own tests all run with `--panic full`.
 - `FID_C_REGISTER_ALL`, the `--size` profiling cut and the dropped-function
   list are recent: see their entries in
   docs/roadmap/optimisation-roadmap.md for their state.
