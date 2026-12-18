@@ -565,6 +565,15 @@ without a documented reason is also not done.
       Done when: single-threaded programs perform minimal startup/finish work
       and carry no scheduler/context-switch implementation; thread/task
       programs pass stress and lookup tests.
+      Dec 18 (the same build; tests/bootstrap/test_channel.fd,
+      test_chan_move_last_use.fd and test_chan_one_worker.fd): the
+      three pass on run, ccompile, emit and --nat; the C of the
+      channel program defines p_chan_create, p_chan_send, p_chan_recv,
+      p_chan_try_recv, p_chan_try_recv_into, p_chan_close and
+      p_chan_is_closed; hello's C keeps only the prototype of
+      p_chan_try_recv. The channel half holds. Still in hello: 12
+      p_thread_* names, 5 p_task_* and 6 p_executor_* (thread boot,
+      the task pool, context switching): left.
 
 - [~] OM46. Process, filesystem and environment support are split (M).
       Dec 4, eighth batch (written, not yet built or run): signals (`g_c_sig`:
@@ -638,6 +647,14 @@ without a documented reason is also not done.
       Linux OM7/OM8 gates, a gcc/GNU ld ELF run; scripts/bootstrap.sh and
       build-selfhost.sh keep their flags (fid's own 147 MB C under the
       commit-limit wall; not changed).
+      Dec 18 (the same build): tests/tooling/
+      om52-section-gc-check.sh: 11 ok, 0 FAIL (hello 166,912 bytes
+      with section GC against 250,880 with FID_C_GC=0; linux_hello
+      3,565,264 against 3,690,784, run under WSL). The gcc run: the
+      same panicking program through gcc 13.3 and GNU ld 2.42 in WSL
+      (-ffunction-sections -fdata-sections -Wl,--gc-sections) prints
+      what the zig build prints, the trace line included (117,272
+      bytes). Left: the Linux OM7/OM8 gates, which need a Linux fid.
 
 - [~] OM53. Windows GNU/lld builds use section GC correctly (S).
       Verified Dec 4 with build/r15 (two-step build r14 -> r15a -> r15; `check compiler/main.fd` clean; conformance 1881/1885, the 4 known task-order/native-reference failures; leak gate 23/23): the om52 check passes on Windows with zig cc (see OM52). Still left: the Windows C lane of the suite.
@@ -1578,6 +1595,22 @@ The handwritten runtime is correct but conservative. These goals reduce fixed pe
       benchmark).
       Today: panic checks and handling are interleaved through ordinary runtime and generated control flow.
       Done when: panic bodies, formatting and metadata are in cold sections/functions on targets that support them; normal-path measurements improve or are unchanged with smaller `.text`.
+      Dec 18 (build/goal-triage-1218/fid-patch/fid-29.exe, a
+      one-stage build of Dec 18 from that day's HEAD plus the first
+      batch of fixes; a division loop
+      and a panicking program through C for x86_64-linux): the
+      objects put p_panic (35 bytes), p_panic_ln (11) and __p_panic_do
+      (132) into .text.unlikely.* (llvm-readelf on the zig object),
+      so the attribute reaches the code. No linker of this machine
+      keeps that section in the executable: zig's linker gives one
+      .text of 115,499 bytes with the attribute and 115,515 without
+      (it rejects -z keep-text-section-prefix), and GNU ld 2.42's
+      default script folds .text.unlikely into .text (gcc 13: .text
+      50,226 against 50,130 bytes, but the hot loop function is 91
+      bytes instead of 114). Normal path of the loop under WSL, 15
+      runs: the same output, 0.01 s both ways. Left: a build whose
+      linker keeps the section (lld with that flag; none installed
+      here), or the decision that these bytes are the measure.
 
 - [ ] OM185. Thread runtime initialization is lazy but deterministic (M).
       Today: concurrency support can be initialized or retained in programs that never spawn.
