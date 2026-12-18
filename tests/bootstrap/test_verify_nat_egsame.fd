@@ -1,0 +1,83 @@
+// VF5, the e-graph's same-operand rule (compiler/egraph.fd eg_same_of,
+// EGR_SAME; `FID_NAT_OFF=egraph` turns the whole pass off,
+// `FID_NAT_MUTATE=egsame` makes `x - x = x ^ x = 1` on purpose). The rule
+// joins `x op x` when BOTH OPERANDS ARE THE SAME E-CLASS, which here is
+// only ever reached through the e-graph's own commutativity rule: the
+// rules pass (compiler/rules.fd, before the e-graph in the machine layer's
+// mid-end) rewrites `x - x` where both operands are the same value, so
+// `(x + y) - (y + x)` — two
+// values the rules pass never matches (different value ids, no
+// commutativity rule there) and only the e-graph's EGR_COMM puts in one
+// class — is the shape that reaches EGR_SAME. It needs no switch turned
+// off: value numbering keys on the operands' order and the rules pass has
+// no commutativity, so both keeps of the two sums reach the e-graph.
+// `same_sub` / `same_xor` are the mutated families (0 becomes 1);
+// `same_and` / `same_or` / `same_eq` are the unmutated ones of the same
+// family (x op x = x, or true), and `plain` does not involve the rule at
+// all: their parts must stay under every switch. With a derived operand
+// the mutant also changes `x * ((x + y) - (y + x))` and the `&` form, so
+// those are printed too.
+// scripts/verify/nat-pass-reach.py: give this file its own PLAN row
+// (off: egraph, mutant: egsame); the row lives in a tracked file, so
+// until then the matrix runs by hand. Under FID_NAT_MUTATE=egsame the two
+// lines print 1 1 12 12 and 7 7 3 1 28.
+//
+// Expected output:
+// 0 0 12 12
+// 7 7 0 0 28
+
+fn opaque(k: i64) -> i64 {
+    var s: i64 = 0;
+    var i: i64 = 0;
+    while i < k {
+        s = s + 1;
+        i = i + 1;
+    }
+    return s;
+}
+
+fn same_sub(x: i64, y: i64) -> i64 {
+    return (x + y) - (y + x);
+}
+
+fn same_xor(x: i64, y: i64) -> i64 {
+    return (x + y) ^ (y + x);
+}
+
+fn same_and(x: i64, y: i64) -> i64 {
+    return (x + y) & (y + x);
+}
+
+fn same_or(x: i64, y: i64) -> i64 {
+    return (x + y) | (y + x);
+}
+
+fn same_eq(x: i64, y: i64) -> i64 {
+    val e: bool = (x + y) == (y + x);
+    if e {
+        return 7;
+    }
+    return 9;
+}
+
+fn zero_mul(x: i64, y: i64) -> i64 {
+    return x * ((x + y) - (y + x));
+}
+
+fn zero_and(x: i64, y: i64) -> i64 {
+    return x & ((x + y) - (y + x));
+}
+
+fn plain(x: i64) -> i64 {
+    return x * 2 + x + 1;
+}
+
+fn main() {
+    val a: i64 = opaque(3);
+    val b: i64 = opaque(9);
+    println(int_to_str(same_sub(a, b)) + " " + int_to_str(same_xor(a, b)) + " "
+        + int_to_str(same_and(a, b)) + " " + int_to_str(same_or(a, b)));
+    println(int_to_str(same_eq(a, b)) + " " + int_to_str(same_eq(b, a)) + " "
+        + int_to_str(zero_mul(a, b)) + " " + int_to_str(zero_and(a, b)) + " "
+        + int_to_str(plain(b)));
+}

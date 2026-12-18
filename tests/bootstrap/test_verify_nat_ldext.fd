@@ -1,0 +1,97 @@
+// VF5, extending loads in the machine layer (compiler/nat_ir.fd
+// ng_fuse_ldext; `FID_NAT_OFF=ldext` turns the fold off,
+// `FID_NAT_MUTATE=ldext` extends the wrong way on purpose). An EXT whose
+// operand comes, through moves of one straight stretch, from a LOAD of at
+// least the extension's width becomes one narrow load with the extension's
+// sign: `p.x as u8` of an i64 field is one movzx, an i32 field read
+// `as i16` one movsx. A signed narrow field does not reach the fold (its
+// load already sign-extends, MI26 drops the redundant EXT), so every fold
+// here narrows a WIDER load: an i64 field read `as u8`, an i32 field read
+// `as i16` and a u8 field read `as i8` (the load with the other
+// extension). The fields hold values whose narrow top bit is set (x =
+// 130 = 0x82, w = 65280 = 0xFF00, b = 200), so the wrong sign changes
+// what is printed; the readers keep their loads through `&p` behind loop
+// counts that depend on the operands (never inlined), and the second
+// struct's `w` and `b` are read after another field of the same struct
+// was stored (the store blocks their forwarding), so their loads stay
+// too. The direct reads of `p` are forwarded to its initializing stores
+// (no fold there), and the last line's plain wide and narrow reads need
+// no fold: both stay under every switch. Under FID_NAT_MUTATE=ldext the
+// first line prints -117 65289 209 and the third 130 65280 200.
+// scripts/verify/nat-pass-reach.py: give this file its own PLAN row
+// (off: ldext, mutant: ldext); the row lives in a tracked file, so until
+// then the matrix runs by hand.
+//
+// Expected output:
+// 139 -247 -47
+// 130 -256 -56 3
+// 130 -256 -56
+// 200 130 65280 3
+
+struct Narrow {
+    x: i64,
+    w: i32,
+    b: u8,
+}
+
+fn opaque(k: i64) -> i64 {
+    var s: i64 = 0;
+    var i: i64 = 0;
+    while i < k {
+        s = s + 1;
+        i = i + 1;
+    }
+    return s;
+}
+
+fn read_u8(p: &Narrow, k: i64) -> i64 {
+    var s: i64 = p.x as u8 as i64;
+    var i: i64 = 0;
+    var n: i64 = 2 + (k & 1);
+    while i < n {
+        s = s + k;
+        i = i + 1;
+    }
+    return s;
+}
+
+fn read_i16(p: &Narrow, k: i64) -> i64 {
+    var s: i64 = p.w as i16 as i64;
+    var i: i64 = 0;
+    var n: i64 = 2 + (k & 1);
+    while i < n {
+        s = s + k;
+        i = i + 1;
+    }
+    return s;
+}
+
+fn read_i8(p: &Narrow, k: i64) -> i64 {
+    var s: i64 = p.b as i8 as i64;
+    var i: i64 = 0;
+    var n: i64 = 2 + (k & 1);
+    while i < n {
+        s = s + k;
+        i = i + 1;
+    }
+    return s;
+}
+
+fn main() {
+    var p: Narrow = Narrow {
+        x: 130, w: 65280, b: 200
+    };
+    println(int_to_str(read_u8(&p, 3)) + " " + int_to_str(read_i16(&p, 3)) + " "
+        + int_to_str(read_i8(&p, 3)));
+    val k: i64 = opaque(3);
+    println(int_to_str(p.x as u8 as i64) + " " + int_to_str(p.w as i16 as i64) + " "
+        + int_to_str(p.b as i8 as i64) + " " + int_to_str(k));
+    var q: Narrow = Narrow {
+        x: 130, w: 65280, b: 200
+    };
+    q.x = p.x + 0;
+    println(int_to_str(q.x as u8 as i64) + " " + int_to_str(q.w as i16 as i64) + " "
+        + int_to_str(q.b as i8 as i64));
+    println(int_to_str(p.b as i64) + " " + int_to_str(p.x & 255) + " " + int_to_str(p.w as i64)
+        + " " + int_to_str(opaque(3)));
+}

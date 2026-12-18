@@ -1,0 +1,87 @@
+// VF5, the cross-block branch fusion (compiler/nat_ir.fd ng_fuse_xblock;
+// `FID_NAT_OFF=brxblock` turns it off, `FID_NAT_MUTATE=brxblock` inverts
+// the fused branch's condition on purpose). A compare whose 0/1 value only
+// a branch reads becomes one compare-and-branch at that branch even when
+// the compare sits in a DOMINATING BLOCK: `val b = x < y` in one block,
+// another diamond or a loop, then `if b` in a later block — the branch
+// reads the compare through copies, the fusion deletes them and branches
+// on the compare's operands. The e-graph's placement and skeleton
+// (`egplace`, `egskel`) sink a pure compare to its one use — the branch —
+// which turns the shape back into the same-block fusion this file's
+// env turns off; with them off the compare stays in its block and only
+// ng_fuse_xblock can fuse it. Both arms return (arms that assign one
+// variable become a select, and then there is no branch left), and the
+// compare's operands are written once, in its block, before it — the
+// pass's own conditions. `xgap` and `xloop` are the fused shapes (each
+// call prints the other arm's constant when the sense is wrong);
+// `xplain` re-makes its compare at the branch (the same-block fusion,
+// brgap's shape) and must stay under every switch.
+// scripts/verify/nat-pass-reach.py: give this file its own PLAN row
+// (offs: empty — the file's own env already carries the switches it
+// needs; mutant: brxblock); the row lives in a tracked file, so until
+// then the matrix runs by hand. Under FID_NAT_MUTATE=brxblock the first
+// two lines print 1026 1016 1019 1017 and 41 31 24.
+//
+// Expected output:
+// 1016 1026 1009 1027
+// 31 41 34
+// 1006 1001
+
+//@ env: FID_NAT_OFF=egskel,egplace
+
+fn opaque(k: i64) -> i64 {
+    var s: i64 = 0;
+    var i: i64 = 0;
+    while i < k {
+        s = s + 1;
+        i = i + 1;
+    }
+    return s;
+}
+
+fn xgap(a: i64, c: i64, n: i64) -> i64 {
+    val x: i64 = a * 3 + 1;
+    val y: i64 = c * 2 + 2;
+    val b: bool = x < y;
+    var r: i64 = n + 1000;
+    if n > 0 {
+        r = r + 5;
+    }
+    if b {
+        return r + 10;
+    }
+    return r + 20;
+}
+
+fn xloop(a: i64, c: i64, n: i64) -> i64 {
+    val x: i64 = a * 3 + 1;
+    val y: i64 = c * 2 + 2;
+    val b: bool = x < y;
+    var r: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        r = r + 7;
+        i = i + 1;
+    }
+    if b {
+        return r + 10;
+    }
+    return r + 20;
+}
+
+fn xplain(a: i64, c: i64, n: i64) -> i64 {
+    var r: i64 = n + 1000;
+    if a < c {
+        r = r + 5;
+    }
+    return r;
+}
+
+fn main() {
+    val k: i64 = opaque(2);
+    println(int_to_str(xgap(1 + k, 5 + k, 1)) + " " + int_to_str(xgap(5 + k, 1 + k, 1)) + " "
+        + int_to_str(xgap(1 + k, 5 + k, 0 - 1)) + " " + int_to_str(xgap(2 + k, 2 + k, 2)));
+    println(int_to_str(xloop(1 + k, 5 + k, 3)) + " " + int_to_str(xloop(5 + k, 1 + k, 3)) + " "
+        + int_to_str(xloop(2 + k, 2 + k, 2)));
+    println(int_to_str(xplain(1 + k, 5 + k, 1)) + " " + int_to_str(xplain(5 + k, 1 + k, 1)));
+}

@@ -33,21 +33,28 @@ sys.path.insert(0, os.path.join(ROOT, "scripts", "verify"))
 import expect  # noqa: E402  (backend_cmd, linux_path, spec_of)
 
 # test -> (FID_NAT_OFF switches it is meant for, FID_NAT_MUTATE mutants).
-# arghint, split and brandor survived in the first three tests; each has the
-# test that kills it below (arghint, split, brandor).
+# A mutant that survived or was inert in the first tests has the test that
+# kills it below (arghint, split, brandor, fcallee, brxblock, ldext, egsame,
+# egzero). The callee-saved float pool is empty on x86-64, so fcallee's row
+# is for --target aarch64-linux: on --target nat it reads "inert".
 PLAN = {
     "test_verify_nat_promote.fd": (["promote"], []),
-    "test_verify_nat_ipra.fd": (["ipra"], ["argfree", "fcallee"]),
+    "test_verify_nat_ipra.fd": (["ipra"], ["argfree"]),
     "test_verify_nat_coalesce.fd": (["coalesce", "livecoal", "hint"], []),
     "test_verify_nat_remat.fd": (["remat", "rematmov", "weights"], []),
     "test_verify_nat_brfuse.fd": (["brfuse", "brgap", "brnot", "brext", "brandor", "brxblock", "tbz"],
-                                  ["brgap", "brnot", "brxblock", "tbz"]),
-    "test_verify_nat_addshl.fd": (["addshl", "vecinline"], ["memop", "ldop", "ldext", "rmw", "memcmp"]),
+                                  ["brgap", "brnot", "tbz"]),
+    "test_verify_nat_addshl.fd": (["addshl", "vecinline"], ["memop", "ldop", "rmw", "memcmp"]),
     "test_verify_nat_arghint.fd": (["arghint"], ["arghint"]),
     "test_verify_nat_split.fd": (["split"], ["split"]),
     "test_verify_nat_brandor.fd": (["brandor"], ["brandor"]),
+    "test_verify_nat_fcallee.fd": (["fcallee"], ["fcallee"]),
+    "test_verify_nat_brxblock.fd": ([], ["brxblock"]),
+    "test_verify_nat_ldext.fd": (["ldext"], ["ldext"]),
+    "test_verify_nat_egsame.fd": (["egraph"], ["egsame"]),
+    "test_verify_nat_egzero.fd": (["egraph"], ["egzero"]),
     "test_verify_nat_egraph.fd": (["egraph", "forward", "rules", "purecse"],
-                                  ["egfold", "egident", "egsame", "egflip", "egcomm", "egzero", "egdouble"]),
+                                  ["egfold", "egident", "egflip", "egcomm", "egdouble"]),
     "test_verify_nat_misc.fd": (["lea", "leaf", "tailcall", "retregs", "xmmcache", "mirfold", "relax", "peep", "fold"],
                                 ["isel", "iselimm", "iselcc", "addi", "shi"]),
     "test_verify_nat_unchecked_fail.fd": (["unchecked", "coldpanic", "vecinline", "panicline"], []),

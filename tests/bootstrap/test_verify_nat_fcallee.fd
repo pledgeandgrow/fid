@@ -1,0 +1,61 @@
+// VF5, the callee-saved float registers (compiler/nat_ir.fd RA18,
+// ng_float_callee_pool; `FID_NAT_OFF=fcallee` stops handing them out,
+// `FID_NAT_MUTATE=fcallee` uses them but leaves them out of the save list
+// on purpose). A value that must live across a call cannot sit in a
+// caller-saved register, and when a function holds more f64 values than
+// the target has caller-saved float registers, the allocator puts the
+// rest in the callee-saved ones (v8..v15 on AArch64) — which then must be
+// saved and restored around every call. `heavy` holds ten `mixf` results
+// live across its recursive call (call results cannot be re-derived from
+// constants, so they really live), and the deeper frame computes its own
+// ten into the same registers: with the saves left out the caller's
+// values come back wrong and the printed sums move. This shape exists
+// only on the machine layer's AArch64 target: the callee-saved float
+// pool is empty on x86-64 and Windows (ng_fcs_on) and on RISC-V, so
+// `--target nat` cannot reach the mutant; the matrix lane for this file
+// is `--target aarch64-linux` (run under qemu-user, as cross-test does).
+// There the plain build and the `FID_NAT_OFF=fcallee` build print the
+// same thing (the pass is correct), and the mutant's build does not.
+// scripts/verify/nat-pass-reach.py: give this file its own PLAN row
+// (off: fcallee, mutant: fcallee); the row lives in a tracked file, so
+// until then the matrix runs by hand.
+//
+// Expected output:
+// 521329
+// 158365
+// 40590
+
+fn mixf(a: f64, b: f64) -> f64 {
+    var s: f64 = a;
+    var i: i64 = 0;
+    var n: i64 = 2 + (a as i64 & 1);
+    while i < n {
+        s = s * 1.5 + b + i as f64;
+        i = i + 1;
+    }
+    return s;
+}
+
+fn heavy(seed: f64, depth: i64) -> f64 {
+    var a: f64 = mixf(seed, 1.0);
+    var b: f64 = mixf(seed, 2.0);
+    var c: f64 = mixf(seed, 3.0);
+    var d: f64 = mixf(seed, 4.0);
+    var e: f64 = mixf(seed, 5.0);
+    var f: f64 = mixf(seed, 6.0);
+    var g: f64 = mixf(seed, 7.0);
+    var h: f64 = mixf(seed, 8.0);
+    var p: f64 = mixf(seed, 9.0);
+    var q: f64 = mixf(seed, 10.0);
+    var r: f64 = seed;
+    if depth > 0 {
+        r = heavy(mixf(seed, 11.0), depth - 1);
+    }
+    return a + b + c + d + e + f + g + h + p + q + r;
+}
+
+fn main() {
+    println(int_to_str((heavy(8.0, 4) * 8.0) as i64));
+    println(int_to_str((heavy(24.0, 3) * 8.0) as i64));
+    println(int_to_str((heavy(2.5, 2) * 8.0) as i64));
+}

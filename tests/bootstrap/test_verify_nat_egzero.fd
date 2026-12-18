@@ -1,0 +1,56 @@
+// VF5, the e-graph's zero rule (compiler/egraph.fd EGR_ZERO:
+// `x * 0 = x & 0 = 0`; `FID_NAT_OFF=egraph` turns the whole pass off,
+// `FID_NAT_MUTATE=egzero` makes `x * 0 = 1` on purpose). The rule fires on
+// a mul or and whose operand's E-CLASS holds the constant 0, which here is
+// only ever derived inside the e-graph: every literal zero is taken
+// earlier (the typechecker folds literal arithmetic, and the rules pass,
+// compiler/rules.fd, rewrites `x * 0` and `x & 0` where the zero is an
+// operand of the instruction), so the zero comes from `(x + y) - (y + x)`
+// — two sums the rules pass never matches (different value ids, no
+// commutativity there) and only the e-graph's EGR_COMM puts in one class,
+// where they fold to one value and then to 0. The mul's own class then
+// gets the rule's constant — 0, or the mutant's 1 — as its cheapest
+// member, so the whole product prints it: `zero_comm` turns 0 into 1,
+// `and_comm` into the wrong side of `& 1`. `plain` does not involve the
+// rule at all and must stay under every switch. The seed's loop is
+// `@wrapping` so the mutant's wrong constant cannot reach an overflow
+// check.
+// scripts/verify/nat-pass-reach.py: give this file its own PLAN row
+// (off: egraph, mutant: egzero); the row lives in a tracked file, so
+// until then the matrix runs by hand. Under FID_NAT_MUTATE=egzero the two
+// lines print 1 1 109 and 1 37.
+//
+// Expected output:
+// 0 0 109
+// 0 37
+
+@wrapping
+fn opaque(k: i64) -> i64 {
+    var s: i64 = k;
+    var i: i64 = 0;
+    while i < k {
+        s = s + 3;
+        i = i + 1;
+    }
+    return s;
+}
+
+fn zero_comm(x: i64, y: i64) -> i64 {
+    return x * ((x + y) - (y + x));
+}
+
+fn and_comm(x: i64, y: i64) -> i64 {
+    return x & ((x + y) - (y + x));
+}
+
+fn plain(x: i64) -> i64 {
+    return x * 2 + x + 1;
+}
+
+fn main() {
+    val a: i64 = opaque(3);
+    val b: i64 = opaque(9);
+    println(int_to_str(zero_comm(a, b)) + " " + int_to_str(and_comm(a, b)) + " "
+        + int_to_str(plain(b)));
+    println(int_to_str(zero_comm(b, a)) + " " + int_to_str(plain(a)));
+}
