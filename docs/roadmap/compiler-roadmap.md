@@ -1854,6 +1854,16 @@ While closing small goals with a compiler built from the working tree
   has no `Vec_reserve`, and the C runtime's `__p_vec_grow`
   owns the layout) or a byte buffer for the readers; then
   the time and the peak in a test.
+      Dec 18 (build/goal-triage-1218/fid-head/fid.exe):
+      the time half. p_file_read_bytes reads 64 KB
+      at a time: the 100 MB file is read in 441 ms
+      by the clock of the program (1,246 before,
+      619 on emit), and the byte tests pass on
+      ccompile and emit (test_files_spec,
+      test_lib_fs, test_lib_fs_copy,
+      test_bg467_read_at_large, test_npy,
+      test_png). The peak is as before, 1,608.4
+      MiB: the memory half is left.
 - [ ] BG516. A panic inside a chain of one-line functions is placed
   in the outermost one, without the lines of the others (M, wrong
   output). tests/tooling/om8/nested.fd (inner, middle, outer, main)

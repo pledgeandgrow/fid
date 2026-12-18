@@ -14734,8 +14734,16 @@ fn emit_file_write_bin_impl(self: &mut CCodeGen) -> void {
     wln(self, "    if (P_CAP_DENIED(P_CAP_FS)) return v;");
     wln(self, "    FILE* f = __p_fopen(path, \"rb\");");
     wln(self, "    if (!f) return v;");
-    wln(self, "    int c;");
-    wln(self, "    while ((c = fgetc(f)) != EOF) p_vec_push(v, (void*)(intptr_t)c);");
+    // BG515: 64 KB at a time, as p_file_read_at and the native runtimes
+    // read: fgetc took a lock and a call for every byte (1.25 s for a
+    // 100 MB file)
+    wln(self, "    unsigned char* buf = (unsigned char*)malloc(65536);");
+    wln(self, "    if (!buf) { int c; while ((c = fgetc(f)) != EOF) p_vec_push(v, (void*)(intptr_t)c); fclose(f); return v; }");
+    wln(self, "    size_t got;");
+    wln(self, "    while ((got = fread(buf, 1, 65536, f)) > 0) {");
+    wln(self, "        for (size_t i = 0; i < got; i++) p_vec_push(v, (void*)(intptr_t)buf[i]);");
+    wln(self, "    }");
+    wln(self, "    free(buf);");
     wln(self, "    fclose(f); return v;");
     wln(self, "}");
     // One fwrite of the bytes (one per byte took a lock each: 300 ms for
