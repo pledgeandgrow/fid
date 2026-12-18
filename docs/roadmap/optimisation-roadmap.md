@@ -1162,22 +1162,6 @@ final validating compiler could not even build under machine memory pressure.
 These goals are the difference between "pruning exists" and "pruning is
 trustworthy". They close before OM31–OM40 may flip to `[x]`.
 
-- [~] OM101. A low-memory validation compiler path exists (S).
-      Today: `fid emit compiler/main.fd` died at backend emission with an out-of-memory
-      panic while other large builds ran; without a validating compiler none of
-      the pruning harnesses can run at all.
-      Done when: a documented command (tcc split build, `-O0` split units, or
-      native emit with documented memory) reliably produces a compiler containing
-      the pruning changes on this machine and on a 16 GB runner; the command is
-      written in AGENTS.md or the roadmap and has been run once end to end.
-      Dec 4: partly done. AGENTS.md now documents the native-emit command and
-      memory envelope. `build/fc73/fid-fc73.exe emit compiler/main.fd -o
-      build/om5/fid-om5.exe` exited 0 end to end in 499 s under parallel load;
-      sampled peak working set was 4.09 GiB and peak private/commit bytes
-      5.41 GiB. The produced compiler passed `version`, the OM5 harness and a
-      `ccompile --stats` smoke test. Not closed as worded because that exact
-      tree has not yet been built once on a 16 GB runner.
-
 - [x] OM104. Root modes have a test matrix (M).
       Today: exports, interrupt/kernel entries, no-main modules and `--lib` are
       rooted in code but completely untested; a mistake here deletes user ABI.
