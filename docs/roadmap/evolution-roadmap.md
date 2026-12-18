@@ -434,6 +434,18 @@ done, some are half there.
       output and the three _fail tests are rejected. Every leg of the first
       version has run (run, emit, ccompile); the open part is the solid
       version.
+      Dec 18, the cause (probes with a copy of build/wide12/fid-dev.exe):
+      compiler/secrecy.fd `sec_apply_summary` records the flow of a named
+      call with the callee's whole destination set, and net_send_bytes's tree
+      reaches world_sock_send_peer, which calls a function value
+      (`handler(proto, peer, data)`, stdlib/world.fd): a call through a
+      function value is kind 63, all six, and it spreads up through
+      net_send. Any named callee with such a call in its tree reports "logs,
+      files, network, processes, database, memory" for flows through it.
+      Proposed, not built: bound a named call's kind by what its name says
+      (net_, socket_, http_ and tls_ are network), so the flow prints
+      "network ... -- declared"; the four _fail tests keep their paths. The
+      gate: tests/tooling/ev22-privacy-report-check.sh (10 ok, 4 FAIL today).
 
 - [ ] EV23. Verified secret wiping (M).
       Secret functions zero their scratch registers at each return

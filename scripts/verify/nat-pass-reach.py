@@ -32,17 +32,20 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, os.path.join(ROOT, "scripts", "verify"))
 import expect  # noqa: E402  (backend_cmd, linux_path, spec_of)
 
-# test -> (FID_NAT_OFF switches it is meant for, FID_NAT_MUTATE mutants)
+# test -> (FID_NAT_OFF switches it is meant for, FID_NAT_MUTATE mutants).
+# arghint, split and brandor survived in the first three tests; each has the
+# test that kills it below (arghint, split, brandor).
 PLAN = {
     "test_verify_nat_promote.fd": (["promote"], []),
-    "test_verify_nat_ipra.fd": (["ipra"], ["arghint", "argfree", "fcallee"]),
-    "test_verify_nat_coalesce.fd": (["coalesce", "livecoal", "hint"], ["split"]),
+    "test_verify_nat_ipra.fd": (["ipra"], ["argfree", "fcallee"]),
+    "test_verify_nat_coalesce.fd": (["coalesce", "livecoal", "hint"], []),
     "test_verify_nat_remat.fd": (["remat", "rematmov", "weights"], []),
     "test_verify_nat_brfuse.fd": (["brfuse", "brgap", "brnot", "brext", "brandor", "brxblock", "tbz"],
-                                  ["brgap", "brnot", "brandor", "brxblock", "tbz"]),
+                                  ["brgap", "brnot", "brxblock", "tbz"]),
     "test_verify_nat_addshl.fd": (["addshl", "vecinline"], ["memop", "ldop", "ldext", "rmw", "memcmp"]),
     "test_verify_nat_arghint.fd": (["arghint"], ["arghint"]),
     "test_verify_nat_split.fd": (["split"], ["split"]),
+    "test_verify_nat_brandor.fd": (["brandor"], ["brandor"]),
     "test_verify_nat_egraph.fd": (["egraph", "forward", "rules", "purecse"],
                                   ["egfold", "egident", "egsame", "egflip", "egcomm", "egzero", "egdouble"]),
     "test_verify_nat_misc.fd": (["lea", "leaf", "tailcall", "retregs", "xmmcache", "mirfold", "relax", "peep", "fold"],

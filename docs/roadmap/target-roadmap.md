@@ -573,6 +573,17 @@
       "platform ios"; universal_check ok with the same fid). Left: no Mac
       or iPhone here, so nothing has run; signing and dyld for iOS are
       XT78.
+      Dec 18, the cause: compiler/ir_ser.fd `ir_module_load` declares the
+      module's target in `var target` and again, inside its loop over the C
+      callback entries, in a second `var target`; the struct it returns reads
+      the second one, which the loop body leaves empty, so a loaded module's
+      target is always "": `emit-ir file.fir` without `--target` says "no
+      machine-layer target ''", and the "was lowered for X" warning never
+      fires. The other checks of tests/nattools/xt_ios_target_check.sh pass
+      `--target` by hand. Behind it is BG509, found the same day (a
+      declaration in a loop body rebinds the outer name for the rest of the
+      function): the rename of the inner variable is the least edit, BG510's
+      fix in lower.fd the general one. Neither built.
 - [ ] XT79. An iOS runtime (M): darwin.fd over libSystem calls only
       (iOS forbids raw system calls in App Store apps), the sandbox's paths.
 - [~] XT80. Running on the simulator (M): `xcrun simctl spawn` runs a

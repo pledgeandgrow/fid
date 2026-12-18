@@ -246,6 +246,16 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       interp_needs_native in compiler/interp.fd, then [x]. Also seen:
       test_parse_header_sqlite.fd does not type-check on either build (E079:
       sqlite3_h.fd declares int results as i32 and its constants as i64).
+      Dec 18, the cause (read, and probes, with a copy of
+      build/wide12/fid-dev.exe): compiler/interp.fd `Interpreter_call_runtime`
+      has no case for p_socket_poll (ten call sites in stdlib/async.fd) or
+      p_socket_nonblock (async.fd:68); both fall through to "Unknown runtime
+      function". The list of TCP calls that stop with "needs a native build"
+      (interp.fd, the line `name == "p_socket_listen"`) is one line: the two
+      names added there make a poll under `fid run` stop as FC77 asks. Proof
+      after the build: tests/tooling/fc77-run-no-fakes-check.sh (27 ok, 1
+      FAIL today) and `fid run
+      tests/bootstrap/test_bg205_socket_poll_fd_range.fd`.
 - [ ] FC78. Call `extern "C"` functions under `fid run` through the host loader (L, feature).
       Any extern without a stub is the FFI panic (interp.fd:9680-9700); `p_dl_call` (:13430) takes one integer argument while `p_dl_load`/`p_dl_find` already reach the host loader (:13446-13470).
       Done when: `sys_cpu_count()` and a libm call give native results under `fid run`, the panic left only for by-value struct signatures.
@@ -547,9 +557,19 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       and 18 nbody results accepted) and 18 injected float faults are caught,
       none missed. The Done-when holds. Still needed before [x]: the SUITE=1
       lane.
-- [ ] FC123. Settle the six passes marked done but still opt-in (M, health).
+- [~] FC123. Settle the six passes marked done but still opt-in (M, health).
       branchfold, simplify, ipcp and rotate need `FID_IROPT_ON` (iropt.fd:224-260); switch and ivsr are missing from `IME_DEFAULT_ON` (iropt_me.fd:206); their entries ME12, ME14, ME23, ME28, WP13 are marked done.
       Done when: each is default-on with a suite run recorded, or deleted. Related: RL3.
+      Dec 18 (the same copy; the passes switched on with FID_IROPT_ON, no
+      build): tests/tooling/midend-optin-check.sh with
+      IME=branchfold,simplify,ipcp,rotate,switch,ivsr over its 37 programs
+      (pe_ir, FID_VERIFY=1): 32 print the same with the passes on and off, 1
+      does not. The one is ipcp: with FID_IROPT_ON=ipcp alone,
+      tests/bootstrap/test_vec_builtins.fd prints `[] len 0` where it prints
+      `[1 5] len 2`, the &mut Vec miscompile the note at iropt.fd (WP13)
+      describes; each of the other five alone leaves it unchanged. So five
+      can go into IME_DEFAULT_ON, with a build and a suite run to record, and
+      ipcp has to be fixed or deleted.
 - [ ] FC124. Keep one inliner, one forwarder and one induction-variable pass (L, health).
       Two IV strength reductions (`iro_iv` iropt.fd:2550; `ime_strength_reduce` iropt_me.fd:1675, "0 products"), three store-to-load forwarders (`iro_promote` :5777, `ime_forward`, `eg_forward` egraph.fd:1942), two inliners.
       Done when: one of each remains with identical suite verdicts and no `SUITE=game` regression.
@@ -1251,6 +1271,19 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       half fails on the current tree; it passed on Nov 29 (build/cur/fid.exe).
       Left: find what changed (pe_ir.fd, the inliner's line rows), then PDB
       S_INLINESITE.
+      Dec 18, the cause (tests/nattools/pe_dbg_vars_check.sh fails one
+      check): lines 55 and 60 of test_pe_dbg_vars.fd are copy statements
+      (`var shown: i64 = total;`). pe_ir writes a .debug_line row only where
+      an instruction of a new source line generated code, and the mid-end's
+      `ssa` pass folds those single-use copies away, so no instruction
+      carries lines 54, 55 or 60. Not the row logic and not ssa.fd: the
+      binaries of Nov 28 (fid-0.8.7-backup.exe) and Dec 1 (fid-cn81.exe) pass
+      the check, those of Dec 5 (fid-ci-current.exe, fid-ci-chan-fix.exe)
+      fail with the same three lines, so a pass before ssa changed its input
+      between the two (a5f5cfe2 is the likely commit). With FID_IROPT_OFF=ssa
+      the whole check passes (20 ok). Proposed, not built: under -g `ssa`
+      stays off (a g_ime_dbg_build flag main.fd sets), as dalloca already
+      does for a named local.
 
 ## Moved here on Dec 4 2026 from cons-roadmap.md
 
@@ -1736,3 +1769,40 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       20,000 (memory-heavy) 7.66 -> 6.34 s and 6.09 -> 5.49 s in
       paired runs, ~10-20%. Correctness exact on both benchmarks.
       The 10x needs the dispatch/value representation work, untouched.
+
+## Found by the Dec 18 pass on the small roadmap goals
+
+While closing small goals with a compiler built from the working tree
+(build/wide12, 10:24). The reproducer is in the entry.
+
+- [ ] BG509. A `var` or `val` declared in the body of a loop rebinds an
+  outer variable of that name for the rest of the function (S, wrong
+  result). compiler/lower.fd restores its name-to-slot lists after an
+  `if` branch, a `match` arm and a `timeout` block, but not after the
+  body of `while`, `loop` or a `for` (Lowerer_lower_while, _loop, _for,
+  _for_string, _for_vec; a `spawn scope` body has no restore either).
+  The type checker scopes correctly, so the program is accepted, and
+  `fid run` lowers first, so every backend prints the same wrong value;
+  after a loop that did not run the name reads a slot nothing stored
+  (--nat prints another wrong value there). A bare block and an `if`
+  body are right.
+
+      fn pick(n: i64) -> i64 {
+          var target: i64 = 41;
+          var i: i64 = 0;
+          while i < n {
+              var target: i64 = 7;
+              i = i + 1;
+          }
+          return target;    // 41: a block's declarations end with it
+      }
+
+  `pick(0)` prints 0 and `pick(3)` prints 7 on run, ccompile and emit.
+  Repro: tests/verify/bg509_loop_body_scope.fd (while, loop, both `for`
+  forms, a str; the lines it should print are in its header). In the
+  compiler's own source this is the one place (a scan of compiler/ and
+  stdlib/, Dec 18): ir_module_load's loop over the C callback entries
+  declares a second `target` (compiler/ir_ser.fd), so a loaded module's
+  target is always "" (XT77's `emit-ir: no machine-layer target ''`).
+  Fix: the same four lines of save and restore around each loop body
+  that Lowerer_lower_timeout has; then a conformance test.

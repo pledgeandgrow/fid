@@ -858,3 +858,90 @@
       the three C builds agree. Negative: FID_IROPT_OFF=inline,dce,
       quietcall,inline2 fails 3 checks, FID_C_REACH=0 the pre-mid-end one.
       [x].
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## D. Emit only reachable Fides IR (OM31–OM40)
+
+- [x] OM31. Unreachable function definitions are omitted (M).
+      Today: `cg_compute_live` computes a live set, but every lowered function
+      is still emitted.
+      Progress Dec 1: unreachable definitions are now skipped from the post-lowered C live graph; a validation compiler was typechecked but the final native rebuild hit machine memory pressure, so the negative/fallback harness is not yet green.
+      Progress Dec 4 (written, not yet built or run: no build since the stop of Dec 4): the forced dynamic-registration mode: FID_C_REGISTER_ALL=1 keeps every function and registers it (`cg_compute_live` sets `g_c_register_all`); tests/tooling/om-c-prune-modes-check.sh checks that a never-called function is absent by default and kept and registered under it.
+      Done when: definitions not in the correct post-mid-end live set are not
+      emitted in executable mode; a negative symbol test proves absence and a
+      forced dynamic-registration mode retains them.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): its checks in tests/tooling/om-c-prune-modes-check.sh pass (24
+      ok; the 3 failures are OM38's): FID_C_REGISTER_ALL=1 keeps and
+      registers a dead function, FID_C_PRUNE_DIAG=1 lists the dropped symbols,
+      and hello's C is 619,313 bytes pruned against 1,771,700 whole. Not seen
+      in the script: a symbol test that proves a dead definition is absent
+      from the executable.
+      Dec 18 (a copy of build/wide12/fid-dev.exe, built 10:24 from the
+      working tree): tests/tooling/om31-dead-symbol-check.sh: 4 ok, 0 failed
+      (2 fail with FID_LOWER_ALL=1, as they should). The C of a program with
+      a live recursive function and a dead one defines the live function and
+      never names the dead one; llvm-nm on the executable of the same program
+      built for x86_64-linux (zig cc's PE has no symbol table to read) shows
+      the live symbol present and the dead one absent; FID_C_REGISTER_ALL=1
+      keeps the dead function in the C, registers it, and both symbols are in
+      the executable. A program's own dead function is left out at lowering
+      (reach.fd), so FID_C_PRUNE=0 alone does not bring it back. [x].
+
+## E. Split the C runtime by feature (OM41–OM50)
+
+- [x] OM48. Profiling and introspection are conditional (S).
+      Today: profiling anchors, function tables and lookup machinery can be
+      present even when no profiling or reflection is requested.
+      Progress Dec 4 (written, not yet built or run: no build since the stop of Dec 4): under `--size`, when no live code calls `p_prof_*`, the `__p_prof_anchor` (attach profiler) and the FID_PROF sampler are left out: `p_prof_start` gives -1, the rest 0 (`cg_size_drops_prof`); a program that calls `p_prof_*` keeps both. Default builds are unchanged, so `fid prof attach` still works there.
+      Done when: profiling/introspection data is emitted only when enabled or
+      observably used, while panic metadata required by default remains small
+      and correct.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): its two checks in tests/tooling/om-c-prune-modes-check.sh pass:
+      under `--size` the C has no profiler anchor or FID_PROF sampler, and a
+      program that calls p_prof_* keeps the sampler. Left: the byte
+      measurement of what `--size` saves here, and its doc row.
+      Dec 18 (the same copy): tests/tooling/om48-size-bytes-check.sh: 9 ok,
+      0 failed (3 fail with FID_C_PRUNE=0, as they should). Under `--size` a
+      program that calls no p_prof_* has no attach anchor and no FID_PROF
+      sampler in its C: 596,103 bytes against 619,196, and a 112,640-byte
+      executable against 167,424. A program that calls p_prof_start and
+      p_prof_stop keeps both: 607,513 bytes of C and a 116,224-byte
+      executable; both `--size` executables run. The cut leaves the default
+      mode's panic metadata as it was (tests/tooling/om8-panic-modes-check.sh
+      is OM8's). The row is in docs/reference/optimization.md, section 4. [x].
+- [x] OM50. Runtime splitting is validated feature by feature (M).
+      Dec 4, eighth batch (written, not yet built or run):
+      tests/tooling/om50-feature-gate-check.py reads codegen_c.fd and, for
+      every `if g_c_X {` feature gate (10 today: bare_prims, chan, db, ecs,
+      json, ml, mmap, net, proc, sig), finds the C functions the gate defines
+      and fails on any `wln` line outside the gate that names one, unless it
+      is a prototype, a comment, inside a gate of a flag that implies this one
+      (json implies net), inside a generator helper only called under the gate
+      (cg_emit_tp_runtime), or listed with the reason the line is written only
+      with the feature on. It passes. So a part left out while the C still
+      calls it fails here, before the C compiler. Left: the OM2 feature tests
+      compiled with pruning on; a check of the detection side (the live calls
+      that set each flag).
+      Today: a missing runtime helper may appear only as a C link error.
+      Done when: every OM2 feature test compiles/runs with pruning on; an
+      internal runtime dependency checker fails at generation time with the
+      missing feature and requiring operation, not at the C linker.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): om50-feature-gate-check.py PASS (10 flags, no use outside a
+      gate). The 17 OM2 feature tests pass on ccompile and on emit with
+      pruning on. FID_C_PRUNE_DROP=<name> refuses at generation time, naming
+      the callee, the caller, the edge kind and FID_C_PRUNE=0. Left: a check
+      of the detection side for the flags no OM2 test switches on (json, ml,
+      db, ecs, mmap, sig, bare_prims, chan).
+      Dec 18 (the same copy): the detection side has its check.
+      tests/tooling/om50-detection-check.py: 10 flags, PASS. For each gate of
+      codegen_c.fd a smallest probe in tests/tooling/om50/ (one live call of
+      a builtin its detector matches) puts every function the gate defines
+      into the probe's C (4 to 73 per flag) and none into hello's C; with
+      FID_C_PRUNE=0 it reports 10 problems. With the gate check (no use
+      outside a gate), the 17 OM2 feature tests on ccompile and emit and
+      FID_C_PRUNE_DROP's refusal at generation time (Dec 18, above), the
+      Done-when holds. [x].

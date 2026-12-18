@@ -1,0 +1,83 @@
+// BG509: a `var` or `val` declared in the body of a loop rebinds an outer
+// variable of that name for the rest of the function. The lowerer restores
+// its name-to-slot lists after an `if` branch, a `match` arm and a
+// `timeout` block, but not after the body of `while`, `loop` or a `for`
+// (compiler/lower.fd Lowerer_lower_while, _loop, _for, _for_vec). The type
+// checker scopes correctly, so the program is accepted, and `fid run`
+// lowers first, so every backend prints the same wrong value. A bare block
+// and an `if` body are right. Found Dec 18 2026 while closing XT77 (the
+// compiler's own ir_module_load has the pattern: a loaded module's target
+// was always "").
+// Today the lines are, on run, ccompile and emit:
+//   [0] [7] [7]
+//   [0] [7]
+//   [0] [7] [7]
+//   [] []
+// and on --nat the second and third are [7] [7] and [7] [7] [7]: the name
+// reads a slot the loop never stored, so each backend invents its value.
+// Expected output:
+// [41] [41] [41]
+// [41] [41]
+// [41] [41] [41]
+// [outer] [outer]
+fn while_shadow(n: i64) -> i64 {
+    var target: i64 = 41;
+    var i: i64 = 0;
+    while i < n {
+        var target: i64 = 7;
+        i = i + 1;
+    }
+    return target;
+}
+
+fn loop_shadow(n: i64) -> i64 {
+    var target: i64 = 41;
+    var i: i64 = 0;
+    loop {
+        if i >= n {
+            break;
+        }
+        var target: i64 = 7;
+        i = i + 1;
+    }
+    return target;
+}
+
+fn for_shadow(n: i64) -> i64 {
+    var target: i64 = 41;
+    for j in 0..n {
+        var target: i64 = 7;
+    }
+    return target;
+}
+
+fn for_vec_shadow(v: &Vec<i64>) -> i64 {
+    var target: i64 = 41;
+    for x in v {
+        var target: i64 = 7;
+    }
+    return target;
+}
+
+fn str_shadow(n: i64) -> str {
+    var target: str = "outer";
+    var i: i64 = 0;
+    while i < n {
+        val target: str = "inner";
+        i = i + 1;
+    }
+    return target;
+}
+
+fn main() -> i64 {
+    var v: Vec<i64> = Vec::new();
+    v.push(1);
+    v.push(2);
+    println("[" + int_to_str(while_shadow(0)) + "] [" + int_to_str(while_shadow(3)) + "] ["
+        + int_to_str(while_shadow(5)) + "]");
+    println("[" + int_to_str(loop_shadow(0)) + "] [" + int_to_str(loop_shadow(2)) + "]");
+    println("[" + int_to_str(for_shadow(0)) + "] [" + int_to_str(for_shadow(3)) + "] ["
+        + int_to_str(for_vec_shadow(&v)) + "]");
+    println("[" + str_shadow(0) + "] [" + str_shadow(2) + "]");
+    return 0;
+}

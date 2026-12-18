@@ -157,6 +157,14 @@ tests/bootstrap/hello.fd on Windows x64 with `zig cc` (Dec 18):
 | `fid ccompile --size` | 112,640 |
 | `fid emit` | 221,543 |
 
+The C shrinks too, and the cut has a measured part. For a program that
+calls no `p_prof_*` builtin, `--size` writes 596,103 bytes of C against
+619,196 (23,093 less: the profiler anchor and the `FID_PROF` sampler are
+gone). A program that calls `p_prof_start`/`p_prof_stop` keeps both under
+`--size`: 607,513 bytes of C and a 116,224-byte executable, so the sampler
+costs 11,410 bytes of C and 3,584 of executable
+(tests/tooling/om48-size-bytes-check.sh, Dec 18).
+
 Bare-metal primitives (port I/O, MSRs, page tables) are not declared in a
 hosted program's C unless it calls one (OM47).
 

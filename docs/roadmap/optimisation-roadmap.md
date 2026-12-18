@@ -381,22 +381,6 @@ without a documented reason is also not done.
 
 ## D. Emit only reachable Fides IR (OM31–OM40)
 
-- [~] OM31. Unreachable function definitions are omitted (M).
-      Today: `cg_compute_live` computes a live set, but every lowered function
-      is still emitted.
-      Progress Dec 1: unreachable definitions are now skipped from the post-lowered C live graph; a validation compiler was typechecked but the final native rebuild hit machine memory pressure, so the negative/fallback harness is not yet green.
-      Progress Dec 4 (written, not yet built or run: no build since the stop of Dec 4): the forced dynamic-registration mode: FID_C_REGISTER_ALL=1 keeps every function and registers it (`cg_compute_live` sets `g_c_register_all`); tests/tooling/om-c-prune-modes-check.sh checks that a never-called function is absent by default and kept and registered under it.
-      Done when: definitions not in the correct post-mid-end live set are not
-      emitted in executable mode; a negative symbol test proves absence and a
-      forced dynamic-registration mode retains them.
-      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
-      tree): its checks in tests/tooling/om-c-prune-modes-check.sh pass (24
-      ok; the 3 failures are OM38's): FID_C_REGISTER_ALL=1 keeps and
-      registers a dead function, FID_C_PRUNE_DIAG=1 lists the dropped symbols,
-      and hello's C is 619,313 bytes pruned against 1,771,700 whole. Not seen
-      in the script: a symbol test that proves a dead definition is absent
-      from the executable.
-
 - [x] OM32. Prototypes match emitted symbols (S).
       Verified Dec 6 with build/ci-audit/fid-final-windows-c/fid.exe (fid 1.0.0+dev, tree 9350205a): om-c-prune-modes-check.sh passes "ok om32 hello C compiles with -Werror=missing-prototypes" (log build/om10/om-c-prune2.log).
       Today: hundreds of prototypes and runtime declarations are emitted even
@@ -455,6 +439,17 @@ without a documented reason is also not done.
       export, and a no-main module lost functions. The other 24 checks pass.
       So the library and no-main roots do not hold on the current tree: a
       compiler fix (codegen_c.fd or main.fd, library mode).
+      Dec 18 (a copy of build/wide12/fid-dev.exe, built 10:24): the two --lib
+      checks pass now (om38lib.c keeps om38_add and its private helper and
+      prunes the dead one; om38lib.h declares om38_add);
+      tests/tooling/om-c-prune-modes-check.sh: 24 ok, 1 FAIL (no-main module
+      lost functions). The cause: compiler/reach.fd `reach_keep_set` has no
+      rule for a module without main, so a function nobody names
+      (om38_nomain_b) is dropped before lowering and the C backend's
+      nomain_keeps_all never sees it. Proposed, not built: in compiler.fd
+      `c_reach_keep_set`, a module without main and without --lib exports
+      keeps everything, as the backend does. The native path (main.fd
+      lw_keep_set) has the same gap.
 
 - [>] OM40. Emitted Fides-generated code is measurably smaller (M). → merged into CN38 (cons-roadmap.md), Dec 4 2026; its text is kept there.
 
@@ -612,19 +607,6 @@ without a documented reason is also not done.
       physical-memory primitive, and a program that calls p_serial_putc still
       builds and runs. Left: the Linux side (no Linux on this machine).
 
-- [~] OM48. Profiling and introspection are conditional (S).
-      Today: profiling anchors, function tables and lookup machinery can be
-      present even when no profiling or reflection is requested.
-      Progress Dec 4 (written, not yet built or run: no build since the stop of Dec 4): under `--size`, when no live code calls `p_prof_*`, the `__p_prof_anchor` (attach profiler) and the FID_PROF sampler are left out: `p_prof_start` gives -1, the rest 0 (`cg_size_drops_prof`); a program that calls `p_prof_*` keeps both. Default builds are unchanged, so `fid prof attach` still works there.
-      Done when: profiling/introspection data is emitted only when enabled or
-      observably used, while panic metadata required by default remains small
-      and correct.
-      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
-      tree): its two checks in tests/tooling/om-c-prune-modes-check.sh pass:
-      under `--size` the C has no profiler anchor or FID_PROF sampler, and a
-      program that calls p_prof_* keeps the sampler. Left: the byte
-      measurement of what `--size` saves here, and its doc row.
-
 - [~] OM49. The always-required runtime core is minimal (M).
       Dec 4, eighth batch (written, not yet built or run): the minimal hosted
       runtime closure is defined in tests/tooling/om41-runtime-inventory.py
@@ -640,31 +622,6 @@ without a documented reason is also not done.
       Done when: the minimal hosted runtime closure is explicitly defined,
       measured and documented; minimal hello carries only that closure plus
       print dependencies.
-
-- [~] OM50. Runtime splitting is validated feature by feature (M).
-      Dec 4, eighth batch (written, not yet built or run):
-      tests/tooling/om50-feature-gate-check.py reads codegen_c.fd and, for
-      every `if g_c_X {` feature gate (10 today: bare_prims, chan, db, ecs,
-      json, ml, mmap, net, proc, sig), finds the C functions the gate defines
-      and fails on any `wln` line outside the gate that names one, unless it
-      is a prototype, a comment, inside a gate of a flag that implies this one
-      (json implies net), inside a generator helper only called under the gate
-      (cg_emit_tp_runtime), or listed with the reason the line is written only
-      with the feature on. It passes. So a part left out while the C still
-      calls it fails here, before the C compiler. Left: the OM2 feature tests
-      compiled with pruning on; a check of the detection side (the live calls
-      that set each flag).
-      Today: a missing runtime helper may appear only as a C link error.
-      Done when: every OM2 feature test compiles/runs with pruning on; an
-      internal runtime dependency checker fails at generation time with the
-      missing feature and requiring operation, not at the C linker.
-      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
-      tree): om50-feature-gate-check.py PASS (10 flags, no use outside a
-      gate). The 17 OM2 feature tests pass on ccompile and on emit with
-      pruning on. FID_C_PRUNE_DROP=<name> refuses at generation time, naming
-      the callee, the caller, the edge kind and FID_C_PRUNE=0. Left: a check
-      of the detection side for the flags no OM2 test switches on (json, ml,
-      db, ecs, mmap, sig, bare_prims, chan).
 
 ## F. Portable linker dead stripping (OM51–OM60)
 
@@ -1173,12 +1130,26 @@ trustworthy". They close before OM31–OM40 may flip to `[x]`.
       configuration, all five consumers use it or a documented layered interface,
       and a test compares expected sets at each stage on the corpus.
 
-- [ ] OM113. Incremental and cached C builds prune identically (M).
+- [~] OM113. Incremental and cached C builds prune identically (M).
       Today: `--inc` split units and the IR cache interact with emission order;
       the cache key now includes reach environment but is untested.
       Done when: cache hit and miss produce byte-identical C, `FID_C_PRUNE=0` and
       `1` never share a cache entry, `--inc` unit marks match emitted symbols, and
       an incremental rebuild test passes.
+      Dec 18 (the same copy): tests/tooling/om113-cache-prune-check.sh with
+      tests/tooling/om113/: 13 ok, 3 failed, on this tree. What holds: dump-c
+      with the import cache off, warm and warm again is byte-identical C
+      (634,803 bytes); FID_C_PRUNE=0 and 1 build apart in one folder and in
+      the reverse order in another (397,824 against 170,496 bytes), so no
+      entry is shared; under --inc each value regenerates every unit and
+      reuses its own key's (FIDES_INC_DEBUG: 3 generated, 0 reused, then 0
+      generated, 3 reused); every unit mark has its C file; a dead program
+      function is in neither; tests/tooling/inc-ir-units-check.sh passes.
+      What fails: under --inc the size is the same with pruning on and off
+      (422,400 bytes both ways; hello 421,376), and the units together define
+      1,021 functions where the pruned whole-program C defines 489 (the 538
+      more are core's API; six ownership helpers are typed-named in the
+      units). The C of a unit is written without the pruning. Left: that.
 
 - [x] OM114. Missing-callee errors are diagnosable (S).
       Verified Dec 6 with build/ci-audit/fid-final-windows-c/fid.exe (fid 1.0.0+dev, tree 9350205a): om-c-prune-modes-check.sh passes "ok om114 missing callee named with caller, edge kind and FID_C_PRUNE=0" (forced with FID_C_PRUNE_DROP) and "ok om114 the same program without the forced omission builds and runs" (log build/om10/om-c-prune2.log).
@@ -1588,6 +1559,14 @@ The handwritten runtime is correct but conservative. These goals reduce fixed pe
       g_c_threads is always true. Left: decide in codegen_c.fd whether
       atomics must keep the lock; then the benchmark means something (150000
       lines: 438 ms by default, 521 ms with FID_C_PRUNE=0, same builds).
+      Dec 18, the cause: compiler/codegen_c.fd `cg_is_thread_call` counts
+      every p_atomic call as a thread call, and core's drop helpers
+      (Str_drop, vec_own, map_own, HashMap_drop) call p_atomic_* in every
+      program: 25 call sites in the C of tests/tooling/om181/print_single.fd,
+      and none of p_thread_, p_co_, p_chan_ or p_task_. So g_c_threads is
+      always true and the define is never written. Proposed, not built: take
+      p_atomic out of that list (a refcount atomic starts no thread and
+      writes no stdout); every other family stays.
 
 - [ ] OM182. Allocation fast paths are inlined selectively (M).
       Today: small-object allocation crosses generic runtime calls even for obvious size-class cases.
@@ -1627,6 +1606,22 @@ The native backends already run stronger machine-level passes. These goals make 
       cases, every tier-one target and caller/callee/callback isolation.
       Today: record/callback ABI bugs show that signatures and layout assumptions can drift by target.
       Done when: generated C FFI oracles call Fides functions with every scalar/record shape on each tier-one target; failures isolate caller, callee or callback conversion.
+      Dec 18 (the same copy): tests/tooling/om189-more-shapes-check.py
+      (Windows x64, ccompile): a generated C oracle calls Fides functions
+      through C function pointers and checks each value against C's own
+      arithmetic; --self-test passes. Agree: i8 to i64, u8 to u64 (both
+      wrapping), f32 bit for bit, f64, bool in and out, pointers (read and
+      write-back), arrays, and structs of word-sized fields by value (one to
+      four fields, f64 with i64, i64 with f32) and returned by value. Three
+      breaks, each with its least case in the check: a `char` callback
+      parameter is emitted as C `char` (0x1F600 arrives as 0; the interpreter
+      says 128512; lower.fd holds a char in a word, CN66); a struct of narrow
+      fields by value is read word-strided where the C struct is packed
+      ({a: i32, b: i32}: b is 0, want 22136); a struct-by-value callback
+      argument is accepted, and its C does not compile (the adapter passes
+      the struct where the C takes a pointer). A struct returned by value
+      through a callback is refused (E079): not applicable. Left: the three
+      fixes, then every tier-one target.
 
 - [ ] OM190. Backend peepholes run after semantic optimization (S).
       Today: target peepholes can duplicate work that a canonical mid-end form would have eliminated everywhere.

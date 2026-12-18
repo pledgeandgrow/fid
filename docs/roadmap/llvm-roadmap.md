@@ -1724,6 +1724,22 @@ it replaces that file's lowering.
       for each now, report both reached with the pass off and the output
       unchanged, and both mutants killed. Left: brandor, which needs the
       exact CSEL-to-branch shape.
+      Dec 18 (the same copy): brandor is killed.
+      tests/bootstrap/test_verify_nat_brandor.fd: a two-compare boolean
+      assigned, then the one branch that reads it, both arms returning (an
+      arm that only assigns is select-formed again and leaves no branch);
+      Vec-fed operands, a statement between the assign and the branch, a
+      loop-head branch, a u32 `||`. expect.py 4 of 4 on run, ccompile, emit
+      and nat; scripts/verify/nat-pass-reach.py has a row for it:
+      FID_NAT_OFF=brandor changes the image and keeps the output,
+      FID_NAT_MUTATE=brandor flips two lines (the u32 `||` and the Vec-fed
+      `&&`). The whole matrix the same day: 21 mutants killed, 31 off-switch
+      rows reached with the output unchanged, 6 not reached (ipra, brfuse
+      twice, egraph, misc, unchecked_fail). arghint, split and brandor are
+      killed by their own tests now and left the rows of the first three
+      tests. Inert, so no test reaches what they change: fcallee, brxblock,
+      ldext, egsame, egzero. Left: those five, and the Linux machine-layer
+      lanes.
 - [~] VF6. Translation validation: a checker proves each optimized function matches
       Nov 22 audit: the Nov 21 failure is largely fixed — build/
       tv-check-rerun.out: 22 faults caught none missed, 0 rejected, SMT

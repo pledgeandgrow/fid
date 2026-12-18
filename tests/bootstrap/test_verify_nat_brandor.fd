@@ -1,0 +1,117 @@
+// VF5, the dead boolean-to-branch fusion in the machine layer
+// (compiler/nat_ir.fd ng_fuse_andor; `FID_NAT_OFF=brandor` turns it off,
+// `FID_NAT_MUTATE=brandor` inverts the second fused branch on purpose).
+// A two-compare boolean (`&&` / `||` on the targets' flags) that select
+// formation (MI24) lowered to SETCC, SETCC, CSEL is fused back into two
+// compare-and-branches at the one branch that reads it, when the two
+// compares' results are live after nothing but that branch. Plain `if
+// a < b && c < d` lowers as control flow, so every function here assigns
+// the boolean first and branches on it alone; both arms return, so the
+// branch stays a branch (arms that assign one variable become another
+// select, and then there is nothing left to fuse). `from_vec` loads its
+// operands through a Vec so no call is folded away, `gap` puts a
+// statement between the assign and the branch, `loop_and` branches from
+// a loop head into two different Vec pushes. A fused branch with the
+// wrong sense takes the wrong arm and changes a printed value.
+// scripts/verify/nat-pass-reach.py: give this file its own PLAN row
+// (off: brandor, mutant: brandor); the row lives in a tracked file, so
+// until then the matrix runs by hand.
+//
+// Expected output:
+// 110 210 210 210
+// 110 110 110 210
+// 113 214 212 214
+// 1010 1010 1010 2010
+// 109 210
+// 7 7 7
+// 15 1 11 12 13
+
+fn and4(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    val both: bool = a < b && c < d;
+    if both {
+        return 100 + a + b + c + d;
+    }
+    return 200 + a + b + c + d;
+}
+
+fn or4(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    val either: bool = a < b || c < d;
+    if either {
+        return 100 + a + b + c + d;
+    }
+    return 200 + a + b + c + d;
+}
+
+fn eqne(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    val same: bool = a == b && c != d;
+    if same {
+        return 100 + a + b + c + d;
+    }
+    return 200 + a + b + c + d;
+}
+
+fn oru(a: u32, b: u32, c: u32, d: u32) -> i64 {
+    val either: bool = a > b || c <= d;
+    if either {
+        return 1000 + a as i64 + b as i64 + c as i64 + d as i64;
+    }
+    return 2000 + a as i64 + b as i64 + c as i64 + d as i64;
+}
+
+fn gap(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    // the compares, then a statement, then the branch on their value
+    var n: i64 = a + 1;
+    val both: bool = a < b && c < d;
+    n = n + 7;
+    if both {
+        return n + 100;
+    }
+    return n + 200;
+}
+
+fn from_vec(v: Vec<i64>) -> i64 {
+    val a: i64 = v.get(0);
+    val b: i64 = v.get(1);
+    val c: i64 = v.get(2);
+    val d: i64 = v.get(3);
+    val both: bool = a < b && c < d;
+    if both {
+        return 7;
+    }
+    return 9;
+}
+
+fn loop_and(n: i64) -> i64 {
+    var i: i64 = 0;
+    var yes: Vec<i64> = Vec::new();
+    var no: Vec<i64> = Vec::new();
+    while i < n {
+        val go: bool = i < 3 && (i & 1) == 1;
+        if go {
+            yes.push(i);
+        } else {
+            no.push(i);
+        }
+        i = i + 1;
+    }
+    return yes.len() * 10 + no.len();
+}
+
+fn main() {
+    println(int_to_str(and4(1, 2, 3, 4)) + " " + int_to_str(and4(2, 1, 3, 4)) + " " + int_to_str(and4(1, 2, 4, 3)) + " " + int_to_str(and4(2, 1, 4, 3)));
+    println(int_to_str(or4(1, 2, 3, 4)) + " " + int_to_str(or4(2, 1, 3, 4)) + " " + int_to_str(or4(1, 2, 4, 3)) + " " + int_to_str(or4(2, 1, 4, 3)));
+    println(int_to_str(eqne(5, 5, 1, 2)) + " " + int_to_str(eqne(5, 6, 1, 2)) + " " + int_to_str(eqne(5, 5, 1, 1)) + " " + int_to_str(eqne(6, 5, 2, 1)));
+    val a: u32 = 1;
+    val b: u32 = 2;
+    val c: u32 = 3;
+    val d: u32 = 4;
+    println(int_to_str(oru(a, b, c, d)) + " " + int_to_str(oru(b, a, d, c)) + " " + int_to_str(oru(b, a, c, d)) + " " + int_to_str(oru(a, b, d, c)));
+    println(int_to_str(gap(1, 2, 3, 4)) + " " + int_to_str(gap(2, 1, 3, 4)));
+    var v: Vec<i64> = Vec::new();
+    v.push(1);
+    v.push(2);
+    v.push(3);
+    v.push(4);
+    println(int_to_str(from_vec(v)) + " " + int_to_str(from_vec(v)) + " " + int_to_str(from_vec(v)));
+    println(int_to_str(loop_and(6)) + " " + int_to_str(loop_and(1)) + " " + int_to_str(loop_and(2)) + " " + int_to_str(loop_and(3)) + " " + int_to_str(loop_and(4)));
+}
