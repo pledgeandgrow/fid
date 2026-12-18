@@ -978,3 +978,46 @@
       `emit --target x86_64-linux` 424,944 bytes; each prints what `fid run`
       prints). With no TARGET the Windows rows are as before (396,800 /
       166,912 / 112,640 / 112,640 / 221,543).
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## D. Emit only reachable Fides IR (OM31–OM40)
+
+- [x] OM38. Library, object, no-main and export modes root correctly (M).
+      Today: executable-oriented pruning can destroy functions that are part
+      of a library/object ABI or a program without a normal main.
+      Progress Dec 1: exports, interrupt and kernel entries, no-main modules, library exports, C callbacks, runtime roots and global initializers are explicit roots; mode-specific integration tests are pending.
+      Progress Dec 4 (written, not yet built or run: no build since the stop of Dec 4): om-c-prune-modes-check.sh builds a `--lib` module (its exports kept, a private dead function pruned, a private helper of an export kept) and a program with no `main`.
+      Done when: `--lib`, object-like outputs, exported functions, interrupt
+      entry points and no-main modules use explicit external roots; negative
+      pruning still applies to their private implementation.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): the om38 part of tests/tooling/om-c-prune-modes-check.sh: 3
+      failed: the `--lib` C (none) is wrong, the `--lib` header misses the
+      export, and a no-main module lost functions. The other 24 checks pass.
+      So the library and no-main roots do not hold on the current tree: a
+      compiler fix (codegen_c.fd or main.fd, library mode).
+      Dec 18 (a copy of build/wide12/fid-dev.exe, built 10:24): the two --lib
+      checks pass now (om38lib.c keeps om38_add and its private helper and
+      prunes the dead one; om38lib.h declares om38_add);
+      tests/tooling/om-c-prune-modes-check.sh: 24 ok, 1 FAIL (no-main module
+      lost functions). The cause: compiler/reach.fd `reach_keep_set` has no
+      rule for a module without main, so a function nobody names
+      (om38_nomain_b) is dropped before lowering and the C backend's
+      nomain_keeps_all never sees it. Proposed, not built: in compiler.fd
+      `c_reach_keep_set`, a module without main and without --lib exports
+      keeps everything, as the backend does. The native path (main.fd
+      lw_keep_set) has the same gap.
+      Dec 18 (a compiler built from HEAD bcb61b2d plus the fix, one
+      stage with zig cc: build/goal-triage-1218/patchbuild/fid-dev.exe):
+      compiler/compiler.fd `c_reach_keep_set` lowers everything for a
+      module without main and without --lib exports, as the C backend
+      and the native path's lw_keep_set (WP20) already do.
+      tests/tooling/om-c-prune-modes-check.sh: PASS, 28 ok (the --lib C
+      keeps its export and the export's callee and prunes the private
+      dead function, the header declares the export, the no-main module
+      keeps its functions). tests/tooling/om104-root-matrix-check.sh:
+      PASS (export_exe, interrupt, nomain, lib and object: each keeps
+      its entry and prunes the dead function);
+      om20-explain-reach-check.sh: PASS; om9-dynamic-reach-check.sh: 0
+      failed.

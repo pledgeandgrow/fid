@@ -9313,6 +9313,24 @@ fn c_reach_keep_set(program: Program) -> i64 {
         core_names.push(lib_exports.get(lei));
         lei = lei + 1;
     }
+    // OM38: a module without main has no entry, so nothing in it is
+    // executable-only: lower all of it, as the C backend roots all of it
+    // (codegen_c.fd cg_compute_live, nomain_keeps_all). A --lib build's
+    // exports are its ABI surface and govern the roots instead, so its
+    // private dead code still prunes.
+    if lib_exports.len() == 0 {
+        var hmi: i64 = 0;
+        var has_main: bool = false;
+        while hmi < program.funcs.len() {
+            if program.funcs.get(hmi).name == "main" {
+                has_main = true;
+            }
+            hmi = hmi + 1;
+        }
+        if !has_main {
+            return 0;
+        }
+    }
     // FC14: reach's own row in --time on the C path too, as on emit
     // (main.fd lw_keep_set); it runs inside the lower row
     var t_reach: i64 = p_clock_now_ms();
