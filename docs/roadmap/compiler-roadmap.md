@@ -100,6 +100,26 @@ programs today. Fix them first.
       Dec 18: the nightly `gates` job (scripts/nattools-gates.sh) failed on
       run 50012410373 (Dec 17) and 49809596591 (Dec 16). Its first runs exist;
       which gate fails is in the run's log.
+      Dec 18: the nightly run 50257846974 (7ecb4894) names them: 36
+      gates pass, 24 are skipped by the list, 2 time out and 43
+      fail (argreg_dead_def, cb9_native_link, db6_eh, dbg_ct6,
+      dbg_gdb, dbg_scopes, fc100_relax, fc95_aslr,
+      fncache_hit_order, frame_values, image_same, isel_rules,
+      isel_table, isel_tg1b, machine_batch4, 5, 7, 9 and 12,
+      machine_bparams, machine_fcallee, machine_fncache,
+      machine_fregs, machine_goals, machine_jtab, machine_mi14,
+      machine_ra3, machine_ra7, machine_ra12_ra19, machine_sel,
+      machine_sp16, machine_split, machine_switch_narrow,
+      machine_tg17, par_emit, rl9_writer, rl9_writer_fixes,
+      simd, simd_i64, simd_native, vectorize, vectorize_spill
+      and wp6_args). Three were the runner's: fc100_relax and
+      fc95_aslr need a Windows host and are now in
+      tests/nattools/linux-skips.txt; dbg_gdb took the compiler
+      the runner hands it for a target name (fixed), and a gate
+      that prints a SKIP line and exits 2 is now skipped, not
+      failed. Checked here with the Linux list: 3 skipped, 0
+      failed. Left: the other 40 on a Linux fid (several stop in
+      the C build under the runner's zig 0.16).
 
 ## Lowering and the IR (lower, ir, ssa, irverify, ir_ser)
 

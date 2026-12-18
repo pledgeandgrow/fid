@@ -11,8 +11,9 @@
 # greedy_compare.sh) are not gates and do not run. ONLY="a b" runs only
 # the gates whose name contains one of the words.
 #
-# Prints one line per gate (PASS, FAIL, SKIP with the list's reason,
-# TIMEOUT), then the totals; each gate's output goes to
+# Prints one line per gate (PASS, FAIL, SKIP with the list's reason, or
+# with what a gate that cannot run here says: it prints a SKIP line and
+# exits 2; TIMEOUT), then the totals; each gate's output goes to
 # $OUT/<gate>.log (OUT default build/nattools-gates). Exit 1 when a gate
 # failed or timed out, 0 otherwise.
 set -u
@@ -61,6 +62,10 @@ for g in tests/nattools/*_check.sh tests/nattools/*_parity.sh tests/nattools/*_t
         echo "TIMEOUT $n (${GATE_TIMEOUT}s)"
         tout=$((tout + 1))
         failed="$failed $n"
+    elif [ $rc = 2 ] && grep -q -E '^SKIP' "$OUT/$n.log"; then
+        # FC17: a gate that cannot run on this host says so and exits 2
+        echo "SKIP    $n ($(grep -m 1 -E '^SKIP' "$OUT/$n.log" | sed -E 's/^SKIP:? *//'))"
+        skip=$((skip + 1))
     else
         echo "FAIL    $n (exit $rc, ${dt}s): $OUT/$n.log"
         grep -m 5 -E '^(FAIL|fail|error)' "$OUT/$n.log" | sed 's/^/          /'

@@ -25,7 +25,9 @@ DEBUG=""
 for a in "$@"; do
     case "$a" in
         --debug) DEBUG="--debug" ;;
-        *) TARGET="$a" ;;
+        x86_64-linux|aarch64-linux|riscv64-linux) TARGET="$a" ;;
+        # scripts/nattools-gates.sh hands the gate its compiler as well
+        *) FID="$a" ;;
     esac
 done
 case "$TARGET" in
