@@ -568,3 +568,59 @@
       "Panic: p_socket_poll: a TCP socket needs a native build: `fid
       run` does not open one (build with `fid ccompile` or `fid emit`)",
       where it said "Unknown runtime function".
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## Found by the Dec 18 pass on the small roadmap goals
+
+- [x] BG509. A `var` or `val` declared in the body of a loop rebinds an
+  outer variable of that name for the rest of the function (S, wrong
+  result). compiler/lower.fd restores its name-to-slot lists after an
+  `if` branch, a `match` arm and a `timeout` block, but not after the
+  body of `while`, `loop` or a `for` (Lowerer_lower_while, _loop, _for,
+  _for_string, _for_vec; a `spawn scope` body has no restore either).
+  The type checker scopes correctly, so the program is accepted, and
+  `fid run` lowers first, so every backend prints the same wrong value;
+  after a loop that did not run the name reads a slot nothing stored
+  (--nat prints another wrong value there). A bare block and an `if`
+  body are right.
+
+      fn pick(n: i64) -> i64 {
+          var target: i64 = 41;
+          var i: i64 = 0;
+          while i < n {
+              var target: i64 = 7;
+              i = i + 1;
+          }
+          return target;    // 41: a block's declarations end with it
+      }
+
+  `pick(0)` prints 0 and `pick(3)` prints 7 on run, ccompile and emit.
+  Repro: tests/verify/bg509_loop_body_scope.fd (while, loop, both `for`
+  forms, a str; the lines it should print are in its header). In the
+  compiler's own source this is the one place (a scan of compiler/ and
+  stdlib/, Dec 18): ir_module_load's loop over the C callback entries
+  declares a second `target` (compiler/ir_ser.fd), so a loaded module's
+  target is always "" (XT77's `emit-ir: no machine-layer target ''`).
+  Fix: the same four lines of save and restore around each loop body
+  that Lowerer_lower_timeout has; then a conformance test.
+      Dec 18 (a compiler built from HEAD 9e507c20 plus the fix, one
+      stage with zig cc: build/goal-triage-1218/patchbuild/fid-dev.exe):
+      compiler/lower.fd saves the lengths of its four name lists before
+      the statements of a loop body and restores them after, in the
+      seven places (while, loop, for over a range, over a Vec and over a
+      str, and a spawn scope), as Lowerer_lower_timeout does.
+      tests/verify/bg509_loop_body_scope.fd prints the lines of its
+      header on run, ccompile, emit, nat and x86_64-linux. The
+      conformance test is tests/conformance/s5_1_loop_body_scope.fd
+      (while, loop and for; a var and a val): it passes on run,
+      ccompile, emit and nat, and on a compiler without the fix its
+      first line is '0 7'. With this compiler, the six opt-in mid-end
+      passes off (FC123): tests/conformance on run 1,896 of 1,924 and
+      tests/bootstrap on run against their expected outputs 2,336 of the
+      2,400 files reached in 50 minutes; none of the failures comes from
+      this change (26 tests of uncommitted features, helper modules that
+      are not programs, tests that need a native build and fail on the
+      interpreter with every compiler, the known gap FC39). The emit
+      lane of the suite: 1,415 passed of the 1,473 tests it reached; its
+      five failures are the passes of FC123, each right with them off.

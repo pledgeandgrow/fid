@@ -1775,35 +1775,3 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
 
 While closing small goals with a compiler built from the working tree
 (build/wide12, 10:24). The reproducer is in the entry.
-
-- [ ] BG509. A `var` or `val` declared in the body of a loop rebinds an
-  outer variable of that name for the rest of the function (S, wrong
-  result). compiler/lower.fd restores its name-to-slot lists after an
-  `if` branch, a `match` arm and a `timeout` block, but not after the
-  body of `while`, `loop` or a `for` (Lowerer_lower_while, _loop, _for,
-  _for_string, _for_vec; a `spawn scope` body has no restore either).
-  The type checker scopes correctly, so the program is accepted, and
-  `fid run` lowers first, so every backend prints the same wrong value;
-  after a loop that did not run the name reads a slot nothing stored
-  (--nat prints another wrong value there). A bare block and an `if`
-  body are right.
-
-      fn pick(n: i64) -> i64 {
-          var target: i64 = 41;
-          var i: i64 = 0;
-          while i < n {
-              var target: i64 = 7;
-              i = i + 1;
-          }
-          return target;    // 41: a block's declarations end with it
-      }
-
-  `pick(0)` prints 0 and `pick(3)` prints 7 on run, ccompile and emit.
-  Repro: tests/verify/bg509_loop_body_scope.fd (while, loop, both `for`
-  forms, a str; the lines it should print are in its header). In the
-  compiler's own source this is the one place (a scan of compiler/ and
-  stdlib/, Dec 18): ir_module_load's loop over the C callback entries
-  declares a second `target` (compiler/ir_ser.fd), so a loaded module's
-  target is always "" (XT77's `emit-ir: no machine-layer target ''`).
-  Fix: the same four lines of save and restore around each loop body
-  that Lowerer_lower_timeout has; then a conformance test.
