@@ -555,17 +555,6 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       LOGISTIC/TANH tables match bit for bit, ccompile and emit; then
       [x].
 
-- [~] AI36. Columnar and tabular data (L).
-      Parquet v1 pages with PLAIN, dictionary and RLE encodings, snappy
-      and zstd (zstd is in `compress.fd`), into columns and tensors; the
-      Arrow IPC stream.
-      Today: `csv.fd` (RFC 4180), `data.fd` (`data_load_csv` and schema
-      helpers), `protobuf.fd`; no Parquet, no Arrow.
-      Done when: five Parquet files written by pandas and pyarrow (pinned)
-      load with equal values, and the load time and the peak memory of a
-      100 MB file are recorded.
-      Dec 4 (written; run on `fid run` only): stdlib/parquet.fd reads flat Parquet files: the Thrift compact footer, DATA_PAGE v1/v2 and dictionary pages, definition levels (RLE/bit-packed hybrid), PLAIN for every physical type but INT96, dictionary and boolean-RLE encodings, and the UNCOMPRESSED, SNAPPY (a new Fides decoder), GZIP (compress.fd) and ZSTD (zstd.fd) codecs, into columns with null masks and tensors (`pq_tensor`, `pq_tensor_cols`); nested columns, DELTA encodings and LZ4/Brotli are refused with an error. stdlib/arrow.fd reads the Arrow IPC stream (flat primitive, bool, utf8/binary and time columns with validity bitmaps) through its own FlatBuffers reader. tests/ml/test_parquet.fd passes 41 cases on `fid run` against tests/ml/oracle/gen_parquet.py, and fails when the oracle is changed. pyarrow and pandas are not installed here, so the five Parquet files and the Arrow stream in tests/ml/parquet/ come from the generator's own writer, not pandas/pyarrow. Still needed: `pip install pyarrow==22.0.0 pandas==2.3.3` and regenerate (pyarrow-written files), the test on ccompile and emit, and the load time and peak memory of a 100 MB file; then [x].
-
 ## D. The inference engine (AI37–AI49)
 
 Proof at the end: a 0.5B model answers from one binary through an

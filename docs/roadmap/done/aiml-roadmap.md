@@ -952,3 +952,41 @@
       four builds of the two ML tests in a row were refused with E050 and
       E058 in stdlib/llm.fd (llm_linear_all, llm_forward_with,
       llm_kv_step); the 110 builds after it were clean. [x].
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## C. Formats, and the way in from Python (AI25–AI36)
+
+- [x] AI36. Columnar and tabular data (L).
+      Parquet v1 pages with PLAIN, dictionary and RLE encodings, snappy
+      and zstd (zstd is in `compress.fd`), into columns and tensors; the
+      Arrow IPC stream.
+      Today: `csv.fd` (RFC 4180), `data.fd` (`data_load_csv` and schema
+      helpers), `protobuf.fd`; no Parquet, no Arrow.
+      Done when: five Parquet files written by pandas and pyarrow (pinned)
+      load with equal values, and the load time and the peak memory of a
+      100 MB file are recorded.
+      Dec 4 (written; run on `fid run` only): stdlib/parquet.fd reads flat Parquet files: the Thrift compact footer, DATA_PAGE v1/v2 and dictionary pages, definition levels (RLE/bit-packed hybrid), PLAIN for every physical type but INT96, dictionary and boolean-RLE encodings, and the UNCOMPRESSED, SNAPPY (a new Fides decoder), GZIP (compress.fd) and ZSTD (zstd.fd) codecs, into columns with null masks and tensors (`pq_tensor`, `pq_tensor_cols`); nested columns, DELTA encodings and LZ4/Brotli are refused with an error. stdlib/arrow.fd reads the Arrow IPC stream (flat primitive, bool, utf8/binary and time columns with validity bitmaps) through its own FlatBuffers reader. tests/ml/test_parquet.fd passes 41 cases on `fid run` against tests/ml/oracle/gen_parquet.py, and fails when the oracle is changed. pyarrow and pandas are not installed here, so the five Parquet files and the Arrow stream in tests/ml/parquet/ come from the generator's own writer, not pandas/pyarrow. Still needed: `pip install pyarrow==22.0.0 pandas==2.3.3` and regenerate (pyarrow-written files), the test on ccompile and emit, and the load time and peak memory of a 100 MB file; then [x].
+      Dec 18: the pyarrow half. The five Parquet files and the
+      Arrow stream of tests/ml/parquet are now written
+      by pyarrow 22.0.0 and pandas 2.3.3 (the pinned
+      versions, in a scratch virtual environment);
+      tests/ml/test_parquet.fd passes 41 cases on run,
+      ccompile and emit, and tests/ml/test_dataset.fd
+      43 on run and ccompile (fid-1308, in
+      build/goal-triage-1218). The 100 MB file:
+      tests/ml/parquet-load.sh writes 100,036,571
+      bytes with pandas (1,835,000 rows: an int64, six
+      float64 and a dictionary column; two row
+      groups), builds tests/ml/bench/bench_parquet.fd
+      and measures the load into one tensor through
+      bench/peakmem.py, three runs. ccompile: 3.47 s
+      at least (median 3.59; open about 1.3 s, the
+      columns about 2.3 s), peak commit 1,608.4 MiB.
+      emit: 4.87 s, 1,545.6 MiB. pyarrow's read_table
+      of the same file: 1.06 s, 849.2 MiB (the
+      interpreter included). The checksum is
+      pyarrow's. Reading the file is the whole peak:
+      fs_read_bytes alone peaks at the same
+      1,608.4 MiB, a word per byte in a vector of
+      capacity 134,217,728 (BG515).

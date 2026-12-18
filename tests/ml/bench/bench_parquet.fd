@@ -1,0 +1,66 @@
+// AI36: the load time of a Parquet file (tests/ml/parquet-load.sh builds
+// and times it). Reads the file (pq_load), then its numeric columns into
+// one tensor (pq_tensor_cols), and prints the clock at each step and a
+// checksum: the first and the last row of every numeric column, the same
+// sum pyarrow gives for the file.
+//
+//   bench_parquet <file.parquet>
+use parquet;
+use tensor;
+use time;
+use string;
+
+fn main() -> i64 {
+    val got: Option<str> = arg_at(1);
+    var path: str = "";
+    match got {
+        Option::Some(p) => {
+            path = p;
+        }
+        Option::None => {
+            println("usage: bench_parquet <file.parquet>");
+            return 2;
+        }
+    }
+    val t0: i64 = clock_now_ms();
+    val pf: PqFile = pq_load(path);
+    val t1: i64 = clock_now_ms();
+    if !pf.ok {
+        println("error: " + pf.err);
+        return 1;
+    }
+    var cols: Vec<i64> = Vec::new();
+    var names: str = "";
+    var i: i64 = 0;
+    while i < pq_column_count(&pf) {
+        val t: str = pq_column_type(&pf, i);
+        names = names + pq_column_name(&pf, i) + ":" + t + "; ";
+        if str_starts_with(t, "DOUBLE") || str_starts_with(t, "INT64") {
+            cols.push(i);
+        }
+        i = i + 1;
+    }
+    println(names);
+    val t: Tensor = pq_tensor_cols(&pf, cols);
+    val t2: i64 = clock_now_ms();
+    val sh: Vec<i64> = shape(t);
+    var sum: f64 = 0.0;
+    var c: i64 = 0;
+    while c < cols.len() {
+        var first: Vec<i64> = Vec::new();
+        first.push(0);
+        first.push(c);
+        var last: Vec<i64> = Vec::new();
+        last.push(sh.get(0) - 1);
+        last.push(c);
+        sum = sum + get(t, first) + get(t, last);
+        c = c + 1;
+    }
+    println("file " + int_to_str(pf.bytes.len()) + " bytes, " + int_to_str(pf.row_groups)
+        + " row group(s), " + int_to_str(pf.num_rows) + " rows");
+    println("tensor [" + int_to_str(sh.get(0)) + ", " + int_to_str(sh.get(1)) + "], checksum "
+        + float_to_str(sum));
+    println("open " + int_to_str(t1 - t0) + " ms, columns " + int_to_str(t2 - t1) + " ms, load "
+        + int_to_str(t2 - t0) + " ms");
+    return 0;
+}
