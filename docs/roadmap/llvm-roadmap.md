@@ -1977,6 +1977,19 @@ it replaces that file's lowering.
       the table in the run's summary and as an artifact; a failure fails
       the job. Wired in scripts/ci-wiring-check.sh. Left: the first run,
       and the four counts in status.md.
+      Dec 18 (fid-patch/fid-29.exe; the tree of the moment, 1,930
+      files): the `run` leg, `expect.py --backends run -j 4
+      tests/conformance`, 1,897 of 1,930 in 136 s. The 18 are
+      12 untracked files of other sessions (s3_2_shape_*,
+      s4_2_tensor_*, s5_6_grad_of, s8_2_panic_confined_to_task,
+      s10_1_spawn_closure_nonsend, s11_jni_annotation,
+      ra_graphcolor), 5 files other sessions modified in the
+      tree (the four i128 and u128 files and
+      s10_1_spawn_closure_value_rejected) and
+      s6_match_int_partial_rejected (FC39, a known gap: the
+      same with release/stage0/fid.exe and fid-1308). Left: the
+      ccompile, emit and nat legs on a quiet machine, then the
+      four counts in status.md.
 - [ ] CN16. The backends agree on every program of the suite (M).
       Today: each suite program is compared with its expected text on each
       backend; no run compares the backends' outputs program by program.
