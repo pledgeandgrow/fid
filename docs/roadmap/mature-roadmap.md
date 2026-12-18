@@ -169,8 +169,6 @@ continuously proven; compiler-wide evidence alone does not complete an item.
 
 ## Track 5: update-in-place passes
 
-- [ ] MM41. Lifecycle stage 1: inventory current costs and ownership; record a written measurement baseline (M).
-
 - [ ] MM42. Lifecycle stage 2: design a compact canonical representation with explicit ownership and lifetime rules (M).
 
 - [ ] MM43. Lifecycle stage 3: prototype the hottest compiler path without changing output (M).
@@ -326,8 +324,6 @@ continuously proven; compiler-wide evidence alone does not complete an item.
 - [ ] MM90. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
 
 ## Track 10: precise reachability and ownership-copy reduction
-
-- [ ] MM91. Lifecycle stage 1: inventory current costs and ownership; record a written measurement baseline (M).
 
 - [ ] MM92. Lifecycle stage 2: design a compact canonical representation with explicit ownership and lifetime rules (M).
 

@@ -95,6 +95,69 @@ def main():
     ]:
         need(doc, needle, "docs/reference/memory-maturity-inventory.md", errors)
 
+    lower = read("compiler/lower.fd")
+    # MM41 (the mid-end's copies: update-in-place passes) and MM91
+    # (reachability and ownership-copy reduction), both Dec 18.
+    iropt_me = read("compiler/iropt_me.fd")
+    tv = read("compiler/tv.fd")
+    egraph = read("compiler/egraph.fd")
+    rules = read("compiler/rules.fd")
+    ssa = read("compiler/ssa.fd")
+    checks = read("compiler/checks.fd")
+    irverify = read("compiler/irverify.fd")
+    reach = read("compiler/reach.fd")
+    mainfd = read("compiler/main.fd")
+    for needle in [
+        "fn iro_time",
+        "var f: IrFunction = entry.func",
+        "fn iro_verify_each",
+        "fn iro_verify_fn_each",
+        "FID_IROCACHE",
+        "IRO_VSROA_MAX",
+    ]:
+        need(iropt, needle, "compiler/iropt.fd", errors)
+    for needle in ["pub fn ime_function_passes", "IME_DEFAULT_ON"]:
+        need(iropt_me, needle, "compiler/iropt_me.fd", errors)
+    for needle in ["pub fn tv_snapshot", "pub fn tv_before", "pub fn tv_mod_before"]:
+        need(tv, needle, "compiler/tv.fd", errors)
+    for needle in ["pub fn egraph_run", "fn eg_function", "fn eg_rebuild", "FID_EGRAPH_MAX_NODES"]:
+        need(egraph, needle, "compiler/egraph.fd", errors)
+    need(rules, "pub fn rules_run", "compiler/rules.fd", errors)
+    need(ssa, "pub fn ssa_round_trip", "compiler/ssa.fd", errors)
+    need(checks, "pub struct IroCfg", "compiler/checks.fd", errors)
+    need(irverify, "fn ir_verify", "compiler/irverify.fd", errors)
+    for needle in ["pub fn reach_keep_set", "FID_LOWER_ALL", "FID_REACH_SHARP"]:
+        need(reach, needle, "compiler/reach.fd", errors)
+    for needle in [
+        "pub var g_lower_keep",
+        "Lowerer_rc_own_value",
+        "fn lw_rc_cancel_pairs",
+        "fn lw_rc_stack_vecs",
+    ]:
+        need(lower, needle, "compiler/lower.fd", errors)
+    for needle in ["fn c_reach_keep_set", "FID_C_REACH", "FID_C_REGISTER_ALL"]:
+        need(compiler, needle, "compiler/compiler.fd", errors)
+    need(mainfd, "fn lw_keep_set", "compiler/main.fd", errors)
+    for needle in ["pub fn ir_dfe_root", "fn ir_data_named_fns"]:
+        need(ir, needle, "compiler/ir.fd", errors)
+    for needle in [
+        "fn cg_live_graph",
+        "fn cg_is_live",
+        "fn cg_runtime_root",
+        "fn cg_reach_audit",
+        "cg_read_prune_env",
+        "FID_C_RT_ROOTS",
+        "FID_C_STR_ROOTS",
+    ]:
+        need(codegen, needle, "compiler/codegen_c.fd", errors)
+    for needle in [
+        "MM41 — update-in-place passes inventory",
+        "MM41 measurement baseline",
+        "MM91 — precise reachability and ownership-copy reduction inventory",
+        "MM91 measurement baseline",
+    ]:
+        need(doc, needle, "docs/reference/memory-maturity-inventory.md", errors)
+
     for row in ["check@compiler/main.fd", "dump-c@compiler/main.fd", "emit@compiler/main.fd", "emit@gen:100000"]:
         need(bench, row, "bench/compile-mem-baseline.txt", errors)
 

@@ -1,10 +1,10 @@
-# Memory-maturity inventory: MM81, MM51, MM61, MM31 and MM71
+# Memory-maturity inventory: MM81, MM51, MM61, MM31, MM71, MM41 and MM91
 
 Baseline written Dec 5, 2026. This is an inventory of what exists, what owns
 it, what it costs and where memory is still spent. It is not proof that the
 mechanisms themselves are mature: those are the design, prototype and
 integration steps that follow each inventory (MM32+, MM52+, MM62+, MM72+,
-MM82+).
+MM82+, MM42+ and MM92+).
 
 Method: source inspection of `compiler/*.fd`, the existing inventory scripts
 in `tests/tooling/`, `bench/compile-mem-baseline.txt`, and small probes with
@@ -267,6 +267,111 @@ decisions. The measurement baseline shows the current exact-shape audit
 cannot even see the target problem; MM72 must first build a shape analysis
 that normalizes callee names and type constants, then attach legality rules
 for drops, provenance and address identity before any merging is designed.
+
+## MM41 — update-in-place passes inventory
+
+Dec 18 source inventory of how the mid-end edits IR: which passes write a
+function in place, which copy it first, where copies are made for validation
+and caching, and what is measured. No new probes: the scale figures are the
+Dec 5 baseline above and the documents cited. Line numbers are those of HEAD
+f1e959b8.
+
+| Aspect | What exists now | Ownership and lifetime | Current cost / evidence | Main remaining cost or risk |
+|---|---|---|---|---|
+| per-function pipeline | `iropt_native` copies the entry out of `module.functions` (`var f: IrFunction = entry.func`, iropt.fd:873), runs the per-function passes on the copy and writes it back when one changed (`entry.func = f; module.functions.set`, iropt.fd:1129 to 1131). Timed through `iro_time` (iropt.fd:1553): fold, simplify, branchfold, branchfacts, sccp, promote, dse, dalloca, dce, tailcall, gvn, tagcse and iv, and the mid-end passes of iropt_me.fd (`IME_DEFAULT_ON`: loops, sra, loadhoist, forward, matchfacts, inline2, ssa, ssaexit, unroll, linear, placefwd, vecalias, version, inlineclo, lendref, licmguard, vecdata). `version` returns a whole new function value (iropt.fd:1088). | A `Vec` field of the copied function is a handle, so the copy shares its buffers until a pass replaces one; the write-back publishes the edited value. Instructions are copy-on-read in this language (`insts.get(i)` copies the enum, MM31). | Per-pass peak memory not measured. The pipeline is 21.4 s of a 27.1 s cold 100k `emit` (Dec 5, `scripts/mm-baseline.py`). | One function value in and out per function per sweep, and one enum copy per instruction read inside every pass: MM31's per-read cost, times the pass count. |
+| module passes | closuredevirt, hofspec, dynspec, fielddevirt, vecsroa, inline, inline2, inlineclo, envtrim, ipcp, spec, gconst, icf and deadf edit `module.functions` entries in place, each after a `tv_mod_before` (iropt.fd:435 to 712, 1153, 1178). spec, hofspec and dynspec add cloned functions; no pass copies the whole module. | Clones are full `IrFunction` values that later passes walk like the originals; the module's own vectors are edited by index. | ME30 table (Nov 16, `docs/archive/perf/mid-end/README.md`): on one test program inline2 costs 21,182 against 1,801 iropt ms, on the other it multiplies the IR by 3.2; spec costs 5.5 s of iropt for no change in instructions; deadf and envtrim double iropt's time. | Module-wide state is invalidated by hand (AGENTS.md trap 14: `HashMap_clear(module.fn_index)` when `module.functions` is replaced). |
+| e-graph and rules | `egraph_run(module: &mut IrModule)` (egraph.fd:3379) edits each function in place and writes it back (egraph.fd:3520); per function it seeds an e-graph (`eg_function`, egraph.fd:1447) and saturation rebuilds the classes in place (`eg_rebuild`, egraph.fd:472). Extraction rewrites an instruction into its cheaper equal form and adds none (egraph.fd:17 to 20). `rules_run` (rules.fd:797) rewrites an integer operation with a constant operand in place and turns a repeated pure call into a move. | The e-graph (nodes, union-find, hashes) is transient per function and dies with the pass; only rewritten instructions remain. Node and work ceilings exist (SP14: `FID_EGRAPH_MAX_NODES`, `FID_EGRAPH_MAX_WORK`). | Not measured: no memory figure for the transient e-graph beside the function. | A second structure sized like the function's instructions stands beside it while saturating; the ceilings bound it, a measurement does not. |
+| SSA round trip | `ssa_round_trip` (compiler/ssa.fd:1949, called at iropt_me.fd:3612) builds SSA for one function from its slot form, optimizes it there and converts it back before any backend reads the IR; it runs inside `ime_function_passes` (iropt_me.fd:3552). | Frontier and renaming state is transient; the function is left in slot form again. | Not measured separately; it is inside the `midend` timing bucket. | The round trip materializes a second instruction population (values and phis) and undoes it. |
+| validation copies | With `--validate` (`FID_VALIDATE`) every per-function pass first calls `tv_before`, which is `tv_snapshot` (tv.fd:196, 138): a copy of every Vec the pass edits in place (blocks, instructions, metas, locals). Every module pass calls `tv_mod_before` (tv.fd:4038), a copy of every function with globals and layouts; a rejected result restores the copy. Off by default: `tv_before` returns an empty function. | Snapshots live inside the pass frame and are dropped with it. | Not measured with validation on: no `FID_VALIDATE` A/B exists. | Validation roughly doubles the pipeline's live IR when on: the snapshot is a deep Vec clone, not a share. |
+| verifier hooks | `FID_VERIFY=each` runs `ir_verify` before the pipeline and after every pass (`iro_verify_each`, `iro_verify_fn_each`, iropt.fd:323 and 331; irverify.fd:18), stopping at the first malformed boundary and naming its pass and the violated invariant (FC24, OM122). | Read-only over the module; diagnostics transient. | Not measured. | Linear per function, paid after every pass, whenever on. |
+| shared analyses | One CFG, dominator tree and loop tree for iropt, iropt_me, egraph, rules and irverify (`IroCfg`, checks.fd:7612 and 7631): one CFG per function shape, handed back while no edit changed the key (`FID_IROPT_OFF=cfgcache` turns the cache off), forgotten on change (`iro_uses_forget`). | Cached per function shape inside the pipeline; no module-level copy. | Not measured. | Any edit that changes a block or an edge changes the key, and the CFG and every fact that depends on it are built again. |
+| cached copies | `FID_MECACHE` memoizes the rules and e-graph results per function (ir_ser.fd:1667); `FID_IROCACHE` memoizes the per-function iropt results (ir_ser.fd:2909): a hit replays the recorded result or decodes a whole `IrFunction` into `entry.func` (iropt.fd:885 to 894). | Old and new byte-vector generations in memory; output-adjacent files. | The hello iropt memo is 3,154,191 bytes; the 100k build's is 64,039,902 bytes against 3,747,310 for its machine cache; 839 hits and 137 misses on identical warm and edit runs (all Dec 5, in the baseline above). | Serialized artifacts duplicate per-function IR beside the live module (MM51). |
+
+### MM41 measurement baseline
+
+- Dec 5 (`scripts/mm-baseline.py`, peak commit): generated 100k `emit`, cold,
+  27.1 s wall and 3,256 MiB peak, iropt 21.4 s of it; iropt memo 839 hits and
+  137 misses on identical runs, so a fixed unstable-key set is optimized
+  again on every build whether or not anything changed.
+- Dec 5: hello `emit` warm is slower than cold (926 against 874 ms) because
+  the iropt memo still misses 124 functions and the function cache 237.
+- Dec 5, the size of one function's serialized IR at each scale: about
+  8.1 KB per function on hello (3,891,648 bytes, 478 entries) and about
+  32.8 KB at compiler scale (348,530,012 bytes, 10,640 entries).
+- Nov 16 (`docs/archive/perf/mid-end/README.md`, ME30): per-pass iropt ms
+  with and without each module pass; inline2 21,182 against 1,801 ms on one
+  test program, spec 5.5 s for no change, deadf and envtrim about double.
+- CN39 (in the MM31 baseline): ICF's serialized bodies (one i64 per byte in
+  a `Vec<i64>`) were 0.9 GB of a 25k-line program's 1.6 GB peak before the
+  re-serialize-on-compare fix.
+- Not measured anywhere: the validation snapshot's cost with validation on,
+  the e-graph's transient memory, and a per-pass peak (every figure is
+  whole-process commit).
+
+### MM41 ownership summary
+
+No mid-end pass owns long-lived state: the analyses share `IroCfg`, e-graphs
+and SSA state die with the pass, and the module is never copied whole. The
+copying sits at three boundaries: the function value taken out of
+`module.functions` and written back around every sweep, the deep clones `tv`
+makes when validating, and the serialized memo caches that decode whole
+functions on a hit. Gaps handed to MM42 (the design of a compact canonical
+representation with explicit ownership and lifetime rules): the get-and-set
+boundary and the instruction copy on every read, the validation snapshot as
+a deep clone, and the three unmeasured costs above, which MM47 measures.
+
+## MM91 — precise reachability and ownership-copy reduction inventory
+
+Dec 18 source inventory of what makes a function, a runtime helper or a
+stdlib function live enough to be kept on each path, and where ownership
+copies are removed today. No new probes. Line numbers are those of HEAD
+f1e959b8; where the working tree of Dec 18 differs, the row says so.
+
+| Aspect | What exists now | Ownership and lifetime | Current cost / evidence | Main remaining cost or risk |
+|---|---|---|---|---|
+| AST keep set | `reach_keep_set` (reach.fd:28) builds a table of the keys `fn:<name>` and `impl:<type>:<method>` to keep. Roots: `main`, every core function, every runtime function (the lowering, the backends and the C runtime call them by name), trait impl methods (dynamic dispatch), comptime functions, interrupt handlers and annotated functions. A kept body marks every name it mentions: calls, method names, identifiers (function values) and string literals (functions started by name). `g_lower_keep` (lower.fd:18) lets the lowering skip what is not kept. The C path builds the same table through `c_reach_keep_set` (compiler.fd:9276), set at compiler.fd:9179. Switches: `FID_LOWER_ALL=1` (reach.fd:29) and `FID_C_REACH=0` (compiler.fd:9176) lower every function; `FID_C_REGISTER_ALL=1` (compiler.fd:9279, OM31) lowers every function so a target named at run time still exists to be registered; `FID_REACH_SHARP=0` (reach.fd:64) keeps the whole runtime rooted; `FID_REACH_WHY=1` names the root of each kept function. `FID_REACH_CORE=sharp` was written Dec 18 in a working tree and is not in HEAD. | The table is built once per module and read by the lowering; dropped with the compile. | Not measured: the table's size and build time at compiler scale. | Every root is conservative: a dyn call keeps each implementor of its trait, a name in a string literal keeps its function. |
+| C-path emission liveness | `cg_live_graph` (codegen_c.fd:7395) starts from `main`, exports, the runtime roots, callbacks, live global initializers, calls, function references, strings once a lookup by name is live, and dyn-call targets; `cg_is_live` (codegen_c.fd:6426) then filters definitions, prototypes, strings, globals, externs, structs and the `__p_fns` table. Roots: `cg_runtime_root` (codegen_c.fd:6253), names the generated C calls without an IR call. Two rules were narrowed: a string that names a function roots it only in a program that can look a function up by name (OM16; `FID_C_STR_ROOTS=all` is the old rule, codegen_c.fd:6267), and the map printing helpers wait for a live map (OM15; `FID_C_RT_ROOTS=all`, codegen_c.fd:6323). `FID_C_PRUNE=0` gives the whole-program C (codegen_c.fd:7353), `FID_C_PRUNE_DIAG=1` lists what was dropped (codegen_c.fd:7311). | Its state is process-global and reset per compilation (OM112); the module is read-only while the graph is built. | Dec 4 audit of hello: 175 functions keep 364,999 of 783,544 C bytes (46.6%); 15 of them are runtime roots (23,833 bytes). Dec 5: hello's C is 680,297 bytes against 1,594,452 with `FID_C_PRUNE=0`; 309 functions dropped. | The graph follows names, so one live helper keeps its whole chain: `HashMap_to_str` brings 107,414 bytes over 46 functions, `Vec_filled_typed` 83,458 over 36. The roots list is hand-maintained (OM45 lists what is left: 12 `p_thread_*`, 5 `p_task_*`, 6 `p_executor_*`). |
+| runtime residue | Feature gates decide which helper families the C text gets at all: `g_c_bare_prims` (codegen_c.fd:7720), `g_c_net` (codegen_c.fd:7747), `g_c_proc`, `g_c_chan`, `g_c_sig` and `g_c_mmap`, set by `cg_compute_bare_prims` from the live calls of the builtins each feature is made of. | Nothing is kept in memory; a gate only chooses which definitions are written. | OM47 (Dec 18): the 17 kernel and hardware stubs and the 8 volatile accessors are written only for a bare-metal program. OM44: hello's C still carries four `p_net_*` functions, `p_co_accept`, `__p_co_nonblock` (and `_once`) and the async IO helpers in HEAD; the gating of those names is written in the working tree of Dec 18. OM52: Linux builds compile with `-ffunction-sections -fdata-sections` and link with `-Wl,--gc-sections` (`FID_C_GC=0` restores the old flags). | Each family needs its own predicate on builtin names; a builtin reached only through a string defeats it. |
+| IR-level dead code | `deadf` (`IrModule_dead_function_elimination`, wired at iropt.fd:1175) removes functions no call reaches after optimization. Its roots are `main`, the `p_*` and `__*` names, the pe and native runtime functions, `Vec_to_str`, `HashMap_to_str`, `vec_buf_alloc` and the syscall dispatchers (`ir_dfe_root`, ir.fd:3814), plus the functions the module's data names (`ir_data_named_fns`, ir.fd:3826). On by default; `FID_IROPT_OFF=deadf` turns it off. | Runs on the module in place, before the backends. | Not measured separately: the ME30 table gives deadf with and without the pass, not what it removes. | Its root set is a second copy of the reachability rules; a root added to one of them is forgotten in the other. |
+| native paths | The machine layers compile what the lowering kept: `lw_keep_set` (main.fd:8297) builds the native emit path's core-name list, and a program without `main` lowers everything (WP20, a library build roots its own functions). When a backend fails on the pruned module because it names a function nothing called before, the build is made again from every function (`g_lower_keep = 0`): wasm at main.fd:5929, the machine layer at main.fd:10592, pe_ir at main.fd:10860 (PE88). | Transient per compile attempt. | Dec 18 (OM116, OM117, `tests/tooling/om116-hello-size.sh`): hello is 396,800 bytes as an executable before the pruning work, 166,912 pruned, 112,640 with `--size`, 221,543 native on Windows; 6,911,328 / 3,568,160 / 131,592 / 424,944 on x86_64-linux. | A retry compiles the program twice when the first set was too narrow. |
+| audit tooling | `fid explain <f> --reach-all` prints the table of `cg_reach_audit` (codegen_c.fd:6582; OM11, main.fd:5607): each admission most likely to be over-conservative with the subtree it brings in. `scripts/reach-audit.py` compares two audits and wrote `docs/archive/perf/reach-audit-hello.md`; `--alloc` lists the allocation sites. | Read-only; the reports are files. | Dec 18 (OM116) on `tests/opt/corpus/om2_medium.fd`: C 1,810,375 against 819,109 bytes, the executable 405,504 against 208,896 (141,824 with `--size`, 266,332 through `fid emit`). | No audit exists at 100k or compiler scale; hello's kept share does not predict a big program's. |
+| ownership-copy reduction | Proposal 0004 (`docs/archive/proposals/0004-ownership-and-layout.md`) is one rule: a variable owns its value and drops it at scope end, reading borrows. `LOWER_RC` (lower.fd:7413) turns it on; a kept value takes an owner at `Lowerer_rc_own_value` (lower.fd:7716, 11490, 12311, 12835). Parameters are borrowed and temporaries drop at the end of their statement. After lowering, `lw_rc_cancel_pairs` removes a count that a later drop undoes, in three steps (`docs/reference/rc-cancel.md`, LF15). | Nothing is retained past the lowering; the pass edits the function it is in. | Dec 2 profile of `dump-c compiler/main.fd` (`docs/archive/perf/compile-speed-2026-12-02.md`): lowering is 30% of the time, the ownership post-passes `lw_rc_stack_vecs` 9% and `lw_rc_cancel_pairs` 4%. | Not measured: how many own and drop copies survive `lw_rc_cancel_pairs` in a compiled program. |
+| opt-in passes | `soleown` and `vecsroa` (iropt.fd:503 to 515, 12284 to 12293) remove copies the front end must keep conservative: a vector that has one owner loses its `vec_own` calls (LF16), and a small local Vec of words becomes stack slots, at most `IRO_VSROA_MAX = 8` elements (LF14, iropt.fd:12301). Both are opt-in (`FID_IROPT_ON=soleown,vecsroa`); CN31 (optimisation-roadmap.md) tracks making them default. | Transient per function. | Not in the default pipeline: no default build pays or gains from them. | Their soundness depends on the alias facts of the mid-end, which is why they stay opt-in. |
+
+### MM91 measurement baseline
+
+- Dec 4 (`docs/archive/perf/reach-audit-hello.md`): hello keeps 175
+  functions, 364,999 of 783,544 C bytes (46.6%); 15 are runtime roots
+  (23,833 bytes); the widest subtrees are `HashMap_to_str` (107,414 bytes,
+  46 functions), `Vec_filled_typed` (83,458, 36) and `Vec_sort` (24,620, 8).
+- Dec 5: hello's C is 680,297 bytes against 1,594,452 with `FID_C_PRUNE=0`,
+  309 functions dropped.
+- Dec 18 (OM116, OM117): hello 396,800 bytes before, 166,912 pruned,
+  112,640 with `--size`, 221,543 native on Windows; x86_64-linux
+  6,911,328 / 3,568,160 / 131,592 / 424,944; `om2_medium`'s C 1,810,375
+  against 819,109 bytes; its executable 405,504 against 208,896.
+- Dec 18: OM47's gates are in HEAD; OM44's nine names are still written in
+  HEAD f1e959b8.
+- Dec 2: `lw_rc_stack_vecs` 9% and `lw_rc_cancel_pairs` 4% of
+  `dump-c compiler/main.fd`.
+- Not measured anywhere: the memory of the reach tables at compiler scale,
+  an audit at 100k or compiler scale, and the number of ownership copies
+  that survive `lw_rc_cancel_pairs`. status.md gives the scale of the
+  problem: a `fid emit` of the compiler needs about 5.5 GiB of commit.
+
+### MM91 ownership summary
+
+The same conservative roots are paid three times on the C path: `reach.fd`
+decides what the lowering keeps, `deadf` and `ir_dfe_root` what the IR
+keeps, and `cg_live_graph` what the C text gets; the native paths add
+`lw_keep_set` and three retries with every function. Each of them owns only
+a transient table, so the cost is compile time and the size of what is
+kept, not a leak. Ownership copies are removed where the lowering can see
+the count and its drop. Gaps handed to MM92 (the design of a compact
+canonical representation with explicit ownership and lifetime rules): one
+root table read by the three reach passes, a count of the copies that
+survive `lw_rc_cancel_pairs` on hello and on the compiler, and an audit at
+compiler scale, which MM97 measures.
 
 ## Immediate implications for the next MM steps
 
