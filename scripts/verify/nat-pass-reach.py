@@ -41,6 +41,8 @@ PLAN = {
     "test_verify_nat_brfuse.fd": (["brfuse", "brgap", "brnot", "brext", "brandor", "brxblock", "tbz"],
                                   ["brgap", "brnot", "brandor", "brxblock", "tbz"]),
     "test_verify_nat_addshl.fd": (["addshl", "vecinline"], ["memop", "ldop", "ldext", "rmw", "memcmp"]),
+    "test_verify_nat_arghint.fd": (["arghint"], ["arghint"]),
+    "test_verify_nat_split.fd": (["split"], ["split"]),
     "test_verify_nat_egraph.fd": (["egraph", "forward", "rules", "purecse"],
                                   ["egfold", "egident", "egsame", "egflip", "egcomm", "egzero", "egdouble"]),
     "test_verify_nat_misc.fd": (["lea", "leaf", "tailcall", "retregs", "xmmcache", "mirfold", "relax", "peep", "fold"],

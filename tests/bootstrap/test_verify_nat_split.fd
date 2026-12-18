@@ -1,0 +1,107 @@
+// VF5, live-range splitting in the machine layer's allocator
+// (compiler/nat_ir.fd RA4, ng_mir_alloc_split; `FID_NAT_OFF=split` turns
+// it off). `wide` keeps twelve values live across calls, more than any
+// target has callee-saved registers, so some spill; a call-free loop then
+// reads and writes all of them, where a piece of each spilled value may
+// take a register and is stored back where it leaves the loop; `runs`
+// reads and writes spilled values several times between calls (a piece
+// per run); `leave` leaves its loop from the middle (the store at that
+// exit goes in an edge block). A value split wrong (a stale slot read
+// after the loop, a piece clobbered by a call) changes what is printed.
+// nat-pass-reach.py has no row for the pass yet, so
+// tests/tooling/vf5-nat-switch-check.sh runs the matrix on this file: the
+// image changes with the pass off and the output stays this one;
+// FID_NAT_MUTATE=split (the stores at loop exits left out) changes the
+// printed values, and a FID_VERIFY=1 build of it is rejected by the split
+// checker ng_split_check.
+//
+// Expected output:
+// 6141938
+// 1380195
+// 499903731
+// 6066970
+
+// (a loop count that depends on the operands: never unrolled or inlined)
+fn mix(a: i64, b: i64) -> i64 {
+    var s: i64 = a;
+    var i: i64 = 0;
+    var n: i64 = 2 + (a & 1);
+    while i < n {
+        s = (s * 23 + b + i) % 1000033;
+        i = i + 1;
+    }
+    return s;
+}
+
+fn wide(seed: i64, rounds: i64) -> i64 {
+    var a: i64 = mix(seed, 1);
+    var b: i64 = mix(seed, 2);
+    var c: i64 = mix(seed, 3);
+    var d: i64 = mix(seed, 4);
+    var e: i64 = mix(seed, 5);
+    var f: i64 = mix(seed, 6);
+    var g: i64 = mix(seed, 7);
+    var h: i64 = mix(seed, 8);
+    var p: i64 = mix(seed, 9);
+    var q: i64 = mix(seed, 10);
+    var r: i64 = mix(seed, 11);
+    var s: i64 = mix(seed, 12);
+    var i: i64 = 0;
+    while i < rounds {
+        a = (a + b * 3 + i) % 1000033;
+        b = (b + c + a) % 1000033;
+        c = (c * 5 + d) % 1000033;
+        d = (d + e + i) % 1000033;
+        e = (e * 7 + f) % 1000033;
+        f = (f + g + b) % 1000033;
+        g = (g + h * 3 + i) % 1000033;
+        h = (h + p + c) % 1000033;
+        p = (p * 3 + q) % 1000033;
+        q = (q + r + d) % 1000033;
+        r = (r * 5 + s + i) % 1000033;
+        s = (s + a + e) % 1000033;
+        i = i + 1;
+    }
+    return a + b + c + d + e + f + g + h + p + q + r + s;
+}
+
+fn runs(seed: i64, n: i64) -> i64 {
+    var u: i64 = mix(seed, 21);
+    var v: i64 = mix(seed, 22);
+    var w: i64 = mix(seed, 23);
+    var i: i64 = 0;
+    while i < n {
+        u = (u + 13) % 1000033;
+        v = (v + u) % 1000033;
+        w = (w + v * 2) % 1000033;
+        u = (u + w) % 1000033;
+        v = (v + mix(seed, i)) % 1000033;
+        w = (w + 7) % 1000033;
+        u = (u + v) % 1000033;
+        i = i + 1;
+    }
+    return u + v + w;
+}
+
+fn leave(seed: i64, rounds: i64) -> i64 {
+    var x: i64 = seed;
+    var y: i64 = mix(seed, 31);
+    var i: i64 = 0;
+    while i < rounds {
+        x = (x * 3 + y) % 1000033;
+        y = (y + x) % 1000033;
+        if i == rounds / 2 {
+            break;
+        }
+        x = (x + y * 5) % 1000033;
+        i = i + 1;
+    }
+    return x * 1000 + y;
+}
+
+fn main() {
+    println(int_to_str(wide(7, 40)));
+    println(int_to_str(runs(9, 30)));
+    println(int_to_str(leave(11, 20)));
+    println(int_to_str(wide(13, 25) + runs(15, 10)));
+}

@@ -546,6 +546,13 @@ without a documented reason is also not done.
       Done when: implementations are selected through the OM14 dependency
       graph; unused implementations do not exist in the generated C, rather
       than merely being collectible by the linker.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): hello's C has no ML, JSON, ECS or DB runtime (0 hits for
+      p_tensor_, p_autograd_, __p_tp_, p_json_, p_db_, p_ecs_); test_ml_full
+      has them (p_tensor_ x77, __p_tp_ x116, p_autograd_ x12) and no socket
+      or DB code. test_ml_full.fd passes on run and ccompile; test_grad_rules
+      and test_tensor_create on ccompile; tests/tp/check.sh: 5 of 5. Left:
+      the selection through the OM14 graph, and the Linux half.
 
 - [~] OM44. Networking is a separately selected feature (M).
       Dec 4, eighth batch (written, not yet built or run): the socket runtime
@@ -564,6 +571,15 @@ without a documented reason is also not done.
       Done when: networkless programs contain no socket/send-file/event-loop
       implementation; socket programs retain exactly their transport/feature
       closure on Windows and Linux.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): the Windows half. hello's C has no p_socket_, p_unix_, p_http_,
+      __p_zc_send_file, p_net_send_file or p_co_connect/send/recv; a socket
+      program's C keeps its closure (om2_sockets: 23,559 bytes over hello,
+      p_socket_ x27). om2_sockets.fd, test_socket_write_closed_peer.fd and
+      test_http.fd pass on their backends. Still always written: the four
+      p_net_* functions and, ungated in emit_runtime_impl_rest, p_co_accept,
+      __p_co_nonblock(_once) and the __p_ft_*/p_io_spawn helpers. Left: that
+      residue and the Linux half.
 
 - [~] OM45. Concurrency is a separately selected feature (M).
       Dec 4, eighth batch (written, not yet built or run): channels go first:
@@ -658,6 +674,13 @@ without a documented reason is also not done.
       Done when: every OM2 feature test compiles/runs with pruning on; an
       internal runtime dependency checker fails at generation time with the
       missing feature and requiring operation, not at the C linker.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): om50-feature-gate-check.py PASS (10 flags, no use outside a
+      gate). The 17 OM2 feature tests pass on ccompile and on emit with
+      pruning on. FID_C_PRUNE_DROP=<name> refuses at generation time, naming
+      the callee, the caller, the edge kind and FID_C_PRUNE=0. Left: a check
+      of the detection side for the flags no OM2 test switches on (json, ml,
+      db, ecs, mmap, sig, bare_prims, chan).
 
 ## F. Portable linker dead stripping (OM51–OM60)
 
@@ -854,20 +877,6 @@ without a documented reason is also not done.
       exact function/file/line panic output is preserved, and most line-store
       instructions disappear.
 
-- [~] OM72. Line state is updated only where observation is possible (M).
-      Dec 4, fourth batch (written, not yet built or run): under -g the line
-      store (`__p_trace_top->line = N`) waits for an instruction that can see
-      it: constants, addresses, address arithmetic, non-trapping casts and
-      jumps leave it pending (codegen_c.fd `cg_inst_quiet`), anything else
-      (calls, checked BinOps, loads, stores, prints, panics) stores its own
-      line first. `FID_C_LINE_ALL=1` stores at every line change. Left: the
-      CN73 panic-line tests under -g, a count of stores before and after.
-      Today: line updates occur at source-line transitions even in straight-line
-      code that cannot panic or call out.
-      Done when: updates occur only before potentially panicking operations,
-      calls, suspension points or debugger-observable boundaries while exact
-      panic lines remain correct.
-
 - [x] OM74. Panic metadata strings are deduplicated and compacted (S).
       Verified Dec 6 with build/ci-audit/fid-final-windows-c/fid.exe (fid 1.0.0+dev, tree 9350205a): dump-c --stats on hello.fd prints "panic file names: 3 distinct, 41 bytes stored (2551 as one literal per function); index 175 bytes (1400 as pointers)" (log build/om10/om74-stats.log), and om-c-prune-modes-check.sh passes "ok om74 stdlib/core.fd stored once in the panic file table".
       Dec 4, fifth batch (written, not yet built or run): the per-function
@@ -881,20 +890,6 @@ without a documented reason is also not done.
       Progress Dec 4 (written, not yet built or run: no build since the stop of Dec 4): each distinct file name of the panic tables is one `static const char __p_ffN[]` and `__p_fn_files` points at it (tcc does not merge equal literals); `--stats` prints `[c-stats] panic file names: N distinct, B bytes stored (A as one literal per function)`. Compact indexes are not done.
       Done when: each distinct string is stored once, tables use compact
       indexes/offsets where profitable, and `.rdata` cost is reported.
-
-- [~] OM75. Panic detail modes are explicit (M).
-      Dec 4, fourth batch (written, not yet built or run): `ccompile --panic
-      full|compact|minimal` (main.fd `apply_panic_mode`, codegen_c.fd
-      `g_c_panic_mode`): full is the default; compact leaves the call-site
-      line rows out (as `--size`, OM76), frames keep function and file;
-      minimal defines P_PANIC_MINIMAL, so a panic prints its message and line
-      and no frames (a crash report file keeps them); an unknown mode is
-      refused. The flag is in the build key (every argument is). Left: tests
-      of the three modes, docs.
-      Today: full logical traces are effectively mandatory for C programs.
-      Done when: documented modes distinguish full exact traces, compact
-      function/line traces and minimal panic output; default remains exact
-      unless the user chooses size; mode behavior is tested.
 
 - [~] OM76. Size mode can omit nonessential introspection (S).
       Dec 4, third batch (written, not yet built or run): under `--size` the C
@@ -1611,20 +1606,20 @@ The handwritten runtime is correct but conservative. These goals reduce fixed pe
       benchmark.
       Today: line-lock pairing protects output even for writes that cannot interleave or programs with no concurrency.
       Done when: single-threaded and non-interleaving cases use a proven cheaper path; concurrent output ordering remains exactly defined and stress-tested.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): tests/tooling/om181-print-lock-check.sh: 5 checks ok, 1 failed.
+      The threaded case holds (four tasks print one fixed line each: exactly
+      defined output, the C keeps the lock). The single-threaded one fails:
+      P_SINGLE_THREAD_PRINT is never emitted (empty main, println(42),
+      hello): core's drop helpers (Str_drop, vec_own, map_own, HashMap_drop)
+      stay live and call p_atomic_*, which cg_is_thread_call matches, so
+      g_c_threads is always true. Left: decide in codegen_c.fd whether
+      atomics must keep the lock; then the benchmark means something (150000
+      lines: 438 ms by default, 521 ms with FID_C_PRUNE=0, same builds).
 
 - [ ] OM182. Allocation fast paths are inlined selectively (M).
       Today: small-object allocation crosses generic runtime calls even for obvious size-class cases.
       Done when: fast-path allocation is inlined where allocation semantics and failure behavior are preserved; slow paths remain cold; leak/allocator statistics stay correct.
-
-- [~] OM183. Trace frames avoid repeated dynamic initialization (M).
-      Dec 4, fifth batch (written, not yet built or run): under -g a
-      function's name and file are one `static const __p_trace_desc` per
-      function and a trace frame holds a pointer to it, the parent and the
-      line (codegen_c.fd; `__p_trace_push(&__p_tf, &__p_td)`, readers through
-      `P_TF_NAME`/`P_TF_FILE`): one store fewer per call. Left: per-line
-      stores, the recursive, threaded and panic trace tests.
-      Today: logical frames perform per-entry setup and per-line stores even when static information dominates.
-      Done when: immutable frame components are static or table-driven; dynamic state is minimal; recursive, threaded and panic cases keep exact traces.
 
 - [~] OM184. Panic paths are physically cold (S).
       Progress Dec 6 (measured with build/ci-audit/fid-final-windows-c/fid.exe): P_COLD (__attribute__((cold))) is emitted on p_panic, p_panic_ln and __p_panic_do (5 P_COLD sites in hello's generated C); a panic probe's output is byte-identical with and without the attribute (rc=1 both); PE .text is unchanged at every opt level (-O1/-O2/-O3: 295424 vs 295424; -Os: 139776 vs 139776) because lld-link merges .text.unlikely into .text on COFF. Gap: a smaller .text on a target whose linker keeps cold sections separate (ELF .text.unlikely) (logs build/om10/om184-final.sh, build/om10/om184-optlevels.sh).

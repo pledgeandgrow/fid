@@ -1,0 +1,86 @@
+// VF5, the machine layer's argument-register hints (compiler/nat_ir.fd
+// RA7, ng_arg_hints; `FID_NAT_OFF=arghint` turns them off). A value a move
+// ties to an argument register (a parameter, a call operand, a call's
+// result) may hold that register only where nothing needs it implicitly:
+// every call loses the argument registers, x86-64 division and remainder
+// use rdx, shifts rcx. `divshift` keeps its third and fourth parameters
+// live across a division and a shift and passes them on with its result;
+// `across2` keeps a call operand live across two further calls; `relay`
+// keeps a parameter live across a call; `permute` sends its parameters
+// back out through nested calls. scripts/verify/nat-pass-reach.py has no
+// row for the pass yet, so tests/tooling/vf5-nat-switch-check.sh runs the
+// matrix on this file: the image changes with the pass off and the output
+// stays this one; FID_NAT_MUTATE=arghint (implicit uses ignored) changes
+// the printed values, and a FID_VERIFY=1 build of it is rejected by the
+// allocation checker.
+//
+// Expected output:
+// 710229
+// -345666
+// 47233
+// 560192
+// 1385718
+
+// (loop counts that depend on the operands: never unrolled or inlined)
+fn mix3(a: i64, b: i64, c: i64) -> i64 {
+    var s: i64 = 0;
+    var i: i64 = 0;
+    var n: i64 = 3 + (c & 1);
+    while i < n {
+        s = (s * 31 + a * 7 + b * 3 + c + i) % 1000003;
+        i = i + 1;
+    }
+    return s;
+}
+
+fn mix2(a: i64, b: i64) -> i64 {
+    var s: i64 = a;
+    var i: i64 = 0;
+    var n: i64 = 2 + (a & 1);
+    while i < n {
+        s = (s * 13 + b + i) % 1000003;
+        i = i + 1;
+    }
+    return s;
+}
+
+fn divshift(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    var q: i64 = a / b;
+    var r: i64 = a % b;
+    var s: i64 = c << (d & 7);
+    var t: i64 = (c * 5) >> (d & 3);
+    var u: i64 = q * 1000 + r * 100 + s + t + c + d;
+    return mix3(u, c, d);
+}
+
+fn across2(a: i64, b: i64) -> i64 {
+    var p: i64 = mix3(a, b, 1);
+    var t: i64 = a * 3 + p;
+    var u: i64 = mix2(b, t);
+    return mix3(p, u, t);
+}
+
+fn relay(x: i64, y: i64) -> i64 {
+    var r: i64 = mix2(x, y);
+    var s: i64 = r + 1;
+    return mix2(s, x);
+}
+
+fn permute(a: i64, b: i64, c: i64) -> i64 {
+    return mix3(c, b, a) + mix3(b, a, c);
+}
+
+fn main() {
+    // the operands come out of a Vec, so no call is folded away
+    var x: Vec<i64> = Vec::new();
+    var k: i64 = 0;
+    while k <= 14 {
+        x.push(k * k + 3);
+        k = k + 1;
+    }
+    println(int_to_str(divshift(x.get(9) * 100, x.get(7), x.get(12), x.get(5))));
+    println(int_to_str(divshift(0 - 900 * x.get(1), x.get(13), 0 - x.get(3), x.get(6))));
+    println(int_to_str(across2(x.get(4), x.get(8))));
+    println(int_to_str(relay(x.get(11), x.get(2))));
+    println(int_to_str(permute(x.get(1), x.get(10), x.get(14))));
+}

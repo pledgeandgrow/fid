@@ -99,8 +99,9 @@ checker counts a non-zero exit as a failed step.)
   compact|minimal` (OM75) prints less on purpose: compact keeps each
   frame's function and file without the call-site rows, minimal prints the
   message and its line only; an unknown mode is refused. Under `--size`
-  the C keeps a line table without the call-site rows (OM76). The two
-  have no mode tests yet.
+  the C keeps a line table without the call-site rows (OM76), which has
+  no test of its own. The three panic modes are tested by
+  tests/tooling/om75-panic-modes-check.sh.
 
 ## 4. Size
 
@@ -506,9 +507,10 @@ that was expected (OM114), not a wrong result at run time.
 - There is no single `-O` level for the Fides mid-end apart from
   `--debug` (OM82); its passes are switched one by one.
 - The C path runs no IR optimizer: the C compiler optimizes it.
-- `--panic compact|minimal` (OM75) and the smaller line table of `--size`
-  (OM76) are in the compiler without mode tests; `--panic full` is what
-  every test covers.
+- `--panic compact|minimal` (OM75) is checked by
+  tests/tooling/om75-panic-modes-check.sh, on the C path; the smaller line
+  table of `--size` (OM76) has no test of its own, and the suite's own
+  tests all run with `--panic full`.
 - `FID_C_REGISTER_ALL`, the `--size` profiling cut and the dropped-function
   list are recent: see their entries in
   docs/roadmap/optimisation-roadmap.md for their state.

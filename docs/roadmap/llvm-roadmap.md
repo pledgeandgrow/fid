@@ -1714,6 +1714,16 @@ it replaces that file's lowering.
       iropt passes that had none; not run yet. Left: tests for the other
       iropt passes (ipcp, promote, spec, hofspec, devirt, icf, gconst,
       branchfacts, ...) and the machine layer's (kill-switches.md).
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): arghint and split are killed. tests/bootstrap/
+      test_verify_nat_arghint.fd (parameters over a division and a shift, an
+      operand over two calls) and test_verify_nat_split.fd (twelve spilled
+      values, a call-free loop, a mid-loop leave) pass expect.py on run,
+      ccompile, emit and nat; tests/tooling/vf5-nat-switch-check.sh (0
+      failed) and scripts/verify/nat-pass-reach.py --mutants, which has a row
+      for each now, report both reached with the pass off and the output
+      unchanged, and both mutants killed. Left: brandor, which needs the
+      exact CSEL-to-branch shape.
 - [~] VF6. Translation validation: a checker proves each optimized function matches
       Nov 22 audit: the Nov 21 failure is largely fixed — build/
       tv-check-rerun.out: 22 faults caught none missed, 0 rejected, SMT

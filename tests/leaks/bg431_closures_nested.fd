@@ -1,0 +1,197 @@
+// BG431 leak gate: closures that escape their scope release the map, enum
+// and Option values they captured — and what those hold (a Vec inside a
+// map, a str and a HashMap inside an enum, an enum inside an Option) —
+// with their last owner: returned, stored in a struct field, a Vec and a
+// map, replaced by an assignment, made in a loop, captured by another
+// closure. Each closure is called and then dropped; `fid run --leaks`
+// must report "every block was freed", and the printed values must match
+// on the C path and on emit and emit --nat (the leak gate,
+// scripts/leak-check.sh, runs the interpreter build with the leak report
+// and diffs this file's .expected).
+
+enum Shape {
+    Dot(str),
+    Line(str, Vec<i64>),
+    Group(str, HashMap<i64, str>),
+}
+
+struct Holder {
+    f: fn(i64) -> str,
+    tag: str,
+}
+
+fn over_map(tag: str) -> fn(i64) -> str {
+    var m: HashMap<i64, Vec<i64>> = HashMap::new();
+    var i: i64 = 0;
+    while i < 3 {
+        var v: Vec<i64> = Vec::new();
+        v.push(i);
+        v.push(i * 10 + 1);
+        m.insert(i, v);
+        i = i + 1;
+    }
+    return fn(k: i64) -> str {
+        val v = m.get(k);
+        return tag + f"[{v.len()} {v.get(0)} {v.get(1)}]";
+    };
+}
+
+fn over_enum(tag: str) -> fn(i64) -> str {
+    var g: HashMap<i64, str> = HashMap::new();
+    g.insert(1, f"one-{tag}");
+    g.insert(2, f"two-{tag}");
+    val s: Shape = Shape::Group(tag, g);
+    return fn(k: i64) -> str {
+        match s {
+            Shape::Group(n, m) => {
+                return n + "=" + m.get(k);
+            }
+            _ => {
+                return "other";
+            }
+        }
+    };
+}
+
+fn over_option(fill: i64) -> fn() -> str {
+    var o: Option<Vec<str>> = Option::None;
+    if fill > 0 {
+        var vs: Vec<str> = Vec::new();
+        var i: i64 = 0;
+        while i < fill {
+            vs.push(f"a{i}");
+            i = i + 1;
+        }
+        o = Option::Some(vs);
+    }
+    return fn() -> str {
+        match o {
+            Option::Some(vs) => {
+                var s: str = "";
+                var j: i64 = 0;
+                while j < vs.len() {
+                    s = s + vs.get(j);
+                    j = j + 1;
+                }
+                return s;
+            }
+            Option::None => {
+                return "none";
+            }
+        }
+    };
+}
+
+fn over_option_enum(tag: str) -> fn() -> str {
+    var pts: Vec<i64> = Vec::new();
+    pts.push(3);
+    pts.push(4);
+    val o: Option<Shape> = Option::Some(Shape::Line(tag, pts));
+    return fn() -> str {
+        match o {
+            Option::Some(s) => {
+                match s {
+                    Shape::Line(n, xs) => {
+                        var t: str = n + ":";
+                        var j: i64 = 0;
+                        while j < xs.len() {
+                            t = t + int_to_str(xs.get(j));
+                            j = j + 1;
+                        }
+                        return t;
+                    }
+                    _ => {
+                        return "shape-other";
+                    }
+                }
+            }
+            Option::None => {
+                return "none";
+            }
+        }
+    };
+}
+
+fn over_dot(name: str) -> fn() -> str {
+    val s: Shape = Shape::Dot(name + "!");
+    return fn() -> str {
+        match s {
+            Shape::Dot(n) => {
+                return "dot " + n;
+            }
+            _ => {
+                return "not-dot";
+            }
+        }
+    };
+}
+
+fn main() {
+    // returned over a map of Vecs
+    val fm = over_map("m");
+    println(fm(1));
+    println(fm(2));
+
+    // returned over an enum holding a map
+    val fe = over_enum("e");
+    println(fe(1));
+
+    // stored in a struct field, copied out, replaced (a field is read
+    // into a local before the call: `h.f(2)` parses as a method call)
+    var h = Holder {
+        f: over_enum("h"), tag: f"holder{2}"
+    };
+    val h0 = h.f;
+    println(h0(2));
+    println(h.tag);
+    val hf = h.f;
+    println(hf(1));
+    h.f = over_enum("h2");
+    val h2f = h.f;
+    println(h2f(2));
+
+    // returned over Options: a Vec of strs, empty, an enum with a Vec
+    val fo = over_option(2);
+    println(fo());
+    val fnone = over_option(0);
+    println(fnone());
+    val fse = over_option_enum("line");
+    println(fse());
+
+    // returned over a Dot enum
+    val fd = over_dot("d");
+    println(fd());
+
+    // closures over maps kept in a Vec, called through a get
+    var fns: Vec<fn(i64)->str> = Vec::new();
+    var i: i64 = 0;
+    while i < 3 {
+        fns.push(over_map(f"v{i}"));
+        i = i + 1;
+    }
+    val f1 = fns.get(1);
+    println(f1(2));
+
+    // a map whose values are closures over enums
+    var m2: HashMap<str, fn(i64)->str> = HashMap::new();
+    m2.insert("a", over_enum("ma"));
+    m2.insert("b", over_enum("mb"));
+    val mb = m2.get("b");
+    println(mb(2));
+
+    // made in a loop: each closure dropped by the next assignment
+    var g = over_map("g");
+    var j: i64 = 0;
+    while j < 3 {
+        g = over_enum(f"g{j}");
+        println(g(1));
+        j = j + 1;
+    }
+
+    // a closure capturing another closure that captured a map
+    val inner = over_map("in");
+    val outer = fn(k: i64) -> str {
+        return "wrap(" + inner(k) + ")";
+    };
+    println(outer(0));
+}

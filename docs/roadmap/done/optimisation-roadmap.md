@@ -693,3 +693,71 @@
       208,896 by default (48% smaller), 141,824 with `--size` (65% smaller),
       266,332 through `fid emit`; each prints what `fid run` prints. The rows
       are in the measurement table at the end of this file. [x].
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## H. Cheap panic, trace and debug metadata (OM71–OM80)
+
+- [x] OM72. Line state is updated only where observation is possible (M).
+      Dec 4, fourth batch (written, not yet built or run): under -g the line
+      store (`__p_trace_top->line = N`) waits for an instruction that can see
+      it: constants, addresses, address arithmetic, non-trapping casts and
+      jumps leave it pending (codegen_c.fd `cg_inst_quiet`), anything else
+      (calls, checked BinOps, loads, stores, prints, panics) stores its own
+      line first. `FID_C_LINE_ALL=1` stores at every line change. Left: the
+      CN73 panic-line tests under -g, a count of stores before and after.
+      Today: line updates occur at source-line transitions even in straight-line
+      code that cannot panic or call out.
+      Done when: updates occur only before potentially panicking operations,
+      calls, suspension points or debugger-observable boundaries while exact
+      panic lines remain correct.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): tests/tooling/cn73-panic-place-check.sh with BACKENDS=cg: 20
+      of 20 ok (message, place and frame lines exact under -g). Line stores
+      in the kept C of `ccompile -g`: div 1,915 against 2,359 with
+      FID_C_LINE_ALL=1 (444 fewer), hello 1,829 against 2,262 (433 fewer);
+      each store sits right before a call, a print or another observable
+      instruction. [x].
+- [x] OM75. Panic detail modes are explicit (M).
+      Dec 4, fourth batch (written, not yet built or run): `ccompile --panic
+      full|compact|minimal` (main.fd `apply_panic_mode`, codegen_c.fd
+      `g_c_panic_mode`): full is the default; compact leaves the call-site
+      line rows out (as `--size`, OM76), frames keep function and file;
+      minimal defines P_PANIC_MINIMAL, so a panic prints its message and line
+      and no frames (a crash report file keeps them); an unknown mode is
+      refused. The flag is in the build key (every argument is). Left: tests
+      of the three modes, docs.
+      Today: full logical traces are effectively mandatory for C programs.
+      Done when: documented modes distinguish full exact traces, compact
+      function/line traces and minimal panic output; default remains exact
+      unless the user chooses size; mode behavior is tested.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): tests/tooling/om75-panic-modes-check.sh, `fid ccompile`
+      throughout: 29 checks, 0 failed. full keeps every frame with its
+      call-site row (asserted with `--cc-opt 0`: at -O2 zig inlines the small
+      frames into main, CN73's lane), compact keeps function and file with no
+      line, minimal prints the message and its line and no stack trace, no
+      flag is byte-identical to `--panic full`, and an unknown mode is refused
+      and builds nothing. The modes are documented in
+      docs/reference/optimization.md, section 3. [x].
+
+## Q. Runtime fast paths and fixed overhead (OM179–OM186)
+
+- [x] OM183. Trace frames avoid repeated dynamic initialization (M).
+      Dec 4, fifth batch (written, not yet built or run): under -g a
+      function's name and file are one `static const __p_trace_desc` per
+      function and a trace frame holds a pointer to it, the parent and the
+      line (codegen_c.fd; `__p_trace_push(&__p_tf, &__p_td)`, readers through
+      `P_TF_NAME`/`P_TF_FILE`): one store fewer per call. Left: per-line
+      stores, the recursive, threaded and panic trace tests.
+      Today: logical frames perform per-entry setup and per-line stores even when static information dominates.
+      Done when: immutable frame components are static or table-driven; dynamic state is minimal; recursive, threaded and panic cases keep exact traces.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): under -g each traced function is one `static const
+      __p_trace_desc __p_td` and one `__p_trace_push(&__p_tf, &__p_td)`
+      (div's C: 119 of each; the frame holds the parent, the descriptor and
+      the line). cn73-panic-place-check.sh: 20 of 20 (panic traces exact). A
+      401-deep recursion prints `down at ...:5 (401 times)` and main at its
+      call line; a task panic prints its frame at its line and `task chain:
+      b <- a <- main`; test_task_chain_fail.fd passes on run, ccompile and
+      emit. [x].
