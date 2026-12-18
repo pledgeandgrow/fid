@@ -563,3 +563,53 @@
       its feature, bytes, generator condition, guards, whether code outside
       the runtime calls it and the features it calls. [x]. The feature graph
       stays by name prefix; OM14 is the precise one.
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## F. Portable linker dead stripping (OM51–OM60)
+
+- [x] OM58. The driver has a clear stripping policy (S).
+      Dec 4, third batch (written, not yet built or run): `--size` also strips
+      the symbol table (`-s`) on gcc/clang (not Mach-O) unless `-g` or
+      `--debug`; panic traces name functions from __p_fns, not symbols. Left:
+      the policy written down for default, `--debug`, `--release`, `--size`.
+      Today: optimization level, debug mode, size mode and stripping are
+      independent ad-hoc choices.
+      Done when: default, `--debug`, `--release` and `--size` document whether
+      sectioning, GC and symbol stripping apply; user `FIDES_CFLAGS` can
+      override without cache confusion.
+      Dec 18: the policy is written down: docs/reference/optimization.md,
+      section 4, "Linker GC and symbols, per mode" (default, `--debug`,
+      `--release`, `--size`: sections and linker GC, symbol table; where it
+      pays; `FID_C_GC=0`; `-v`), and `FIDES_CFLAGS` as the driver has it
+      (compiler/main.fd: first on the command line of a whole-program build and
+      in the key of the artifact a later build reuses; not applied to the units
+      of `ccompile --inc`, which the page says). scripts/guide-check.py on the
+      page: PASS. [x].
+
+## I. User controls and toolchain integration (OM81–OM90)
+
+- [x] OM90. Users can understand and control the tradeoff (S).
+      Today: there is no single documentation page explaining size, speed,
+      debuggability, dynamic lookup and panic detail.
+      Done when: `docs/reference/optimization.md` documents modes, flags,
+      examples, expected sizes, escape hatches and limitations; examples are
+      executed by the guide checker.
+      Dec 4 (written, not checked): docs/reference/optimization.md has the
+      four modes (default, `--debug`, `--size`, `-g`) with what each gives
+      up, what every build does (reachability, folding, proven checks),
+      panics and traces, size (size-report.py, `--size`, OM40's hello
+      numbers), speed (PGO, `--cpu`, `@simd`, `fid explain`), the escape
+      hatches and dynamic lookup, and the limitations. Its examples are in
+      scripts/guide-check.py's format. Left: run `guide-check.py --guide
+      docs/reference/optimization.md`; the page says some C switches it
+      names (OM31, OM48, OM39) were not built yet.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): `python scripts/guide-check.py --fid <fid> --guide
+      docs/reference/optimization.md`: PASS (FID_HOME must name the repository
+      root when the compiler is not in release/). The page no longer calls
+      OM75 and OM76 "not built": `--panic compact|minimal` and the smaller line
+      table of `--size` are in the compiler, without mode tests (OM75).
+      Section 4 has the measured hello sizes (Windows x64, `zig cc`: 396,800
+      before, 166,912 default, 112,640 `--size`, 221,543 `fid emit`).
+      scripts/docs-check.py: clean. [x].

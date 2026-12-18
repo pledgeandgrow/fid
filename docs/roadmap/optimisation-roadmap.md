@@ -774,17 +774,6 @@ without a documented reason is also not done.
       required metadata sections are retained or explicitly grouped; failures
       are diagnosed before release.
 
-- [~] OM58. The driver has a clear stripping policy (S).
-      Dec 4, third batch (written, not yet built or run): `--size` also strips
-      the symbol table (`-s`) on gcc/clang (not Mach-O) unless `-g` or
-      `--debug`; panic traces name functions from __p_fns, not symbols. Left:
-      the policy written down for default, `--debug`, `--release`, `--size`.
-      Today: optimization level, debug mode, size mode and stripping are
-      independent ad-hoc choices.
-      Done when: default, `--debug`, `--release` and `--size` document whether
-      sectioning, GC and symbol stripping apply; user `FIDES_CFLAGS` can
-      override without cache confusion.
-
 - [ ] OM60. Linker GC delivers a sustained size reduction (M).
       Today: the manual minimal-hello experiment is a 65% reduction versus
       manual normal output.
@@ -1037,22 +1026,6 @@ without a documented reason is also not done.
       Done when: private package functions are pruned when unreachable,
       public API roots are explicit, dependency features propagate through
       ark metadata, and a multi-package integration test proves it.
-
-- [~] OM90. Users can understand and control the tradeoff (S).
-      Today: there is no single documentation page explaining size, speed,
-      debuggability, dynamic lookup and panic detail.
-      Done when: `docs/reference/optimization.md` documents modes, flags,
-      examples, expected sizes, escape hatches and limitations; examples are
-      executed by the guide checker.
-      Dec 4 (written, not checked): docs/reference/optimization.md has the
-      four modes (default, `--debug`, `--size`, `-g`) with what each gives
-      up, what every build does (reachability, folding, proven checks),
-      panics and traces, size (size-report.py, `--size`, OM40's hello
-      numbers), speed (PGO, `--cpu`, `@simd`, `fid explain`), the escape
-      hatches and dynamic lookup, and the limitations. Its examples are in
-      scripts/guide-check.py's format. Left: run `guide-check.py --guide
-      docs/reference/optimization.md`; the page says some C switches it
-      names (OM31, OM48, OM39) were not built yet.
 
 ## J. Verification, architecture and end state (OM91–OM100)
 

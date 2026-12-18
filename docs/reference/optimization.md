@@ -95,8 +95,12 @@ checker counts a non-zero exit as a failed step.)
 
 - `-g` adds each frame's local values to the trace on the native paths
   (CE8; `emit -g` on pe_ir, the Linux targets and `--nat`).
-- What a panic prints does not depend on the mode: a compact or minimal
-  panic mode for size (OM75, OM76) is planned, not built.
+- What a panic prints does not depend on the build mode. `ccompile --panic
+  compact|minimal` (OM75) prints less on purpose: compact keeps each
+  frame's function and file without the call-site rows, minimal prints the
+  message and its line only; an unknown mode is refused. Under `--size`
+  the C keeps a line table without the call-site rows (OM76). The two
+  have no mode tests yet.
 
 ## 4. Size
 
@@ -141,11 +145,46 @@ Output:
 
 Built both ways (`fid ccompile small.fd -o small` and `fid ccompile
 small.fd --size -o small-size`), the two print the same line; the second
-is smaller. How much depends on the C compiler and the linker: the sizes
-are measured by tests/tooling/om-c-prune-modes-check.sh, not promised here.
+is smaller. How much depends on the C compiler and the linker;
+tests/tooling/om116-hello-size.sh measures it. For
+tests/bootstrap/hello.fd on Windows x64 with `zig cc` (Dec 18):
+
+| Build | bytes |
+|-------|------:|
+| `fid ccompile` before the pruning and GC work | 396,800 |
+| `fid ccompile` | 166,912 |
+| `fid ccompile --size` | 112,640 |
+| `fid emit` | 221,543 |
 
 Bare-metal primitives (port I/O, MSRs, page tables) are not declared in a
 hosted program's C unless it calls one (OM47).
+
+### Linker GC and symbols, per mode
+
+| Mode | Function and data sections, linker GC | Symbol table |
+|------|----------------------------------------|--------------|
+| default | on where it pays (below) | kept |
+| `--debug` | as the default | kept |
+| `--release` | as the default (it only asks the C compiler for `-O2`) | kept |
+| `--size` | always on | stripped (`-s`), unless the build has `-g` or `--debug` |
+
+It pays on Linux, FreeBSD, OpenBSD and Android (`-ffunction-sections
+-fdata-sections -Wl,--gc-sections`), on Windows with `zig cc` or with
+clang on Microsoft's linker (`-Wl,/OPT:REF`), on macOS (`-Wl,-dead_strip`),
+on WASI (`-Wl,--gc-sections`), and with MSVC's cl (`/Gy /Gw`, `/OPT:REF`).
+It is not asked for with tcc, with GNU ld making a Windows executable
+(MinGW gcc: measured, nothing gained), or for `--lib`. `FID_C_GC=0` turns
+it off outside `--size`; `-v` prints what was applied. Stripping changes
+no panic trace (traces name functions from the program's function table,
+not from symbols), and is not done on Mach-O, with cl, or with clang's
+MSVC driver.
+
+`FIDES_CFLAGS` holds extra flags for the C compiler of a whole-program
+build; they come first on its command line (the sanitizers of
+`scripts/sanitize.sh` use it, and they keep `zig cc`'s UB sanitizer on,
+which is otherwise turned off). They are part of the key of the artifact
+a later whole-program build reuses, so one made with other flags is never
+taken. They do not reach the units of `ccompile --inc`.
 
 ## 5. Speed
 
@@ -467,7 +506,9 @@ that was expected (OM114), not a wrong result at run time.
 - There is no single `-O` level for the Fides mid-end apart from
   `--debug` (OM82); its passes are switched one by one.
 - The C path runs no IR optimizer: the C compiler optimizes it.
-- Panic detail is the same in every mode (OM75, OM76 not built).
+- `--panic compact|minimal` (OM75) and the smaller line table of `--size`
+  (OM76) are in the compiler without mode tests; `--panic full` is what
+  every test covers.
 - `FID_C_REGISTER_ALL`, the `--size` profiling cut and the dropped-function
   list are recent: see their entries in
   docs/roadmap/optimisation-roadmap.md for their state.
