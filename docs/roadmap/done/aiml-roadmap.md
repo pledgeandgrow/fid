@@ -878,3 +878,77 @@
 
       Closed Nov 29: `fid audit --strict tests/ml/test_anomaly.fd` is
       clean (0 unsafe sites outside the stdlib, exit 0).
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## F. The trust layer (AI60–AI65)
+
+- [x] AI63. A forward pass that is pure by type (M).
+      `fn forward(x: Tensor<f32>) -> Tensor<f32> !Pure` (the name is to be
+      chosen): no IO, Net or Spawn effect, proved for the function and for
+      everything it calls, so a model can neither read a file, open a
+      socket nor fork a task.
+      Today: effects are inferred and checked; `@differentiable` asks for
+      no IO, Net or Spawn on the function itself; the capability check
+      "does not follow calls" and "declared names are not validated"
+      (reference §9).
+      Done when: the decoder of AI37 is declared `!Pure` and passes; ten
+      negative tests (a print, a file read, an HTTP call, a spawn, each
+      one call deeper) are rejected; the compiler's own tree passes with
+      effect names validated.
+      Nov 28, stopped by request before verification:
+      tests/bootstrap/test_ai63_*.fd (16 files),
+      tests/conformance/s9_1_pure_*.fd and
+      s9_1_unknown_effect_name_rejected.fd exist, with type-checker changes.
+      Not run by the parent; the compiler changes are not in any built fid
+      (the tree type-checks: `check compiler/main.fd` no errors).
+      Verified Nov 29 with ev6-fid4 (the changes are in it): the 14
+      bootstrap tests pass (10 negative - a print, a file read or write,
+      an HTTP call, a spawn, a clock or env read, an FFI call, each one
+      call deeper - refused with the effect error; the positive forward
+      pass declared !Pure passes); the conformance files pass both ways
+      (s9_1_pure_decl_pure_body and s9_1_pure_allows_alloc_diverge check
+      clean, s9_1_pure_decl_print_rejected and
+      s9_1_unknown_effect_name_rejected are refused); and `check
+      compiler/main.fd` - the compiler's own tree - passes with effect
+      names validated (89.7 s). Open against the done-when: the decoder of
+      AI37 declared !Pure waits for AI37.
+      Dec 4 (written, not yet built or run: no build since the stop of Dec 4):
+      the decoder is declared `!Pure`. `llm_forward` (stdlib/llm.fd, the
+      decoder the AI37 oracle checks) could not be: its GEMM looks a BLAS
+      library up through the environment and calls it through FFI, which is
+      IO. The GEMM is now a parameter of `llm_forward_with` (a `fn` value;
+      effects of a function passed as an argument count at the call site):
+      `llm_forward` passes `blas_sgemm_packed_range` as before, and the new
+      `llm_forward_pure(m, tokens) -> Vec<f32> !Pure` passes
+      `blas_fides_sgemm_packed_range` (stdlib/blas.fd: the same loop in Fides
+      alone, bounds-checked). tests/ml/test_ai63_llm_pure.fd checks that the
+      two give the same logits. The first attempt (with build/shared4) hit an
+      escape-check false positive: a `fn` value returning `Vec<f32>` was taken
+      for one that can return a reference (E058/E050). compiler/escape.fd
+      `esc_ret_noref` now counts a Vec, HashMap, Option, Result or Box of
+      reference-free types, and a tuple of them, as reference-free. `check
+      compiler/main.fd` is clean with these changes. Left: build, then
+      `tests/ml/check.sh ai63_llm_pure llm` on ccompile and emit and the
+      escape-related conformance tests on run.
+
+      Open clause Nov 29: the decoder of AI37 declared !Pure — infer.fd carries no such declaration yet.
+      Dec 18 (a copy of build/wide12/fid-dev.exe, built 10:24 from the
+      working tree, so the build of Dec 4 existed):
+      tests/ml/check.sh ai63_llm_pure llm: 4 of 4 on ccompile and emit (1,691
+      cases each; three runs after the two test fixes below, 12 of 12). The
+      14 tests/bootstrap/test_ai63_*.fd pass under `fid run` (the ten
+      negative ones with the effect error), as do the s9_1 pure conformance
+      files and the escape tests (35 of 35). `check compiler/main.fd`: no
+      errors (82 s). The test fixes: test_ai63_llm_pure.fd reported itself
+      as "llm_pure" where check.sh matches `PASS <file name>`, so it could
+      only count as a failure; and test_ai63_pure_forward.fd expected argmax
+      2 2 2 and sum*1000 2271, which the program never computed: run,
+      ccompile, emit, --nat and a Python transcription of the block all
+      give 3 3 3 and 2701. The open clause: the decoder of AI37 is
+      llm_forward in stdlib/llm.fd (its oracle is tests/ml/test_llm.fd), so
+      llm_forward_pure is that decoder declared !Pure; infer.fd has no
+      forward. Seen once, not reproduced (AGENTS.md trap 2): at 11:11:51
+      four builds of the two ML tests in a row were refused with E050 and
+      E058 in stdlib/llm.fd (llm_linear_all, llm_forward_with,
+      llm_kv_step); the 110 builds after it were clean. [x].

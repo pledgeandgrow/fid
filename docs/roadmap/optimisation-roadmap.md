@@ -589,6 +589,15 @@ without a documented reason is also not done.
       Done when: file-only, process-only and env-only programs carry distinct
       measured dependency closures; WASI/sandbox failure behavior remains the
       documented kind of failure.
+      Dec 18 (a copy of build/wide12/fid-dev.exe, built 10:24 from the
+      working tree, so the batches of Dec 4 are in it): the process, signal
+      and mmap parts hold. hello's C (619,313 bytes) has no p_process_,
+      fid_proc_, __p_child_, p_signal_ or p_mmap_ function. test_process has
+      the 24 process functions (+68 KB) and test_process_pipes the same,
+      test_signal_flags its 4 signal functions (+15 KB), test_cn91_mmap its
+      6 mmap functions (+115 KB); none has another part's. The four pass on
+      ccompile and emit. Still in hello: the 14 p_file_* functions and
+      p_getenv. Left: the file and environment parts.
 
 - [~] OM47. Bare-metal and hardware primitives are absent from hosted programs (S).
       Today: hosted hello declares port I/O, MSR, page-table, interrupt and
@@ -1242,6 +1251,19 @@ These goals come from the shape of `compiler/iropt.fd`, `compiler/ssa.fd`, `comp
       cross-platform byte comparison.
       Today: pass repetition is partly heuristic; output can depend on manually chosen iteration counts.
       Done when: iterating a pipeline to a fixed point is deterministic and bounded, with cycle detection; output is byte-identical across platforms and process scheduling.
+      Dec 18 (read, no change): the pipeline is a fixed schedule (each pass
+      once per module or per function, `fid explain --pipeline`), so nothing
+      iterates it: it is deterministic and bounded by construction and no
+      cycle can arise. Three passes repeat inside themselves under a cap set
+      by hand: iro_dce 3 rounds (compiler/iropt.fd), iro_licm 4 and
+      iro_dce_more 4. Each stops when a round changes nothing and only
+      removes or moves instructions, so it cannot cycle; a pass that still
+      changes something in its last round ends short of its fixed point.
+      That cap is the "manually chosen iteration counts" of Today. Left: a
+      decision, a fixed schedule (then the Done-when's pipeline iteration
+      and cycle detection are not wanted, and the goal narrows to the three
+      caps) or a pipeline run to a fixed point; then a `fid opt` byte
+      comparison with another platform.
 
 - [ ] OM127. Pass memory use is bounded by design (M).
       Today: large self-hosted modules already stress commit charge; some analyses clone whole functions or modules.
@@ -1676,6 +1698,17 @@ Optimization must not make the self-hosted compiler too slow or memory-hungry to
 - [ ] OM201. Comptime evaluation is memory-disciplined (M).
       Today: comptime expansion can create large temporary structures whose cost is not budgeted separately.
       Done when: comptime has explicit memory/time limits, accounting and cache reuse; failures are deterministic diagnostics rather than machine-dependent OOMs.
+      Dec 18 (a copy of build/wide12/fid-dev.exe, read and run): what exists
+      is a step budget, g_ct_fuel in compiler/comptime_eval.fd: 100 million
+      steps by default, FID_CT_FUEL=N. Past it an evaluation ends in
+      "comptime evaluation ran past its fuel budget of N steps (FID_CT_FUEL
+      raises it; compute less at compile time)", the same on three runs of
+      test_comptime_basic.fd with FID_CT_FUEL=5 (exit 1). A step budget
+      bounds time machine by machine the same, which a clock cannot. Still
+      missing: a memory budget (the evaluator allocates through core's Vec
+      and HashMap, 122 Vec::new sites, and counts no byte), a report of
+      what a pass used, an error code on the message, and a result kept
+      between builds (the memo lasts one pass).
 
 - [ ] OM202. PGO can select pass intensity (M).
       Today: profile data mainly affects order/layout, not how much optimization a function receives.
