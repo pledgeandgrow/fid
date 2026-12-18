@@ -1880,3 +1880,25 @@ While closing small goals with a compiler built from the working tree
   of Dec 18. Repro: the line above under `fid check`. Left: the
   rule first (i64 for a comparison of two literals, as for `+`),
   then the comparison's typing in the type checker.
+- [ ] BG515. A file read into bytes costs one word per byte in a
+  vector that doubles (M, slow and large). `fs_read_bytes`
+  gives a `Vec<i64>` with one element per byte: 8 bytes for
+  each byte of the file, in a vector whose capacity is the
+  next power of two. Measured Dec 18
+  (tests/ml/parquet-load.sh, bench/peakmem.py) on a
+  100,036,571-byte Parquet file: reading it and nothing else
+  peaks at 1,608.4 MiB on ccompile and 1,545.6 MiB on emit
+  (1,024 MiB for the final capacity, and the half-size buffer
+  it grew from), and the load of its columns peaks at the
+  same. compiler/main.fd (527,425 bytes) is read into 8 MiB.
+  The C runtime's `p_file_read_bytes` also read one byte at
+  a time (`fgetc`, then `p_vec_push`: a lock and a call per
+  byte): 1,246 ms, against 619 on emit, whose runtimes read
+  64 KB blocks. pyarrow reads the file in 1,061 ms with
+  849.2 MiB. Dec 18: the time half is written (64 KB blocks
+  in the C runtime, as `p_file_read_at` reads; with the
+  build of build/goal-triage-1218, not yet run). Left: the
+  memory half, a way to size a Vec before filling it (core
+  has no `Vec_reserve`, and the C runtime's `__p_vec_grow`
+  owns the layout) or a byte buffer for the readers; then
+  the time and the peak in a test.
