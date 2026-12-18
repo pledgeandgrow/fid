@@ -1827,3 +1827,22 @@ While closing small goals with a compiler built from the working tree
   `FID_IROPT_ON=ipcp,switch python scripts/verify/expect.py --fid <fid>
   --backends emit tests/bootstrap/test_machine_rvc.fd
   tests/bootstrap/test_std_haptics.fd`.
+- [ ] BG513. A string literal that spells a function's name is
+  written without its header in the C path (S, wrong result
+  possible). `emit_string_consts` (compiler/codegen_c.fd) keeps
+  string literals and function references (ConstFnRef) in one
+  table keyed by text. A literal is written as a struct with
+  [P_STR_STATIC_C][length] before its bytes, a function name as a
+  plain `static const char _strN[]`. When both have the same text,
+  the one emitted second reuses the first: in
+  tests/bootstrap/test_std_grpc.fd `_str59` is "sum" as a
+  function name, and the literal "sum" takes the plain array, so
+  `p_str_length` reads the header 16 bytes in front of a global.
+  ASan in the nightly run 50257846974 (Dec 18):
+  global-buffer-overflow in p_str_hdr_len from Str_concat_into,
+  p_round_user. Without ASan the read lands in the neighbouring
+  global and the length comes from the fallback; a header that
+  happens to lie there would be believed. Found Dec 18 reading
+  the sanitizer shard's report for VF14. Repro: `fid dump-c
+  tests/bootstrap/test_std_grpc.fd | grep -n '_str59'` shows the
+  plain array and its two uses as a `str`.

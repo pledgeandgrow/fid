@@ -1827,6 +1827,22 @@ it replaces that file's lowering.
       are cancelled. The whole-suite sanitizer run has happened with a current
       compiler; the run's report tells whether shard 0 found something or its
       tooling failed.
+      Dec 18: the nightly run 50257846974 (Dec 18, 7ecb4894): all
+      four sanitize-asan shards ran to their end; 1,628 clean, 74
+      failed, 903 skipped. The tooling worked. Of the 74: 64 differ
+      from `fid run` in a plain C build as well (the interpreter is
+      the reference: task order, and the native-only tests); 4 are
+      sanitizer reports, three by design of the test (test_deref_minimal
+      stores through a null pointer on purpose, test_span_double_free
+      frees twice on purpose, test_alloc_oom_panic asks for
+      0x4000000000000018 bytes) and one real, filed as BG513 (a string
+      literal written without its header); 6 differ only under the
+      sanitizers (test_alloc_owner_return, test_pe_alloc_owner_return
+      and test_alloc_thread_heaps: the allocator under ASan's;
+      test_async_caller_before_resume, test_mem_return and test_gat:
+      not read). sanitize-thread, fuzz and soak pass; the gates job
+      fails (FC17). Left: the three tests not read, and the reports
+      the tests ask for on purpose listed as expected.
 - [~] VF17. Chaos tests: dropped connections, full disks, out of memory, clock jumps
       (L).
       Done (Nov 7): `scripts/verify/chaos.py` + `tests/verify/chaos.fd`.
