@@ -1605,6 +1605,18 @@ The handwritten runtime is correct but conservative. These goals reduce fixed pe
       always true and the define is never written. Proposed, not built: take
       p_atomic out of that list (a refcount atomic starts no thread and
       writes no stdout); every other family stays.
+      Dec 18 (a compiler built from HEAD bcb61b2d plus the fix, one
+      stage with zig cc: build/goal-triage-1218/patchbuild/fid-dev.exe):
+      compiler/codegen_c.fd `cg_is_thread_call` no longer counts
+      p_atomic. tests/tooling/om181-print-lock-check.sh: 5 ok, 0 failed.
+      The C of a single-threaded program now defines
+      P_SINGLE_THREAD_PRINT (tests/tooling/om181/bench_lines.fd: one
+      define, none with FID_C_PRUNE=0) and the threaded program keeps
+      its lock. The gain on that benchmark is small: 150,000 lines, 7
+      runs each, 200 ms without the lock and 206 ms with it (minimum 185
+      and 190, process start included). Left: a case where the cheaper
+      path shows, or the decision that 3% on a stdout-bound benchmark is
+      the measure.
 
 - [ ] OM182. Allocation fast paths are inlined selectively (M).
       Today: small-object allocation crosses generic runtime calls even for obvious size-class cases.
