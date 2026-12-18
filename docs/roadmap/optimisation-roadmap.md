@@ -595,33 +595,6 @@ without a documented reason is also not done.
       ccompile and emit. Still in hello: the 14 p_file_* functions and
       p_getenv. Left: the file and environment parts.
 
-- [~] OM47. Bare-metal and hardware primitives are absent from hosted programs (S).
-      Today: hosted hello declares port I/O, MSR, page-table, interrupt and
-      physical-memory primitives.
-      Progress Dec 4 (written, not yet built or run: no build since the stop of Dec 4): `cg_compute_bare_prims` (codegen_c.fd) looks for a live call to a bare-metal primitive (port I/O, MSR, page tables, interrupts, physical memory, serial); with none, their declarations and stubs are not emitted (`g_c_bare_prims`); the volatile accessors stay. om-c-prune-modes-check.sh: hosted hello has none, and a program calling `p_serial_putc` still builds and runs.
-      Done when: these primitives appear only for targets/configurations that
-      expose them; Windows/Linux hosted generated C contains none unless
-      explicitly imported.
-      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
-      tree): its two checks in tests/tooling/om-c-prune-modes-check.sh pass on
-      Windows: the hosted hello C has no port I/O, MSR, APIC or
-      physical-memory primitive, and a program that calls p_serial_putc still
-      builds and runs. Left: the Linux side (no Linux on this machine).
-      Dec 18 (the same copy): the Linux side. One C text for every hosted
-      target, so the hello C without port I/O, MSR, APIC or physical-memory
-      primitives is Linux's too; of the primitives `cg_is_bare_prim` names
-      none is in it (0 call or definition sites of its 18 names and 10
-      families). A program that calls `p_serial_putc` builds for
-      `--target x86_64-linux` and prints `sent` in WSL; WSL works on this
-      machine now, and om-c-prune-modes-check.sh runs that check where WSL
-      answers. Not done: a second group of kernel and hardware stubs is still
-      written into every hosted program, outside the list the gate knows:
-      p_lgdt, p_enter_user_mode, p_pit_set_frequency, p_hpet_read,
-      p_hpet_write, p_syscall_set_handler, p_ring3_enter, p_context_save,
-      p_context_restore, p_pci_read, p_pci_write, p_ata_read, p_ata_write,
-      p_acpi_shutdown, p_fb_init, p_fb_plot, p_fb_fill (17 stubs after the
-      p_sensitive_* ones). Left: the gate for those.
-
 - [~] OM49. The always-required runtime core is minimal (M).
       Dec 4, eighth batch (written, not yet built or run): the minimal hosted
       runtime closure is defined in tests/tooling/om41-runtime-inventory.py

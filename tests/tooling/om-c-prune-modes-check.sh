@@ -107,25 +107,28 @@ else
     bad "om109 FID_C_INIT_ROOTS=all did not restore the edge"
 fi
 
-# OM47: hosted hello has no bare-metal primitives; a program calling one does
-if grep -Eq 'p_inb\(|p_msr_read\(|p_lapic_write\(|_phys_mem\[' "$TMP/hello.c"; then
-    bad "om47 hosted hello carries bare-metal primitives"
+# OM47: hosted hello has no bare-metal or hardware primitive (port I/O, MSR,
+# the APICs, physical memory, the kernel and device stubs, the volatile MMIO
+# accessors: codegen_c.fd cg_is_bare_prim); a program calling one gets them
+if grep -Eq 'p_inb\(|p_msr_read\(|p_lapic_write\(|_phys_mem\[|p_lgdt\(|p_pci_read\(|p_acpi_shutdown\(|p_fb_init\(|p_volatile_load\(' "$TMP/hello.c"; then
+    bad "om47 hosted hello carries bare-metal or hardware primitives"
 else
-    ok "om47 hosted hello has no port I/O, MSR, APIC or physical-memory primitive"
+    ok "om47 hosted hello has no port I/O, MSR, APIC, physical-memory, kernel, device or volatile-access primitive"
 fi
 cat > "$TMP/om47.fd" <<'FD'
 fn send(c: i64) {
     p_serial_putc(c);
+    p_pci_write(0, 0, 0, 0, 0);
 }
 
 fn main() -> i64 {
     send(65);
-    println("sent");
+    println("sent " + int_to_str(p_pci_read(0, 0, 0, 0)));
     return 0;
 }
 FD
-if "$FID" ccompile "$TMP/om47.fd" -o "$TMP/om47.exe" > /dev/null 2>&1 && [ "$("$TMP/om47.exe")" = "sent" ]; then
-    ok "om47 a program that calls p_serial_putc still builds and runs"
+if "$FID" ccompile "$TMP/om47.fd" -o "$TMP/om47.exe" > /dev/null 2>&1 && [ "$("$TMP/om47.exe")" = "sent 0" ]; then
+    ok "om47 a program that calls p_serial_putc and p_pci_read still builds and runs"
 else
     bad "om47 a program calling a bare primitive does not build"
 fi
@@ -136,8 +139,8 @@ fi
 if command -v wsl.exe > /dev/null 2>&1 && [ "$(timeout 60 wsl.exe -e sh -c 'echo wsl-ok' 2>/dev/null | tr -d '\r')" = "wsl-ok" ]; then
     linpath=$(cygpath -m "$TMP" | sed -E 's|^([A-Za-z]):|/mnt/\L\1|')/om47lin
     if "$FID" ccompile "$TMP/om47.fd" --target x86_64-linux -o "$TMP/om47lin" > /dev/null 2>&1 \
-        && [ "$(MSYS_NO_PATHCONV=1 timeout 60 wsl.exe -- "$linpath" 2>/dev/null | tr -d '\r')" = "sent" ]; then
-        ok "om47 a program that calls p_serial_putc builds and runs for x86_64-linux"
+        && [ "$(MSYS_NO_PATHCONV=1 timeout 60 wsl.exe -- "$linpath" 2>/dev/null | tr -d '\r')" = "sent 0" ]; then
+        ok "om47 a program that calls p_serial_putc and p_pci_read builds and runs for x86_64-linux"
     else
         bad "om47 a program calling a bare primitive does not build or run for x86_64-linux"
     fi
