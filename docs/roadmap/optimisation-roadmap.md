@@ -605,35 +605,6 @@ without a documented reason is also not done.
       p_thread_* names, 5 p_task_* and 6 p_executor_* (thread boot,
       the task pool, context switching): left.
 
-- [~] OM46. Process, filesystem and environment support are split (M).
-      Dec 4, eighth batch (written, not yet built or run): signals (`g_c_sig`:
-      p_signal_flags through p_signal_raise, from a live p_signal_ call) and
-      memory maps (`g_c_mmap`: the p_mmap_entry_t table, p_mmap_*, p_munmap,
-      p_msync) go the same way; their #includes stay. Left: build, a signal
-      and an mmap test.
-      Dec 4, seventh batch (written, not yet built or run): the subprocess
-      runtime (`g_c_proc` in codegen_c.fd: PProc, PChild, the process table,
-      p_process_*, __p_child_*, fid_proc_*, about 600 lines of the generator)
-      and its five declarations are written only when a live function calls or
-      references a p_process_ builtin or a fid_proc_ function
-      (stdlib/process.fd calls them by those names); pruning off or
-      register-all keeps it. No symbol of the block is named outside it
-      (checked by grep). Left: build, a process test and hello's C with and
-      without; the file and environment parts.
-      Today: broad OS support is present even for print-only programs.
-      Done when: file-only, process-only and env-only programs carry distinct
-      measured dependency closures; WASI/sandbox failure behavior remains the
-      documented kind of failure.
-      Dec 18 (a copy of build/wide12/fid-dev.exe, built 10:24 from the
-      working tree, so the batches of Dec 4 are in it): the process, signal
-      and mmap parts hold. hello's C (619,313 bytes) has no p_process_,
-      fid_proc_, __p_child_, p_signal_ or p_mmap_ function. test_process has
-      the 24 process functions (+68 KB) and test_process_pipes the same,
-      test_signal_flags its 4 signal functions (+15 KB), test_cn91_mmap its
-      6 mmap functions (+115 KB); none has another part's. The four pass on
-      ccompile and emit. Still in hello: the 14 p_file_* functions and
-      p_getenv. Left: the file and environment parts.
-
 - [~] OM49. The always-required runtime core is minimal (M).
       Dec 4, eighth batch (written, not yet built or run): the minimal hosted
       runtime closure is defined in tests/tooling/om41-runtime-inventory.py

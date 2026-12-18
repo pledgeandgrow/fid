@@ -7730,6 +7730,8 @@ pub fn cg_reset_state() {
     g_c_json = true;
     g_c_proc = true;
     g_c_net = true;
+    g_c_file = true;
+    g_c_env = true;
     g_c_chan = true;
     g_c_sig = true;
     g_c_mmap = true;
@@ -7790,6 +7792,15 @@ var g_c_proc: bool = true;
 /// declarations stay. The async I/O workers (p_net_*, p_fs_read_async and
 /// the p_io_* helpers) go with it since Dec 18 (OM44's residue).
 var g_c_net: bool = true;
+
+/// OM46: the file builtins (p_file_read, _write, _exists, _append,
+/// _delete, _size, _hash, _mtime_ms, and the byte readers and writers of
+/// emit_file_write_bin_impl) likewise: only when a live function calls
+/// or references one. Their declarations stay.
+var g_c_file: bool = true;
+
+/// OM46: the environment builtins (p_getenv) likewise.
+var g_c_env: bool = true;
 
 /// OM45/OM46: three more parts of the runtime, each only when a live
 /// function calls or references one of its builtins: the channel calls
@@ -7869,6 +7880,16 @@ fn cg_om44_net_name(n: str) -> bool {
     return str_starts_with(n, "p_socket_") || str_starts_with(n, "p_unix_") || str_starts_with(n, "p_co_") || str_starts_with(n, "p_http_") || n == "p_net_send_file" || str_starts_with(n, "p_net_") || n == "p_fs_read_async" || str_starts_with(n, "p_io_") || n == "__p_zc_send_file";
 }
 
+/// OM46: a file builtin (the g_c_file gate).
+fn cg_om46_file_name(n: str) -> bool {
+    return str_starts_with(n, "p_file_");
+}
+
+/// OM46: an environment builtin (the g_c_env gate).
+fn cg_om46_env_name(n: str) -> bool {
+    return n == "p_getenv";
+}
+
 fn cg_is_thread_call(n: str) -> bool {
     return str_starts_with(n, "p_thread_") || str_starts_with(n, "p_co_") || str_starts_with(n, "p_executor_") || str_starts_with(n, "p_par") || str_starts_with(n, "p_task") || str_starts_with(n, "p_async") || str_starts_with(n, "p_future") || str_starts_with(n, "p_sched") || str_starts_with(n, "p_pool") || str_starts_with(n, "p_chan") || str_starts_with(n, "p_spawn") || str_starts_with(n, "p_worker") || str_starts_with(n, "p_timeout") || str_starts_with(n, "p_mutex") || str_starts_with(n, "p_gt_") || str_starts_with(n, "p_io_") || str_ends_with(n, "_async");
 }
@@ -7880,6 +7901,8 @@ fn cg_compute_bare_prims(module: IrModule) {
     g_c_json = true;
     g_c_proc = true;
     g_c_net = true;
+    g_c_file = true;
+    g_c_env = true;
     g_c_chan = true;
     g_c_sig = true;
     g_c_mmap = true;
@@ -7894,6 +7917,8 @@ fn cg_compute_bare_prims(module: IrModule) {
     var json: bool = false;
     var proc: bool = false;
     var net: bool = false;
+    var files: bool = false;
+    var envs: bool = false;
     var chan: bool = false;
     var sig: bool = false;
     var mmap: bool = false;
@@ -7932,6 +7957,12 @@ fn cg_compute_bare_prims(module: IrModule) {
                         if cg_om44_net_name(cn) {
                             net = true;
                         }
+                        if cg_om46_file_name(cn) {
+                            files = true;
+                        }
+                        if cg_om46_env_name(cn) {
+                            envs = true;
+                        }
                         if str_starts_with(cn, "p_chan_") {
                             chan = true;
                         }
@@ -7969,6 +8000,12 @@ fn cg_compute_bare_prims(module: IrModule) {
                         }
                         if cg_om44_net_name(rn) {
                             net = true;
+                        }
+                        if cg_om46_file_name(rn) {
+                            files = true;
+                        }
+                        if cg_om46_env_name(rn) {
+                            envs = true;
                         }
                         if str_starts_with(rn, "p_chan_") {
                             chan = true;
@@ -8044,6 +8081,8 @@ fn cg_compute_bare_prims(module: IrModule) {
     g_c_json = json;
     g_c_proc = proc;
     g_c_net = net || json;
+    g_c_file = files;
+    g_c_env = envs;
     g_c_chan = chan;
     g_c_sig = sig;
     g_c_mmap = mmap;
@@ -14770,6 +14809,8 @@ fn emit_runtime_fs_utf8(self: &mut CCodeGen) -> void {
 }
 
 fn emit_file_write_bin_impl(self: &mut CCodeGen) -> void {
+    // OM46: the file builtins only for a program that uses them (g_c_file)
+    if g_c_file {
     // Every byte of a file as one Vec element (binary-safe: keeps 0x00).
     wln(self, "PVec* p_file_read_bytes(const char* path) {");
     wln(self, "    PVec* v = p_vec_new();");
@@ -14849,6 +14890,7 @@ fn emit_file_write_bin_impl(self: &mut CCodeGen) -> void {
     wln(self, "    int c = fclose(f);");
     wln(self, "    return (w == (size_t)len && c == 0) ? 0 : -1;");
     wln(self, "}");
+    }
 }
 
 // roadmap L6C: whether a function calls p_dl_load or p_dl_find (gen_function
@@ -18353,6 +18395,8 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "}");
     // File I/O builtins
     emit_runtime_fs_utf8(self);
+    // OM46: the file builtins only for a program that uses them
+    if g_c_file {
     wln(self, "static char* p_file_read__raw(const char* path);");
     wln(self, "char* p_file_read(const char* path) { return p_str_own_c(p_file_read__raw(path)); }");
     // CI6: the I/O entry points fail, as on a missing file, when the
@@ -18417,6 +18461,7 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     // BG432: the size through a 64-bit seek (__p_fsize64)
     wln(self, "int64_t p_file_size(const char* path) { if (P_CAP_DENIED(P_CAP_FS)) return -1; FILE* f = __p_fopen(path, \"rb\"); if (!f) return -1; int64_t sz = __p_fsize64(f); fclose(f); return (sz < 0 || (uint64_t)sz >= ((uint64_t)1 << 48)) ? -1 : sz; }");
     wln(self, "int64_t p_file_hash(const char* path) { FILE* f = __p_fopen(path, \"rb\"); if (!f) return 0; uint64_t h = 0xcbf29ce484222325ULL; unsigned char buf[65536]; size_t n; while ((n = fread(buf, 1, sizeof buf, f)) > 0) { for (size_t i = 0; i < n; i++) { h ^= buf[i]; h *= 0x100000001b3ULL; } } fclose(f); return (int64_t)h; }");
+    }
     // Read a line from stdin - returns malloc'd string (caller must not free,
     // arena-managed). Returns NULL on EOF. Strips trailing \n and \r\n.
     wln(self, "static char* p_read_line__raw(void);");
@@ -18463,6 +18508,8 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "    buf[total] = 0;");
     wln(self, "    return buf;");
     wln(self, "}");
+    // OM46: the environment builtins only for a program that reads one
+    if g_c_env {
     // Environment variable builtins
     wln(self, "static char* p_getenv__raw(const char* name);");
     wln(self, "char* p_getenv(const char* name) { return p_str_copy_c(p_getenv__raw(name)); }");
@@ -18483,6 +18530,7 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "#endif");
     wln(self, "    return getenv(name);");
     wln(self, "}");
+    }
     // Command-line argument builtins - globals declared in emit_runtime_types
     wln(self, "int64_t p_argc(void) { return (int64_t)__p_argc; }");
     wln(self, "static char* p_argv__raw(int64_t index);");
@@ -19147,6 +19195,8 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "    if (stat(path, &st) != 0) return false;");
     wln(self, "    return (st.st_mode & S_IFMT) == S_IFDIR;");
     wln(self, "}");
+    // OM46: with the file builtins
+    if g_c_file {
     // D9: a file's last-write time in ms since the epoch (-1 when missing),
     // so a cache can key a file's hash by path, size and mtime
     wln(self, "int64_t p_file_mtime_ms(const char* path) {");
@@ -19163,6 +19213,7 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "    return (int64_t)st.st_mtime * 1000;");
     wln(self, "#endif");
     wln(self, "}");
+    }
     // BG469: the names in byte order (strcmp), as the machine layer gives
     // them (linux_runtime/sys.fd pert_dir_list) and pe_ir: the order does
     // not depend on the file system (NTFS, readdir's hash order)

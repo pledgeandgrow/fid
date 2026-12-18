@@ -1125,3 +1125,64 @@
       build that fails in three FID_C_GC=0 rows while the pass is
       still named, the C compiler's -O level, the base-right and the
       nothing-fixes ends).
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## E. Split the C runtime by feature (OM41–OM50)
+
+- [x] OM46. Process, filesystem and environment support are split (M).
+      Dec 4, eighth batch (written, not yet built or run): signals (`g_c_sig`:
+      p_signal_flags through p_signal_raise, from a live p_signal_ call) and
+      memory maps (`g_c_mmap`: the p_mmap_entry_t table, p_mmap_*, p_munmap,
+      p_msync) go the same way; their #includes stay. Left: build, a signal
+      and an mmap test.
+      Dec 4, seventh batch (written, not yet built or run): the subprocess
+      runtime (`g_c_proc` in codegen_c.fd: PProc, PChild, the process table,
+      p_process_*, __p_child_*, fid_proc_*, about 600 lines of the generator)
+      and its five declarations are written only when a live function calls or
+      references a p_process_ builtin or a fid_proc_ function
+      (stdlib/process.fd calls them by those names); pruning off or
+      register-all keeps it. No symbol of the block is named outside it
+      (checked by grep). Left: build, a process test and hello's C with and
+      without; the file and environment parts.
+      Today: broad OS support is present even for print-only programs.
+      Done when: file-only, process-only and env-only programs carry distinct
+      measured dependency closures; WASI/sandbox failure behavior remains the
+      documented kind of failure.
+      Dec 18 (a copy of build/wide12/fid-dev.exe, built 10:24 from the
+      working tree, so the batches of Dec 4 are in it): the process, signal
+      and mmap parts hold. hello's C (619,313 bytes) has no p_process_,
+      fid_proc_, __p_child_, p_signal_ or p_mmap_ function. test_process has
+      the 24 process functions (+68 KB) and test_process_pipes the same,
+      test_signal_flags its 4 signal functions (+15 KB), test_cn91_mmap its
+      6 mmap functions (+115 KB); none has another part's. The four pass on
+      ccompile and emit. Still in hello: the 14 p_file_* functions and
+      p_getenv. Left: the file and environment parts.
+      Dec 18 (build/goal-triage-1218/fid-head/fid.exe):
+      the file and environment parts are gated as
+      the others were (g_c_file: the 14 p_file_*
+      functions; g_c_env: p_getenv; each switched
+      on by a live call or reference of one of its
+      builtins; the declarations stay).
+      tests/tooling/om46-closures-check.py, new:
+      each probe carries its own part and no other,
+      and hello none. C bytes: hello 605,015; a
+      file program 610,504 (14 p_file_*); an env
+      program 617,525 (p_getenv); a process program
+      626,915 (24); a signal program 604,922 (4);
+      an mmap program 608,189 (7). The check fails
+      on fid-patch/fid-29.exe (10 findings: the
+      file and env parts were in every program).
+      om50-detection-check.py: g_c_file and g_c_env
+      on for their probes, hello without. The file,
+      env and sandbox tests pass on ccompile
+      (test_fs, test_fs_handles, test_fs_stream,
+      test_lib_fs, _copy, _view, test_files_spec,
+      test_env_var_unset, test_bg465_env_var_case;
+      test_capabilities and the nine test_sandbox
+      programs); tests/projects/embed passes (a call
+      without the FS capability fails as on a
+      missing file, with it reads: on the main
+      thread, a thread and a task); through the C
+      path to wasm32-wasi the file and env probes
+      run under wasmtime.
