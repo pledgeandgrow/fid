@@ -16,14 +16,14 @@
 # executable must print what `fid run` prints and exit 0. Run it on Windows
 # x64 and on Linux x86_64 (OM116 needs both).
 #
-#   FID=<compiler>   default release/fid.exe
+#   FID=<compiler>   default release/fid.exe (or the first argument)
 #   CC=<compiler>    default zig cc
 #   SRC=<program>    default tests/bootstrap/hello.fd
 #   OUT=<dir>        default build/om116 (the executables are kept)
 # Exit status: the number of builds that failed or printed something else.
 set -u
 cd "$(dirname "$0")/../.."
-FID=${FID:-release/fid.exe}
+FID="${1:-${FID:-release/fid.exe}}"
 export CC=${CC:-zig cc}
 SRC=${SRC:-tests/bootstrap/hello.fd}
 OUT=${OUT:-build/om116}

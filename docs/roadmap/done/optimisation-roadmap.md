@@ -673,3 +673,23 @@
       Dec 18: the CI run it waited for: size.yml passed its budget check on
       elf and wasm on Dec 14 (run 49312298448) and on Dec 17 (run 50175848893,
       7ecb4894). [x].
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## K. Pruning validation and hardening (OM101–OM120)
+
+- [x] OM117. Medium-program reduction is measured (M).
+      Today: only minimal hello is measured; OM40 demands at least 30% on a realistic
+      program.
+      Done when: a chosen realistic program (a compiler subsystem test or an example
+      using collections, strings and I/O) has before/after generated-C and binary
+      measurements in this file, meeting or explaining the 30% target.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree, `zig cc`, Windows x64): the chosen program is
+      tests/opt/corpus/om2_medium.fd (word frequencies: split, a HashMap, a
+      Vec of records sorted by hand, formatted output), measured with
+      `SRC=... tests/tooling/om116-hello-size.sh`. Generated C: 1,810,375
+      bytes before, 819,109 after (45% smaller). Executable: 405,504 before,
+      208,896 by default (48% smaller), 141,824 with `--size` (65% smaller),
+      266,332 through `fid emit`; each prints what `fid run` prints. The rows
+      are in the measurement table at the end of this file. [x].

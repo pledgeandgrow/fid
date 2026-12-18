@@ -97,6 +97,9 @@ programs today. Fix them first.
       tests/nattools has 105 gate scripts; only 8 are named by a workflow or script, so the allocator, splitting, argument-register and relink gates run by hand.
       Done when: a (nightly) workflow job runs every Linux-hostable gate, prints skips, and fails on any failure. Related: RL7, RL16.
       Dec 4 (written, not run): scripts/nattools-gates.sh runs every tests/nattools/*_check.sh, *_parity.sh and *_time.sh as `bash <gate> <fid>`, with a time limit each, prints PASS/FAIL/SKIP/TIMEOUT per gate and the totals, keeps each log, and exits 1 on a failure or timeout; tests/nattools/linux-skips.txt lists the 27 Windows, macOS/iOS and VM-only gates with the reason. verify-nightly.yml's `gates` job runs it on ubuntu with qemu-user and qemu-system, and uploads the logs; scripts/ci-wiring-check.sh requires it. Left: the first nightly run, and fixing or listing what it finds (gates written for a Windows host may assume WSL paths).
+      Dec 18: the nightly `gates` job (scripts/nattools-gates.sh) failed on
+      run 50012410373 (Dec 17) and 49809596591 (Dec 16). Its first runs exist;
+      which gate fails is in the run's log.
 
 ## Lowering and the IR (lower, ir, ssa, irverify, ir_ser)
 

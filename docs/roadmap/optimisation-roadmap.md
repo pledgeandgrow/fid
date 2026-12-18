@@ -1257,13 +1257,6 @@ trustworthy". They close before OM31–OM40 may flip to `[x]`.
       `emit` 221,543 bytes; each prints what `fid run` prints). Left: the
       Linux x86_64 rows.
 
-- [ ] OM117. Medium-program reduction is measured (M).
-      Today: only minimal hello is measured; OM40 demands at least 30% on a realistic
-      program.
-      Done when: a chosen realistic program (a compiler subsystem test or an example
-      using collections, strings and I/O) has before/after generated-C and binary
-      measurements in this file, meeting or explaining the 30% target.
-
 - [ ] OM118. Pruning is tier-one cross-platform (M).
       Today: all pruning evidence is Windows-only; Linux behavior is unmeasured.
       Done when: the same corpus produces identical live sets and semantically
@@ -1845,6 +1838,20 @@ printed what `fid run` prints.
 The Windows rows come from a copy of build/wide9/fid-dev.exe (Dec 18,
 03:17, `fid 0.8.9+dev`). Linux x86_64 is not measured yet: it needs a
 Linux build of `fid`.
+
+### A realistic program (OM117)
+
+The same build, host and script for tests/opt/corpus/om2_medium.fd (word
+frequencies: split, a HashMap, a Vec of records sorted by hand, formatted
+output). Its generated C is 1,810,375 bytes before and 819,109 after.
+
+| date | host | build | bytes | output vs fid run | how |
+|---|---|---|---|---|---|
+| 2026-12-18 | Windows x64 | before | 405504 | same | FID_C_PRUNE=0 FID_C_RT_ROOTS=all FID_C_STR_ROOTS=all FID_C_WO_GLOBALS=0 fid ccompile |
+| 2026-12-18 | Windows x64 | pruned | 208896 | same | fid ccompile |
+| 2026-12-18 | Windows x64 | size | 141824 | same | fid ccompile --size |
+| 2026-12-18 | Windows x64 | size-s | 141824 | same | fid ccompile --size, then strip |
+| 2026-12-18 | Windows x64 | native | 266332 | same | fid emit |
 
 ## Immediate order of attack
 
