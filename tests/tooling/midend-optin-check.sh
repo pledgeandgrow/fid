@@ -38,7 +38,8 @@ if [ ${#TESTS[@]} -eq 0 ]; then
            match_range struct_copy_vec struct_eq struct_reassign generic_struct \
            generics_full vec_loop vec_math vec_builtins vec_filled vec_f64 \
            hashmap hashmap_int_keys closure_capture lang_features grid_safe \
-           opt_dce verify_opt_dse_sccp_iv lib_bigint str_reclaim xml_spec; do
+           opt_dce verify_opt_dse_sccp_iv lib_bigint str_reclaim xml_spec \
+           midend_inline2_limits ssa_exit_bound machine_rvc std_haptics; do
     [ -f "tests/bootstrap/test_$t.fd" ] && TESTS+=("tests/bootstrap/test_$t.fd")
   done
 fi

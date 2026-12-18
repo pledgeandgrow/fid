@@ -624,3 +624,51 @@
       interpreter with every compiler, the known gap FC39). The emit
       lane of the suite: 1,415 passed of the 1,473 tests it reached; its
       five failures are the passes of FC123, each right with them off.
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## Found by the Dec 18 pass on the small roadmap goals
+
+- [x] BG510. `FID_IROPT_ON=switch` miscompiles
+  tests/bootstrap/test_midend_inline2_limits.fd (S, wrong result).
+  With only that mid-end pass on, `fid emit` of the test prints `23`
+  where line 4 of its expected output is `2048`; with the pass off the
+  test passes. The same on the 13:08 build of the working tree
+  (build/goal-vec-native/fid-final-opt.exe) and on a build of HEAD
+  bcb61b2d. Found Dec 18 by the emit lane of the suite, in the attempt
+  to close FC123; the pass stays opt-in. Repro:
+  `FID_IROPT_ON=switch python scripts/verify/expect.py --fid <fid>
+  --backends emit tests/bootstrap/test_midend_inline2_limits.fd`.
+      Dec 18 (build/goal-triage-1218/fid-head/fid.exe:
+      HEAD f1e959b8 with the fix): FID_IROPT_ON=switch on
+      tests/bootstrap/test_midend_inline2_limits.fd
+      is right on run, ccompile, emit and nat (2048,
+      where emit and nat gave 23). The cause: after
+      inlining, `mode` is a constant, so the chain's
+      tests compare two constants; ime_case_of took
+      the left one as a case, and the tree then
+      tested the key itself. It leaves a comparison
+      of two constants alone now: one folded test,
+      not a case of a chain.
+      tests/tooling/midend-optin-check.sh runs this
+      test and the three of BG511 and BG512.
+- [x] BG512. ipcp and switch on together miscompile two tests that
+  each leaves right (M, wrong result). With branchfold, simplify,
+  rotate, switch, ivsr and ipcp all on, `fid emit` of
+  tests/bootstrap/test_machine_rvc.fd prints `zero` where line 7
+  expects `other`, and of test_std_haptics.fd `11 ms amp 102` where
+  line 13 expects `12 ms amp 179`; with only ipcp on, only switch on,
+  or all six but either of the two, both pass. Measured Dec 18 on a
+  build of HEAD bcb61b2d with the six on by default. Repro:
+  `FID_IROPT_ON=ipcp,switch python scripts/verify/expect.py --fid <fid>
+  --backends emit tests/bootstrap/test_machine_rvc.fd
+  tests/bootstrap/test_std_haptics.fd`.
+      Dec 18 (the same build): BG510's fix closes
+      it. FID_IROPT_ON=ipcp,switch on
+      test_machine_rvc.fd and test_std_haptics.fd is
+      right on run, ccompile, emit and nat, and the
+      six opt-in passes together (branchfold,
+      simplify, rotate, switch, ivsr, ipcp) are
+      right on those two, test_midend_inline2_limits,
+      test_ssa_exit_bound and test_vec_builtins on
+      run and emit.

@@ -1818,16 +1818,6 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
 While closing small goals with a compiler built from the working tree
 (build/wide12, 10:24). The reproducer is in the entry.
 
-- [ ] BG510. `FID_IROPT_ON=switch` miscompiles
-  tests/bootstrap/test_midend_inline2_limits.fd (S, wrong result).
-  With only that mid-end pass on, `fid emit` of the test prints `23`
-  where line 4 of its expected output is `2048`; with the pass off the
-  test passes. The same on the 13:08 build of the working tree
-  (build/goal-vec-native/fid-final-opt.exe) and on a build of HEAD
-  bcb61b2d. Found Dec 18 by the emit lane of the suite, in the attempt
-  to close FC123; the pass stays opt-in. Repro:
-  `FID_IROPT_ON=switch python scripts/verify/expect.py --fid <fid>
-  --backends emit tests/bootstrap/test_midend_inline2_limits.fd`.
 - [ ] BG511. `FID_IROPT_ON=simplify` miscompiles
   tests/bootstrap/test_ssa_exit_bound.fd (S, wrong result). With only
   that pass on, `fid emit` of the test prints a garbage word where line
@@ -1836,17 +1826,6 @@ While closing small goals with a compiler built from the working tree
   bcb61b2d. Found Dec 18 by the emit lane of the suite (FC123). Repro:
   `FID_IROPT_ON=simplify python scripts/verify/expect.py --fid <fid>
   --backends emit tests/bootstrap/test_ssa_exit_bound.fd`.
-- [ ] BG512. ipcp and switch on together miscompile two tests that
-  each leaves right (M, wrong result). With branchfold, simplify,
-  rotate, switch, ivsr and ipcp all on, `fid emit` of
-  tests/bootstrap/test_machine_rvc.fd prints `zero` where line 7
-  expects `other`, and of test_std_haptics.fd `11 ms amp 102` where
-  line 13 expects `12 ms amp 179`; with only ipcp on, only switch on,
-  or all six but either of the two, both pass. Measured Dec 18 on a
-  build of HEAD bcb61b2d with the six on by default. Repro:
-  `FID_IROPT_ON=ipcp,switch python scripts/verify/expect.py --fid <fid>
-  --backends emit tests/bootstrap/test_machine_rvc.fd
-  tests/bootstrap/test_std_haptics.fd`.
 - [ ] BG513. A string literal that spells a function's name is
   written without its header in the C path (S, wrong result
   possible). `emit_string_consts` (compiler/codegen_c.fd) keeps
