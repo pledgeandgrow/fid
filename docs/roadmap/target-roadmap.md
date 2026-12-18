@@ -584,6 +584,7 @@
       declaration in a loop body rebinds the outer name for the rest of the
       function): the rename of the inner variable is the least edit, BG510's
       fix in lower.fd the general one. Neither built.
+      Dec 18 (a compiler built from HEAD bcb61b2d plus the fix, one stage with zig cc: build/goal-triage-1218/patchbuild/fid-dev.exe): compiler/ir_ser.fd `ir_module_load` reads the C callback entries into `cb_target`, so the module's `target` stays what the file says. tests/nattools/xt_ios_target_check.sh passes; without the fix it stopped at "emit-ir of aarch64-ios-simulator IR". The general cause is BG509 (not BG510, as the note above says); its fix in lower.fd is prepared. The target itself is unchanged: nothing has run on a Mac or an iPhone.
 - [ ] XT79. An iOS runtime (M): darwin.fd over libSystem calls only
       (iOS forbids raw system calls in App Store apps), the sandbox's paths.
 - [~] XT80. Running on the simulator (M): `xcrun simctl spawn` runs a
