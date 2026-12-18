@@ -1309,6 +1309,12 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       the way str and Vec already are. That is a type-system-wide
       change with four backends behind it — ownership work, not a
       bug patch.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): tests/leaks/escaping_closures.fd prints its expected output on
+      `emit` and on `emit --nat`; `CC="zig cc" fid run --leaks` (through
+      ccompile) reports "every block was freed". Left before closing: nested
+      map, enum and Option cases in the leak gate (tests/leaks has
+      ow3_closure_struct and escaping_closures for closures).
 
 ## Moved here on Dec 4 2026 from cons-roadmap.md
 

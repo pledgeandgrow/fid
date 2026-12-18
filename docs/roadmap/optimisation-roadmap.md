@@ -426,6 +426,13 @@ without a documented reason is also not done.
       Done when: definitions not in the correct post-mid-end live set are not
       emitted in executable mode; a negative symbol test proves absence and a
       forced dynamic-registration mode retains them.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): its checks in tests/tooling/om-c-prune-modes-check.sh pass (24
+      ok; the 3 failures are OM38's): FID_C_REGISTER_ALL=1 keeps and
+      registers a dead function, FID_C_PRUNE_DIAG=1 lists the dropped symbols,
+      and hello's C is 619,313 bytes pruned against 1,771,700 whole. Not seen
+      in the script: a symbol test that proves a dead definition is absent
+      from the executable.
 
 - [x] OM32. Prototypes match emitted symbols (S).
       Verified Dec 6 with build/ci-audit/fid-final-windows-c/fid.exe (fid 1.0.0+dev, tree 9350205a): om-c-prune-modes-check.sh passes "ok om32 hello C compiles with -Werror=missing-prototypes" (log build/om10/om-c-prune2.log).
@@ -487,6 +494,12 @@ without a documented reason is also not done.
       Done when: `--lib`, object-like outputs, exported functions, interrupt
       entry points and no-main modules use explicit external roots; negative
       pruning still applies to their private implementation.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): the om38 part of tests/tooling/om-c-prune-modes-check.sh: 3
+      failed: the `--lib` C (none) is wrong, the `--lib` header misses the
+      export, and a no-main module lost functions. The other 24 checks pass.
+      So the library and no-main roots do not hold on the current tree: a
+      compiler fix (codegen_c.fd or main.fd, library mode).
 
 - [>] OM40. Emitted Fides-generated code is measurably smaller (M). → merged into CN38 (cons-roadmap.md), Dec 4 2026; its text is kept there.
 
@@ -613,6 +626,11 @@ without a documented reason is also not done.
       Done when: these primitives appear only for targets/configurations that
       expose them; Windows/Linux hosted generated C contains none unless
       explicitly imported.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): its two checks in tests/tooling/om-c-prune-modes-check.sh pass on
+      Windows: the hosted hello C has no port I/O, MSR, APIC or
+      physical-memory primitive, and a program that calls p_serial_putc still
+      builds and runs. Left: the Linux side (no Linux on this machine).
 
 - [~] OM48. Profiling and introspection are conditional (S).
       Today: profiling anchors, function tables and lookup machinery can be
@@ -621,6 +639,11 @@ without a documented reason is also not done.
       Done when: profiling/introspection data is emitted only when enabled or
       observably used, while panic metadata required by default remains small
       and correct.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): its two checks in tests/tooling/om-c-prune-modes-check.sh pass:
+      under `--size` the C has no profiler anchor or FID_PROF sampler, and a
+      program that calls p_prof_* keeps the sampler. Left: the byte
+      measurement of what `--size` saves here, and its doc row.
 
 - [~] OM49. The always-required runtime core is minimal (M).
       Dec 4, eighth batch (written, not yet built or run): the minimal hosted
@@ -768,6 +791,11 @@ without a documented reason is also not done.
       Done when: compiler-driven default optimized minimal hello is no larger
       than 260 KB on Windows/Linux after GC alone, with correctness gates green;
       further reductions are attributed separately to pruning/runtime work.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): the default `fid ccompile` hello is 166,912 bytes on Windows x64
+      (before the pruning and GC work: 396,800), under the 260 KB; `--size`
+      gives 112,640 (tests/tooling/om116-hello-size.sh). Left: Linux x86_64
+      and the correctness gates on that build.
 
 ## G. Generate better C (OM61–OM70)
 
@@ -1276,6 +1304,12 @@ trustworthy". They close before OM31–OM40 may flip to `[x]`.
       Done when: compiler-driven minimal hello executable size is measured on Windows
       x64 and Linux x86_64 and recorded in this file's measurement table, before and
       after, with identical program output.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): tests/tooling/om116-hello-size.sh: 0 failed on Windows x64; the
+      rows are in the measurement table at the end of this file (before
+      396,800; pruned 166,912; `--size` 112,640; stripped 112,640; native
+      `emit` 221,543 bytes; each prints what `fid run` prints). Left: the
+      Linux x86_64 rows.
 
 - [ ] OM117. Medium-program reduction is measured (M).
       Today: only minimal hello is measured; OM40 demands at least 30% on a realistic
@@ -1848,6 +1882,23 @@ Fides' differentiators are effects, capabilities, regions, constant-time/secret 
 - [ ] OM220. Optimized Fides has public end-state evidence (L).
       Today: performance and size evidence is spread across changelogs, benchmark notes and partial measurements.
       Done when: one reproducible report compares Fides unoptimized, Fides optimized, C, Rust and Zig on fixed semantic benchmarks across tier-one targets, including binary size, runtime, compile time, memory and correctness evidence; the roadmap is updated from that report.
+
+## Measurement table: the minimal hello executable (OM116, OM60)
+
+`tests/tooling/om116-hello-size.sh` prints these rows. Each build
+printed what `fid run` prints.
+
+| date | host | build | bytes | output vs fid run | how |
+|---|---|---|---|---|---|
+| 2026-12-18 | Windows x64 | before | 396800 | same | FID_C_PRUNE=0 FID_C_RT_ROOTS=all FID_C_STR_ROOTS=all FID_C_WO_GLOBALS=0 fid ccompile |
+| 2026-12-18 | Windows x64 | pruned | 166912 | same | fid ccompile |
+| 2026-12-18 | Windows x64 | size | 112640 | same | fid ccompile --size |
+| 2026-12-18 | Windows x64 | size-s | 112640 | same | fid ccompile --size, then strip |
+| 2026-12-18 | Windows x64 | native | 221543 | same | fid emit |
+
+The Windows rows come from a copy of build/wide9/fid-dev.exe (Dec 18,
+03:17, `fid 0.8.9+dev`). Linux x86_64 is not measured yet: it needs a
+Linux build of `fid`.
 
 ## Immediate order of attack
 
