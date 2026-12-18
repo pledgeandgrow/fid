@@ -940,6 +940,23 @@ get the result without a copy.
       matmul measured with copies counted; a Fides-made DLPack capsule
       (needs a C-callable Fides deleter) and the zero-copy path into
       stdlib/tensor.fd; then [x].
+      Dec 18 (fid-1308, Python 3.14.0 with its
+      python3.dll, NumPy 2.4.3, Windows):
+      tests/tooling/numpy-bridge-check.sh, all
+      passed on ccompile and emit in 17 s (a NumPy
+      array as a Fides view, Fides buffers in NumPy
+      with the owner count following the arrays,
+      DLPack both ways); tests/tooling/
+      python-embed-check.sh, all passed on both in
+      25 s (NumPy's sum and arange, a matplotlib
+      PNG of 17,636 bytes, 1e5 calls, an
+      exception's text). Left: the Linux legs (a
+      Linux fid and a Python with NumPy in WSL),
+      the macOS leg, the checked-allocator
+      use-after-release test, the 4096² matmul
+      with the copies counted, a Fides-made DLPack
+      capsule and the zero-copy path into
+      stdlib/tensor.fd.
 
 - [~] AI53. Calling Python from Fides (M).
       Embedding: `py.import("numpy")`, calls, conversions both ways,

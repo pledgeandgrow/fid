@@ -312,6 +312,27 @@ continuously proven; compiler-wide evidence alone does not complete an item.
 - [ ] MM84. Lifecycle stage 4: integrate the mechanism into the main copy/string/scan-heavy path (L).
 
 - [ ] MM85. Lifecycle stage 5: enforce correctness invariants with verifier, leak, race and conformance gates (M).
+      Dec 18 (fid-patch/fid-29.exe, the build of
+      the first round; Windows): the gates of the
+      C pruning with pruning on pass.
+      tests/tooling/om-c-prune-modes-check.sh:
+      28 ok (with fid-1308, built before OM47 and
+      OM38 were closed, its om47 and om38 no-main
+      lines fail). om50-feature-gate-check.py:
+      10 flags, no gated function named outside
+      its gate. om50-detection-check.py: 8 of its
+      10 flags clean; left are g_c_net's residue in
+      hello's C (OM44B, written) and p_select_wait
+      under g_c_chan (a builtin of a working tree
+      that no built compiler has).
+      om52-section-gc-check.sh: ok (10 lines).
+      om116-hello-size.sh: 0 failed (398,336 bytes
+      before, 112,640 with --size). Left: the
+      verifier, leak, race and conformance legs
+      over a program built with every pruning
+      switch off against one with them on; and
+      the same gates once MM83 and MM84's
+      reduction exists.
 
 - [ ] MM86. Lifecycle stage 6: make serialization or deterministic ordering stable across processes and platforms (M).
 
