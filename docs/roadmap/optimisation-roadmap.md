@@ -562,6 +562,25 @@ without a documented reason is also not done.
       (zig cc, run in WSL; 3 of 3 files). om2_sockets' C is 23,559 bytes over
       hello's (p_socket_ 10 names, p_unix_ 3, __p_zc_send_file,
       p_co_connect/send/recv). Left: the residue.
+      Dec 18 (build/goal-triage-1218/fid-head/fid.exe):
+      the nine names that were left are gated with
+      the sockets (p_net_*, p_fs_read_async and the
+      p_io_* helpers switch g_c_net on as the socket
+      names do). hello's C (605,015 bytes) defines
+      none of p_net_connect, _read, _write, _close,
+      p_co_accept, __p_co_nonblock, p_io_spawn,
+      p_io_worker and p_fs_read_async; a socket
+      program keeps all 28 functions of the gate;
+      om2_sockets.fd, test_http.fd and
+      test_socket_write_closed_peer.fd pass on
+      ccompile, emit and nat; a program that only
+      calls p_net_connect builds and runs.
+      om50-detection-check.py: g_c_net clean for
+      its probe and for hello. Left: the scheduler's
+      event loop is in every program (56 functions
+      in hello: __p_ev_*, __p_co_*, p_co_*,
+      p_executor_*, p_task_*, p_thread_*), and a
+      socket program's closure on Linux.
 
 - [~] OM45. Concurrency is a separately selected feature (M).
       Dec 4, eighth batch (written, not yet built or run): channels go first:
