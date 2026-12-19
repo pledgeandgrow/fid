@@ -68,10 +68,14 @@ build() {   # build <image> <test> <target>: FID_VERIFY=1
 # runs <image> <target>: its output (stderr too), or nothing when it
 # cannot run here (return 2)
 runs() {
-    local r
+    local r dir base
     r=$(runner "$2")
     [ "$r" = no ] && return 2
-    timeout 300 $r "$1" 2>&1 | tr -d '\r'
+    dir=$(dirname "$1")
+    base=$(basename "$1")
+    # Start beside the image: WSL inherits and maps the Windows working
+    # directory, while an absolute Git Bash or /mnt path may be rewritten.
+    (cd "$dir" && timeout 300 $r "./$base" 2>&1 | tr -d '\r')
 }
 
 TARGETS="x86_64-linux aarch64-linux riscv64-linux"

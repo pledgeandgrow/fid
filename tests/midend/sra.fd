@@ -1,0 +1,132 @@
+// Scalar replacement of aggregates (iropt_me.fd `sra`, OM140): local struct
+// fields and fixed-array elements at constant indices become scalar slots.
+// Dynamic indices, escaping aggregates, ownership drops and zeroization stay
+// memory-based. The enum case exercises tag/payload layout; the aliasing call
+// must observe the original aggregate, not disconnected scalar temporaries.
+//
+//@ pass: sra
+// Keep promote on for IR assertions: it removes the temporary pointer slot
+// that mutable array indexing creates before the mid-end pipeline runs.
+//@ ir-off: inline,inline2,inlineclo
+//@ ir: struct_local|; 1 block(s), 5 instruction(s)
+//@ ir: array_local|; 11 block(s), 15 instruction(s)
+//@ ir: struct_copy_local|; 1 block(s), 7 instruction(s)
+//@ ir: array_dynamic|; 13 block(s), 98 instruction(s)
+//@ ir: array_dynamic|%5 = alloca [i64; 3] in stack    ; line 74
+//@ ir: array_escaped|; 7 block(s), 77 instruction(s)
+//@ ir: array_escaped|%4 = alloca [i64; 3] in stack    ; line 84
+//@ ir: enum_local|; 3 block(s), 5 instruction(s)
+//@ ir: owned_local|; 1 block(s), 20 instruction(s)
+//@ ir: owned_local|%2 = alloca struct.Owned in stack    ; line 99
+//@ ir: zeroized_local|; 9 block(s), 46 instruction(s)
+//@ ir: zeroized_local|%4 = alloca [i64; 3] in stack    ; line 104
+//@ ir: array_float|; 9 block(s), 12 instruction(s)
+//@ ir: array_narrow|; 9 block(s), 12 instruction(s)
+//
+// Expected output:
+// struct 34
+// array 41
+// copy 134
+// dynamic 12 12 32
+// escaped 10 90 30
+// enum 44
+// owned 3
+// zeroized 6
+// float 5.75
+// narrow 12
+
+struct Triple {
+    x: i64,
+    y: i64,
+    z: i64,
+}
+
+enum Number {
+    One(i64),
+    Two(i64, i64),
+}
+
+struct Owned {
+    text: str,
+}
+
+fn struct_local(a: i64, b: i64, c: i64) -> i64 {
+    var p: Triple = Triple { x: a, y: b, z: c };
+    p.y = p.y + 7;
+    return p.x + p.y + p.z;
+}
+
+fn array_local(a: i64, b: i64, c: i64) -> i64 {
+    var values: [i64; 3] = [a, b, c];
+    values[1] = values[1] + 7;
+    return values[0] + values[1] + values[2];
+}
+
+fn struct_copy_local(a: i64, b: i64, c: i64) -> i64 {
+    var original: Triple = Triple { x: a, y: b, z: c };
+    var copy: Triple = original;
+    copy.y = copy.y + 7;
+    original.x = 100;
+    return copy.x + copy.y + copy.z + original.x;
+}
+
+fn array_dynamic(a: i64, b: i64, c: i64, i: i64) -> str {
+    var values: [i64; 3] = [a, b, c];
+    values[i] = values[i] + 10;
+    return f"{values[0]} {values[1]} {values[2]}";
+}
+
+fn set_second(values: &mut [i64; 3], x: i64) {
+    values[1] = x;
+}
+
+fn array_escaped(a: i64, b: i64, c: i64) -> str {
+    var values: [i64; 3] = [a, b, c];
+    set_second(&mut values, 90);
+    return f"{values[0]} {values[1]} {values[2]}";
+}
+
+fn enum_local(x: i64) -> i64 {
+    var n: Number = Number::Two(x, 4);
+    match n {
+        Number::One(v) => { return v; }
+        Number::Two(a, b) => { return a * b; }
+    }
+    return 0;
+}
+
+fn owned_local(x: str) -> i64 {
+    var value: Owned = Owned { text: x };
+    return value.text.len();
+}
+
+fn zeroized_local(a: i64, b: i64, c: i64) -> i64 {
+    @zeroize var values: [i64; 3] = [a, b, c];
+    return values[0] + values[1] + values[2];
+}
+
+fn array_float(a: f64, b: f64) -> f64 {
+    var values: [f64; 2] = [a, b];
+    values[1] = values[1] + 0.5;
+    return values[0] + values[1];
+}
+
+fn array_narrow(a: i32, b: i32) -> i32 {
+    var values: [i32; 2] = [a, b];
+    values[1] = values[1] + 2;
+    return values[0] + values[1];
+}
+
+fn main() -> i64 {
+    println(f"struct {struct_local(1, 20, 6)}");
+    println(f"array {array_local(1, 30, 3)}");
+    println(f"copy {struct_copy_local(1, 20, 6)}");
+    println(f"dynamic {array_dynamic(2, 12, 32, 0)}");
+    println(f"escaped {array_escaped(10, 20, 30)}");
+    println(f"enum {enum_local(11)}");
+    println("owned " + int_to_str(owned_local("abc")));
+    println(f"zeroized {zeroized_local(1, 2, 3)}");
+    println(f"float {array_float(1.25, 4.0)}");
+    println(f"narrow {array_narrow(3, 7)}");
+    return 0;
+}

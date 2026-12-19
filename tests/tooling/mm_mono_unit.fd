@@ -1,0 +1,152 @@
+// MM11-MM20: structural type keys, compact instance ids and legacy-name parity.
+// Expected output:
+// function name: id__Vec__Item
+// method name: Box__make__i64
+// structural keys: distinct and repeatable
+// numeric seen: compact
+// legacy collision: still deduplicated
+use core;
+use compiler::ast;
+use compiler::mono;
+use compiler::sym;
+
+fn subst_of(ty: Type) -> Vec<SubstEntry> {
+    var s: Vec<SubstEntry> = Vec::new();
+    s.push(SubstEntry_new("T", ty));
+    return s;
+}
+
+fn params() -> Vec<str> {
+    var p: Vec<str> = Vec::new();
+    p.push("T");
+    return p;
+}
+
+fn main() -> i64 {
+    var args: Vec<Type> = Vec::new();
+    args.push(Type::Named("Item"));
+    var generic: Type = Type::Generic("Vec", args);
+    var s: Vec<SubstEntry> = subst_of(generic);
+    var a: str = mangle("id", s, params());
+    var b: str = mangle("id", s, params());
+    if a != "id__Vec__Item" || b != a {
+        println("function name changed");
+        return 1;
+    }
+    if sym_runtime_on() && (a as i64) != (b as i64) {
+        println("instance name not canonical");
+        return 1;
+    }
+    println("function name: " + a);
+    var ms: Vec<SubstEntry> = subst_of(Type::I64);
+    var mn: str = mangle_method("Box", "make", ms, params());
+    if mn != "Box__make__i64" {
+        println("method name changed");
+        return 1;
+    }
+    println("method name: " + mn);
+
+    var left: Type = Type::Assoc("Left", "Trait", "Item", Vec::new());
+    var right: Type = Type::Assoc("Right", "Trait", "Item", Vec::new());
+    if mono_type_key(left) == mono_type_key(right) || mono_type_key(left) != mono_type_key(Type::Assoc("Left", "Trait", "Item", Vec::new())) {
+        println("structural assoc identity failed");
+        return 1;
+    }
+    if mono_function_key("id", s, params()) != mono_function_key("id", s, params()) {
+        println("instance key not repeatable");
+        return 1;
+    }
+    println("structural keys: distinct and repeatable");
+
+    var variants: Vec<Type> = Vec::new();
+    variants.push(Type::I8);
+    variants.push(Type::I16);
+    variants.push(Type::I32);
+    variants.push(Type::I64);
+    variants.push(Type::I128);
+    variants.push(Type::U8);
+    variants.push(Type::U16);
+    variants.push(Type::U32);
+    variants.push(Type::U64);
+    variants.push(Type::U128);
+    variants.push(Type::F32);
+    variants.push(Type::F64);
+    variants.push(Type::Bool);
+    variants.push(Type::Str);
+    variants.push(Type::Void);
+    variants.push(Type::Never);
+    variants.push(Type::Infer);
+    variants.push(Type::Named("N"));
+    variants.push(Type::Array(Box::new(Type::I8), 2));
+    variants.push(Type::ArrayConst(Box::new(Type::I8), "N"));
+    variants.push(Type::Ref(Box::new(Type::I8), false));
+    variants.push(Type::Ref(Box::new(Type::I8), true));
+    variants.push(Type::RawPtr(Box::new(Type::I8), false));
+    variants.push(Type::RawPtr(Box::new(Type::I8), true));
+    variants.push(Type::Generic("G", args));
+    var tuple_args: Vec<Type> = Vec::new();
+    tuple_args.push(Type::I8);
+    variants.push(Type::Tuple(tuple_args));
+    var fn_params: Vec<Type> = Vec::new();
+    fn_params.push(Type::I8);
+    variants.push(Type::Func(fn_params, Box::new(Type::I64)));
+    variants.push(Type::Assoc("T", "Tr", "Item", Vec::new()));
+    variants.push(Type::Dyn("D"));
+    var dims: Vec<ShapeDim> = Vec::new();
+    dims.push(ShapeDim::Known(1));
+    dims.push(ShapeDim::Symbolic("N"));
+    variants.push(Type::ShapedTensor(Box::new(Type::F32), dims));
+    var keys: Vec<str> = Vec::new();
+    var vi: i64 = 0;
+    while vi < variants.len() {
+        var key: str = mono_type_key(variants.get(vi));
+        if str_len(key) == 0 || key != mono_type_key(variants.get(vi)) {
+            println("AST variant key not repeatable");
+            return 1;
+        }
+        var ki: i64 = 0;
+        while ki < keys.len() {
+            if keys.get(ki) == key {
+                println("different AST variants merged");
+                return 1;
+            }
+            ki = ki + 1;
+        }
+        keys.push(key);
+        vi = vi + 1;
+    }
+    println("all AST variants: unique and repeatable");
+
+    var ctx: MonoCtx = MonoCtx_new();
+    if !MonoCtx_seen_insert(&mut ctx, a) || MonoCtx_seen_insert(&mut ctx, b) {
+        println("numeric instance deduplication failed");
+        return 1;
+    }
+    if mono_instance_key_count() > 0 {
+        if ctx.seen_ids.len() != 1 {
+            println("instance was not keyed numerically");
+            return 1;
+        }
+    } else if ctx.seen_ids.len() != 0 {
+        println("disabled fallback used numeric ids");
+        return 1;
+    }
+    if mono_instance_key_count() > 0 {
+        println("numeric seen: compact");
+    } else {
+        println("numeric seen: string fallback");
+    }
+
+    // Assoc's legacy mangled name omits the receiver. Distinct full structural
+    // keys must not turn that existing name collision into two instances.
+    var la: str = mangle("assoc", subst_of(left), params());
+    var ra: str = mangle("assoc", subst_of(right), params());
+    if la != ra || !MonoCtx_seen_insert(&mut ctx, la) || MonoCtx_seen_insert(&mut ctx, ra) {
+        println("legacy name collision behavior changed");
+        return 1;
+    }
+    println("legacy collision: still deduplicated");
+    p_eprint_str("mono keys: " + int_to_str(mono_instance_key_count()) + " names, " + int_to_str(mono_instance_key_hits()) + " repeats\n");
+    mono_instance_key_close();
+    return 0;
+}

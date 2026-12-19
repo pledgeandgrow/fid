@@ -49,6 +49,7 @@ Read [AGENTS.md](AGENTS.md) and [architecture.md](docs/reference/architecture.md
 | [reference/stability.md](docs/reference/stability.md) | Stability promise, releases, language-change rules. |
 | [reference/releasing.md](docs/reference/releasing.md) | How to cut a release. |
 | [roadmap/roadmap.md](docs/roadmap/roadmap.md) | Roadmap index: open goals per subject file, next free IDs. Finished goals are in [roadmap/done/](docs/roadmap/done/). |
+| [roadmap/optional-roadmap.md](docs/roadmap/optional-roadmap.md) | The 50-language feature scan with verdicts; holds no goals — adopted items are promoted into the subject files. |
 | [reference/goal-workflow.md](docs/reference/goal-workflow.md) | How a roadmap goal is worked and closed. |
 
 ### The language
@@ -165,7 +166,7 @@ ships as `fid.exe`. The Nov 9 per-module audits are archived in
 | **Front end** | |
 | [token.fd](compiler/token.fd) | Token kinds, raw-discriminant tags |
 | [lexer.fd](compiler/lexer.fd) | Source → tokens (`5e3` still lexes as `5`, `e3`) |
-| [parser.fd](compiler/parser.fd) | Tokens → AST: f-strings, turbofish, spawn/cancel scopes, `@secret` flag |
+| [parser.fd](compiler/parser.fd) | Tokens → AST: f-strings, turbofish, spawn/cancel scopes, `@secret` flag, `Vec<E..>` sequential-type markers |
 | [ast.fd](compiler/ast.fd) | AST types and shared helpers |
 | [ast_ser.fd](compiler/ast_ser.fd) | Binary AST codec ("FIDA" + hash): the checked stdlib/runtime artifact in `.fidcache` so later compiles skip lexing/parsing (CS2) |
 | [comptime_eval.fd](compiler/comptime_eval.fd) | `comptime gen` and compile-time substitution |
@@ -176,9 +177,9 @@ ships as `fid.exe`. The Nov 9 per-module audits are archived in
 | [secrecy.fd](compiler/secrecy.fd) | `@secret`/`@sensitive` information flow (runs only when a program uses them) |
 | [borrowck.fd](compiler/borrowck.fd) | Borrow checker: NLL, field borrows, `for`-loop invalidation (`--borrowck=warn` prints nothing) |
 | [cowcheck.fd](compiler/cowcheck.fd) | `FIDES_COW_CHECK=1` report; use/change walkers the ownership lowering uses |
-| [lockcheck.fd](compiler/lockcheck.fd) | Lock-order analysis across the call graph (CA4): a held-lock cycle is a compile-time error; only module without a file-analysis page |
+| [lockcheck.fd](compiler/lockcheck.fd) | Lock-order analysis across the call graph (CA4): a held-lock cycle is a compile-time error |
 | **IR and lowering** | |
-| [lower.fd](compiler/lower.fd) | AST → SSA IR; inserts every ownership dup/drop/move (proposal 0004, `LOWER_*` switches) |
+| [lower.fd](compiler/lower.fd) | AST → SSA IR; inserts every ownership dup/drop/move (proposal 0004, `LOWER_*` switches) and lowers the experimental `Vec<E..>` variant-stream calls |
 | [reach.fd](compiler/reach.fd) | Functions `emit` lowers: what main reaches, core and runtime, names in strings (`FID_LOWER_ALL=1` lowers everything) |
 | [ir.fd](compiler/ir.fd) | IR types and instructions, `fn_index`/`str_index`/`inst_at`, verify, reachability, dead-function removal |
 | [checks.fd](compiler/checks.fd) | Drops proven checks: counted loops, integer ranges, `Vec::filled` bounds (C and native) |
@@ -206,7 +207,7 @@ ships as `fid.exe`. The Nov 9 per-module audits are archived in
 | [nat_thumb.fd](compiler/nat_thumb.fd) | Cortex-M (ARMv7-M, Thumb-2) code generator over nat_enc's `t2_*`/`t_*` encoders (PL5) |
 | [mir.fd](compiler/mir.fd) | The machine IR (MIR) nat_ir selects into (Cranelift VCode shape; MI1) |
 | [image_writer.fd](compiler/image_writer.fd) | The one writer of executable/object files (TG13): sections, relocations, symbol tables for ELF, PE/COFF and Mach-O |
-| [disasm.fd](compiler/disasm.fd) | `fid disasm`: disassembler for the machine layer's output on x86-64, AArch64, RV64; reads .fd through emit and exe files directly (TG5) |
+| [disasm.fd](compiler/disasm.fd) | `fid disasm`: disassembler for the machine layer's output on x86-64, AArch64, RV64; reads .fd through emit and PE/ELF executable files directly, excluding embedded non-code tables (TG5, FC97) |
 | [asm_x86.fd](compiler/asm_x86.fd) | x86-64 encoder of `asm!` templates shared by pe_ir and nat_ir |
 | [pdb.fd](compiler/pdb.fd) | PDB (MSF 7.00) program databases for Windows images (DB3/N9): `fid emit -g` writes `<out>.pdb` on pe_ir and `--nat` |
 | [pgo.fd](compiler/pgo.fd) | Profile-guided optimization (OP30): `fid run --profile out.prof` counts calls; `emit --profile-use` consumes it |
@@ -225,7 +226,7 @@ ships as `fid.exe`. The Nov 9 per-module audits are archived in
 | [scribe.fd](compiler/scribe.fd) | `fid doc`/`fid scribe`: documentation generator |
 | [veil.fd](compiler/veil.fd) | `fid veil`: coverage |
 | [ark.fd](compiler/ark.fd) | `fid ark`: package manager (init, add, install, lock, workspaces) |
-| [debugger.fd](compiler/debugger.fd) | `fid debug`: interactive IR debugger — breakpoints, stepping, `print` (wired via main's `cmd_debug` → `Debugger_run`) |
+| [debugger.fd](compiler/debugger.fd) | `fid debug`: interactive IR debugger — breakpoints, stepping, `print`; `fid debug --dap` speaks the Debug Adapter Protocol (FC147) |
 | **Retired PIR path — deleted from the tree** | |
 | pir, opt, regalloc, peephole, codegen_x64/arm64/riscv, coff, macho, pe, arm64_enc, riscv_enc, runtime_linux/arm64/riscv, codegen | | removed; the native path is pe_ir (Windows) and nat_ir (ELF/Mach-O/`--nat`) |
 | **Not reached from main.fd** | |
@@ -235,12 +236,12 @@ ships as `fid.exe`. The Nov 9 per-module audits are archived in
 
 ## Source — Compiler Core (src/) — BOOTSTRAP REFERENCE
 
-> **Note:** The Rust source is the bootstrap reference implementation. It is used
-> to generate the first-generation C (`fides-c.c`) from the self-hosted compiler
-> source (`compiler/*.fd`), and it holds the test harness (`fidesc test`).
-> It is needed when `compiler/*.fd` changes and the bootstrap chain must be
-> regenerated; the installer also ships it as `fidesc.exe` (its `emit`
-> makes native Windows executables without a C compiler).
+> **Note:** The Rust source is the frozen `fidesc` implementation. Normal
+> builds do not use it: they start from the pinned self-hosted stage 0. It
+> still runs the Rust test harness (`fidesc test`), is shipped by the Windows
+> installer as `fidesc.exe`, and is the starting point of the experimental
+> cold-bootstrap proof. The tables below describe that frozen implementation's
+> own older pipeline, not the self-hosted compiler in `compiler/*.fd`.
 
 The front-end and middle-end pipeline: source → tokens → AST → types → IR.
 
@@ -423,6 +424,8 @@ The scripts you reach for first:
 | [bootstrap.sh](scripts/bootstrap.sh) | Multi-stage bootstrap: builds c1…cN and checks the C fixpoint. `RELEASE=1` builds 3 stages, installs `release/fid.exe` and smoke-tests it from an installed layout. |
 | [build-selfhost.sh](scripts/build-selfhost.sh) | Builds in ignored `build/selfhost/`, publishes only `release/fid-dev(.exe)`. |
 | [docs-check.py](scripts/docs-check.py) | Checks tracked Markdown for valid UTF-8 and resolving local file/anchor links; runs in the main CI gates. |
+| [feature-tables.py](scripts/feature-tables.py) | Regenerates positioning.md's comparison tables from docs/reference/features.json and checks their evidence. |
+| [builtin-coverage.py](scripts/builtin-coverage.py) | Classifies every interpreter builtin as implemented, refused, silent, core or unhandled; enforced against `scripts/builtin-silent-baseline.txt`. |
 | [tier1.sh](scripts/tier1.sh) / [tier2.sh](scripts/tier2.sh) | Platform suites called by `.github/workflows/main.yml` (what each lane checks: `docs/reference/tier-checks.md`). |
 | [cross-test.sh](scripts/cross-test.sh) | Build + run the suite for a cross target under qemu/Node; `NATIVE=1` uses `fid emit` instead of C. |
 | [leak-check.sh](scripts/leak-check.sh) | tests/leaks: output + "every block was freed" gate. |

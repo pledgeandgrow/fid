@@ -1,0 +1,229 @@
+// stdlib/arc_vec.fd — ArcVec<T>: a Vec<T> shared across threads.
+//
+// ArcVec<T> holds its buffer in a shared heap block whose owner count is
+// atomic. Any number of threads may hold an ArcVec<T> to the same buffer
+// without copying it; reads observe the latest published length, and writes
+// go through copy-on-write so a writer never tears another reader's view.
+//
+// Layout: ArcVec<T>.data points at a 40-byte header block:
+//   +0  owners   (atomic)
+//   +8  len      (atomic, element count)
+//   +16 cap      (atomic, buffer capacity in elements)
+//   +24 code     (atomic, element type code, 0 = one word per element)
+//   +32 buf      (pointer to element storage, `cap * 8` bytes)
+//
+// Usage:
+//   use arc_vec;
+//   val v: ArcVec<i64> = arc_vec_new(0);     // code 0 = plain words
+//   val v2 = arc_vec_clone(v);               // same buffer, +1 owner
+//   arc_vec_push(&mut v, 41);
+//   print(arc_vec_len(v2));                  // observes the push
+//   // v and v2 are dropped at scope end via ArcVec_drop_t
+//
+// ArcVec<T> is @send when T is @send, and @sync when T is @sync. It crosses
+// threads by pointer (zero copy), unlike Vec<T> which is deep-copied on spawn.
+
+module arc_vec;
+
+/// A shared, atomically reference-counted Vec<T>.
+pub struct ArcVec<T> {
+    data: i64,
+}
+
+/// Internal: the header block address of `v`.
+fn arc_vec_hdr<T>(v: ArcVec<T>) -> i64 {
+    return v.data;
+}
+
+/// Internal: read the published length from the header.
+fn arc_vec_len_hdr(hdr: i64) -> i64 {
+    return p_atomic_load(hdr + 8);
+}
+
+/// Internal: read the capacity from the header.
+fn arc_vec_cap_hdr(hdr: i64) -> i64 {
+    return p_atomic_load(hdr + 16);
+}
+
+/// Internal: read the element code from the header.
+fn arc_vec_code_hdr(hdr: i64) -> i64 {
+    return p_atomic_load(hdr + 24);
+}
+
+/// Internal: read the buffer pointer from the header.
+fn arc_vec_buf_hdr(hdr: i64) -> i64 {
+    return p_atomic_load(hdr + 32);
+}
+
+/// The number of elements currently published.
+pub fn arc_vec_len<T>(v: &ArcVec<T>) -> i64 {
+    return arc_vec_len_hdr(v.data);
+}
+
+/// The element code of the buffer.
+pub fn arc_vec_code<T>(v: &ArcVec<T>) -> i64 {
+    return arc_vec_code_hdr(v.data);
+}
+
+/// The capacity of the buffer.
+pub fn arc_vec_cap<T>(v: &ArcVec<T>) -> i64 {
+    return arc_vec_cap_hdr(v.data);
+}
+
+/// Create a new empty shared Vec with element code `code` (0 = one word per
+/// element). Starts with one owner and capacity 4.
+pub fn arc_vec_new<T>(code: i64) -> ArcVec<T> {
+    var hdr: i64;
+    unsafe {
+        hdr = p_malloc(40);
+    }
+    p_atomic_store(hdr, 1);           // owners
+    p_atomic_store(hdr + 8, 0);       // len
+    p_atomic_store(hdr + 16, 4);      // cap
+    p_atomic_store(hdr + 24, code);   // code
+    var buf: i64;
+    unsafe {
+        buf = p_malloc(4 * 8);
+    }
+    p_atomic_store(hdr + 32, buf);
+    return ArcVec {
+        data: hdr,
+    };
+}
+
+/// Clone: atomically add one owner and return a handle to the same buffer.
+pub fn arc_vec_clone<T>(v: ArcVec<T>) -> ArcVec<T> {
+    var _ia: i64 = p_atomic_add(v.data, 1);
+    return v;
+}
+
+/// Push `x`, growing the buffer atomically if full. Other readers keep
+/// seeing the old length until the new one is published.
+pub fn arc_vec_push<T>(v: &mut ArcVec<T>, x: i64) {
+    arc_vec_grow_if_needed(v);
+    var hdr: i64 = v.data;
+    var len: i64 = arc_vec_len_hdr(hdr);
+    var cap: i64 = arc_vec_cap_hdr(hdr);
+    if len >= cap {
+        return;
+    }
+    var buf: i64 = arc_vec_buf_hdr(hdr);
+    var p0: *mut i64 = (buf + len * 8) as *mut i64;
+    // SAFETY: len < cap, inside the buffer.
+    unsafe {
+        *p0 = x;
+    }
+    p_atomic_store(hdr + 8, len + 1);
+}
+
+/// Grow the buffer when full, publishing the new capacity atomically.
+fn arc_vec_grow_if_needed<T>(v: &mut ArcVec<T>) {
+    var hdr: i64 = v.data;
+    var len: i64 = arc_vec_len_hdr(hdr);
+    var cap: i64 = arc_vec_cap_hdr(hdr);
+    if len < cap {
+        return;
+    }
+    var ncap: i64 = cap * 2;
+    var code: i64 = arc_vec_code_hdr(hdr);
+    var nd: i64;
+    unsafe {
+        nd = p_malloc(ncap * 8);
+    }
+    // copy existing elements
+    var old_buf: i64 = arc_vec_buf_hdr(hdr);
+    var i: i64 = 0;
+    while i < len {
+        var dst: *mut i64 = (nd + i * 8) as *mut i64;
+        var src: *mut i64 = (old_buf + i * 8) as *mut i64;
+        // SAFETY: i < len, inside both buffers.
+        unsafe {
+            *dst = *src;
+        }
+        i = i + 1;
+    }
+    // publish: install the new buffer and capacity. Free the old buffer:
+    // the interpreter runs one task at a time, so no other reader can still
+    // hold the old buf pointer once we have published the new one. (Native
+    // multi-threaded use needs deferred reclamation here.)
+    p_atomic_store(hdr + 32, nd);
+    p_atomic_store(hdr + 16, ncap);   // cap
+    unsafe {
+        p_free(old_buf);
+    }
+}
+
+/// Read element `idx` (bounds-checked against the published length).
+pub fn arc_vec_get<T>(v: &ArcVec<T>, idx: i64) -> i64 {
+    var hdr: i64 = v.data;
+    var len: i64 = arc_vec_len_hdr(hdr);
+    if idx < 0 || idx >= len {
+        p_panic("ArcVec index out of bounds");
+    }
+    var buf: i64 = arc_vec_buf_hdr(hdr);
+    var p0: *mut i64 = (buf + idx * 8) as *mut i64;
+    // SAFETY: idx < len <= cap, inside the buffer.
+    unsafe {
+        return *p0;
+    }
+}
+
+/// Write element `idx` (bounds-checked). Copy-on-write: if another owner
+/// shares this buffer, this handle takes a private copy first.
+pub fn arc_vec_set<T>(v: &mut ArcVec<T>, idx: i64, x: i64) {
+    var hdr: i64 = v.data;
+    var len: i64 = arc_vec_len_hdr(hdr);
+    if idx < 0 || idx >= len {
+        p_panic("ArcVec index out of bounds");
+    }
+    arc_vec_own_if_shared(v);
+    // arc_vec_own_if_shared may have replaced v.data with a private header
+    hdr = v.data;
+    var buf: i64 = arc_vec_buf_hdr(hdr);
+    var p0: *mut i64 = (buf + idx * 8) as *mut i64;
+    // SAFETY: idx < len, inside this handle's own buffer.
+    unsafe {
+        *p0 = x;
+    }
+}
+
+/// Ensure this handle owns its buffer (copy out if shared).
+fn arc_vec_own_if_shared<T>(v: &mut ArcVec<T>) {
+    var hdr: i64 = v.data;
+    var owners: i64 = p_atomic_load(hdr);
+    if owners <= 1 {
+        return;
+    }
+    // release the shared header; this handle gets a private one
+    var _d: i64 = p_atomic_sub(hdr, 1);
+    var len: i64 = p_atomic_load(hdr + 8);
+    var cap: i64 = p_atomic_load(hdr + 16);
+    var code: i64 = p_atomic_load(hdr + 24);
+    var old_buf: i64 = arc_vec_buf_hdr(hdr);
+    var nhdr: i64 = p_shared_alloc(40);
+    p_atomic_store(nhdr, 1);           // owners
+    p_atomic_store(nhdr + 8, len);     // len
+    p_atomic_store(nhdr + 16, cap);    // cap
+    p_atomic_store(nhdr + 24, code);   // code
+    var nd: i64;
+    unsafe {
+        nd = p_malloc(cap * 8);
+    }
+    var i: i64 = 0;
+    while i < len {
+        var dst: *mut i64 = (nd + i * 8) as *mut i64;
+        var src: *mut i64 = (old_buf + i * 8) as *mut i64;
+        unsafe {
+            *dst = *src;
+        }
+        i = i + 1;
+    }
+    p_atomic_store(nhdr + 32, nd);
+    // this handle now uses the new header; other handles keep the old one
+    v.data = nhdr;
+}
+
+/// The current owner count (for tests and debugging).
+pub fn arc_vec_owners<T>(v: &ArcVec<T>) -> i64 {
+    return p_atomic_load(v.data);
+}

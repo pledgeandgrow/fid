@@ -1,0 +1,224 @@
+// XT70 (docs/roadmap/target-roadmap.md): stdlib/jni.fd's JNIEnv function
+// table against the JNI specification. A native method calls the VM
+// through slot N of the table a JNIEnv* points at, so a wrong slot number
+// calls a different function. The table below is the specification's
+// ("JNI Functions", the Interface Function Table: struct
+// JNINativeInterface_ of <jni.h>, JNI 21), written out name by name, five
+// per line with the first slot of each line; the first four slots are
+// reserved. stdlib/jni.fd builds its names another way (the Call<Type>,
+// Get/Set<Type>Field and <Type>Array families by loops), so the two are
+// compared slot by slot:
+//   - jni_table_len() is 235, and jni_fn_name(i) is the specification's
+//     name of slot i, for every i;
+//   - jni_fn_index(name) is i and jni_fn_offset(i) is 8 * i (a pointer per
+//     slot on the 64-bit targets);
+//   - each JNI_FN_* constant is the slot of the function it names;
+//   - the JavaVM table (JNIInvokeInterface_): DestroyJavaVM 3,
+//     AttachCurrentThread 4, DetachCurrentThread 5, GetEnv 6,
+//     AttachCurrentThreadAsDaemon 7.
+// scripts/jni-table-check.py compares the same table with a JDK's jni.h
+// (`fid run tests/bootstrap/test_jni_table_spec.fd --dump` prints it).
+// Expected output:
+// slots 235
+// names ok
+// index and offset ok
+// constants ok
+// vm ok
+// GetVersion 4 FindClass 6 NewStringUTF 167 GetStringUTFChars 169 ReleaseStringUTFChars 170 GetArrayLength 171
+use jni;
+use vec;
+use string;
+
+fn spec_table() -> Vec<str> {
+    var s: str = "";
+    s = s + "reserved0,reserved1,reserved2,reserved3,GetVersion,";  // 0
+    s = s + "DefineClass,FindClass,FromReflectedMethod,FromReflectedField,ToReflectedMethod,";  // 5
+    s = s + "GetSuperclass,IsAssignableFrom,ToReflectedField,Throw,ThrowNew,";  // 10
+    s = s + "ExceptionOccurred,ExceptionDescribe,ExceptionClear,FatalError,PushLocalFrame,";  // 15
+    s = s + "PopLocalFrame,NewGlobalRef,DeleteGlobalRef,DeleteLocalRef,IsSameObject,";  // 20
+    s = s + "NewLocalRef,EnsureLocalCapacity,AllocObject,NewObject,NewObjectV,";  // 25
+    s = s + "NewObjectA,GetObjectClass,IsInstanceOf,GetMethodID,CallObjectMethod,";  // 30
+    s = s + "CallObjectMethodV,CallObjectMethodA,CallBooleanMethod,CallBooleanMethodV,CallBooleanMethodA,";  // 35
+    s = s + "CallByteMethod,CallByteMethodV,CallByteMethodA,CallCharMethod,CallCharMethodV,";  // 40
+    s = s + "CallCharMethodA,CallShortMethod,CallShortMethodV,CallShortMethodA,CallIntMethod,";  // 45
+    s = s + "CallIntMethodV,CallIntMethodA,CallLongMethod,CallLongMethodV,CallLongMethodA,";  // 50
+    s = s + "CallFloatMethod,CallFloatMethodV,CallFloatMethodA,CallDoubleMethod,CallDoubleMethodV,";  // 55
+    s = s + "CallDoubleMethodA,CallVoidMethod,CallVoidMethodV,CallVoidMethodA,CallNonvirtualObjectMethod,";  // 60
+    s = s + "CallNonvirtualObjectMethodV,CallNonvirtualObjectMethodA,CallNonvirtualBooleanMethod,CallNonvirtualBooleanMethodV,CallNonvirtualBooleanMethodA,";  // 65
+    s = s + "CallNonvirtualByteMethod,CallNonvirtualByteMethodV,CallNonvirtualByteMethodA,CallNonvirtualCharMethod,CallNonvirtualCharMethodV,";  // 70
+    s = s + "CallNonvirtualCharMethodA,CallNonvirtualShortMethod,CallNonvirtualShortMethodV,CallNonvirtualShortMethodA,CallNonvirtualIntMethod,";  // 75
+    s = s + "CallNonvirtualIntMethodV,CallNonvirtualIntMethodA,CallNonvirtualLongMethod,CallNonvirtualLongMethodV,CallNonvirtualLongMethodA,";  // 80
+    s = s + "CallNonvirtualFloatMethod,CallNonvirtualFloatMethodV,CallNonvirtualFloatMethodA,CallNonvirtualDoubleMethod,CallNonvirtualDoubleMethodV,";  // 85
+    s = s + "CallNonvirtualDoubleMethodA,CallNonvirtualVoidMethod,CallNonvirtualVoidMethodV,CallNonvirtualVoidMethodA,GetFieldID,";  // 90
+    s = s + "GetObjectField,GetBooleanField,GetByteField,GetCharField,GetShortField,";  // 95
+    s = s + "GetIntField,GetLongField,GetFloatField,GetDoubleField,SetObjectField,";  // 100
+    s = s + "SetBooleanField,SetByteField,SetCharField,SetShortField,SetIntField,";  // 105
+    s = s + "SetLongField,SetFloatField,SetDoubleField,GetStaticMethodID,CallStaticObjectMethod,";  // 110
+    s = s + "CallStaticObjectMethodV,CallStaticObjectMethodA,CallStaticBooleanMethod,CallStaticBooleanMethodV,CallStaticBooleanMethodA,";  // 115
+    s = s + "CallStaticByteMethod,CallStaticByteMethodV,CallStaticByteMethodA,CallStaticCharMethod,CallStaticCharMethodV,";  // 120
+    s = s + "CallStaticCharMethodA,CallStaticShortMethod,CallStaticShortMethodV,CallStaticShortMethodA,CallStaticIntMethod,";  // 125
+    s = s + "CallStaticIntMethodV,CallStaticIntMethodA,CallStaticLongMethod,CallStaticLongMethodV,CallStaticLongMethodA,";  // 130
+    s = s + "CallStaticFloatMethod,CallStaticFloatMethodV,CallStaticFloatMethodA,CallStaticDoubleMethod,CallStaticDoubleMethodV,";  // 135
+    s = s + "CallStaticDoubleMethodA,CallStaticVoidMethod,CallStaticVoidMethodV,CallStaticVoidMethodA,GetStaticFieldID,";  // 140
+    s = s + "GetStaticObjectField,GetStaticBooleanField,GetStaticByteField,GetStaticCharField,GetStaticShortField,";  // 145
+    s = s + "GetStaticIntField,GetStaticLongField,GetStaticFloatField,GetStaticDoubleField,SetStaticObjectField,";  // 150
+    s = s + "SetStaticBooleanField,SetStaticByteField,SetStaticCharField,SetStaticShortField,SetStaticIntField,";  // 155
+    s = s + "SetStaticLongField,SetStaticFloatField,SetStaticDoubleField,NewString,GetStringLength,";  // 160
+    s = s + "GetStringChars,ReleaseStringChars,NewStringUTF,GetStringUTFLength,GetStringUTFChars,";  // 165
+    s = s + "ReleaseStringUTFChars,GetArrayLength,NewObjectArray,GetObjectArrayElement,SetObjectArrayElement,";  // 170
+    s = s + "NewBooleanArray,NewByteArray,NewCharArray,NewShortArray,NewIntArray,";  // 175
+    s = s + "NewLongArray,NewFloatArray,NewDoubleArray,GetBooleanArrayElements,GetByteArrayElements,";  // 180
+    s = s + "GetCharArrayElements,GetShortArrayElements,GetIntArrayElements,GetLongArrayElements,GetFloatArrayElements,";  // 185
+    s = s + "GetDoubleArrayElements,ReleaseBooleanArrayElements,ReleaseByteArrayElements,ReleaseCharArrayElements,ReleaseShortArrayElements,";  // 190
+    s = s + "ReleaseIntArrayElements,ReleaseLongArrayElements,ReleaseFloatArrayElements,ReleaseDoubleArrayElements,GetBooleanArrayRegion,";  // 195
+    s = s + "GetByteArrayRegion,GetCharArrayRegion,GetShortArrayRegion,GetIntArrayRegion,GetLongArrayRegion,";  // 200
+    s = s + "GetFloatArrayRegion,GetDoubleArrayRegion,SetBooleanArrayRegion,SetByteArrayRegion,SetCharArrayRegion,";  // 205
+    s = s + "SetShortArrayRegion,SetIntArrayRegion,SetLongArrayRegion,SetFloatArrayRegion,SetDoubleArrayRegion,";  // 210
+    s = s + "RegisterNatives,UnregisterNatives,MonitorEnter,MonitorExit,GetJavaVM,";  // 215
+    s = s + "GetStringRegion,GetStringUTFRegion,GetPrimitiveArrayCritical,ReleasePrimitiveArrayCritical,GetStringCritical,";  // 220
+    s = s + "ReleaseStringCritical,NewWeakGlobalRef,DeleteWeakGlobalRef,ExceptionCheck,NewDirectByteBuffer,";  // 225
+    s = s + "GetDirectBufferAddress,GetDirectBufferCapacity,GetObjectRefType,GetModule,IsVirtualThread,";  // 230
+    var names: Vec<str> = str_split(s, ",");
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < names.len() {
+        if str_len(names.get(i)) > 0 {
+            out.push(names.get(i));
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn spec_index(spec: &Vec<str>, name: str) -> i64 {
+    var i: i64 = 0;
+    while i < spec.len() {
+        if spec.get(i) == name {
+            return i;
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+/// 0 when constant `label` (value `got`) is the slot of `name`; else 1.
+fn konst(label: str, got: i64, name: str, spec: &Vec<str>) -> i64 {
+    val want: i64 = spec_index(spec, name);
+    if got == want {
+        return 0;
+    }
+    println("FAIL " + label + " = " + int_to_str(got) + ", the specification has " + name + " at " + int_to_str(want));
+    return 1;
+}
+
+fn vm_slot(index: i64, name: str) -> i64 {
+    if jni_vm_fn_name(index) == name {
+        return 0;
+    }
+    println("FAIL JavaVM slot " + int_to_str(index) + " is " + jni_vm_fn_name(index) + ", not " + name);
+    return 1;
+}
+
+fn wants_dump() -> bool {
+    var i: i64 = 0;
+    while i < 8 {
+        match arg_at(i) {
+            Option::Some(a) => {
+                if a == "--dump" {
+                    return true;
+                }
+            }
+            Option::None => {
+            }
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn main() {
+    val spec: Vec<str> = spec_table();
+    if wants_dump() {
+        var d: i64 = 0;
+        while d < jni_table_len() {
+            println(int_to_str(d) + " " + jni_fn_name(d));
+            d = d + 1;
+        }
+        return;
+    }
+    println("slots " + int_to_str(jni_table_len()));
+    var bad: i64 = 0;
+    if spec.len() != 235 || jni_table_len() != 235 || JNI_TABLE_LEN != 235 {
+        println("FAIL the table has " + int_to_str(jni_table_len()) + " slots, the specification's " + int_to_str(spec.len()));
+        bad = bad + 1;
+    }
+    var i: i64 = 0;
+    while i < spec.len() {
+        if jni_fn_name(i) != spec.get(i) {
+            println("FAIL slot " + int_to_str(i) + " is " + jni_fn_name(i) + ", the specification has " + spec.get(i));
+            bad = bad + 1;
+        }
+        i = i + 1;
+    }
+    if bad == 0 {
+        println("names ok");
+    }
+    var bad2: i64 = 0;
+    i = 0;
+    while i < spec.len() {
+        if jni_fn_index(spec.get(i)) != i || jni_fn_offset(i) != 8 * i {
+            println("FAIL " + spec.get(i) + ": index " + int_to_str(jni_fn_index(spec.get(i))) + ", offset " + int_to_str(jni_fn_offset(i)));
+            bad2 = bad2 + 1;
+        }
+        i = i + 1;
+    }
+    if jni_fn_index("NoSuchFunction") != 0 - 1 || jni_fn_name(235) != "" || jni_fn_name(0 - 1) != "" {
+        println("FAIL a name or slot outside the table is not refused");
+        bad2 = bad2 + 1;
+    }
+    if bad2 == 0 {
+        println("index and offset ok");
+    }
+    bad = 0;
+    bad = bad + konst("JNI_FN_GET_VERSION", JNI_FN_GET_VERSION, "GetVersion", &spec);
+    bad = bad + konst("JNI_FN_FIND_CLASS", JNI_FN_FIND_CLASS, "FindClass", &spec);
+    bad = bad + konst("JNI_FN_THROW_NEW", JNI_FN_THROW_NEW, "ThrowNew", &spec);
+    bad = bad + konst("JNI_FN_EXCEPTION_OCCURRED", JNI_FN_EXCEPTION_OCCURRED, "ExceptionOccurred", &spec);
+    bad = bad + konst("JNI_FN_EXCEPTION_DESCRIBE", JNI_FN_EXCEPTION_DESCRIBE, "ExceptionDescribe", &spec);
+    bad = bad + konst("JNI_FN_EXCEPTION_CLEAR", JNI_FN_EXCEPTION_CLEAR, "ExceptionClear", &spec);
+    bad = bad + konst("JNI_FN_PUSH_LOCAL_FRAME", JNI_FN_PUSH_LOCAL_FRAME, "PushLocalFrame", &spec);
+    bad = bad + konst("JNI_FN_POP_LOCAL_FRAME", JNI_FN_POP_LOCAL_FRAME, "PopLocalFrame", &spec);
+    bad = bad + konst("JNI_FN_NEW_GLOBAL_REF", JNI_FN_NEW_GLOBAL_REF, "NewGlobalRef", &spec);
+    bad = bad + konst("JNI_FN_DELETE_GLOBAL_REF", JNI_FN_DELETE_GLOBAL_REF, "DeleteGlobalRef", &spec);
+    bad = bad + konst("JNI_FN_DELETE_LOCAL_REF", JNI_FN_DELETE_LOCAL_REF, "DeleteLocalRef", &spec);
+    bad = bad + konst("JNI_FN_NEW_OBJECT_A", JNI_FN_NEW_OBJECT_A, "NewObjectA", &spec);
+    bad = bad + konst("JNI_FN_GET_OBJECT_CLASS", JNI_FN_GET_OBJECT_CLASS, "GetObjectClass", &spec);
+    bad = bad + konst("JNI_FN_GET_METHOD_ID", JNI_FN_GET_METHOD_ID, "GetMethodID", &spec);
+    bad = bad + konst("JNI_FN_GET_FIELD_ID", JNI_FN_GET_FIELD_ID, "GetFieldID", &spec);
+    bad = bad + konst("JNI_FN_GET_STATIC_METHOD_ID", JNI_FN_GET_STATIC_METHOD_ID, "GetStaticMethodID", &spec);
+    bad = bad + konst("JNI_FN_NEW_STRING", JNI_FN_NEW_STRING, "NewString", &spec);
+    bad = bad + konst("JNI_FN_GET_STRING_LENGTH", JNI_FN_GET_STRING_LENGTH, "GetStringLength", &spec);
+    bad = bad + konst("JNI_FN_NEW_STRING_UTF", JNI_FN_NEW_STRING_UTF, "NewStringUTF", &spec);
+    bad = bad + konst("JNI_FN_GET_STRING_UTF_LENGTH", JNI_FN_GET_STRING_UTF_LENGTH, "GetStringUTFLength", &spec);
+    bad = bad + konst("JNI_FN_GET_STRING_UTF_CHARS", JNI_FN_GET_STRING_UTF_CHARS, "GetStringUTFChars", &spec);
+    bad = bad + konst("JNI_FN_RELEASE_STRING_UTF_CHARS", JNI_FN_RELEASE_STRING_UTF_CHARS, "ReleaseStringUTFChars", &spec);
+    bad = bad + konst("JNI_FN_GET_ARRAY_LENGTH", JNI_FN_GET_ARRAY_LENGTH, "GetArrayLength", &spec);
+    bad = bad + konst("JNI_FN_REGISTER_NATIVES", JNI_FN_REGISTER_NATIVES, "RegisterNatives", &spec);
+    bad = bad + konst("JNI_FN_GET_JAVA_VM", JNI_FN_GET_JAVA_VM, "GetJavaVM", &spec);
+    bad = bad + konst("JNI_FN_NEW_WEAK_GLOBAL_REF", JNI_FN_NEW_WEAK_GLOBAL_REF, "NewWeakGlobalRef", &spec);
+    bad = bad + konst("JNI_FN_DELETE_WEAK_GLOBAL_REF", JNI_FN_DELETE_WEAK_GLOBAL_REF, "DeleteWeakGlobalRef", &spec);
+    bad = bad + konst("JNI_FN_EXCEPTION_CHECK", JNI_FN_EXCEPTION_CHECK, "ExceptionCheck", &spec);
+    bad = bad + konst("JNI_FN_GET_OBJECT_REF_TYPE", JNI_FN_GET_OBJECT_REF_TYPE, "GetObjectRefType", &spec);
+    if bad == 0 {
+        println("constants ok");
+    }
+    var badvm: i64 = vm_slot(JNI_VM_DESTROY, "DestroyJavaVM") + vm_slot(JNI_VM_ATTACH_CURRENT_THREAD, "AttachCurrentThread") + vm_slot(JNI_VM_DETACH_CURRENT_THREAD, "DetachCurrentThread") + vm_slot(JNI_VM_GET_ENV, "GetEnv") + vm_slot(JNI_VM_ATTACH_AS_DAEMON, "AttachCurrentThreadAsDaemon");
+    if JNI_VM_DESTROY != 3 || JNI_VM_ATTACH_CURRENT_THREAD != 4 || JNI_VM_DETACH_CURRENT_THREAD != 5 || JNI_VM_GET_ENV != 6 || JNI_VM_ATTACH_AS_DAEMON != 7 {
+        println("FAIL a JNI_VM_* constant");
+        badvm = badvm + 1;
+    }
+    if badvm == 0 {
+        println("vm ok");
+    }
+    println("GetVersion " + int_to_str(jni_fn_index("GetVersion")) + " FindClass " + int_to_str(jni_fn_index("FindClass")) + " NewStringUTF " + int_to_str(jni_fn_index("NewStringUTF")) + " GetStringUTFChars " + int_to_str(jni_fn_index("GetStringUTFChars")) + " ReleaseStringUTFChars " + int_to_str(jni_fn_index("ReleaseStringUTFChars")) + " GetArrayLength " + int_to_str(jni_fn_index("GetArrayLength")));
+}

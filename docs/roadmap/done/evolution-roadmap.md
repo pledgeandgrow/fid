@@ -236,4 +236,18 @@
       (net_, socket_, http_ and tls_ are network), so the flow prints
       "network ... -- declared"; the four _fail tests keep their paths. The
       gate: tests/tooling/ev22-privacy-report-check.sh (10 ok, 4 FAIL today).
-      Dec 18 (a compiler built from HEAD bcb61b2d plus the fix, one stage with zig cc: build/goal-triage-1218/patchbuild/fid-dev.exe): compiler/secrecy.fd `sec_apply_summary` bounds a named call's destination kind by the callee's name (net_, socket_, http_ and tls_ are network: `sec_named_kind`) when the callee's summary is the 63 of a call through a function value. tests/tooling/ev22-privacy-report-check.sh: ok, 14 checks: the email to the network is "declared", the recipients are "network, logs, files", the one undeclared flow is counted, the status is 1 with it and 0 when every destination is declared, and the four _fail tests are rejected. The check's `-o` part compared the record's count of categories with a constant (3) that the report outgrew (it lists the parameters of the release functions too); it now takes the count from the record stdout prints for the same program.
+      Dec 18 (a compiler built from HEAD bcb61b2d plus the fix, one
+      stage with zig cc: build/goal-triage-1218/patchbuild/fid-dev.exe):
+      compiler/secrecy.fd `sec_apply_summary` bounds a named call's
+      destination kind by the callee's name (net_, socket_, http_ and
+      tls_ are network: `sec_named_kind`) when the callee's summary is
+      the 63 of a call through a function value.
+      tests/tooling/ev22-privacy-report-check.sh: ok, 14 checks: the
+      email to the network is "declared", the recipients are "network,
+      logs, files", the one undeclared flow is counted, the status is 1
+      with it and 0 when every destination is declared, and the four
+      _fail tests are rejected. The check's `-o` part compared the
+      record's count of categories with a constant (3) that the report
+      outgrew (it lists the parameters of the release functions too); it
+      now takes the count from the record stdout prints for the same
+      program.

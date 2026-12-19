@@ -76,6 +76,95 @@ Unless marked otherwise, runs were on one shared Windows 11 x64 machine
 (AMD Ryzen 7 250, 8 cores / 16 threads), often busy with other builds:
 compare the columns of one table, not tables of different days.
 
+### Dec 5, 2026 — compiler memory, serialization and incremental-cache baseline (MM31/MM51/MM61/MM71/MM81)
+
+Source inspection plus `scripts/mm-baseline.py` (same checked-in stage-0
+binary; Windows peak commit charge, not RSS). This is a compiler-scalability
+baseline, not a generated-code speed comparison. Full ownership tables:
+[reference/memory-maturity-inventory.md](reference/memory-maturity-inventory.md).
+
+Compiler-memory baseline (`bench/compile-mem-baseline.txt`, peak commit MB):
+
+| Input / action | Peak MB |
+|---|---:|
+| `check compiler/main.fd` | 1,150 |
+| `dump-c compiler/main.fd` | 3,220 |
+| `emit compiler/main.fd` | 4,190 |
+| `check` generated 100k lines | 556 |
+| `dump-c` generated 100k lines | 755 |
+| `emit` generated 100k lines | 1,723 |
+| `check` generated 1M lines | 2,915 |
+| `dump-c` generated 1M lines | 4,451 |
+
+A separate native self-emit on Dec 4 took 499 s and peaked at 5.41 GiB of
+commit. The high-water mark is serialization: an opt-in `dump-c` of
+`compiler/main.fd` with `FID_IRCACHE` wrote 348,530,012 bytes in 10,640
+entries and peaked at 13,251 MiB, against the 3,220 MB plain-`dump-c`
+baseline. On hello the three IR-adjacent artifacts are 3.9 MB of lowered IR
+(478 entries), 3.2 MB of iropt memo and 0.9 MB of machine-code cache beside a
+418 KB executable.
+
+Dynamic cache measurements on a uniform generated 100,000-line program
+(1,897,159 bytes, cache-friendly rather than compiler-shaped):
+
+| Measurement | Result | Meaning |
+|---|---:|---|
+| emit, cold | 27.1 s wall, 3,256 MiB peak | iropt is 21.4 s |
+| emit, warm identical | 20.5 s wall, 2,971 MiB peak (0.75x cold) | machine cache 1,090 hits / 0 misses; native code 2,533 → 544 ms |
+| emit, one-line edit | 16.5 s wall (0.61x cold) | machine cache re-emits only `main`; front end and lowering still run in full |
+| emit, no-op | 0.42 s (0.016x cold) | whole-output stamp hit |
+| hello emit, cold vs warm | 874 vs 926 ms | warm is slower: lowered-IR hits, but the iropt memo misses 124 functions and machine cache 237 |
+| compiler `check`, cold import cache | 50.6 s wall, 1,552 MiB peak | imports 1,859 ms; 77 artifacts saved |
+| compiler `check`, warm import cache | 49.5 s wall, 1,404 MiB peak | imports 547 ms; total time barely moves because later stages dominate |
+
+The iropt memo reports the same 839 hits / 137 misses on an identical warm
+run and on the one-line edit: the misses are a fixed unstable-key set, not
+change-driven reuse. `serve-fncache-check.sh` also showed memory-cache
+byte-instability in this tree. The correct conclusion is narrow: function
+caches can absorb native emission, but cache composition—not any one
+cache—decides whether incremental compilation is a win.
+
+### Dec 4, 2026 — executable-size tooling and baseline (OM1–OM6)
+
+Windows 11 x64, `build/r4/fid.exe` (`fid 1.0.0+dev`), zig 0.16.0 for the C
+path. Detailed attribution and the 17-program corpus table:
+[archive/perf/size-2026-12-04.md](archive/perf/size-2026-12-04.md).
+
+For `om2_print` (hello):
+
+| Lane | Bytes as built | Main attribution |
+|---|---:|---|
+| native PE (`fid emit`) | 228,856 | `.text` 194,560; runtime 106,580 bytes of code, core/std-lib 62,272, embedded address tables 21,193 |
+| native ELF (`--target x86_64-linux`) | 415,984 | only 126,976 code; 198,040 metadata/debug, `.data` 90,968 |
+| WebAssembly (`fid wasm`) | 177,898 | 169,899 code; runtime dominates at 161,911 |
+| through C (zig cc) | 382,464 | whole runtime and most compiled core functions stayed linked in this baseline |
+
+Across the 17-program corpus the exact as-built spans were 228,856–280,301
+bytes on PE, 415,984–499,216 on ELF, 177,898–590,226 on wasm (two programs
+not applicable), and 381,952–402,944 through C. Two runs gave identical
+bytes on PE, wasm and C; three ELF programs differed by 80 bytes, within the
+2% budget but not byte-reproducible.
+
+The generated-C composition baseline for hello was 839,181 bytes / 28,388
+lines: 419,372 bytes of C runtime, 366,789 of compiled Fides functions,
+1,020 functions defined and only 127 reachable from `main`. At that point
+174 compiled Fides functions (366,197 bytes of C) were kept alive only by
+the `__p_fns` trace table. That finding motivated the OM31–OM42 pruning work
+above; by the Dec 6 OM34 gate, pruned hello C was 680,798 bytes versus
+1,595,998 unpruned.
+
+Hello across languages on the same Windows machine, as built / stripped:
+Fides native 228,856 / 215,040; Fides via zig cc 382,464 / 382,464; C gcc
+59,164 / 19,456; Rust 125,952 / 125,952; Zig ReleaseSmall 484,352 /
+484,352; Go 2,494,464 / 1,657,344. On Windows zig cc, rustc and zig keep
+debug data in a PDB, so stripping does not shrink those binaries.
+
+A Dec 6 follow-up measurement of the new mode is not directly comparable
+with the Dec 4 corpus baseline because it used the final Windows C compiler
+and the OM81 gate: `fid ccompile --size` produced an 89,088-byte hello
+versus 138,240 bytes by default, with identical output, while keeping a
+distinct artifact-cache key.
+
 ### Dec 2, 2026 (evening) — native code generation on a quiet machine: CN22–CN24, CN30–CN32
 
 No other build ran (CPU 6 to 19% busy at the start of each run). Best of 5,

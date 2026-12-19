@@ -26,6 +26,7 @@ use core;
 use vec;
 use string;
 use compiler::ast;
+use compiler::sym;
 // --- Local helper: Vec<str> contains -------------------------------------
 fn ir_c_str_vec_contains(vec: Vec<str>, s: str) -> bool {
     var i: i64 = 0;
@@ -47,7 +48,7 @@ pub struct ValueIdType {
 
 pub fn ValueIdType_new(id: i64, ty: IrType) -> ValueIdType {
     return ValueIdType {
-        id: id, ty: ty
+        id: id, ty: ir_type_intern(ty)
     };
 }
 
@@ -58,7 +59,7 @@ pub struct StringIrType {
 
 pub fn StringIrType_new(name: str, ty: IrType) -> StringIrType {
     return StringIrType {
-        name: name, ty: ty
+        name: sym_intern(name), ty: ir_type_intern(ty)
     };
 }
 
@@ -103,7 +104,7 @@ pub struct StringVecIrType {
 
 pub fn StringVecIrType_new(name: str, params: Vec<IrType>, ret: IrType) -> StringVecIrType {
     return StringVecIrType {
-        name: name, params: params, ret: ret
+        name: sym_intern(name), params: ir_type_intern_vec(params), ret: ir_type_intern(ret)
     };
 }
 
@@ -114,7 +115,7 @@ pub struct StringVecStr {
 
 pub fn StringVecStr_new(name: str, items: Vec<str>) -> StringVecStr {
     return StringVecStr {
-        name: name, items: items
+        name: sym_intern(name), items: items
     };
 }
 
@@ -126,7 +127,7 @@ pub struct StringIrTypeOffset {
 
 pub fn StringIrTypeOffset_new(name: str, ty: IrType, offset: i64) -> StringIrTypeOffset {
     return StringIrTypeOffset {
-        name: name, ty: ty, offset: offset
+        name: sym_intern(name), ty: ir_type_intern(ty), offset: offset
     };
 }
 
@@ -211,6 +212,223 @@ pub enum IrType {
     Never,
     Opaque(str),
     Generic(str, Vec<IrType>),
+}
+
+// MM11-MM20: canonical structural identities beside the compatibility IrType
+// tree. A local numeric id indexes the process table; it is never serialized.
+// The length-prefixed structural key is the portable/cache identity. Names in
+// canonical trees use sym_intern. The table owns keys only: each caller owns
+// its returned tree, because ordinary Box/Vec ownership counts are not atomic
+// and must never be shared between compiler workers.
+var g_ir_type_lock: i64 = p_mutex_init();
+var g_ir_type_index: i64 = HashMap_new();
+var g_ir_type_keys: Vec<str> = Vec::new();
+var g_ir_type_state: i64 = 0 - 1;  // FID_TYPE_INTERN: -1 unread, 0 off, 1 on
+var g_ir_type_requests: i64 = 0;
+var g_ir_type_hits: i64 = 0;
+
+fn ir_type_key_name(tag: str, name: str) -> str {
+    return tag + int_to_str(str_len(name)) + ":" + name + ";";
+}
+
+/// Unambiguous, platform-independent structural identity. Unlike a display
+/// name, every name and child is length-prefixed and every list is counted.
+pub fn ir_type_key(t: IrType) -> str {
+    match t {
+        IrType::I8 => { return "00;"; }
+        IrType::I16 => { return "01;"; }
+        IrType::I32 => { return "02;"; }
+        IrType::I64 => { return "03;"; }
+        IrType::U8 => { return "04;"; }
+        IrType::U16 => { return "05;"; }
+        IrType::U32 => { return "06;"; }
+        IrType::U64 => { return "07;"; }
+        IrType::F32 => { return "08;"; }
+        IrType::F64 => { return "09;"; }
+        IrType::Bool => { return "10;"; }
+        IrType::Ptr(inner) => {
+            var k: str = ir_type_key(box_ir_type_unbox(inner));
+            return "11;" + int_to_str(str_len(k)) + ":" + k;
+        }
+        IrType::Struct(name) => { return ir_type_key_name("12;", name); }
+        IrType::Array(elem, count) => {
+            var ek: str = ir_type_key(box_ir_type_unbox(elem));
+            return "13;" + int_to_str(str_len(ek)) + ":" + ek + int_to_str(count) + ";";
+        }
+        IrType::Void => { return "14;"; }
+        IrType::Never => { return "15;"; }
+        IrType::Opaque(name) => { return ir_type_key_name("16;", name); }
+        IrType::Generic(name, args) => {
+            var out: str = ir_type_key_name("17;", name) + int_to_str(args.len()) + "[";
+            var i: i64 = 0;
+            while i < args.len() {
+                var ak: str = ir_type_key(args.get(i));
+                out = out + int_to_str(str_len(ak)) + ":" + ak;
+                i = i + 1;
+            }
+            return out + "];";
+        }
+    }
+    return "";
+}
+
+fn ir_type_intern_enabled() -> bool {
+    // Read the environment once, not once per recursive node and worker.
+    // Besides avoiding getenv/adoption churn, the mutex makes the lazy state
+    // and its owned Option<str> initialization explicitly single-threaded.
+    p_mutex_lock(g_ir_type_lock);
+    var state: i64 = 0;
+    unsafe { state = g_ir_type_state; }
+    if state < 0 {
+        state = 1;
+        match env_var("FID_TYPE_INTERN") {
+            Option::Some(v) => { if v == "0" { state = 0; } }
+            Option::None => { }
+        }
+        unsafe { g_ir_type_state = state; }
+    }
+    p_mutex_unlock(g_ir_type_lock);
+    return state != 0;
+}
+
+/// Canonicalize one type tree and give its structural key one process-local
+/// numeric id. FID_TYPE_INTERN=0 is the output-preserving A/B escape hatch.
+pub fn ir_type_intern(t: IrType) -> IrType {
+    if !ir_type_intern_enabled() {
+        return t;
+    }
+    var canonical: IrType = IrType::Void;
+    match t {
+        IrType::Ptr(inner) => {
+            canonical = IrType::Ptr(Box::new(ir_type_intern(box_ir_type_unbox(inner))));
+        }
+        IrType::Struct(name) => {
+            canonical = IrType::Struct(sym_intern(name));
+        }
+        IrType::Array(elem, count) => {
+            canonical = IrType::Array(Box::new(ir_type_intern(box_ir_type_unbox(elem))), count);
+        }
+        IrType::Opaque(name) => {
+            canonical = IrType::Opaque(sym_intern(name));
+        }
+        IrType::Generic(name, args) => {
+            var cargs: Vec<IrType> = Vec::new();
+            var i: i64 = 0;
+            while i < args.len() {
+                cargs.push(ir_type_intern(args.get(i)));
+                i = i + 1;
+            }
+            canonical = IrType::Generic(sym_intern(name), cargs);
+        }
+        _ => {
+            canonical = t;
+        }
+    }
+    var key: str = sym_intern(ir_type_key(canonical));
+    p_mutex_lock(g_ir_type_lock);
+    var at: i64 = 0;
+    // SAFETY: every table/vector/counter access in this block is serialized by
+    // g_ir_type_lock. Only process-lifetime canonical keys are shared; the
+    // caller-owned `canonical` tree never aliases a table entry.
+    unsafe {
+        if g_ir_type_index == 0 {
+            g_ir_type_index = HashMap_new();
+        }
+        g_ir_type_requests = g_ir_type_requests + 1;
+        at = HashMap_get(g_ir_type_index, key);
+        if at > 0 {
+            g_ir_type_hits = g_ir_type_hits + 1;
+        } else {
+            g_ir_type_keys.push(key);
+            HashMap_insert(g_ir_type_index, key, g_ir_type_keys.len());
+        }
+    }
+    p_mutex_unlock(g_ir_type_lock);
+    return canonical;
+}
+
+/// One-based table position converted to a zero-based local id. Callers that
+/// cross a process or cache boundary must use ir_type_key instead.
+pub fn ir_type_id(t: IrType) -> i64 {
+    var canonical: IrType = ir_type_intern(t);
+    if !ir_type_intern_enabled() {
+        return -1;
+    }
+    var key: str = ir_type_key(canonical);
+    p_mutex_lock(g_ir_type_lock);
+    var at: i64 = 0;
+    // SAFETY: the table read is serialized by g_ir_type_lock.
+    unsafe {
+        at = HashMap_get(g_ir_type_index, key) - 1;
+    }
+    p_mutex_unlock(g_ir_type_lock);
+    return at;
+}
+
+pub fn ir_type_intern_vec(types: Vec<IrType>) -> Vec<IrType> {
+    var out: Vec<IrType> = Vec::new();
+    var i: i64 = 0;
+    while i < types.len() {
+        out.push(ir_type_intern(types.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn ir_type_interned_count() -> i64 {
+    p_mutex_lock(g_ir_type_lock);
+    var n: i64 = 0;
+    // SAFETY: the length read is serialized with every table insertion.
+    unsafe { n = g_ir_type_keys.len(); }
+    p_mutex_unlock(g_ir_type_lock);
+    return n;
+}
+
+pub fn ir_type_interned_requests() -> i64 {
+    p_mutex_lock(g_ir_type_lock);
+    var n: i64 = 0;
+    // SAFETY: the counter read is serialized with every table request.
+    unsafe { n = g_ir_type_requests; }
+    p_mutex_unlock(g_ir_type_lock);
+    return n;
+}
+
+pub fn ir_type_interned_hits() -> i64 {
+    p_mutex_lock(g_ir_type_lock);
+    var n: i64 = 0;
+    // SAFETY: the counter read is serialized with every table hit.
+    unsafe { n = g_ir_type_hits; }
+    p_mutex_unlock(g_ir_type_lock);
+    return n;
+}
+
+/// Drop the table's owners at compiler shutdown (or after an isolated unit
+/// test). Existing IrType owners stay valid through their own counts; callers
+/// must not use process-local ids cached before this call with later types.
+pub fn ir_type_intern_close() {
+    p_mutex_lock(g_ir_type_lock);
+    // SAFETY: shutdown is single-threaded and the lock excludes table users.
+    // Assigning fresh empty containers drops exactly the table's owners.
+    unsafe {
+        HashMap_drop(g_ir_type_index);
+        g_ir_type_index = 0;
+        g_ir_type_keys = Vec::new();
+        g_ir_type_state = 0 - 1;
+        g_ir_type_requests = 0;
+        g_ir_type_hits = 0;
+    }
+    p_mutex_unlock(g_ir_type_lock);
+}
+
+/// The storage of one scalar Vec element, shared by every backend. `code`
+/// and `size` are core's element code and byte width; `signed` selects a
+/// sign-extending load for narrow signed integers. `known == false` keeps
+/// aggregates and unknown layouts on core's path.
+pub struct IrVecElemInfo {
+    pub known: bool,
+    pub code: i64,
+    pub size: i64,
+    pub signed: bool,
 }
 
 // --- IrType methods ------------------------------------------------------
@@ -537,6 +755,86 @@ pub fn ir_type_is_ptr_like(t: IrType) -> bool {
         }
     }
     return false;
+}
+
+/// Classify the element storage of `t` when it is `Vec<T>`. Word-like
+/// pointer, opaque and generic values use code 0; their runtime ownership
+/// tag still decides whether a write may take the direct path. Structs and
+/// arrays are deliberately not scalarized here, including inline structs.
+pub fn ir_vec_elem_info(t: IrType) -> IrVecElemInfo {
+    var out: IrVecElemInfo = IrVecElemInfo { known: false, code: 0, size: 8, signed: false };
+    match t {
+        IrType::Generic(n, args) => {
+            if n != "Vec" || args.len() != 1 {
+                return out;
+            }
+            out.known = true;
+            match args.get(0) {
+                IrType::I8 => {
+                    out.code = -1;
+                    out.size = 1;
+                    out.signed = true;
+                }
+                IrType::U8 => {
+                    out.code = 1;
+                    out.size = 1;
+                }
+                IrType::Bool => {
+                    out.code = 1;
+                    out.size = 1;
+                }
+                IrType::I16 => {
+                    out.code = -2;
+                    out.size = 2;
+                    out.signed = true;
+                }
+                IrType::U16 => {
+                    out.code = 2;
+                    out.size = 2;
+                }
+                IrType::I32 => {
+                    out.code = -4;
+                    out.size = 4;
+                    out.signed = true;
+                }
+                IrType::U32 => {
+                    out.code = 4;
+                    out.size = 4;
+                }
+                IrType::F32 => {
+                    out.code = 4;
+                    out.size = 4;
+                }
+                IrType::I64 => {
+                    out.signed = true;
+                }
+                IrType::U64 => {
+                }
+                IrType::F64 => {
+                }
+                IrType::Ptr(_) => {
+                }
+                IrType::Opaque(_) => {
+                }
+                IrType::Generic(_, _) => {
+                }
+                _ => {
+                    out.known = false;
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    return out;
+}
+
+/// The header word at +24 for an element code (core's vec_code_word).
+pub fn ir_vec_elem_code_word(code: i64) -> i64 {
+    if code == 0 {
+        return 0;
+    }
+    return 0x4649445645430000 + code + 8;
 }
 
 pub fn ir_type_is_opaque_named(t: IrType, name: str) -> bool {
@@ -1642,7 +1940,7 @@ pub struct ValueMeta {
 
 pub fn ValueMeta_new(ty: IrType) -> ValueMeta {
     return ValueMeta {
-        ty: ty, region: Region::Stack, effects: EffectSet_new(), source_line: OptU64::None, in_sandbox: false, is_linear: false, borrow_kind: BorrowKind::None,
+        ty: ir_type_intern(ty), region: Region::Stack, effects: EffectSet_new(), source_line: OptU64::None, in_sandbox: false, is_linear: false, borrow_kind: BorrowKind::None,
     };
 }
 
@@ -2357,7 +2655,7 @@ pub fn ValueIdInst_new(id: i64, inst: Inst) -> ValueIdInst {
 
 pub fn IrFunction_new(name: str, ret_ty: IrType) -> IrFunction {
     var func: IrFunction = IrFunction {
-        name: name, params: Vec::new(), ret_ty: ret_ty, blocks: Vec::new(), value_metas: Vec::new(), insts: Vec::new(), inst_at: Vec::new(), effects: EffectSet_new(), next_value: 0, next_block: 0, current_block_idx: 0, entry: 0, locals: Vec::new(), dbg_locals: Vec::new(), is_interrupt: false, interrupt_vector: -1, persist_vars: Vec::new(), drop_locals: Vec::new(), is_wrapping: false, is_deterministic: false, is_crashfree: false, gas_limit: OptU64::None, is_no_alloc: false, is_medical: false, is_kernel: false, internal_conv: false, workgroup_size: Vec::new(), is_simd: false, zeroize_locals: Vec::new(), is_constant_time: false, has_secret: false, secret_values: Vec::new(), generic_origin: "", generic_args: "",
+        name: sym_intern(name), params: Vec::new(), ret_ty: ir_type_intern(ret_ty), blocks: Vec::new(), value_metas: Vec::new(), insts: Vec::new(), inst_at: Vec::new(), effects: EffectSet_new(), next_value: 0, next_block: 0, current_block_idx: 0, entry: 0, locals: Vec::new(), dbg_locals: Vec::new(), is_interrupt: false, interrupt_vector: -1, persist_vars: Vec::new(), drop_locals: Vec::new(), is_wrapping: false, is_deterministic: false, is_crashfree: false, gas_limit: OptU64::None, is_no_alloc: false, is_medical: false, is_kernel: false, internal_conv: false, workgroup_size: Vec::new(), is_simd: false, zeroize_locals: Vec::new(), is_constant_time: false, has_secret: false, secret_values: Vec::new(), generic_origin: "", generic_args: "",
     };
     func.workgroup_size.push(1);
     func.workgroup_size.push(1);
@@ -2416,6 +2714,11 @@ pub fn IrFunction_emit_line(self: &mut IrFunction, inst: Inst, line: OptU64) -> 
     self.inst_at.set(id, self.insts.len() + 1);
     self.insts.push(ValueIdInst_new(id, inst));
     return id;
+}
+
+/// Emit `Inst::ConstInt(v, ty)` and return its value id.
+pub fn IrFunction_const_int(self: &mut IrFunction, v: i64, ty: IrType) -> i64 {
+    return IrFunction_emit(self, Inst::ConstInt(v, ty));
 }
 
 pub fn IrFunction_add_block_param(self: &mut IrFunction, block: i64, ty: IrType) -> i64 {
@@ -2491,7 +2794,7 @@ pub struct StructLayout {
 
 pub fn StructLayout_new(name: str) -> StructLayout {
     return StructLayout {
-        name: name, fields: Vec::new(), size: 0, align: 8, repr_c: false, packed_layout: false,
+        name: sym_intern(name), fields: Vec::new(), size: 0, align: 8, repr_c: false, packed_layout: false,
     };
 }
 
@@ -2605,7 +2908,7 @@ pub struct IrFunctionEntry {
 
 pub fn IrFunctionEntry_new(name: str, func: IrFunction) -> IrFunctionEntry {
     return IrFunctionEntry {
-        name: name, func: func
+        name: sym_intern(name), func: func
     };
 }
 
@@ -2651,7 +2954,7 @@ pub struct GlobalEntry {
 
 pub fn GlobalEntry_new(name: str, ty: IrType, init: Expr) -> GlobalEntry {
     return GlobalEntry {
-        name: name, ty: ty, init: init
+        name: sym_intern(name), ty: ir_type_intern(ty), init: init
     };
 }
 
@@ -3014,7 +3317,7 @@ pub fn IrModule_effects_pos(self: &IrModule, name: str) -> i64 {
 
 // --- Type Lowering (AST -> IR) --------------------------------------------
 
-pub fn lower_type(ast_ty: Type) -> IrType {
+fn lower_type_uninterned(ast_ty: Type) -> IrType {
     match ast_ty {
         Type::I8 => {
             return IrType::I8;
@@ -3116,7 +3419,7 @@ pub fn lower_type(ast_ty: Type) -> IrType {
     return IrType::Void;
 }
 
-pub fn box_lower_type(b: Box<Type>) -> IrType {
+fn box_lower_type_uninterned(b: Box<Type>) -> IrType {
     match b {
         Type::I8 => {
             return IrType::I8;
@@ -3218,6 +3521,15 @@ pub fn box_lower_type(b: Box<Type>) -> IrType {
     return IrType::Void;
 }
 
+/// Main AST-to-IR entry points return canonical structural types.
+pub fn lower_type(ast_ty: Type) -> IrType {
+    return ir_type_intern(lower_type_uninterned(ast_ty));
+}
+
+pub fn box_lower_type(b: Box<Type>) -> IrType {
+    return ir_type_intern(box_lower_type_uninterned(b));
+}
+
 // --- Constant Folding ---------------------------------------------------
 
 pub fn IrModule_optimize(self: &mut IrModule) -> i64 {
@@ -3314,6 +3626,12 @@ pub fn pe_stub_deps() -> Vec<PeirStrPair> {
     });
     v.push(PeirStrPair {
         a: "p_co_async", b: "pert_co_async_v"
+    });
+    // p_co_spawn(name, nargs, ...): the fourth and last variadic runtime
+    // trampoline (grep "pub fn pert_.*_v" stdlib/pe_runtime: co_async,
+    // co_spawn, executor_spawn, thread_spawn — all four paired here)
+    v.push(PeirStrPair {
+        a: "p_co_spawn", b: "pert_co_spawn_v"
     });
     // The C-convention thread start routine runs pert_thread_main(arg)
     v.push(PeirStrPair {

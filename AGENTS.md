@@ -80,6 +80,8 @@ NATIVE=1 bash scripts/pass-matrix.sh aarch64-linux    # each pass off: same resu
 python3 scripts/counts.py --write docs/reference/counts.md
 python3 scripts/roadmap-check.py
 python3 scripts/docs-check.py             # tracked Markdown: UTF-8 + local links
+python3 scripts/feature-tables.py --check --report   # positioning tables match features.json
+python3 scripts/builtin-coverage.py       # no new silent/unhandled interpreter builtin
 ```
 
 The suite's reference (`fid run` of FID) must be a **C-built** `fid`. A
@@ -104,7 +106,8 @@ Machine-layer checks:
   [docs/verification/kill-switches.md](docs/verification/kill-switches.md),
   and the design is in
   [docs/reference/machine-layer.md](docs/reference/machine-layer.md).
-- The C path (`ccompile`, `dump-c`) runs no IR optimizer.
+- The C path (`ccompile`, `dump-c`) runs no IR optimizer by default;
+  `--iropt`, `FID_C_IROPT=1` or `--fid-opt aggressive` enables it.
 
 ### Other commands
 

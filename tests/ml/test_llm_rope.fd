@@ -1,0 +1,202 @@
+// stdlib/llm.fd turns the RoPE pairs the file's architecture asks for: a
+// GGUF file of the llama (or mistral) architecture rotates the pairs
+// (2i, 2i + 1) of a head, as llama.cpp does, and a qwen2 file or Hugging
+// Face weights the pairs (i, i + head_dim/2). With the wrong pairing the
+// model still runs, and its perplexity is many times higher.
+//
+// The model: tests/ml/data/gguf-public/stories260K.gguf (architecture
+// llama). The text is cut into the file's vocabulary by longest match after
+// a BOS token (as tests/ml/bench/bench_qppl.fd does), and the perplexity of
+// llm_forward_pure over one window is compared with stdlib/qinfer.fd's on
+// the same tokens (qinfer chooses the pairing by architecture already, and
+// agrees with llama.cpp). The three decoders of llm.fd (prefill, KV cache,
+// batch) must agree with each other, and the other pairing must be worse.
+// The window is 16 tokens so that the interpreter finishes in time; on the
+// whole story (741 tokens) the two pairings give 6.56 and 204.9.
+
+use fs;
+use gguf;
+use llm;
+use math;
+use ml_oracle;
+use qinfer;
+
+fn story() -> str {
+    return "Once upon a time, there was a little girl named Lily. She lived in a small house with her mom and her dad. Lily had a big red ball. She loved to play with the ball in the garden. One day, Lily saw a little dog near the tree. The dog was sad because it had lost its toy. Lily wanted to help the dog. She looked under the tree and behind the big rock. Then she saw the toy in the grass.";
+}
+
+// The text as tokens of the file's vocabulary: BOS, then the longest piece
+// that matches at each place (a space is U+2581, and one starts the text).
+fn tokenize(g: &GgufFile, text: str, limit: i64) -> Vec<i64> {
+    val pieces: Vec<str> = gguf_get_strs(g, "tokenizer.ggml.tokens");
+    var vocab: HashMap<str, i64> = HashMap::new();
+    var longest: i64 = 1;
+    var i: i64 = 3;
+    while i < pieces.len() {
+        val p: str = pieces.get(i);
+        if !vocab.contains_key(p) {
+            vocab.insert(p, i);
+        }
+        if str_len(p) > longest {
+            longest = str_len(p);
+        }
+        i = i + 1;
+    }
+    var s: str = str_replace(" " + text, " ", "\u{2581}");
+    val n: i64 = str_len(s);
+    var out: Vec<i64> = Vec::new();
+    out.push(gguf_get_int(g, "tokenizer.ggml.bos_token_id", 1));
+    var at: i64 = 0;
+    while at < n && out.len() < limit {
+        var len: i64 = longest;
+        if at + len > n {
+            len = n - at;
+        }
+        var id: i64 = -1;
+        while len > 0 && id < 0 {
+            id = vocab.get_or(str_slice(s, at, at + len), -1);
+            if id < 0 {
+                len = len - 1;
+            }
+        }
+        if id < 0 {
+            at = at + 1;
+        } else {
+            out.push(id);
+            at = at + len;
+        }
+    }
+    return out;
+}
+
+// -log softmax(row)[target], the row at `base` of `logits`.
+fn nll_at(logits: &Vec<f32>, base: i64, v: i64, target: i64) -> f64 {
+    var mx: f64 = logits.get(base) as f64;
+    var i: i64 = 1;
+    while i < v {
+        if (logits.get(base + i) as f64) > mx {
+            mx = logits.get(base + i) as f64;
+        }
+        i = i + 1;
+    }
+    var sum: f64 = 0.0;
+    i = 0;
+    while i < v {
+        sum = sum + math_exp((logits.get(base + i) as f64) - mx);
+        i = i + 1;
+    }
+    return mx + math_log(sum) - (logits.get(base + target) as f64);
+}
+
+// The perplexity of tokens 1.. given the ones before, by the prefill.
+fn ppl_forward(m: &LlmModel, tokens: &Vec<i64>) -> f64 {
+    val v: i64 = m.cfg.vocab_size;
+    val logits: Vec<f32> = llm_forward_pure(m, tokens.clone());
+    var nll: f64 = 0.0;
+    var j: i64 = 1;
+    while j < tokens.len() {
+        nll = nll + nll_at(&logits, (j - 1) * v, v, tokens.get(j));
+        j = j + 1;
+    }
+    return math_exp(nll / ((tokens.len() - 1) as f64));
+}
+
+// The same by the KV-cached decoder, a token at a time.
+fn ppl_kv(m: &LlmModel, tokens: &Vec<i64>) -> f64 {
+    val v: i64 = m.cfg.vocab_size;
+    var cache: LlmKv = llm_kv_new(m);
+    var nll: f64 = 0.0;
+    var j: i64 = 0;
+    while j + 1 < tokens.len() {
+        val row: Vec<f32> = llm_kv_step(m, &mut cache, tokens.get(j));
+        nll = nll + nll_at(&row, 0, v, tokens.get(j + 1));
+        j = j + 1;
+    }
+    return math_exp(nll / ((tokens.len() - 1) as f64));
+}
+
+fn same_tokens(a: &Vec<i64>, b: &Vec<i64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if a.get(i) != b.get(i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn check(r: &mut MlReport, id: str, ok: bool, got: str, want: str) {
+    if ok {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, id, got, want);
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("llm_rope");
+    val path: str = "tests/ml/data/gguf-public/stories260K.gguf";
+    var g: GgufFile = gguf_open(path);
+    if !g.ok {
+        print("FAIL llm_rope cannot open " + path + ": " + g.err + "\n");
+        return 1;
+    }
+    val tokens: Vec<i64> = tokenize(&g, story(), 16);
+    gguf_close(&mut g);
+    mlo_check_int(&mut r, "stream/tokens", tokens.len(), 16);
+
+    var arch: str = "";
+    var m: LlmModel = llm_load_gguf(path, &mut arch);
+    mlo_check_str(&mut r, "stories260K/arch", arch, "llama");
+    check(&mut r, "stories260K/rope_pairs", m.rope_pairs, "false", "true");
+
+    // the reference: qinfer on the same tokens, one window
+    var qm: QiModel = qi_load_gguf(path);
+    val want: f64 = qi_perplexity(&qm, &tokens, tokens.len(), tokens.len()).ppl;
+    val got: f64 = ppl_forward(&m, &tokens);
+    print("PPL llm_forward_pure " + float_to_str(got) + " qinfer " + float_to_str(want) + "\n");
+    val tol: MlTol = mlo_tol_close(0.002, 0.0);
+    mlo_check_f64(&mut r, "ppl/forward against qinfer", got, want, &tol);
+
+    // the KV-cached decoder turns the same pairs
+    val got_kv: f64 = ppl_kv(&m, &tokens);
+    mlo_check_f64(&mut r, "ppl/kv against forward", got_kv, got, &tol);
+
+    // and so does the batch decoder: the same greedy tokens
+    var prompt: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < 5 {
+        prompt.push(tokens.get(i));
+        i = i + 1;
+    }
+    val g_kv: Vec<i64> = llm_greedy_kv(&m, prompt.clone(), 2, -1);
+    var prompts: Vec<Vec<i64>> = Vec::new();
+    prompts.push(prompt.clone());
+    val g_batch: Vec<Vec<i64>> = llm_batch_greedy(&m, prompts, 2, -1);
+    mlo_check_int(&mut r, "greedy/length", g_kv.len(), 7);
+    check(&mut r, "greedy/batch equals kv", same_tokens(&g_kv, &g_batch.get(0)), "differs",
+        "the same tokens");
+
+    // the other pairing on this file: the model runs, and is worse; it is
+    // what qinfer computes when told to turn the pairs (i, i + d/2)
+    m.rope_pairs = false;
+    qm.rope_pairs = false;
+    val wrong: f64 = ppl_forward(&m, &tokens);
+    val qwrong: f64 = qi_perplexity(&qm, &tokens, tokens.len(), tokens.len()).ppl;
+    print("PPL with the pairs (i, i + d/2) " + float_to_str(wrong) + " qinfer "
+        + float_to_str(qwrong) + "\n");
+    mlo_check_f64(&mut r, "ppl/other pairing against qinfer", wrong, qwrong, &tol);
+    check(&mut r, "ppl/wrong pairing is worse", wrong > 1.2 * got, float_to_str(wrong),
+        "above 1.2 times " + float_to_str(got));
+
+    // a qwen2 file keeps the pairs (i, i + d/2)
+    var arch2: str = "";
+    val q: LlmModel = llm_load_gguf("tests/ml/data/llm/toy2.gguf", &mut arch2);
+    mlo_check_str(&mut r, "toy2/arch", arch2, "qwen2");
+    check(&mut r, "toy2/rope_pairs", !q.rope_pairs, "true", "false");
+    return mlo_finish(&r);
+}

@@ -106,8 +106,7 @@ Test: test_diag_lex_empty_char_fail.fd
 
 `Parse error at L:C: ...`: the tokens do not form the construct the parser
 expects (a missing `)`, `}` or `;`, a keyword where a name goes, a `use`
-with a version pin, text after the expression of an f-string, an `i128`
-or `u128` type, which is not implemented yet: FC28).
+with a version pin, text after the expression of an f-string).
 
 ```fides
 use mathlib = "1.0";
@@ -117,8 +116,7 @@ fn main() -> i64 {
 ```
 
 Fix: what the message's `Fix:` line says; here remove the pin, `use mathlib;`.
-Tests: test_diag_parse_use_version_fail.fd, test_diag_tl2_fstr_trailing_fail.fd,
-test_fc28_i128_rejected_fail.fd
+Tests: test_diag_parse_use_version_fail.fd, test_diag_tl2_fstr_trailing_fail.fd
 
 ## E040 — Undefined variable
 
@@ -414,7 +412,9 @@ each class)
 Any other `Type error`: a call or a method that does not exist on the type,
 a generic parameter that cannot be inferred, an operator on the wrong types,
 a struct literal that leaves out a field, units of different dimensions, a
-trait impl whose method does not have the trait's signature, ...
+trait impl whose method does not have the trait's signature, an `@jni`
+function without the two parameters every JNI native method receives (the
+`JNIEnv*` and the object or class), ...
 
 ```fides
 fn empty<T>() -> Vec<T> { return Vec::new(); }
@@ -426,7 +426,7 @@ fn main() -> i64 {
 
 Fix: the message's `Fix:` line; here give the type, `zero::<i64>()`.
 Tests: test_generic_infer_fail.fd, test_diag_tl2_trait_return_line_fail.fd,
-test_diag_tl2_bool_order_fail.fd
+test_diag_tl2_bool_order_fail.fd, test_jni_params_fail.fd
 
 ## E080 — Borrow conflict
 

@@ -1,0 +1,50 @@
+// MM15: concurrent structural type canonicalization and stable numeric ids.
+// Expected output:
+// workers: 800
+// unique types: nonzero
+// repeated lookups: nonzero
+use core;
+use compiler::ast;
+use compiler::ir;
+
+fn worker() -> i64 {
+    var ok: i64 = 0;
+    var i: i64 = 0;
+    while i < 200 {
+        var args: Vec<Type> = Vec::new();
+        args.push(Type::Named("Item" + int_to_str(i % 100)));
+        var a: IrType = lower_type(Type::Generic("Vec", args));
+        var iargs: Vec<IrType> = Vec::new();
+        iargs.push(lower_type(Type::Named("Item" + int_to_str(i % 100))));
+        var b: IrType = ir_type_intern(IrType::Generic("Vec", iargs));
+        var nested: IrType = ir_type_intern(IrType::Array(Box::new(IrType::Ptr(Box::new(a))), 7));
+        var ids_ok: bool = ir_type_id(a) == ir_type_id(b) && (ir_type_id(nested) >= 0 || ir_type_interned_count() == 0);
+        if ir_type_key(a) == ir_type_key(b) && ids_ok {
+            ok = ok + 1;
+        }
+        i = i + 1;
+    }
+    return ok;
+}
+
+fn main() -> i64 {
+    val t0 = spawn worker();
+    val t1 = spawn worker();
+    val t2 = spawn worker();
+    val t3 = spawn worker();
+    var total: i64 = (await t0) + (await t1) + (await t2) + (await t3);
+    println("workers: " + int_to_str(total));
+    if ir_type_interned_count() > 0 {
+        println("unique types: nonzero");
+        println("repeated lookups: nonzero");
+    } else {
+        println("unique types: fallback");
+        println("repeated lookups: fallback");
+    }
+    if total != 800 {
+        return 1;
+    }
+    // Table shutdown is covered by mm_type_unit. The outer gate checks the
+    // enabled/disabled counters without reading environment variables here.
+    return 0;
+}

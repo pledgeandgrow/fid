@@ -26,7 +26,7 @@ subject. Goals moved in from other files keep their IDs (CN, VF, CS, PL, BG,
 | Compiler memory use, incremental compilation and implementation scalability | [mature-roadmap.md](mature-roadmap.md) | **MM101** |
 | Targets and platforms, hardware | [target-roadmap.md](target-roadmap.md) | **XT101** |
 | AI and ML | [aiml-roadmap.md](aiml-roadmap.md) | **AI101** |
-| Language evolution and editions | [evolution-roadmap.md](evolution-roadmap.md) | **EV30** |
+| Language evolution and editions | [evolution-roadmap.md](evolution-roadmap.md) | **EV32** |
 | Outside parties: users, reviews, money, launch | [external-roadmap.md](external-roadmap.md) | **AD25** |
 | Final gate: release, CI truth, soak, published docs and numbers | [end-roadmap.md](end-roadmap.md) | **ST11** |
 

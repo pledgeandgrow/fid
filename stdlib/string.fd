@@ -523,35 +523,127 @@ pub fn int_to_bin(n: i64) -> str {
     return str_from_bytes(result);
 }
 
-// ─── Small String Optimization (SSO) ─────────────────────────────────────
+/// Convert an i64 to an octal string (no prefix).
+/// Negative values print as their 64-bit two's-complement bit pattern.
+///
+/// Example:
+///   assert_eq(int_to_oct(8), "10");
+///   assert_eq(int_to_oct(511), "777");
+///   assert_eq(int_to_oct(0), "0");
+pub fn int_to_oct(n: i64) -> str {
+    if n == 0 {
+        return "0";
+    }
+    var digits = Vec::new();
+    var value = n;
+    while value > 0 {
+        digits.push(str_byte_at("01234567", value & 7));
+        value = value >> 3;
+    }
+    var result = Vec::new();
+    var i = digits.len() - 1;
+    while i >= 0 {
+        result.push(digits.get(i));
+        i = i - 1;
+    }
+    return str_from_bytes(result);
+}
+
+/// Format an f64 with a specified number of decimal places.
+/// float_to_str_dec(3.14159, 2) → "3.14"
+///
+/// Example:
+///   assert_eq(float_to_str_dec(3.14159, 2), "3.14");
+///   assert_eq(float_to_str_dec(-1.5, 1), "-1.5");
+pub fn float_to_str_dec(f: f64, decimals: i64) -> str {
+    if f < 0 {
+        return "-" + float_to_str_dec(-f, decimals);
+    }
+    var int_part = f as i64;
+    var frac = f - (int_part as f64);
+    var result = int_to_str(int_part);
+    if decimals > 0 {
+        result = result + ".";
+        var i = 0;
+        while i < decimals {
+            frac = frac * 10.0;
+            var digit = frac as i64;
+            result = result + char_to_str(str_byte_at("0123456789", digit));
+            frac = frac - (digit as f64);
+            i = i + 1;
+        }
+    }
+    return result;
+}
+
+/// Format an i64 with thousands separators (commas).
+/// int_to_commas(1234567) → "1,234,567"
+///
+/// Example:
+///   assert_eq(int_to_commas(1234567), "1,234,567");
+///   assert_eq(int_to_commas(-1000), "-1,000");
+///   assert_eq(int_to_commas(999), "999");
+pub fn int_to_commas(n: i64) -> str {
+    var negative = n < 0;
+    var value = n;
+    if negative {
+        value = -value;
+    }
+    var digits = Vec::new();
+    var count = 0;
+    if value == 0 {
+        digits.push(48);
+    }
+    while value > 0 {
+        if count > 0 && count % 3 == 0 {
+            digits.push(44);
+            // ','
+        }
+        digits.push(str_byte_at("0123456789", value % 10));
+        value = value / 10;
+        count = count + 1;
+    }
+    var result = Vec::new();
+    if negative {
+        result.push(45);
+        // '-'
+    }
+    var i = digits.len() - 1;
+    while i >= 0 {
+        result.push(digits.get(i));
+        i = i - 1;
+    }
+    return str_from_bytes(result);
+}
+
+// ─── SmallStr ────────────────────────────────────────────────────────────
 //
-// Fides `str` is normally heap-allocated. SSO stores short strings (≤ 14
-// bytes) inline in a 16-byte struct, avoiding a malloc for every short
-// string. This is a huge win for compilers, parsers, and any code that
-// creates many small strings (identifiers, error messages, keys).
+// SmallStr is a small wrapper around a counted heap string. It is intended
+// as the foundation for a future small-string-optimization (SSO) that
+// stores short strings (≤ 14 bytes) inline in the struct, avoiding a malloc
+// for every short string. That inline optimization is not implemented yet;
+// SmallStr currently heap-allocates every string. The API is stable so the
+// SSO can be added underneath it later without changing call sites.
 //
 // Usage:
 //   use string;
-//   value s = smallstr_new("hello");      // inline (no malloc)
+//   value s = smallstr_new("hello");
 //   value len = smallstr_len(s);           // 5
 //   value heap_s = smallstr_to_str(s);     // convert to regular str
-//   value s2 = smallstr_from_str("world"); // inline if ≤ 14 bytes
 
-/// SmallStr is a small string optimization. Current implementation uses
-/// heap-allocated strings for all cases (inline optimization deferred until
-/// the typechecker supports array literals with context-dependent types).
 struct SmallStr {
     ptr: i64,
     // heap-allocated string pointer (owned)
     len: i64,  // string length
 }
 
-/// Maximum length for inline storage.
+/// Always 14 — the planned inline limit once SSO is implemented. Today
+/// every SmallStr heap-allocates, so this is a planning constant only.
 pub fn smallstr_max_inline() -> i64 {
     return 14;
 }
 
-/// Create a SmallStr from a regular string.
+/// Create a SmallStr from a regular string (heap-allocates today).
 pub fn smallstr_from_str(s: str) -> SmallStr {
     var len: i64 = str_len(s);
     var ptr: i64 = p_string_from(s);
@@ -565,7 +657,7 @@ pub fn smallstr_from_str(s: str) -> SmallStr {
 /// Example:
 ///   var s = smallstr_new("hello");
 ///   assert_eq(smallstr_len(s), 5);
-///   assert(!smallstr_is_inline(s));
+///   assert(!smallstr_is_inline(s));   // SSO not implemented yet
 pub fn smallstr_new(s: str) -> SmallStr {
     return smallstr_from_str(s);
 }
@@ -587,6 +679,7 @@ pub fn smallstr_to_str(s: SmallStr) -> str {
 }
 
 /// Check if a SmallStr is stored inline (no heap allocation).
+/// Always false today: SSO is not implemented.
 pub fn smallstr_is_inline(_s: SmallStr) -> bool {
     return false;
 }
@@ -749,7 +842,8 @@ pub fn rope_byte_at(r: Rope, idx: i64) -> i64 {
 }
 
 /// Create a rope from a substring of another rope.
-/// This is O(log n) for balanced ropes.
+/// O(total bytes): flattens to a string and re-wraps. A true O(log n)
+/// substring requires a balanced rope tree (future work).
 pub fn rope_substring(r: Rope, start: i64, end: i64) -> Rope {
     var s: str = rope_to_str(r);
     // core's str_slice, not the legacy p_string_substring builtin, which

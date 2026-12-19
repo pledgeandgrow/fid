@@ -159,3 +159,7 @@ $ echo $?
 
 Chapter 3 tours the whole language. If you'd rather build first, jump to
 chapter 9 (writing a service) and come back.
+
+To see a complete first program — options, files, exit codes, not just
+`println` — read [`examples/tour/01_cli.fd`](../../examples/tour/01_cli.fd)
+and run it: `fid run examples/tour/01_cli.fd`.

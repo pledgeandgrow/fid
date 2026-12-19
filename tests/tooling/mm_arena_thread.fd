@@ -1,0 +1,82 @@
+// MM25: allocator marks on concurrent workers. Each worker preserves a heap
+// string made before its marks while temporary vectors and raw arena blocks
+// come and go. The C runtime must keep each worker's heap and mark count
+// balanced; interpreter/native runtimes use their ordinary-allocation fallback.
+// Expected output:
+// workers: 800
+use core;
+use arena;
+
+fn scratch(seed: i64, iteration: i64) -> i64 {
+    var rows: Vec<Vec<i64>> = Vec::new();
+    var i: i64 = 0;
+    while i < 12 {
+        var row: Vec<i64> = Vec::new();
+        var j: i64 = 0;
+        while j < 24 {
+            row.push(seed * 1000003 + iteration * 101 + i * 31 + j);
+            j = j + 1;
+        }
+        rows.push(row);
+        i = i + 1;
+    }
+    var sum: i64 = 0;
+    i = 0;
+    while i < rows.len() {
+        sum = sum + rows.get(i).get(i % 24);
+        i = i + 1;
+    }
+    return sum;
+}
+
+@unsafe
+fn raw_scratch(mark: i64, count: i64, size: i64) -> i64 {
+    var sum: i64 = 0;
+    var i: i64 = 0;
+    while i < count {
+        val p = arena_alloc(mark, size);
+        var b: *mut u8 = p as *mut u8;
+        // SAFETY: p is a fresh size-byte arena allocation; size >= 1 here.
+        unsafe {
+            *b = 7;
+            sum = sum + *b;
+        }
+        i = i + 1;
+    }
+    return sum;
+}
+
+fn worker(seed: i64) -> i64 {
+    val kept: str = "kept-" + int_to_str(seed);
+    var ok: i64 = 0;
+    var i: i64 = 0;
+    while i < 200 {
+        val expected: str = "kept-" + int_to_str(seed);
+        val mark = arena_save();
+        val a = scratch(seed, i);
+        var b: i64 = 0;
+        // SAFETY: raw_scratch writes only inside each fresh arena allocation.
+        unsafe {
+            b = raw_scratch(mark, 2, 1000 + i);
+        }
+        arena_restore(mark);
+        if kept == expected && a == scratch(seed, i) && b == 14 {
+            ok = ok + 1;
+        }
+        i = i + 1;
+    }
+    return ok;
+}
+
+fn main() -> i64 {
+    val t0 = spawn worker(1);
+    val t1 = spawn worker(2);
+    val t2 = spawn worker(3);
+    val t3 = spawn worker(4);
+    var total: i64 = (await t0) + (await t1) + (await t2) + (await t3);
+    println("workers: " + int_to_str(total));
+    if total != 800 {
+        return 1;
+    }
+    return 0;
+}

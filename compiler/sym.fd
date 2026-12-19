@@ -1,0 +1,133 @@
+// sym.fd -- process-lifetime canonical strings for compiler symbols (MM1-MM10)
+//
+// The C runtime owns the canonical copy. p_intern_str returns a string with a
+// static header, so sharing it in tokens, AST nodes and IR does not transfer an
+// owner or make later drops free the table's storage. Other compiler runtimes
+// keep their ordinary owned string: the mechanism is optional there and output
+// is unchanged. FID_STR_INTERN=0 is the escape hatch and A/B measurement path.
+
+module compiler::sym;
+use core;
+
+// Four process-lifetime atomic words: state, requests, static results and
+// skipped NUL literals. State is -1 until read; bit 0 enables the C interner
+// and bit 1 enables counters. Parallel import lexers may initialize it at the
+// same time, but they observe the same environment and publish the same value.
+const SYM_STATE: i64 = 0;
+const SYM_CALLS: i64 = 8;
+const SYM_STATIC: i64 = 16;
+const SYM_NUL: i64 = 24;
+var g_sym_words: i64 = sym_state_new();
+
+fn sym_state_new() -> i64 {
+    var words: i64 = 0;
+    // SAFETY: this process-lifetime block is accessed only through atomics.
+    unsafe {
+        words = p_shared_alloc(32);
+    }
+    p_atomic_store(words + SYM_STATE, 0 - 1);
+    p_atomic_store(words + SYM_CALLS, 0);
+    p_atomic_store(words + SYM_STATIC, 0);
+    p_atomic_store(words + SYM_NUL, 0);
+    return words;
+}
+
+fn sym_state() -> i64 {
+    var state: i64 = p_atomic_load(g_sym_words + SYM_STATE);
+    if state < 0 {
+        state = 0;
+        var off: str = sym_env("FID_STR_INTERN");
+        if off != "0" {
+            var mark: i64 = p_arena_save();
+            p_arena_restore(mark);
+            if mark != 0 {
+                state = state | 1;
+            }
+        }
+        var stats: str = sym_env("FID_STR_INTERN_STATS");
+        if str_len(stats) > 0 && stats != "0" {
+            state = state | 2;
+        }
+        p_atomic_store(g_sym_words + SYM_STATE, state);
+    }
+    return state;
+}
+
+fn sym_count(at: i64) {
+    if (sym_state() & 2) != 0 {
+        p_atomic_add(g_sym_words + at, 1);
+    }
+}
+
+fn sym_count_get(at: i64) -> i64 {
+    return p_atomic_load(g_sym_words + at);
+}
+
+fn sym_env(name: str) -> str {
+    match env_var(name) {
+        Option::Some(v) => {
+            return v;
+        }
+        Option::None => {
+            return "";
+        }
+    }
+    return "";
+}
+
+pub fn sym_runtime_on() -> bool {
+    return (sym_state() & 1) != 0;
+}
+
+fn sym_has_nul(s: str) -> bool {
+    var i: i64 = 0;
+    while i < str_len(s) {
+        if str_byte_at(s, i) == 0 {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// Canonical identifier/function/method/type name. The input is borrowed; the
+/// C runtime copies a new key before this function returns, so a temporary or
+/// an arena-owned input is safe. The returned string lives for the process.
+pub fn sym_intern(s: str) -> str {
+    sym_count(SYM_CALLS);
+    if !sym_runtime_on() {
+        return s;
+    }
+    sym_count(SYM_STATIC);
+    return p_intern_str(s);
+}
+
+/// Canonical literal bytes. The C runtime's lookup is NUL-terminated, so a
+/// string containing NUL deliberately stays an ordinary length-tracked string.
+pub fn sym_intern_literal(s: str) -> str {
+    if sym_has_nul(s) {
+        sym_count(SYM_NUL);
+        return s;
+    }
+    return sym_intern(s);
+}
+
+pub fn sym_calls() -> i64 {
+    return sym_count_get(SYM_CALLS);
+}
+
+pub fn sym_static_results() -> i64 {
+    return sym_count_get(SYM_STATIC);
+}
+
+pub fn sym_nul_literals() -> i64 {
+    return sym_count_get(SYM_NUL);
+}
+
+/// Opt-in diagnostics, never printed unless FID_STR_INTERN_STATS is set.
+pub fn sym_report() {
+    var on: str = sym_env("FID_STR_INTERN_STATS");
+    if str_len(on) > 0 && on != "0" {
+        p_eprint_str("symbols: " + int_to_str(sym_calls()) + " requests, " + int_to_str(sym_static_results()) + " process-lifetime results, " + int_to_str(sym_nul_literals()) + " NUL literals left counted\n");
+    }
+}

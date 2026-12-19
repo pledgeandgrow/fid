@@ -19,8 +19,18 @@
 //     fail to compile on its own. Their results are what the parallel paths
 //     computed (par_reduce: for an associative f); only par_sum and par_dot,
 //     which take no function, use threads.
+//
+// The work pool (aiml-roadmap AI18): par_rows, par_block_results and
+// par_reduce_blocks run a NAMED function over fixed blocks of an index
+// range on one pool of threads per process. What crosses to the workers is
+// two words, the function and a context word (BG256's way out: no value of
+// a function type is a spawn argument); the function reads what it needs
+// through the context word, which is usually the address of a block of raw
+// memory. See "The work pool" below.
 
 module parallel;
+use atomic;
+use sys;
 /// Threshold: inputs smaller than this run sequentially.
 // Threading overhead (spawn + join) is ~10-50us. For a sum of N i64s,
 // the sequential cost is ~N ns. Below 10000 elements, threading is
@@ -225,4 +235,393 @@ pub fn is_parallelizable(effect_mask: i64) -> bool {
 /// This is a hint — the compiler will verify safety before parallelizing.
 /// In the current implementation, it's a no-op.
 pub fn parallel_hint() -> void {  // No-op — compiler directive for future auto-parallelization
+}
+
+// ─── The work pool (aiml-roadmap AI18) ─────────────────────────────────
+//
+//   fn rows_task(ctx: i64, lo: i64, hi: i64) -> i64 { ... rows lo..hi ... }
+//   par_rows(n_rows, 64, rows_task, ctx);
+//
+// One pool per process, made at the first call that can use it: a thread
+// per processor (FIDES_THREADS=<n> in the environment says another count,
+// 1 for none) less one, since the caller works too. The threads wait on a
+// channel; they are detached and end with the process.
+//
+// A loop is cut into blocks of `grain` indices: block b is b * grain up to
+// (b + 1) * grain, the last one shorter. The partition depends on `n` and
+// `grain` alone, never on the number of threads, and each block is run once,
+// by whichever thread takes it. par_block_results and par_reduce_blocks
+// give the blocks' results in block order, so a reduction is folded in the
+// same order whatever the thread count: the same result with 1 thread and
+// with 64, when the task itself is deterministic.
+//
+// The task `f(ctx, lo, hi)` runs on several threads at once. It must write
+// only what belongs to its own indices, and read shared data that no block
+// writes. It takes two words because a value of a function type cannot go
+// to a thread (BG256): `f` must be a named function. A closure with
+// captures is run on the calling thread, block after block (its captures'
+// counts are not shared with a thread).
+//
+// Nested loops do not oversubscribe: the pool runs one loop at a time. A
+// loop started while another runs (from a task of that loop, on a worker or
+// on the caller, or from another thread of the program) runs on the thread
+// that started it, block after block.
+//
+// Under `fid run` every loop runs on the calling thread (the interpreter's
+// threads do not share the program's memory): the same blocks, the same
+// order of results.
+
+// The pool, a block of words that lives as long as the process:
+//   [0] threads (the workers and the caller)   [1] channel: a job to run
+//   [2] channel: a worker is done with the job [3] 1 while a loop runs
+//   [4] the task (a function value's word)     [5] the context word
+//   [6] the number of blocks                   [7] the next block to take
+//   [8] n                                      [9] grain
+//   [10] where the blocks' results go, or 0    [11] threads a loop may use
+// [4] to [10] are written by the thread that holds [3], before it sends on
+// [1], and only read until every worker it woke has answered on [2].
+var g_par_pool: Atomic = atomic_new(0);
+
+const PAR_POOL_WORDS: i64 = 12;
+const PAR_MAX_THREADS: i64 = 64;
+// The header in front of a counted closure's env (core.fd, Clos_alloc).
+const PAR_CLOS_KEY: i64 = 0x464944434C4F5300;
+
+@wrapping
+fn par_w(p: i64, i: i64) -> i64 {
+    var x: i64 = 0;
+    // SAFETY: word i of the pool block (PAR_POOL_WORDS words) or of a
+    // results block of one word per block; i is in range at every call
+    unsafe {
+        x = *((p + i * 8) as *mut i64);
+    }
+    return x;
+}
+
+@wrapping
+fn par_w_set(p: i64, i: i64, x: i64) {
+    // SAFETY: as par_w
+    unsafe {
+        *((p + i * 8) as *mut i64) = x;
+    }
+}
+
+/// Whether the program runs under `fid run` (its argument 0 is then its
+/// .fd source; a built executable's is the executable).
+pub fn par_interpreted() -> bool {
+    match arg_at(0) {
+        Option::Some(a) => {
+            return str_ends_with(a, ".fd");
+        }
+        Option::None => {
+        }
+    }
+    return false;
+}
+
+// The thread count asked for: FIDES_THREADS, else the processors online.
+fn par_wanted_threads() -> i64 {
+    var n: i64 = 0;
+    match env_var("FIDES_THREADS") {
+        Option::Some(s) => {
+            if str_len(s) > 0 {
+                n = str_parse_int(s);
+            }
+        }
+        Option::None => {
+        }
+    }
+    if n < 1 {
+        n = sys_cpu_count();
+    }
+    if n < 1 {
+        n = 1;
+    }
+    if n > PAR_MAX_THREADS {
+        n = PAR_MAX_THREADS;
+    }
+    return n;
+}
+
+// One block of the running loop: f(ctx, lo, hi), its result kept when the
+// loop wants results.
+@wrapping
+fn par_run_block(pool: i64, b: i64) {
+    val n: i64 = par_w(pool, 8);
+    val grain: i64 = par_w(pool, 9);
+    val lo: i64 = b * grain;
+    var hi: i64 = lo + grain;
+    if hi > n {
+        hi = n;
+    }
+    var r: i64 = 0;
+    // SAFETY: word 4 holds the word of a function value of this type that
+    // has no counted env (par_fn_shareable), put there by par_run before
+    // any thread was woken; reading it copies no count
+    unsafe {
+        val f: fn(i64, i64, i64) -> i64 = *((pool + 32) as *mut fn(i64, i64, i64) -> i64);
+        r = f(par_w(pool, 5), lo, hi);
+    }
+    val out: i64 = par_w(pool, 10);
+    if out != 0 {
+        par_w_set(out, b, r);
+    }
+}
+
+// Take blocks of the running loop until none is left.
+@wrapping
+fn par_drain(pool: i64) {
+    val blocks: i64 = par_w(pool, 6);
+    while true {
+        val b: i64 = p_atomic_add(pool + 56, 1);
+        if b >= blocks {
+            break;
+        }
+        par_run_block(pool, b);
+    }
+}
+
+// A pool thread: wait for a job, work on it, say so, for ever.
+fn par_worker(pool: i64) -> i64 {
+    val work: i64 = par_w(pool, 1);
+    val done: i64 = par_w(pool, 2);
+    while true {
+        val job: i64 = p_chan_recv(work);
+        if job != 1 {
+            break;
+        }
+        par_drain(pool);
+        p_chan_send(done, 1);
+    }
+    return 0;
+}
+
+// The pool, made at the first call; 0 when the process has one thread
+// (FIDES_THREADS=1, one processor, `fid run`).
+fn par_pool() -> i64 {
+    val have: i64 = g_par_pool.load(Order::Acquire);
+    if have > 1 {
+        return have;
+    }
+    if have == 1 {
+        // being made by another thread: this loop runs on its own thread
+        return 0;
+    }
+    if have < 0 {
+        return 0;
+    }
+    if par_interpreted() {
+        return 0;
+    }
+    val threads: i64 = par_wanted_threads();
+    if threads < 2 {
+        g_par_pool.compare_swap(0, -1, Order::SeqCst);
+        return 0;
+    }
+    if !g_par_pool.compare_swap(0, 1, Order::SeqCst) {
+        return 0;
+    }
+    var pool: i64 = 0;
+    // SAFETY: a block of PAR_POOL_WORDS words kept for the life of the
+    // process, written here before any other thread has its address
+    unsafe {
+        pool = p_shared_alloc(PAR_POOL_WORDS * 8);
+    }
+    par_w_set(pool, 0, threads);
+    par_w_set(pool, 1, p_chan_create(PAR_MAX_THREADS));
+    par_w_set(pool, 2, p_chan_create(PAR_MAX_THREADS));
+    par_w_set(pool, 3, 0);
+    par_w_set(pool, 11, threads);
+    var i: i64 = 1;
+    while i < threads {
+        spawn detached par_worker(pool);
+        i = i + 1;
+    }
+    g_par_pool.store(pool, Order::Release);
+    return pool;
+}
+
+/// The threads a loop of the pool runs on, the caller included: the
+/// processors online, or FIDES_THREADS, or what par_set_threads said. 1
+/// under `fid run`.
+pub fn par_threads() -> i64 {
+    val pool: i64 = par_pool();
+    if pool == 0 {
+        return 1;
+    }
+    return p_atomic_load(pool + 88);
+}
+
+/// Let the loops that start from now on use at most `n` threads (the
+/// caller included); never more than the pool has. Gives the count now in
+/// use. Results do not change with it.
+pub fn par_set_threads(n: i64) -> i64 {
+    val pool: i64 = par_pool();
+    if pool == 0 {
+        return 1;
+    }
+    var t: i64 = n;
+    if t < 1 {
+        t = 1;
+    }
+    if t > par_w(pool, 0) {
+        t = par_w(pool, 0);
+    }
+    p_atomic_store(pool + 88, t);
+    return t;
+}
+
+// Whether a function value's word can be read by another thread: a named
+// function's env is static; a closure's heap env has a count in front of it
+// (core.fd Clos_alloc) that threads may not share.
+@wrapping
+fn par_fn_shareable(w: i64) -> bool {
+    if w == 0 {
+        return false;
+    }
+    return par_w(w, -1) != w + PAR_CLOS_KEY;
+}
+
+// The loop: blocks of `grain` indices of 0..n, each run once; `out`, when
+// not 0, gets each block's result (one word per block).
+@wrapping
+fn par_run(n: i64, grain: i64, f: fn(i64, i64, i64) -> i64, ctx: i64, out: i64) {
+    if n <= 0 {
+        return;
+    }
+    var g: i64 = grain;
+    if g < 1 {
+        g = 1;
+    }
+    val blocks: i64 = (n + g - 1) / g;
+    var pool: i64 = 0;
+    if blocks > 1 {
+        pool = par_pool();
+    }
+    var fw: i64 = 0;
+    if pool != 0 {
+        fw = f as i64;
+        if !par_fn_shareable(fw) {
+            pool = 0;
+        }
+    }
+    var helpers: i64 = 0;
+    if pool != 0 {
+        helpers = p_atomic_load(pool + 88) - 1;
+        if helpers > blocks - 1 {
+            helpers = blocks - 1;
+        }
+        if helpers < 1 {
+            pool = 0;
+        }
+    }
+    if pool != 0 {
+        // one loop at a time: a nested or concurrent one runs right here
+        if p_atomic_cas(pool + 24, 0, 1) == 0 {
+            pool = 0;
+        }
+    }
+    if pool == 0 {
+        var b: i64 = 0;
+        while b < blocks {
+            val lo: i64 = b * g;
+            var hi: i64 = lo + g;
+            if hi > n {
+                hi = n;
+            }
+            val r: i64 = f(ctx, lo, hi);
+            if out != 0 {
+                par_w_set(out, b, r);
+            }
+            b = b + 1;
+        }
+        return;
+    }
+    par_w_set(pool, 4, fw);
+    par_w_set(pool, 5, ctx);
+    par_w_set(pool, 6, blocks);
+    par_w_set(pool, 8, n);
+    par_w_set(pool, 9, g);
+    par_w_set(pool, 10, out);
+    p_atomic_store(pool + 56, 0);
+    val work: i64 = par_w(pool, 1);
+    val done: i64 = par_w(pool, 2);
+    var i: i64 = 0;
+    while i < helpers {
+        p_chan_send(work, 1);
+        i = i + 1;
+    }
+    par_drain(pool);
+    i = 0;
+    while i < helpers {
+        p_chan_recv(done);
+        i = i + 1;
+    }
+    p_atomic_store(pool + 24, 0);
+}
+
+/// Run `f(ctx, lo, hi)` once for each block of `grain` indices of 0..n
+/// (rows of a matrix, usually), on the pool's threads; back when every
+/// block is done. `f` is a named function; its result is not kept.
+///
+/// Example:
+///   // fn fill(ctx: i64, lo: i64, hi: i64) -> i64 { ...rows lo..hi... }
+///   // par_rows(1024, 64, fill, ctx);
+pub fn par_rows(n: i64, grain: i64, f: fn(i64, i64, i64) -> i64, ctx: i64) {
+    par_run(n, grain, f, ctx, 0);
+}
+
+/// The blocks par_rows(n, grain, ..) cuts 0..n into.
+pub fn par_block_count(n: i64, grain: i64) -> i64 {
+    if n <= 0 {
+        return 0;
+    }
+    var g: i64 = grain;
+    if g < 1 {
+        g = 1;
+    }
+    return (n + g - 1) / g;
+}
+
+/// As par_rows, keeping each block's result: element b is what `f` gave for
+/// block b, whatever thread ran it.
+pub fn par_block_results(n: i64, grain: i64, f: fn(i64, i64, i64) -> i64, ctx: i64) -> Vec<i64> {
+    val blocks: i64 = par_block_count(n, grain);
+    var r: Vec<i64> = Vec::new();
+    if blocks == 0 {
+        return r;
+    }
+    var out: i64 = 0;
+    // SAFETY: one word per block, each written by the thread that runs the
+    // block and read below once the loop is over; freed here
+    unsafe {
+        out = p_malloc(blocks * 8 + 8);
+    }
+    par_run(n, grain, f, ctx, out);
+    var b: i64 = 0;
+    while b < blocks {
+        r.push(par_w(out, b));
+        b = b + 1;
+    }
+    // SAFETY: the block made above, not used after this
+    unsafe {
+        p_free(out);
+    }
+    return r;
+}
+
+/// A reduction in a fixed order: `f(ctx, lo, hi)` gives each block's value,
+/// and the values are folded on the calling thread from `init`, block 0
+/// first: combine(combine(init, r0), r1) ... The result does not depend on
+/// the thread count, also when `combine` is not associative (a sum of
+/// floats carried as bits).
+pub fn par_reduce_blocks(n: i64, grain: i64, f: fn(i64, i64, i64) -> i64, ctx: i64, init: i64, combine: fn(i64, i64) -> i64) -> i64 {
+    val parts: Vec<i64> = par_block_results(n, grain, f, ctx);
+    var acc: i64 = init;
+    var b: i64 = 0;
+    while b < parts.len() {
+        acc = combine(acc, parts.get(b));
+        b = b + 1;
+    }
+    return acc;
 }

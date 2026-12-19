@@ -604,7 +604,7 @@ fn c_mode_check(n: i64, start: i64) {
 /// tests/tooling/fc69-flag-table-check.sh fails when a flag read in
 /// compiler/*.fd is missing here: add it when adding a flag.
 fn fid_known_flags() -> str {
-    val flags: str = "," + "--against,--all,--alloc,--allow-untranslated,--arch,--author," + "--backends,--bare,--base,--bin,--binary,--boot,--borrowck,--branch," + "--caps,--cc-opt,--check,--checked-alloc,--cmd,--coff,--coverage," + "--cpu,--cpu-limit,--crash-file,--crash-report,--dap,--debug,--description," + "--dev,--dev-deps,--dry-run,--dump-mir,--echo,--edition,--elf,--emit," + "--emit-only,--entry,--expect,--explain,--export,--fail,--fail-under," + "--fails,--fast,--fast-alloc,--feature,--features,--files,--filter," + "--flag,--fn,--format,--from,--fuzz,--fuzz-cov,--fuzz-cov-std," + "--fuzz-maxlen,--fuzz-seed,--fuzz-std,--generics,--git,--help,--inc,--interval," + "--ir-cache,--iropt,--jobs,--json,--leaks,--lib,--license,--link," + "--load,--locked,--lto,--macho,--match,--max-mem,--max-memory," + "--max-recursion,--max-steps,--mem,--mid-end,--nat,--native," + "--native-only,--no-cache,--no-dev,--no-fncache,--no-irocache," + "--no-opt,--no-pass,--no-pie,--no-timeout,--no-workspace,--obj," + "--output,--package,--path,--perf,--pid,--pipeline,--pie,--port,--profile," + "--profile-use,--raw,--real-clock,--record,--reduce,--release," + "--relink,--remarks,--row,--run,--save-ir,--seconds,--seed-store," + "--seeds,--server,--size,--smt,--source,--stages,--stats,--stdlib," + "--steps,--strict,--tag,--target,--text,--time,--timeout,--trace," + "--trace-spans,--uefi,--undo,--until,--update,--validate,--verbose," + "--version,--via-c,--wat,--write," + "--fid-opt,--panic,--reach,--reach-all,--missed,";
+    val flags: str = "," + "--against,--all,--alloc,--allow-untranslated,--arch,--author," + "--backends,--bare,--base,--bin,--binary,--boot,--borrowck,--branch," + "--caps,--cc-opt,--check,--checked-alloc,--cmd,--coff,--coverage," + "--cpu,--cpu-limit,--crash-file,--crash-report,--dap,--debug,--description," + "--dev,--dev-deps,--dry-run,--dump-mir,--echo,--edition,--elf,--emit," + "--emit-only,--entry,--expect,--explain,--export,--fail,--fail-under," + "--fails,--fast,--fast-alloc,--feature,--features,--files,--filter," + "--flag,--fn,--format,--from,--fuzz,--fuzz-cov,--fuzz-cov-std," + "--fuzz-maxlen,--fuzz-seed,--fuzz-std,--generics,--git,--help,--inc,--interval," + "--ir-cache,--iropt,--jobs,--json,--leaks,--lib,--license,--link," + "--load,--locked,--lto,--macho,--match,--max-mem,--max-memory," + "--max-recursion,--max-steps,--mem,--mid-end,--nat,--native," + "--native-only,--no-cache,--no-dev,--no-fncache,--no-irocache," + "--no-opt,--no-pass,--no-pie,--no-timeout,--no-workspace,--obj," + "--output,--package,--path,--perf,--pid,--pipeline,--pie,--port,--profile," + "--profile-use,--raw,--real-clock,--record,--reduce,--release," + "--relink,--remarks,--row,--run,--save-ir,--seconds,--seed-store," + "--seeds,--server,--shared,--size,--smt,--source,--stages,--stats,--stdlib," + "--steps,--strict,--tag,--target,--text,--time,--timeout,--trace," + "--trace-spans,--uefi,--undo,--until,--update,--validate,--verbose," + "--version,--via-c,--wat,--write," + "--fid-opt,--panic,--reach,--reach-all,--missed,";
     return flags;
 }
 
@@ -1680,6 +1680,7 @@ fn cmd_dump_c(n: i64, start: i64) -> i64 {
     set_c_size(has_flag(n, start, "--size"));
     // OM21: the mid-end before C generation (as FID_C_IROPT=1)
     set_c_iropt(has_flag(n, start, "--iropt"));
+    set_c_no_iropt(has_flag(n, start, "--no-iropt"));
     // OM82: the Fides optimization level
     if !apply_fid_opt(n, start) {
         return 1;
@@ -1983,7 +1984,7 @@ fn run_mem_prog_args(n: i64, start: i64) -> str {
 //        --max-memory N, --timeout N, --trace
 fn cmd_run(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
     if start + 2 > n {
-        eprint_str("Usage: fid run <file.fd> [-v] [--time] [--release] [--max-recursion N] [--max-steps N] [--max-memory N] [--timeout N] [--trace <fn>[,<fn>...]] [--crash-file <file>] [--record <trace>] [--leaks] [--mem] [--checked-alloc] [--max-mem <bytes[K|M|G]>] [--cpu-limit <seconds>]\n");
+        eprint_str("Usage: fid run <file.fd> [-v] [--time] [--release] [--fast] [--watch] [--watch-interval N] [--max-recursion N] [--max-steps N] [--max-memory N] [--timeout N] [--trace <fn>[,<fn>...]] [--crash-file <file>] [--record <trace>] [--leaks] [--mem] [--checked-alloc] [--max-mem <bytes[K|M|G]>] [--cpu-limit <seconds>]\n");
         return 1;
     }
     var input: str = argv_at(start + 1);
@@ -2048,6 +2049,10 @@ fn cmd_run(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
     if has_flag(n, start, "--trace-spans") {
         run_set_env("FIDES_TRACE", "1");
     }
+    // Performance: --fast disables heavy iropt passes for quick dev builds.
+    if has_flag(n, start, "--fast") {
+        run_set_env("FID_IROPT_OFF", "inline,fold,dce,tailcall,gvn,licm,iv,promote,sccp,spec,devirt,gconst,dse,dalloca,tagcse,simplify,branchfold,branchfacts,ipcp,closuredevirt,hofspec,dynspec,fielddevirt,soleown,vecsroa");
+    }
 
     // Parse run-specific flags
     var verbose: bool = has_flag(n, start, "-v") || has_flag(n, start, "--verbose");
@@ -2060,6 +2065,13 @@ fn cmd_run(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
     }
     var release: bool = has_flag(n, start, "--release");
     var trace: bool = has_flag(n, start, "--trace");
+    // Project D: --watch keeps the interpreter alive and reloads the module
+    // on source change (in-process hot reload).
+    var watch: bool = has_flag(n, start, "--watch");
+    // Performance: --fast disables the heavy iropt passes (inline, gvn, ssa,
+    // iv, licm, promote, spec, dse, ...) for quick dev builds; only a minimal
+    // dead-code-elim pass runs. Equivalent to FID_IROPT_OFF=<many passes>.
+    var fast: bool = has_flag(n, start, "--fast");
     // CT10: --trace <f,g> (or --trace=f,g): the interpreter prints each call
     // of f and g with its arguments and its result on stderr (interp.fd
     // Interpreter_run_function), no change to the program. A bare --trace
@@ -2180,7 +2192,101 @@ fn cmd_run(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
     // N seconds of wall-clock time (exit 124); it was only printed under -v
     run_wall_timeout(run_timeout);
     var run_rc: i64 = 0;
-    if crash_trace_on() {
+    if watch {
+        // Project D: hot reload — keep the interpreter alive, recompile and
+        // reload the module on source change (in-process code swap).
+        crash_stage("front end and lowering (fid run --watch)");
+        match lower_to_ir_module_with_path(source, input, g_borrowck) {
+            ResultIrModule::Err(run_errs) => {
+                var rmsg: str = "Compilation error:\n";
+                var rei: i64 = 0;
+                while rei < run_errs.len() {
+                    if !str_starts_with(run_errs.get(rei), "error") {
+                        rmsg = rmsg + "error: ";
+                    }
+                    rmsg = rmsg + run_errs.get(rei) + "\n";
+                    rei = rei + 1;
+                }
+                eprint_str(rmsg);
+                run_rc = 1;
+            }
+            ResultIrModule::Ok(run_mod) => {
+                crash_stage(CRASH_STAGE_PROGRAM);
+                var interp_inst: Interpreter = Interpreter_new(run_mod);
+                if verbose {
+                    Interpreter_verbose(&mut interp_inst);
+                }
+                if max_recursion > 0 {
+                    Interpreter_set_max_recursion(&mut interp_inst, max_recursion);
+                }
+                if max_recursion == 0 {
+                    Interpreter_set_max_recursion(&mut interp_inst, 4611686018427387904);
+                }
+                if max_steps > 0 {
+                    Interpreter_set_max_steps(&mut interp_inst, max_steps);
+                }
+                if max_memory > 0 {
+                    Interpreter_set_max_memory(&mut interp_inst, max_memory);
+                }
+                interp_lim_setup(&mut interp_inst);
+
+                var watch_interval: i64 = get_flag_int(n, start, "--watch-interval", 500);
+                if watch_interval < 50 {
+                    watch_interval = 50;
+                }
+                var last_source: str = source;
+
+                eprint_str("[watch] Running " + input + "\n");
+                var first_run: bool = true;
+                while true {
+                    if !first_run {
+                        eprint_str("[watch] Reloaded module — running\n");
+                    }
+                    first_run = false;
+                    crash_stage(CRASH_STAGE_PROGRAM);
+                    run_rc = Interpreter_run_and_print(&mut interp_inst);
+                    eprint_str("[watch] Watching " + input + " for changes (Ctrl-C to stop)\n");
+                    var watch_done: bool = false;
+                    while !watch_done {
+                        p_co_sleep(watch_interval);
+                        var now: str = c_file_read(input);
+                        if str_len(now) == 0 {
+                            continue;
+                        }
+                        if now == last_source {
+                            continue;
+                        }
+                        last_source = now;
+                        eprint_str("\n[watch] " + input + " changed — recompiling\n");
+                        match lower_to_ir_module_with_path(now, input, g_borrowck) {
+                            ResultIrModule::Err(reload_errs) => {
+                                var rmsg: str = "Reload error:\n";
+                                var rei: i64 = 0;
+                                while rei < reload_errs.len() {
+                                    if !str_starts_with(reload_errs.get(rei), "error") {
+                                        rmsg = rmsg + "error: ";
+                                    }
+                                    rmsg = rmsg + reload_errs.get(rei) + "\n";
+                                    rei = rei + 1;
+                                }
+                                eprint_str(rmsg);
+                                // keep the old interpreter running
+                            }
+                            ResultIrModule::Ok(reload_mod) => {
+                                var rc: i64 = Interpreter_reload_module(&mut interp_inst, reload_mod);
+                                if rc != 0 {
+                                    eprint_str("[watch] Reload failed: no main function\n");
+                                } else {
+                                    eprint_str("[watch] Module reloaded\n");
+                                }
+                            }
+                        }
+                        watch_done = true;
+                    }
+                }
+            }
+        }
+    } else if crash_trace_on() {
         // BG486: under --crash-report, the stages are named, so a panic of
         // the interpreted program (after CRASH_STAGE_PROGRAM) is not
         // reported as a crash of fid (crash_report_run)
@@ -5824,6 +5930,16 @@ fn cmd_explain(n: i64, start: i64) -> i64 {
                 lines = iropt_explain_missed(m, filt);
             } else if alloc_mode {
                 lines = explain_allocs(m, filt);
+                // OM133 (opt-in): each stack slot and what keeps it memory
+                var slots_env: str = p_getenv("FID_EXPLAIN_SLOTS");
+                if (slots_env as i64) != 0 && slots_env == "1" {
+                    var slot_lines: Vec<str> = explain_slots(m, filt);
+                    var sli: i64 = 0;
+                    while sli < slot_lines.len() {
+                        lines.push(slot_lines.get(sli));
+                        sli = sli + 1;
+                    }
+                }
             } else {
                 // ME25/ME23: loops versioned (and, with FID_IROPT_ON=rotate,
                 // rotated) as emit leaves them
@@ -5847,17 +5963,20 @@ fn cmd_explain(n: i64, start: i64) -> i64 {
 // G8.5: Compile a Fides source file to WASM binary (or WAT text with --wat).
 fn cmd_wasm(n: i64, start: i64, g_borrowck: str) -> i64 {
     if start + 2 > n {
-        eprint_str("Usage: fid wasm <file.fd> [-o output.wasm] [--wat]\n");
+        eprint_str("Usage: fid wasm <file.fd> [-o output.wasm] [--wat] [-g]\n");
         return 1;
     }
     var input: str = argv_at(start + 1);
     var wat_mode: bool = false;
+    var wasm_dbg: bool = false;
     var output: str = "";
     var i: i64 = start + 2;
     while i < n {
         var arg: str = argv_at(i);
         if arg == "--wat" {
             wat_mode = true;
+        } else if arg == "-g" || arg == "--debug" {
+            wasm_dbg = true;
         } else if arg == "-o" {
             if i + 1 < n {
                 output = argv_at(i + 1);
@@ -5895,6 +6014,15 @@ fn cmd_wasm(n: i64, start: i64, g_borrowck: str) -> i64 {
     g_native_rt_wasi = true;
     g_cfg_os = "wasi";
     g_cfg_arch = "wasm32";
+    // XT40: -g writes DWARF custom sections (compiler/wasm.fd "Debug
+    // info"), with the paths as the build names them
+    if wasm_dbg {
+        wasm_set_debug(input);
+        nat_dbg_set_full_paths(true);
+        ir_value_files_reset();
+    } else {
+        wasm_set_debug("");
+    }
     var result: ResultBytes = ResultBytes::Err(Vec::new());
     var wprog: ResultProgram = build_program_with_path_borrowck(source, OptStr::Some(input), g_borrowck);
     match wprog {
@@ -6562,6 +6690,7 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
     set_c_size(size_mode);
     // OM21: --iropt runs the mid-end before C generation (FID_C_IROPT=1)
     set_c_iropt(has_flag(n, start, "--iropt"));
+    set_c_no_iropt(has_flag(n, start, "--no-iropt"));
     // OM82: the Fides optimization level, apart from --cc-opt's
     if !apply_fid_opt(n, start) {
         return 1;
@@ -9399,6 +9528,7 @@ fn serve_reset_backend_state() {
     g_nat_stats = false;
     g_nat_cpu = "";
     g_nat_pie_req = 0;
+    g_nat_shared = false;
     g_nat_leaks = false;
     g_nat_mem_profile = false;
     g_nat_dump = "";
@@ -9732,6 +9862,15 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
     if has_flag(n, start, "--lib") {
         return cmd_ccompile(n, start, g_borrowck, g_timeout);
     }
+    // XT69: `fid build --shared` is the machine layer's ELF shared library
+    // (nat_obj.fd nat_elf_shared): a Linux or Android target, no C compiler
+    if has_flag(n, start, "--shared") {
+        var sh_target: str = normalize_target(get_flag_value(n, start, "--target", ""));
+        if !(str_contains(sh_target, "linux") || str_contains(sh_target, "android")) || has_flag(n, start, "--obj") || has_flag(n, start, "--via-c") {
+            print("Error: --shared writes an ELF shared library with the machine layer: give a Linux or Android --target (x86_64-linux, aarch64-linux, riscv64-linux, aarch64-android), without --obj or --via-c (`fid build --lib` builds a library through C for any target)\n");
+            return 1;
+        }
+    }
 
     var input: str = argv_at(start + 1);
     var output: str = find_output_arg(n, start, "a.out");
@@ -9956,6 +10095,30 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
     source = entry_source_for(n, start, source, input);
     if str_len(source) == 0 {
         return 1;
+    }
+    // XT69: a shared library's `main` is what the dynamic linker calls when
+    // the library is loaded (.init_array), and lowering puts the globals'
+    // initializers at its start: a library without one gets an empty one
+    if has_flag(n, start, "--shared") {
+        var sh_lex: Lexer = Lexer::new(source);
+        var sh_parser: Parser = Parser_new(sh_lex.tokenize());
+        match sh_parser.parse() {
+            ParseResultProgram::Ok(sh_prog) => {
+                var sh_main: bool = false;
+                var shf: i64 = 0;
+                while shf < sh_prog.funcs.len() {
+                    if sh_prog.funcs.get(shf).name == "main" {
+                        sh_main = true;
+                    }
+                    shf = shf + 1;
+                }
+                if !sh_main {
+                    source = source + "\nfn main() {\n}\n";
+                }
+            }
+            ParseResultProgram::Err(_) => {
+            }
+        }
     }
     var t_run: i64 = time_mark("read+args", t_start);
     blog_str("[build] Source read ok. Compiling...\n");
@@ -10231,6 +10394,35 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
             }
             g_nat_pie_req = 1;
         }
+        // XT69: `--shared`: a shared library of the program's exported
+        // functions (`@export`, `@jni`, and the names of `--export a,b`)
+        // instead of an executable; -o names it (default lib<input>.so),
+        // and its file name is its DT_SONAME
+        g_nat_shared = has_flag(n, start, "--shared") && !nat_win && !nat_mac && !target_none && !target_uefi;
+        g_nat_export_names = "";
+        if g_nat_shared {
+            if str_len(find_output_arg(n, start, "")) == 0 {
+                var sh_stem: str = str_replace(input, "\\", "/");
+                sh_stem = str_slice(sh_stem, str_rfind(sh_stem, "/") + 1, str_len(sh_stem));
+                if str_ends_with(sh_stem, ".fd") {
+                    sh_stem = str_slice(sh_stem, 0, str_len(sh_stem) - 3);
+                }
+                nat_out = "lib" + sh_stem + ".so";
+            }
+            var sh_file: str = str_replace(nat_out, "\\", "/");
+            g_nat_soname = str_slice(sh_file, str_rfind(sh_file, "/") + 1, str_len(sh_file));
+            var sh_names: Vec<str> = str_split(get_flag_value(n, start, "--export", ""), ",");
+            var shi: i64 = 0;
+            while shi < sh_names.len() {
+                var sh_nm: str = str_trim(sh_names.get(shi));
+                if str_len(sh_nm) > 0 && !str_contains(g_ir_exports, "," + sh_nm + ",") {
+                    g_ir_exports = g_ir_exports + sh_nm + ",";
+                }
+                // a name that is no function is an error (ng_shared_roots)
+                g_nat_export_names = g_nat_export_names + sh_nm + ",";
+                shi = shi + 1;
+            }
+        }
         if has_flag(n, start, "--stats") || remarks {
             g_nat_stats = true;
         }
@@ -10412,8 +10604,16 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                 blog_str("[build] Lowering to IR...\n");
                 crash_stage("lowering");
                 g_lower_keep = lw_keep_set(nprogram);
+                if g_nat_shared {
+                    // XT69: a library's functions are entered from outside
+                    g_lower_keep = 0;
+                }
                 var nat_mod: IrModule = lower(nprogram);
                 g_lower_keep = 0;
+                if g_nat_shared {
+                    // XT69: the exported functions stay, in the form C calls
+                    nat_shared_pin(&mut nat_mod);
+                }
                 t_run = time_mark("lower", t_run);
                 var nat_lc_errs: Vec<str> = c_lockcheck_errors(&nat_mod);
                 if nat_lc_errs.len() > 0 {
@@ -10472,7 +10672,7 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                 // machine layer then miss a function the prune dropped, the
                 // build is made again from every function (below).
                 var nat_pruned: i64 = 0;
-                if pe88_prune_on() && !obj_mode && !g_main_irfuzz && !has_flag(n, start, "--lib") {
+                if pe88_prune_on() && !obj_mode && !g_main_irfuzz && !has_flag(n, start, "--lib") && !g_nat_shared {
                     crash_stage("prune (functions no code can call)");
                     nat_pruned = pe88_prune(&mut nat_mod);
                     t_run = time_mark("prune", t_run);

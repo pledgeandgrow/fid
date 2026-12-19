@@ -19,8 +19,9 @@ Elsewhere:
 - the language `fid` accepts: [reference.md](reference.md)
 
 `fid` is the release compiler. The Rust compiler `fidesc` (`src/*.rs`) is
-frozen: it is the cold-start stage 0 when no pinned self-hosted binary is
-available, and it runs the test harness (`verify.sh`). It checks less than
+frozen: it runs the test harness (`verify.sh`) and supports the experimental
+cold-bootstrap proof. Normal builds require a pinned self-hosted stage 0;
+`bootstrap.sh` does not fall back to `fidesc`. `fidesc` checks less than
 `fid` (generics, borrows, safety annotations, borrowed strings).
 
 ## The pipeline
@@ -66,7 +67,7 @@ RELEASE=1 CC="zig cc" ./scripts/bootstrap.sh     # the release build
 ```
 
 In C mode (the default) each stage N runs the previous compiler's `dump-c
-compiler/main.fd`, renames `main` and runs it on a thread with a 256 MB stack
+compiler/main.fd`, renames `main` and runs it on a thread with a 1 GB stack
 (the compiler recurses deeply), and compiles the C. A stage whose `dump-c`
 fails is retried once. The fixpoint holds when stages 2 and 3 emit identical
 C (compared with line endings normalized).
@@ -95,7 +96,7 @@ C`, then `RELEASE OK: release/fid.exe (<n> bytes)` or `PINNED: ...`.
 ## One stage (`scripts/build-selfhost.sh`)
 
 A single stage for development, not fixpoint-checked: stage 0's `dump-c
-compiler/main.fd`, the 256 MB stack wrapper, the C compile. It publishes
+compiler/main.fd`, the 1 GB stack wrapper, the C compile. It publishes
 `release/fid-dev(.exe)` only; the generated C, logs and temporary binary in
 `$OUT` are removed after a success.
 

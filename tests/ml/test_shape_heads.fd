@@ -1,0 +1,182 @@
+// AI60: multi-head causal attention written with shape types. SEQ tokens of
+// width DIM are cut into HEADS heads of WID values: `reshape3` to `[SEQ, HEADS, WID]`,
+// `swap_axes` to `[HEADS, SEQ, WID]`, the scores `q @ transpose_last(k)` as one
+// `[HEADS, SEQ, SEQ]` product per head, and back to `[SEQ, DIM]`. `fid check` proves
+// that every step's shape meets the next (reference §3.2); the run compares
+// the result with attention written as loops over the elements.
+
+use tensor;
+use math;
+use ml_oracle;
+
+const SEQ: i64 = 5;
+const DIM: i64 = 8;
+const HEADS: i64 = 2;
+const WID: i64 = 4;
+
+fn dims(a: i64, b: i64) -> Vec<i64> {
+    var s: Vec<i64> = Vec::new();
+    s.push(a);
+    s.push(b);
+    return s;
+}
+
+fn dims3(a: i64, b: i64, c: i64) -> Vec<i64> {
+    var s: Vec<i64> = Vec::new();
+    s.push(a);
+    s.push(b);
+    s.push(c);
+    return s;
+}
+
+/// A matrix of fixed pseudo-random values in [-0.5, 0.5).
+fn weights(rows: i64, cols: i64, seed: i64) -> Tensor {
+    val t: Tensor = zeros(dims(rows, cols));
+    var s: i64 = seed;
+    var i: i64 = 0;
+    while i < rows {
+        var j: i64 = 0;
+        while j < cols {
+            s = (s * 1103515245 + 12345) % 2147483648;
+            set(t, dims(i, j), (s % 1000) as f64 / 1000.0 - 0.5);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return t;
+}
+
+/// `[SEQ, DIM]` as HEADS heads: `[HEADS, SEQ, WID]`.
+fn split_heads(x: Tensor<f64, [SEQ, DIM]>) -> Tensor<f64, [HEADS, SEQ, WID]> {
+    return swap_axes(reshape3(x, SEQ, HEADS, WID), 0, 1);
+}
+
+/// The heads side by side again: `[SEQ, DIM]`.
+fn merge_heads(x: Tensor<f64, [HEADS, SEQ, WID]>) -> Tensor<f64, [SEQ, DIM]> {
+    return reshape2(swap_axes(x, 0, 1), SEQ, DIM);
+}
+
+/// Softmax of each row of each head over the positions up to its own.
+fn causal_softmax(s: Tensor<f64, [B, N, N]>) -> Tensor<f64, [B, N, N]> {
+    val sh: Vec<i64> = shape(s);
+    val out: Tensor = zeros(sh);
+    var b: i64 = 0;
+    while b < sh.get(0) {
+        var i: i64 = 0;
+        while i < sh.get(1) {
+            var m: f64 = get(s, dims3(b, i, 0));
+            var j: i64 = 1;
+            while j <= i {
+                if get(s, dims3(b, i, j)) > m {
+                    m = get(s, dims3(b, i, j));
+                }
+                j = j + 1;
+            }
+            var total: f64 = 0.0;
+            j = 0;
+            while j <= i {
+                total = total + math_exp(get(s, dims3(b, i, j)) - m);
+                j = j + 1;
+            }
+            j = 0;
+            while j <= i {
+                set(out, dims3(b, i, j), math_exp(get(s, dims3(b, i, j)) - m) / total);
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        b = b + 1;
+    }
+    return out;
+}
+
+fn attention(x: Tensor<f64, [SEQ, DIM]>, wq: Tensor<f64, [DIM, DIM]>, wk: Tensor<f64, [DIM, DIM]>,
+        wv: Tensor<f64, [DIM, DIM]>, wo: Tensor<f64, [DIM, DIM]>) -> Tensor<f64, [SEQ, DIM]> {
+    val q: Tensor<f64, [HEADS, SEQ, WID]> = split_heads(x @ wq);
+    val k: Tensor<f64, [HEADS, SEQ, WID]> = split_heads(x @ wk);
+    val v: Tensor<f64, [HEADS, SEQ, WID]> = split_heads(x @ wv);
+    val scores: Tensor<f64, [HEADS, SEQ, SEQ]> = (q @ transpose_last(k)) * (
+        1.0 / math_sqrt(WID as f64));
+    val mixed: Tensor<f64, [HEADS, SEQ, WID]> = causal_softmax(scores) @ v;
+    return merge_heads(mixed) @ wo;
+}
+
+/// The same attention, element by element.
+fn attention_loops(x: Tensor, wq: Tensor, wk: Tensor, wv: Tensor, wo: Tensor) -> Tensor {
+    val q: Tensor = matmul(x, wq);
+    val k: Tensor = matmul(x, wk);
+    val v: Tensor = matmul(x, wv);
+    val ctx: Tensor = zeros(dims(SEQ, DIM));
+    val scale: f64 = 1.0 / math_sqrt(WID as f64);
+    var h: i64 = 0;
+    while h < HEADS {
+        var t: i64 = 0;
+        while t < SEQ {
+            var sc: Vec<f64> = Vec::new();
+            var m: f64 = 0.0;
+            var j: i64 = 0;
+            while j <= t {
+                var acc: f64 = 0.0;
+                var c: i64 = 0;
+                while c < WID {
+                    acc = acc + get(q, dims(t, h * WID + c)) * get(k, dims(j, h * WID + c));
+                    c = c + 1;
+                }
+                acc = acc * scale;
+                sc.push(acc);
+                if j == 0 || acc > m {
+                    m = acc;
+                }
+                j = j + 1;
+            }
+            var total: f64 = 0.0;
+            j = 0;
+            while j <= t {
+                total = total + math_exp(sc.get(j) - m);
+                j = j + 1;
+            }
+            var c2: i64 = 0;
+            while c2 < WID {
+                var acc2: f64 = 0.0;
+                j = 0;
+                while j <= t {
+                    acc2 = acc2 + math_exp(sc.get(j) - m) / total * get(v, dims(j, h * WID + c2));
+                    j = j + 1;
+                }
+                set(ctx, dims(t, h * WID + c2), acc2);
+                c2 = c2 + 1;
+            }
+            t = t + 1;
+        }
+        h = h + 1;
+    }
+    return matmul(ctx, wo);
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("shape_heads");
+    val x: Tensor<f64, [SEQ, DIM]> = weights(SEQ, DIM, 1);
+    val wq: Tensor<f64, [DIM, DIM]> = weights(DIM, DIM, 2);
+    val wk: Tensor<f64, [DIM, DIM]> = weights(DIM, DIM, 3);
+    val wv: Tensor<f64, [DIM, DIM]> = weights(DIM, DIM, 4);
+    val wo: Tensor<f64, [DIM, DIM]> = weights(DIM, DIM, 5);
+    val got: Tensor<f64, [SEQ, DIM]> = attention(x, wq, wk, wv, wo);
+    val want: Tensor = attention_loops(x, wq, wk, wv, wo);
+    mlo_check_int(&mut r, "rows", shape(got).get(0), SEQ);
+    mlo_check_int(&mut r, "width", shape(got).get(1), DIM);
+    val tol: MlTol = mlo_tol_close(0.000000001, 0.000000000001);
+    var i: i64 = 0;
+    while i < SEQ {
+        var j: i64 = 0;
+        while j < DIM {
+            mlo_check_f64(&mut r, "out[" + int_to_str(i) + "," + int_to_str(j) + "]",
+                get(got, dims(i, j)), get(want, dims(i, j)), &tol);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    // splitting and merging the heads gives the tensor back
+    val back: Tensor<f64, [SEQ, DIM]> = merge_heads(split_heads(x));
+    mlo_check_f64(&mut r, "split and merge", sum((back - x) * (back - x)), 0.0, &tol);
+    return mlo_finish(&r);
+}

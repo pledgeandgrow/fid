@@ -23,6 +23,8 @@ limits, NaN.
 | tailcall.fd | tailcall |
 | paramrange.fd | paramrange; paramrange,retrange |
 | forward.fd | forward; forward,placefwd,loadhoist,sra |
+| sra.fd | sra (OM140; structs and constant-indexed fixed arrays) |
+| joinfwd.fd | joinfwd (OM136; `//@ on:` enables it for this file) |
 | matchfacts.fd | matchfacts; matchfacts,tagcse |
 | tagcse.fd | tagcse (OM150); tagcse,matchfacts |
 
@@ -31,6 +33,8 @@ limits, NaN.
 - `// Expected output:` followed by one `// <line>` per line of stdout; the
   block ends at the first line that is not such a comment. The program
   exits with status 0.
+- `//@ on: <names>`: enable opt-in passes through `FID_IROPT_ON` for this
+  file's IR checks and runtime lanes.
 - `//@ pass: <names>`: one per line; `<names>` is given to `FID_IROPT_OFF`
   as it is (a comma list turns several passes off at once). Pass names are
   those of docs/verification/kill-switches.md.

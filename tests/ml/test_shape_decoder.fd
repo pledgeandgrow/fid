@@ -1,0 +1,180 @@
+// test_shape_decoder.fd -- AI60: a decoder block written with shape types.
+// One sequence of T tokens through an embedding of width D: RMS norm,
+// single-head causal attention, the residual add, a gated MLP of width H,
+// the final norm and the output head over a vocabulary V. Every tensor
+// carries its shape, and `fid check` proves that the shapes meet: the
+// projections (`[T, D] @ [D, D]`), the scores (`[T, D] @ [D, T]`), the
+// residual adds and the head (`[T, D] @ [D, V]`). The kernels that work
+// element by element (the norm, the row softmax, the mask) state their
+// shapes in their signatures and are written with loops.
+// Expected: PASS
+
+use tensor;
+use math;
+
+const T: i64 = 4;
+const D: i64 = 8;
+const H: i64 = 16;
+const V: i64 = 10;
+
+fn dims(a: i64, b: i64) -> Vec<i64> {
+    var s: Vec<i64> = Vec::new();
+    s.push(a);
+    s.push(b);
+    return s;
+}
+
+fn at(i: i64, j: i64) -> Vec<i64> {
+    return dims(i, j);
+}
+
+/// A matrix of fixed pseudo-random values in [-0.5, 0.5).
+fn weights(rows: i64, cols: i64, seed: i64) -> Tensor {
+    val t: Tensor = zeros(dims(rows, cols));
+    var s: i64 = seed;
+    var i: i64 = 0;
+    while i < rows {
+        var j: i64 = 0;
+        while j < cols {
+            s = (s * 1103515245 + 12345) % 2147483648;
+            set(t, at(i, j), (s % 1000) as f64 / 1000.0 - 0.5);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return t;
+}
+
+/// RMS norm of each row.
+fn rms_norm(x: Tensor<f64, [N, W]>) -> Tensor<f64, [N, W]> {
+    val sh: Vec<i64> = shape(x);
+    val out: Tensor = zeros(sh);
+    var i: i64 = 0;
+    while i < sh.get(0) {
+        var ss: f64 = 0.0;
+        var j: i64 = 0;
+        while j < sh.get(1) {
+            val v: f64 = get(x, at(i, j));
+            ss = ss + v * v;
+            j = j + 1;
+        }
+        val inv: f64 = 1.0 / math_sqrt(ss / (sh.get(1) as f64) + 0.00001);
+        j = 0;
+        while j < sh.get(1) {
+            set(out, at(i, j), get(x, at(i, j)) * inv);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Softmax of each row over the positions up to its own (the causal mask).
+fn causal_softmax(s: Tensor<f64, [N, N]>) -> Tensor<f64, [N, N]> {
+    val n: i64 = shape(s).get(0);
+    val out: Tensor = zeros(dims(n, n));
+    var i: i64 = 0;
+    while i < n {
+        var m: f64 = get(s, at(i, 0));
+        var j: i64 = 1;
+        while j <= i {
+            if get(s, at(i, j)) > m {
+                m = get(s, at(i, j));
+            }
+            j = j + 1;
+        }
+        var total: f64 = 0.0;
+        j = 0;
+        while j <= i {
+            total = total + math_exp(get(s, at(i, j)) - m);
+            j = j + 1;
+        }
+        j = 0;
+        while j <= i {
+            set(out, at(i, j), math_exp(get(s, at(i, j)) - m) / total);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// x * sigmoid(x), element by element.
+fn silu(x: Tensor<f64, [N, W]>) -> Tensor<f64, [N, W]> {
+    return x * sigmoid(x);
+}
+
+struct Block {
+    wq: Tensor,
+    wk: Tensor,
+    wv: Tensor,
+    wo: Tensor,
+    w_gate: Tensor,
+    w_up: Tensor,
+    w_down: Tensor,
+}
+
+fn attention(x: Tensor<f64, [T, D]>, wq: Tensor<f64, [D, D]>, wk: Tensor<f64, [D, D]>, wv: Tensor<f64, [D, D]>, wo: Tensor<f64, [D, D]>) -> Tensor<f64, [T, D]> {
+    val q: Tensor<f64, [T, D]> = x @ wq;
+    val k: Tensor<f64, [T, D]> = x @ wk;
+    val v: Tensor<f64, [T, D]> = x @ wv;
+    val scores: Tensor<f64, [T, T]> = (q @ transpose(k)) * (1.0 / math_sqrt(D as f64));
+    val weights_t: Tensor<f64, [T, T]> = causal_softmax(scores);
+    val mixed: Tensor<f64, [T, D]> = weights_t @ v;
+    return mixed @ wo;
+}
+
+fn mlp(x: Tensor<f64, [T, D]>, w_gate: Tensor<f64, [D, H]>, w_up: Tensor<f64, [D, H]>, w_down: Tensor<f64, [H, D]>) -> Tensor<f64, [T, D]> {
+    val gate: Tensor<f64, [T, H]> = silu(x @ w_gate);
+    val up: Tensor<f64, [T, H]> = x @ w_up;
+    return (gate * up) @ w_down;
+}
+
+fn decoder_block(x: Tensor<f64, [T, D]>, b: Block) -> Tensor<f64, [T, D]> {
+    val wq: Tensor<f64, [D, D]> = b.wq;
+    val wk: Tensor<f64, [D, D]> = b.wk;
+    val wv: Tensor<f64, [D, D]> = b.wv;
+    val wo: Tensor<f64, [D, D]> = b.wo;
+    val w_gate: Tensor<f64, [D, H]> = b.w_gate;
+    val w_up: Tensor<f64, [D, H]> = b.w_up;
+    val w_down: Tensor<f64, [H, D]> = b.w_down;
+    val h: Tensor<f64, [T, D]> = x + attention(rms_norm(x), wq, wk, wv, wo);
+    return h + mlp(rms_norm(h), w_gate, w_up, w_down);
+}
+
+fn logits(x: Tensor<f64, [T, D]>, head: Tensor<f64, [D, V]>) -> Tensor<f64, [T, V]> {
+    return rms_norm(x) @ head;
+}
+
+fn main() -> i64 {
+    val x: Tensor<f64, [T, D]> = weights(T, D, 1);
+    val b = Block { wq: weights(D, D, 2), wk: weights(D, D, 3), wv: weights(D, D, 4), wo: weights(D, D, 5), w_gate: weights(D, H, 6), w_up: weights(D, H, 7), w_down: weights(H, D, 8) };
+    val head: Tensor<f64, [D, V]> = weights(D, V, 9);
+    val y: Tensor<f64, [T, D]> = decoder_block(decoder_block(x, b), b);
+    val out: Tensor<f64, [T, V]> = logits(y, head);
+    val sh: Vec<i64> = shape(out);
+    println(sh.get(0));
+    println(sh.get(1));
+    // the causal mask: the first token's logits do not depend on later ones
+    val x2: Tensor = clone(x);
+    set(x2, at(3, 0), 9.0);
+    val x2s: Tensor<f64, [T, D]> = x2;
+    val out2: Tensor<f64, [T, V]> = logits(decoder_block(decoder_block(x2s, b), b), head);
+    var same_first: bool = true;
+    var changed_last: bool = false;
+    var j: i64 = 0;
+    while j < V {
+        if get(out, at(0, j)) != get(out2, at(0, j)) {
+            same_first = false;
+        }
+        if get(out, at(3, j)) != get(out2, at(3, j)) {
+            changed_last = true;
+        }
+        j = j + 1;
+    }
+    println(same_first);
+    println(changed_last);
+    val total: f64 = sum(out);
+    println(total == total);
+    return 0;
+}

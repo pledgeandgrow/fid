@@ -133,14 +133,23 @@ suite but have never gone green.
   tree, against 0.18 s for Rust. Across the measured programs the tree is
   1.0 to 7x Rust's time. Details: [benchmarks.md](../benchmarks.md).
 - **Building is slow and memory-hungry.** Self-compiling to C takes about
-  45 s with an -O2 build of `fid`. A `fid emit` of the compiler needs about
-  5.5 GiB of commit. Two iropt passes (`soleown`, `vecsroa`) are still
-  opt-in.
+  45 s with an -O2 build of `fid`. The Dec 5 compile-memory baseline peaks
+  at 1,150 / 3,220 / 4,190 MB for `check` / `dump-c` / `emit` of
+  `compiler/main.fd`; the Dec 4 native self-emit took 499 s and peaked at
+  5.41 GiB of commit. An opt-in lowered-IR serialization probe of `dump-c`
+  peaked at 13,251 MiB, so cache artifacts are not memory-neutral. Cache
+  composition is also not yet transparent: a warm hello emit was slower than
+  cold in the Dec 5 measurement, `fid serve` memory-cache reuse is not
+  byte-stable, and repeated C generation can still leak panic-table ordering
+  state (OM112). Two iropt passes (`soleown`, `vecsroa`) are still opt-in.
 - **Leaks where ownership is not proven.** What the compiler cannot prove
   dead lives until exit. Long-running services should measure with `fid run
   --leaks`.
-- **A panic ends the program.** There is no unwinding and no per-task
-  isolation.
+- **A panic in a task is confined to it on `fid run`** (proposal 0012,
+  CN74): the task ends, `await` propagates the failure, `task_panicked`
+  observes it. The compiled backends still end the program at a task's
+  panic — their legs are in flight. Everywhere: no unwinding, so a dead
+  task's memory leaks and a mutex it held stays locked.
 - **`check` is not proof.** The reviews still find programs that check clean
   and then fault.
 - **Data races.** Cross-thread globals are checked and `spawn` arguments are

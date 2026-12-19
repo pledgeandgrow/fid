@@ -50,6 +50,8 @@ use compiler::wasm;
 use compiler::iropt;
 use compiler::irverify;
 use compiler::cowcheck;
+use compiler::shapecheck;
+use compiler::autograd;
 use compiler::ir_ser;
 use compiler::build_info;
 use compiler::flat_ast;
@@ -1717,13 +1719,23 @@ fn enrich_errors_at(errors: Vec<str>, source: str, source_path: OptStr) -> Vec<s
     return enrich_errors(errors, source, file);
 }
 
+/// Proposal 0010: an error names the 128-bit types as the program writes
+/// them (`i128`, `u128`), not as the structs they are (`__I128`, `__U128`
+/// of stdlib/wide.fd).
+fn enrich_wide_names(e: str) -> str {
+    if !str_contains(e, "__I128") && !str_contains(e, "__U128") {
+        return e;
+    }
+    return str_replace(str_replace(e, "__I128", "i128"), "__U128", "u128");
+}
+
 pub fn enrich_errors(errors: Vec<str>, source: str, file: str) -> Vec<str> {
     var source_lines: Vec<str> = c_str_lines(source);
     var result: Vec<str> = Vec::new();
 
     var i: i64 = 0;
     while i < errors.len() {
-        var err: str = enrich_note_locations(errors.get(i), file);
+        var err: str = enrich_wide_names(enrich_note_locations(errors.get(i), file));
         var in_module: str = enrich_module_error(err);
         if str_len(in_module) > 0 {
             result.push(in_module);
@@ -3850,6 +3862,8 @@ pub fn build_program_no_std_borrowck(source: str, source_path: OptStr, borrowck_
                 }
                 return ResultProgram::Err(enrich_errors(tf_errors, source, file_tf));
             }
+            // AI68: grad blocks without a tape (autograd.fd)
+            program = autograd_transform(program, program_new());
             // L8E: variadic calls packed, as the main build does.
             program = mono_desugar_variadics(program);
 
@@ -3918,6 +3932,19 @@ pub fn build_program_no_std_borrowck(source: str, source_path: OptStr, borrowck_
                     }
                 }
                 return ResultProgram::Err(enrich_errors(secret_errors, source, file7));
+            }
+            // AI60: tensor shapes
+            var shape_errors: Vec<str> = shape_check(program);
+            if shape_errors.len() > 0 {
+                var file7s: str = "<stdin>";
+                match source_path {
+                    OptStr::Some(p7s) => {
+                        file7s = p7s;
+                    }
+                    OptStr::None => {
+                    }
+                }
+                return ResultProgram::Err(enrich_errors(shape_errors, source, file7s));
             }
             // G8.2: Borrow check -- same mode handling as the stdlib path.
             //   "off"  : skip borrow checking entirely
@@ -6442,6 +6469,18 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                     record_func_modules(user, dup_user_module);
                     program = merge_programs(program, user);
                     t_t = time_mark("merge: merge_programs", t_t);
+                    // MM23: the import caches (every module's tokens, source
+                    // text and pre-parse) are not read after the merge except
+                    // by a `fid serve` check request (cb2_skip_set below).
+                    // Held to the end of this function they stayed live
+                    // through type checking, escape analysis and mono: 150 MB
+                    // of tokens and 16 MB of text, 15% of `check
+                    // compiler/main.fd`'s peak (scripts/mm-census.sh, Dec 11).
+                    if !g_cb2_req {
+                        token_cache = Vec::new();
+                        content_cache = Vec::new();
+                        parse_cache = Vec::new();
+                    }
 
                     // Phase 7.7: Conditional compilation filter
                     // rm-L5A-dep-features: `@cfg(feature = "x")` from
@@ -6535,6 +6574,10 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                         }
                         return ResultProgram::Err(enrich_errors(tf_errors, source, file_tf));
                     }
+                    // AI68: grad blocks without a tape (autograd.fd), before
+                    // type checking: the code it writes is checked as the
+                    // program's own
+                    program = autograd_transform(program, stdlib);
 
                     t_t = time_mark("merge+desugar", t_t);
                     blog_str("[build] Type checking...\n");
@@ -6648,6 +6691,20 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                             }
                         }
                         return ResultProgram::Err(enrich_errors(secret_errors, source, file8));
+                    }
+                    // AI60: tensor shapes
+                    var shape_errors: Vec<str> = shape_check(program);
+                    if shape_errors.len() > 0 {
+                        blog_str("[build] FAILED: tensor shape errors\n");
+                        var file8s: str = "<stdin>";
+                        match source_path {
+                            OptStr::Some(p8s) => {
+                                file8s = p8s;
+                            }
+                            OptStr::None => {
+                            }
+                        }
+                        return ResultProgram::Err(enrich_errors(shape_errors, source, file8s));
                     }
                     t_t = time_mark("escape+secrecy", t_t);
                     // CD1: each pact the program imports against ark.toml's
@@ -7025,6 +7082,10 @@ pub fn lint_source(source: str, source_path: str, perf: bool) -> ResultVecStr {
                     var secret_errors: Vec<str> = secrecy_check(program);
                     if secret_errors.len() > 0 {
                         return ResultVecStr::Err(enrich_errors(secret_errors, source, source_path));
+                    }
+                    var shape_errors: Vec<str> = shape_check(program);
+                    if shape_errors.len() > 0 {
+                        return ResultVecStr::Err(enrich_errors(shape_errors, source, source_path));
                     }
 
                     // Run lints
@@ -9236,9 +9297,14 @@ pub fn lower_to_ir_module_with_path(source: str, source_path: str, borrowck_mode
 
 // OM21: `ccompile --iropt` / `dump-c --iropt` (set_c_iropt)
 var g_c_iropt_flag: bool = false;
+var g_c_no_iropt: bool = false;
 
 pub fn set_c_iropt(v: bool) {
     g_c_iropt_flag = v;
+}
+
+pub fn set_c_no_iropt(v: bool) {
+    g_c_no_iropt = v;
 }
 
 fn c_iropt_flag_key() -> str {
@@ -9249,7 +9315,7 @@ fn c_iropt_flag_key() -> str {
 }
 
 /// OM21: `--iropt`, or FID_C_IROPT=1 (any value but empty or 0): the C
-/// path runs iropt.
+/// path runs iropt. `--no-iropt` or FID_C_IROPT=0 turns it off.
 pub fn c_iropt_on() -> bool {
     if g_c_iropt_flag {
         return true;

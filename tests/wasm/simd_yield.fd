@@ -1,0 +1,79 @@
+// XT38 (tests/wasm/simd-yield-check.sh): a @simd function that may give
+// control away keeps its scalar loop under `fid wasm`. A task switch
+// unwinds the WASM stack and rewinds it (compiler/wasm.fd "Tasks": the
+// switch loop saves the i64 locals and a resume point), and a vector loop
+// has v128 locals and loop state that the rewrite does not save, so
+// wv_prepare takes no loop of a function in the as_set. Two tasks sum
+// their Vecs in turns, yielding between the passes: `sum_turns` is not
+// vectorized, `sum_pure` (the same loop, no yield) is, and the sums agree.
+//
+// Expected output:
+// 499500
+// 1998000
+// 499500
+// 1998000
+// 20
+// turns taken
+use task;
+
+var g_turns: i64 = 0;
+
+/// a checked + reduction that never gives control away: vectorized
+@simd
+fn sum_pure(v: Vec<i64>) -> i64 {
+    var s: i64 = 0;
+    var i: i64 = 0;
+    while i < v.len() {
+        s = s + v.get(i);
+        i = i + 1;
+    }
+    return s;
+}
+
+/// the same loop, and a yield after it: stays scalar
+@simd
+fn sum_turns(v: Vec<i64>) -> i64 {
+    var s: i64 = 0;
+    var i: i64 = 0;
+    while i < v.len() {
+        s = s + v.get(i);
+        i = i + 1;
+    }
+    g_turns = g_turns + 1;
+    task_yield();
+    return s;
+}
+
+fn fill(k: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < 1000 {
+        v.push(i * k);
+        i = i + 1;
+    }
+    return v;
+}
+
+fn worker(k: i64) -> i64 {
+    val v: Vec<i64> = fill(k);
+    var last: i64 = 0;
+    var pass: i64 = 0;
+    while pass < 10 {
+        last = sum_turns(v);
+        pass = pass + 1;
+    }
+    return last;
+}
+
+fn main() -> i64 {
+    val a = task_go("worker", 1);
+    val b = task_go("worker", 4);
+    task_run();
+    println(task_result(a));
+    println(task_result(b));
+    println(sum_pure(fill(1)));
+    println(sum_pure(fill(4)));
+    println(g_turns);
+    println("turns taken");
+    return 0;
+}

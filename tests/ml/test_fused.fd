@@ -1,0 +1,354 @@
+// stdlib/fused.fd (aiml-roadmap AI20): each fused kernel against the same
+// operations composed, one library call (and one new Vec) per operation.
+//
+// The distance is measured in ulp on the bit patterns: both values are
+// mapped to the integers in the order of the floats and subtracted; two
+// NaNs are 0 apart. The goal's bound is 2 ulp; the kernels do the composed
+// arithmetic in the same order, so every distance measured here is 0.
+//
+// It prints one `ULP <kernel> <largest distance> over <n> values` line per
+// kernel; the last line is `PASS fused <n> cases` or `FAIL fused <k> of <n>`.
+
+use activations;
+use fused;
+use infer;
+use math;
+use nn_layers;
+use nn_module;
+
+var g_cases: i64 = 0;
+var g_fails: i64 = 0;
+var g_seed: i64 = 20261218;
+
+fn check(ok: bool, what: str) {
+    g_cases = g_cases + 1;
+    if !ok {
+        g_fails = g_fails + 1;
+        print("MISMATCH " + what + "\n");
+    }
+}
+
+fn rnd() -> f64 {
+    g_seed = (g_seed * 1103515245 + 12345) % 2147483648;
+    return (g_seed as f64) / 2147483648.0;
+}
+
+// Values of mixed size: mostly in [-scale, scale], some tiny, some exact
+// zeros of both signs.
+fn data(n: i64, scale: f64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        val pick: i64 = (rnd() * 20.0) as i64;
+        var v: f64 = (2.0 * rnd() - 1.0) * scale;
+        if pick == 0 {
+            v = v * 0.000000001;
+        } else if pick == 1 {
+            v = 0.0;
+        } else if pick == 2 {
+            v = 0.0 - 0.0 * scale;
+        } else if pick == 3 {
+            v = v * 37.5;
+        }
+        out.push(v);
+        i = i + 1;
+    }
+    return out;
+}
+
+@wrapping
+fn ordered(x: f64) -> i64 {
+    val b: i64 = p_f64_to_bits(x);
+    if b < 0 {
+        return 0 - (b & 0x7FFFFFFFFFFFFFFF);
+    }
+    return b;
+}
+
+fn ulp_distance(a: f64, b: f64) -> i64 {
+    if a != a && b != b {
+        return 0;
+    }
+    if a != a || b != b {
+        return 4611686018427387904;
+    }
+    val d: i64 = ordered(a) - ordered(b);
+    if d < 0 {
+        return 0 - d;
+    }
+    return d;
+}
+
+// The largest distance between two results, and the count of values.
+fn worst(a: &Vec<f64>, b: &Vec<f64>) -> i64 {
+    if a.len() != b.len() {
+        return 4611686018427387904;
+    }
+    var m: i64 = 0;
+    var i: i64 = 0;
+    while i < a.len() {
+        val d: i64 = ulp_distance(a.get(i), b.get(i));
+        if d > m {
+            m = d;
+        }
+        i = i + 1;
+    }
+    return m;
+}
+
+fn row_of(x: &Vec<f64>, r: i64, cols: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var c: i64 = 0;
+    while c < cols {
+        out.push(x.get(r * cols + c));
+        c = c + 1;
+    }
+    return out;
+}
+
+fn append(out: &mut Vec<f64>, v: &Vec<f64>) {
+    var i: i64 = 0;
+    while i < v.len() {
+        out.push(v.get(i));
+        i = i + 1;
+    }
+}
+
+// ─── The composed operations ────────────────────────────────────────────
+
+// x + bias along the columns: one pass, one new Vec.
+fn add_bias(x: &Vec<f64>, rows: i64, cols: i64, bias: &Vec<f64>) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var r: i64 = 0;
+    while r < rows {
+        var c: i64 = 0;
+        while c < cols {
+            out.push(x.get(r * cols + c) + bias.get(c));
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    return out;
+}
+
+fn composed_bias_act(x: &Vec<f64>, rows: i64, cols: i64, bias: &Vec<f64>, act: i64) -> Vec<f64> {
+    val s: Vec<f64> = add_bias(x, rows, cols, bias);
+    if act == FUSED_RELU {
+        return act_relu(s);
+    }
+    if act == FUSED_GELU {
+        return act_gelu(s);
+    }
+    if act == FUSED_SILU {
+        return act_silu(s);
+    }
+    return s;
+}
+
+fn composed_rmsnorm(x: &Vec<f64>, rows: i64, cols: i64, w: &Vec<f64>, eps: f64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var r: i64 = 0;
+    while r < rows {
+        val y: Vec<f64> = infer_rmsnorm(row_of(x, r, cols), w.clone(), eps);
+        append(&mut out, &y);
+        r = r + 1;
+    }
+    return out;
+}
+
+fn composed_softmax(x: &Vec<f64>, rows: i64, cols: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var r: i64 = 0;
+    while r < rows {
+        val y: Vec<f64> = infer_softmax(row_of(x, r, cols));
+        append(&mut out, &y);
+        r = r + 1;
+    }
+    return out;
+}
+
+fn composed_layernorm(x: &Vec<f64>, rows: i64, cols: i64, w: &Vec<f64>, b: &Vec<f64>,
+        eps: f64) -> Vec<f64> {
+    var shape: Vec<i64> = Vec::new();
+    shape.push(cols);
+    var ln: LayerNorm = layer_norm(shape, eps, true, true);
+    ln.weight = w.clone();
+    ln.bias = b.clone();
+    var xs: Vec<i64> = Vec::new();
+    xs.push(rows);
+    xs.push(cols);
+    val nx: NdVec = NdVec {
+        shape: xs, data: x.clone()
+    };
+    val y: NdVec = ln.forward(&nx);
+    return y.data;
+}
+
+// Layer norm as five passes over the tensor, each one operation.
+fn passes_layernorm(x: &Vec<f64>, rows: i64, cols: i64, w: &Vec<f64>, b: &Vec<f64>,
+        eps: f64) -> Vec<f64> {
+    // 1: the mean of each row
+    var mean: Vec<f64> = Vec::new();
+    var r: i64 = 0;
+    while r < rows {
+        var s: f64 = 0.0;
+        var c: i64 = 0;
+        while c < cols {
+            s = s + x.get(r * cols + c);
+            c = c + 1;
+        }
+        mean.push(s / (cols as f64));
+        r = r + 1;
+    }
+    // 2: x - mean
+    var cen: Vec<f64> = Vec::new();
+    r = 0;
+    while r < rows {
+        var c: i64 = 0;
+        while c < cols {
+            cen.push(x.get(r * cols + c) - mean.get(r));
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    // 3: 1 / sqrt(mean of squares + eps) of each row
+    var istd: Vec<f64> = Vec::new();
+    r = 0;
+    while r < rows {
+        var v: f64 = 0.0;
+        var c: i64 = 0;
+        while c < cols {
+            v = v + cen.get(r * cols + c) * cen.get(r * cols + c);
+            c = c + 1;
+        }
+        istd.push(1.0 / math_sqrt(v / (cols as f64) + eps));
+        r = r + 1;
+    }
+    // 4: scale by it and by the weight
+    var sc: Vec<f64> = Vec::new();
+    r = 0;
+    while r < rows {
+        var c: i64 = 0;
+        while c < cols {
+            sc.push(cen.get(r * cols + c) * istd.get(r) * w.get(c));
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    // 5: add the bias
+    return add_bias(&sc, rows, cols, b);
+}
+
+// ─── Cases ──────────────────────────────────────────────────────────────
+
+var g_w_bias: i64 = 0;
+var g_w_rms: i64 = 0;
+var g_w_ln: i64 = 0;
+var g_w_ln_passes: i64 = 0;
+var g_w_soft: i64 = 0;
+var g_w_gelu: i64 = 0;
+var g_n: i64 = 0;
+
+fn keep(cur: i64, d: i64) -> i64 {
+    if d > cur {
+        return d;
+    }
+    return cur;
+}
+
+fn shape_cases(rows: i64, cols: i64, scale: f64) {
+    val name: str = int_to_str(rows) + "x" + int_to_str(cols) + "/" + float_to_str(scale);
+    val x: Vec<f64> = data(rows * cols, scale);
+    val w: Vec<f64> = data(cols, 1.5);
+    val b: Vec<f64> = data(cols, 0.5);
+    g_n = g_n + rows * cols;
+    var act: i64 = FUSED_NONE;
+    while act <= FUSED_SILU {
+        val d: i64 = worst(&fused_bias_act(&x, rows, cols, &b, act),
+            &composed_bias_act(&x, rows, cols, &b, act));
+        g_w_bias = keep(g_w_bias, d);
+        check(d <= 2, "bias_act/" + int_to_str(act) + "/" + name + ": " + int_to_str(d) + " ulp");
+        act = act + 1;
+    }
+    var d: i64 = worst(&fused_rmsnorm(&x, rows, cols, &w, 0.00001),
+        &composed_rmsnorm(&x, rows, cols, &w, 0.00001));
+    g_w_rms = keep(g_w_rms, d);
+    check(d <= 2, "rmsnorm/" + name + ": " + int_to_str(d) + " ulp");
+    val ln: Vec<f64> = fused_layernorm(&x, rows, cols, &w, &b, 0.00001);
+    d = worst(&ln, &composed_layernorm(&x, rows, cols, &w, &b, 0.00001));
+    g_w_ln = keep(g_w_ln, d);
+    check(d <= 2, "layernorm/" + name + ": " + int_to_str(d) + " ulp");
+    d = worst(&ln, &passes_layernorm(&x, rows, cols, &w, &b, 0.00001));
+    g_w_ln_passes = keep(g_w_ln_passes, d);
+    check(d <= 2, "layernorm against five passes/" + name + ": " + int_to_str(d) + " ulp");
+    d = worst(&fused_softmax(&x, rows, cols), &composed_softmax(&x, rows, cols));
+    g_w_soft = keep(g_w_soft, d);
+    check(d <= 2, "softmax/" + name + ": " + int_to_str(d) + " ulp");
+    d = worst(&fused_gelu(&x), &act_gelu(x.clone()));
+    g_w_gelu = keep(g_w_gelu, d);
+    check(d <= 2, "gelu/" + name + ": " + int_to_str(d) + " ulp");
+}
+
+fn edge_cases() {
+    // no rows, no columns
+    var none: Vec<f64> = Vec::new();
+    check(fused_softmax(&none, 0, 5).len() == 0 && fused_softmax(&none, 3, 0).len() == 0,
+        "softmax/empty");
+    check(fused_rmsnorm(&none, 0, 0, &none, 0.1).len() == 0, "rmsnorm/empty");
+    check(fused_gelu(&none).len() == 0, "gelu/empty");
+    // softmax does not overflow, and a row sums to 1
+    var big: Vec<f64> = Vec::new();
+    big.push(10000.0);
+    big.push(10000.0);
+    big.push(-10000.0);
+    big.push(9999.0);
+    val p: Vec<f64> = fused_softmax(&big, 1, 4);
+    var s: f64 = 0.0;
+    var i: i64 = 0;
+    while i < 4 {
+        s = s + p.get(i);
+        i = i + 1;
+    }
+    check(p.get(2) == 0.0 && p.get(0) == p.get(1) && s > 0.999999999999 && s < 1.000000000001,
+        "softmax/large values");
+    // the into forms write only rows * cols values
+    var out: Vec<f64> = Vec::filled(6, 7.0);
+    var x: Vec<f64> = Vec::new();
+    x.push(1.0);
+    x.push(-2.0);
+    x.push(3.0);
+    x.push(-4.0);
+    var one: Vec<f64> = Vec::filled(2, 1.0);
+    var zero: Vec<f64> = Vec::filled(2, 0.0);
+    fused_bias_act_into(&x, 2, 2, &zero, FUSED_RELU, &mut out);
+    check(out.get(0) == 1.0 && out.get(1) == 0.0 && out.get(2) == 3.0 && out.get(3) == 0.0
+        && out.get(4) == 7.0 && out.get(5) == 7.0, "bias_act/into");
+    fused_layernorm_into(&x, 2, 2, &one, &zero, 0.0, &mut out);
+    check(out.get(0) == 1.0 && out.get(1) == -1.0 && out.get(2) == 1.0 && out.get(3) == -1.0
+        && out.get(4) == 7.0, "layernorm/into");
+    check(fused_gelu1(0.0) == 0.0 && fused_gelu1(40.0) == 40.0 && fused_gelu1(-40.0) == 0.0,
+        "gelu/ends");
+}
+
+fn main() -> i64 {
+    shape_cases(1, 1, 1.0);
+    shape_cases(3, 7, 1.0);
+    shape_cases(4, 64, 3.0);
+    shape_cases(2, 500, 8.0);
+    shape_cases(5, 33, 300.0);
+    shape_cases(2, 16, 1.0e150);
+    edge_cases();
+    print("ULP bias_act " + int_to_str(g_w_bias) + " over " + int_to_str(4 * g_n) + " values\n");
+    print("ULP rmsnorm " + int_to_str(g_w_rms) + " over " + int_to_str(g_n) + " values\n");
+    print("ULP layernorm " + int_to_str(g_w_ln) + " over " + int_to_str(g_n) + " values\n");
+    print("ULP layernorm_five_passes " + int_to_str(g_w_ln_passes) + " over " + int_to_str(g_n)
+        + " values\n");
+    print("ULP softmax " + int_to_str(g_w_soft) + " over " + int_to_str(g_n) + " values\n");
+    print("ULP gelu " + int_to_str(g_w_gelu) + " over " + int_to_str(g_n) + " values\n");
+    if g_fails > 0 {
+        print("FAIL fused " + int_to_str(g_fails) + " of " + int_to_str(g_cases) + "\n");
+        return 1;
+    }
+    print("PASS fused " + int_to_str(g_cases) + " cases\n");
+    return 0;
+}

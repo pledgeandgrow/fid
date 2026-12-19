@@ -1,0 +1,99 @@
+// AI60: stdlib/llm.fd's decoder states its shapes, and they are checked when
+// a program that uses it is compiled (reference §3.2, `@shape`). Its
+// activations are f32 buffers `[Ntok, Emb]`, `[Ntok, Qdim]`, `[Ntok, Kdim]`,
+// `[Ntok, Ffn]`, `[Ntok, Vocab]`, and its weights views `[inputs, outputs]`
+// of one arena. This program writes the prefill again from the module's
+// stages (`fid check` proves that every buffer meets a weight of its width)
+// and runs it: the logits are llm_forward_pure's, bit for bit, on the toy
+// checkpoint. The same decoder with one wrong weight does not compile:
+// tests/conformance/s3_2_shape_llm_decoder_rejected.fd.
+
+use blas;
+use llm;
+use ml_oracle;
+
+/// The decoder's prefill, written again with llm.fd's stages: every buffer
+/// and every weight has the shape its stage states.
+@shape(Ntok, Vocab)
+fn forward_copy(m: &LlmModel, @shape(Ntok) tokens: Vec<i64>) -> Vec<f32> {
+    val n: i64 = tokens.len();
+    val e: i64 = m.cfg.hidden_size;
+    val h: i64 = m.cfg.num_attention_heads;
+    val hk: i64 = m.cfg.num_key_value_heads;
+    val d: i64 = m.cfg.head_dim;
+    val inter: i64 = m.cfg.intermediate_size;
+    var nobias: LlmTensorRef = llm_tensor_empty();
+    @shape(Ntok, Emb) var x: Vec<f32> = llm_embed_all(m, &tokens);
+    var li: i64 = 0;
+    while li < m.layers.len() {
+        val z: LlmLayer = m.layers.get(li);
+        val nx: Vec<f32> = llm_rms_all(&x, n, e, &m.weights, &z.input_ln, m.cfg.rms_norm_eps);
+        var qall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.q, &z.q_bias, n, e, h * d,
+            blas_fides_sgemm_packed_range);
+        var kall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.k, &z.k_bias, n, e, hk * d,
+            blas_fides_sgemm_packed_range);
+        val vall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.v, &z.v_bias, n, e, hk * d,
+            blas_fides_sgemm_packed_range);
+        llm_rope_all(&mut qall, n, h, d, m.cfg.rope_theta, m.rope_pairs);
+        llm_rope_all(&mut kall, n, hk, d, m.cfg.rope_theta, m.rope_pairs);
+        val ctxall: Vec<f32> = llm_attn_all(m, &qall, &kall, &vall, n);
+        val ao: Vec<f32> = llm_linear_all(&ctxall, &m.weights, &z.o, &nobias, n, h * d, e,
+            blas_fides_sgemm_packed_range);
+        llm_add_into(&mut x, &ao);
+        val nx2: Vec<f32> = llm_rms_all(&x, n, e, &m.weights, &z.post_ln, m.cfg.rms_norm_eps);
+        val gate: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.gate, &nobias, n, e, inter,
+            blas_fides_sgemm_packed_range);
+        val up: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.up, &nobias, n, e, inter,
+            blas_fides_sgemm_packed_range);
+        val act: Vec<f32> = llm_swiglu_all(&gate, &up);
+        val ff: Vec<f32> = llm_linear_all(&act, &m.weights, &z.down, &nobias, n, inter, e,
+            blas_fides_sgemm_packed_range);
+        llm_add_into(&mut x, &ff);
+        li = li + 1;
+    }
+    val nx3: Vec<f32> = llm_rms_all(&x, n, e, &m.weights, &m.final_ln, m.cfg.rms_norm_eps);
+    return llm_linear_all(&nx3, &m.weights, &m.lm_head, &nobias, n, e, m.cfg.vocab_size,
+        blas_fides_sgemm_packed_range);
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("llm_shapes");
+    val dir: str = "tests/ml/data/llm/toy2";
+    val cfg: LlmConfig = llm_load_config(dir + "/config.json");
+    val model: LlmModel = llm_load_safetensors(cfg, dir + "/model.safetensors");
+    var tokens: Vec<i64> = Vec::new();
+    var t: i64 = 0;
+    while t < 9 {
+        tokens.push((t * 7 + 3) % cfg.vocab_size);
+        t = t + 1;
+    }
+    @shape(9, Vocab) val want: Vec<f32> = llm_forward_pure(&model, tokens.clone());
+    @shape(9, Vocab) val got: Vec<f32> = forward_copy(&model, tokens.clone());
+    mlo_check_int(&mut r, "logits/len", got.len(), 9 * cfg.vocab_size);
+    var same: i64 = 0;
+    var i: i64 = 0;
+    while i < got.len() && i < want.len() {
+        if f32_bits(got.get(i)) == f32_bits(want.get(i)) {
+            same = same + 1;
+        }
+        i = i + 1;
+    }
+    mlo_check_int(&mut r, "logits/equal bits", same, want.len());
+    // the KV-cached step is `[1, Vocab]`: the last row of the prefill
+    var cache: LlmKv = llm_kv_new(&model);
+    @shape(1, Vocab) var row: Vec<f32> = Vec::new();
+    t = 0;
+    while t < tokens.len() {
+        row = llm_kv_step(&model, &mut cache, tokens.get(t));
+        t = t + 1;
+    }
+    mlo_check_int(&mut r, "kv/len", row.len(), cfg.vocab_size);
+    val tol: MlTol = mlo_tol_close(0.0001, 0.0002);
+    i = 0;
+    while i < row.len() {
+        mlo_check_f64(&mut r, "kv/last row[" + int_to_str(i) + "]", row.get(i) as f64,
+            want.get(8 * cfg.vocab_size + i) as f64, &tol);
+        i = i + 1;
+    }
+    return mlo_finish(&r);
+}

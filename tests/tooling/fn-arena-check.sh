@@ -27,13 +27,15 @@ case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXT=.exe ;; esac
 
 if "$FID" ccompile "$T" -o "$OUT/fa$EXT" > "$OUT/build.log" 2>&1 && [ -s "$OUT/fa$EXT" ]; then
     env -u FID_FN_ARENA "$OUT/fa$EXT" > "$OUT/plain.txt" 2> "$OUT/plain.err"
-    if diff "$OUT/expected.txt" <(tr -d '\r' < "$OUT/plain.txt") > /dev/null && grep -q "^windows: 0 opened" "$OUT/plain.err"; then
+    plain_rc=$?
+    if [ "$plain_rc" = 0 ] && diff "$OUT/expected.txt" <(tr -d '\r' < "$OUT/plain.txt") > /dev/null && grep -q "^windows: 0 opened" "$OUT/plain.err"; then
         ok "C path, arenas off: expected lines, no window"
     else
         bad "C path, arenas off: $(head -c 300 "$OUT/plain.txt") $(head -c 200 "$OUT/plain.err")"
     fi
     FID_FN_ARENA=1 "$OUT/fa$EXT" > "$OUT/arena.txt" 2> "$OUT/arena.err"
-    if diff "$OUT/expected.txt" <(tr -d '\r' < "$OUT/arena.txt") > /dev/null \
+    arena_rc=$?
+    if [ "$arena_rc" = 0 ] && diff "$OUT/expected.txt" <(tr -d '\r' < "$OUT/arena.txt") > /dev/null \
         && grep -q "^windows: 321 opened, 321 back at their mark" "$OUT/arena.err" \
         && grep -q "^fn arenas: 321 windows, .* 0 not back at their mark" "$OUT/arena.err"; then
         ok "C path, FID_FN_ARENA=1: same lines, 321 windows back at their mark"
@@ -45,7 +47,8 @@ else
 fi
 
 FID_FN_ARENA=1 "$FID" run "$T" > "$OUT/run.txt" 2> "$OUT/run.err"
-if diff "$OUT/expected.txt" <(tr -d '\r' < "$OUT/run.txt" | grep -v -e '^Built native executable' -e '^Reused cached artifact') > /dev/null; then
+run_rc=$?
+if [ "$run_rc" = 0 ] && diff "$OUT/expected.txt" <(tr -d '\r' < "$OUT/run.txt" | grep -v -e '^Built native executable' -e '^Reused cached artifact') > /dev/null; then
     ok "fid run: same lines"
 else
     bad "fid run: $(head -c 300 "$OUT/run.txt") $(tail -c 200 "$OUT/run.err")"
@@ -55,7 +58,8 @@ if [ -n "$EXT" ]; then EARGS=(); else EARGS=(--target x86_64-linux); fi
 if [ -n "$EXT" ] || [ "$(uname -m)" = x86_64 ]; then
     if "$FID" emit "$T" "${EARGS[@]}" -o "$OUT/fa_nat$EXT" > "$OUT/nat.log" 2>&1 && [ -s "$OUT/fa_nat$EXT" ]; then
         FID_FN_ARENA=1 "$OUT/fa_nat$EXT" > "$OUT/nat.txt" 2> "$OUT/nat.err"
-        if diff "$OUT/expected.txt" <(tr -d '\r' < "$OUT/nat.txt") > /dev/null && grep -q "^windows: 0 opened" "$OUT/nat.err"; then
+        nat_rc=$?
+        if [ "$nat_rc" = 0 ] && diff "$OUT/expected.txt" <(tr -d '\r' < "$OUT/nat.txt") > /dev/null && grep -q "^windows: 0 opened" "$OUT/nat.err"; then
             ok "emit ${EARGS[*]}: same lines, no window (no allocator marks)"
         else
             bad "emit ${EARGS[*]}: $(head -c 300 "$OUT/nat.txt") $(head -c 200 "$OUT/nat.err")"

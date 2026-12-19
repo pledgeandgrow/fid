@@ -1,0 +1,1410 @@
+// shapecheck.fd -- AI60: tensor shapes checked at compile time.
+//
+// `Tensor<f32, [B, T, D]>` carries its shape in its type: a dimension is an
+// integer, the name of an integer constant, or a name that stands for one
+// size throughout a function's signature (a symbolic dimension). This pass
+// runs after the type checker, on programs that write such a type
+// (parser_saw_shaped), and follows shapes through each function body:
+//
+//   - a variable declared with a shaped type has that shape; one declared
+//     without a type has its initializer's shape when that is known;
+//   - a call of a function whose signature has shaped types binds each
+//     symbolic dimension to the argument's and gives the result's shape;
+//   - `a @ b` of `[.., M, K]` by `[K, N]` is `[.., M, N]`; the function
+//     `matmul(a, b)` takes two dimensions on each side, as it does at run
+//     time;
+//   - the operators `+ - * /` and the ordering comparisons broadcast as
+//     stdlib/tensor.fd does at run time: dimensions are aligned from the
+//     right and must be equal, or one of them 1; the functions `add`,
+//     `sub` and `mul` take two tensors of one shape;
+//   - `transpose` reverses the dimensions; `-a`, `scale`, `relu`, `sigmoid`,
+//     `softmax` and `clone` keep them;
+//   - `a @ b` with more than two dimensions on the right is a product per
+//     leading index: `[.., M, K]` by `[.., K, N]`, the leading dimensions
+//     equal on both sides;
+//   - `transpose_last` swaps the last two dimensions and `swap_axes(a, i, j)`
+//     dimensions `i` and `j`; `reshape2`, `reshape3` and `reshape4` give the
+//     dimensions written (an integer or a constant; any other expression is
+//     a dimension nothing is known about) and keep the number of elements.
+//
+// `@shape(N, E)` gives a shape to a value that is not a `Tensor`: a buffer
+// (`Vec<f32>`) or a view of one, laid out row by row. It stands on a
+// parameter, on a function (its result), on a `val`/`var` and on a struct
+// field, and is checked by the same rules; a name in a field's shape is the
+// size of that name in the function that reads the field. This is how
+// stdlib/llm.fd's decoder states its shapes: its activations are f32
+// buffers, not tensors.
+//
+// A shape this pass does not know (a plain `Tensor`, the result of `reshape`,
+// a field without `@shape`, a call of a function with no shape) is dynamic:
+// nothing is checked against it, and stdlib/tensor.fd checks at run time as
+// before. An error names both shapes and the dimension that differs.
+
+module compiler::shapecheck;
+use core;
+use vec;
+use string;
+use compiler::ast;
+use compiler::parser;
+
+struct Shp {
+    known: bool,
+    dims: Vec<ShapeDim>,
+}
+
+struct ShapeCk {
+    funcs: Vec<Func>,
+    // function name -> index + 1 in funcs
+    fn_index: i64,
+    // integer constant name -> index + 1 in const_vals
+    const_index: i64,
+    const_vals: Vec<i64>,
+    // the variables in scope, innermost last; `structs` is the struct a
+    // variable's declared type names ("" when it names none)
+    names: Vec<str>,
+    shapes: Vec<Shp>,
+    structs: Vec<str>,
+    // "Struct.field" -> index + 1 in field_shapes (a field with `@shape`)
+    field_index: i64,
+    field_shapes: Vec<Shp>,
+    // "Struct.field" -> index + 1 in field_structs (a field of struct type)
+    field_struct_index: i64,
+    field_structs: Vec<str>,
+    errors: Vec<str>,
+    line: i64,
+    ret: Shp,
+    fname: str,
+}
+
+fn shp_none() -> Shp {
+    return Shp {
+        known: false, dims: Vec::new()
+    };
+}
+
+fn shp_of(dims: Vec<ShapeDim>) -> Shp {
+    return Shp {
+        known: true, dims: dims
+    };
+}
+
+/// A dimension nothing is known about (the result of a call whose symbolic
+/// dimension no argument fixed): it fits any other.
+fn sdim_wild() -> ShapeDim {
+    return ShapeDim::Symbolic("?");
+}
+
+fn sdim_is_wild(d: ShapeDim) -> bool {
+    match d {
+        ShapeDim::Symbolic(s) => {
+            return s == "?";
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+fn sdim_is_one(d: ShapeDim) -> bool {
+    match d {
+        ShapeDim::Known(n) => {
+            return n == 1;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+fn sdim_same(a: ShapeDim, b: ShapeDim) -> bool {
+    if sdim_is_wild(a) || sdim_is_wild(b) {
+        return true;
+    }
+    match a {
+        ShapeDim::Known(n) => {
+            match b {
+                ShapeDim::Known(m) => {
+                    return n == m;
+                }
+                _ => {
+                }
+            }
+        }
+        ShapeDim::Symbolic(s) => {
+            match b {
+                ShapeDim::Symbolic(t) => {
+                    return s == t;
+                }
+                _ => {
+                }
+            }
+        }
+    }
+    return false;
+}
+
+fn shp_text(dims: Vec<ShapeDim>) -> str {
+    var out: str = "[";
+    var i: i64 = 0;
+    while i < dims.len() {
+        if i > 0 {
+            out = out + ", ";
+        }
+        out = out + shape_dim_to_str(dims.get(i));
+        i = i + 1;
+    }
+    return out + "]";
+}
+
+fn shck_error(c: &mut ShapeCk, msg: str, fix: str) {
+    c.errors.push("Type error (line " + int_to_str(c.line) + "): shape mismatch: " + msg + "\n    Fix: " + fix);
+}
+
+/// The dimension a name stands for: an integer constant's value, else the
+/// name itself.
+fn shck_named_dim(c: &ShapeCk, s: str) -> ShapeDim {
+    if HashMap_contains(c.const_index, s) {
+        return ShapeDim::Known(c.const_vals.get(HashMap_get(c.const_index, s) - 1));
+    }
+    return ShapeDim::Symbolic(s);
+}
+
+fn shck_is_digits(s: str) -> bool {
+    var i: i64 = 0;
+    while i < str_len(s) {
+        val ch: i64 = str_byte_at(s, i);
+        if ch < 48 || ch > 57 {
+            return false;
+        }
+        i = i + 1;
+    }
+    return str_len(s) > 0;
+}
+
+fn shck_digits_value(s: str) -> i64 {
+    var v: i64 = 0;
+    var i: i64 = 0;
+    while i < str_len(s) {
+        v = v * 10 + (str_byte_at(s, i) - 48);
+        i = i + 1;
+    }
+    return v;
+}
+
+/// The shape `@shape(N, 4, E)` states: each argument an integer or a name.
+/// Not known when there is no such annotation.
+fn shck_ann_shape(c: &ShapeCk, anns: Vec<Annotation>) -> Shp {
+    var i: i64 = 0;
+    while i < anns.len() {
+        val a: Annotation = anns.get(i);
+        if a.name == "shape" {
+            var out: Vec<ShapeDim> = Vec::new();
+            var k: i64 = 0;
+            while k < a.args.len() {
+                val arg: str = a.args.get(k);
+                if shck_is_digits(arg) {
+                    out.push(ShapeDim::Known(shck_digits_value(arg)));
+                } else {
+                    out.push(shck_named_dim(c, arg));
+                }
+                k = k + 1;
+            }
+            return shp_of(out);
+        }
+        i = i + 1;
+    }
+    return shp_none();
+}
+
+/// A parameter's or a field's shape: its shaped type, else its `@shape`.
+fn shck_param_shape(c: &ShapeCk, p: Param) -> Shp {
+    val ts: Shp = shck_type_shape(c, p.ty);
+    if ts.known {
+        return ts;
+    }
+    return shck_ann_shape(c, p.annotations);
+}
+
+/// The shape of a function's result: its shaped return type, else the
+/// `@shape` written on the function.
+fn shck_ret_shape(c: &ShapeCk, f: Func) -> Shp {
+    val ts: Shp = shck_type_shape(c, f.ret_ty);
+    if ts.known {
+        return ts;
+    }
+    return shck_ann_shape(c, f.annotations);
+}
+
+/// The struct a type names (through a reference), "" when it names none.
+fn shck_type_struct(t: Type) -> str {
+    match t {
+        Type::Named(n) => {
+            return n;
+        }
+        Type::Generic(n, _) => {
+            return n;
+        }
+        Type::Ref(inner, _) => {
+            return shck_type_struct(box_type_unbox(inner));
+        }
+        _ => {
+        }
+    }
+    return "";
+}
+
+/// The shape a type states, with constant names replaced by their values.
+fn shck_type_shape(c: &ShapeCk, t: Type) -> Shp {
+    match t {
+        Type::ShapedTensor(_, dims) => {
+            var out: Vec<ShapeDim> = Vec::new();
+            var i: i64 = 0;
+            while i < dims.len() {
+                var d: ShapeDim = dims.get(i);
+                match d {
+                    ShapeDim::Symbolic(s) => {
+                        d = shck_named_dim(c, s);
+                    }
+                    _ => {
+                    }
+                }
+                out.push(d);
+                i = i + 1;
+            }
+            return shp_of(out);
+        }
+        Type::Ref(inner, _) => {
+            return shck_type_shape(c, box_type_unbox(inner));
+        }
+        _ => {
+        }
+    }
+    return shp_none();
+}
+
+fn shck_opt_type_shape(c: &ShapeCk, t: OptType) -> Shp {
+    match t {
+        OptType::Some(ty) => {
+            return shck_type_shape(c, ty);
+        }
+        OptType::None => {
+        }
+    }
+    return shp_none();
+}
+
+fn shck_bind(c: &mut ShapeCk, name: str, s: Shp) {
+    c.names.push(name);
+    c.shapes.push(s);
+    c.structs.push("");
+}
+
+/// A variable whose declared type is `t`.
+fn shck_bind_typed(c: &mut ShapeCk, name: str, s: Shp, t: Type) {
+    c.names.push(name);
+    c.shapes.push(s);
+    c.structs.push(shck_type_struct(t));
+}
+
+fn shck_lookup_struct(c: &ShapeCk, name: str) -> str {
+    var i: i64 = c.names.len();
+    while i > 0 {
+        i = i - 1;
+        if c.names.get(i) == name {
+            return c.structs.get(i);
+        }
+    }
+    return "";
+}
+
+/// The struct of `e` when its declared types say: a variable, a field of
+/// one, a reference to either.
+fn shck_expr_struct(c: &ShapeCk, e: Expr) -> str {
+    match e {
+        Expr::Ident(n) => {
+            return shck_lookup_struct(c, n);
+        }
+        Expr::FieldAccess(x, f) => {
+            val owner: str = shck_expr_struct(c, box_expr_unbox(x));
+            if str_len(owner) > 0 && HashMap_contains(c.field_struct_index, owner + "." + f) {
+                return c.field_structs.get(HashMap_get(c.field_struct_index, owner + "." + f) - 1);
+            }
+        }
+        Expr::Ref(x, _) => {
+            return shck_expr_struct(c, box_expr_unbox(x));
+        }
+        Expr::Deref(x) => {
+            return shck_expr_struct(c, box_expr_unbox(x));
+        }
+        _ => {
+        }
+    }
+    return "";
+}
+
+/// The shape of field `f` of struct `owner` (its `@shape`), else not known.
+fn shck_field_shape(c: &ShapeCk, owner: str, f: str) -> Shp {
+    if str_len(owner) > 0 && HashMap_contains(c.field_index, owner + "." + f) {
+        return c.field_shapes.get(HashMap_get(c.field_index, owner + "." + f) - 1);
+    }
+    return shp_none();
+}
+
+fn shck_lookup(c: &ShapeCk, name: str) -> Shp {
+    var i: i64 = c.names.len();
+    while i > 0 {
+        i = i - 1;
+        if c.names.get(i) == name {
+            return c.shapes.get(i);
+        }
+    }
+    return shp_none();
+}
+
+fn shck_leave(c: &mut ShapeCk, mark: i64) {
+    while c.names.len() > mark {
+        c.names.pop();
+        c.shapes.pop();
+        c.structs.pop();
+    }
+}
+
+/// `declared = actual`: the ranks and every dimension agree, or an error.
+fn shck_assign(c: &mut ShapeCk, what: str, declared: Shp, actual: Shp) {
+    if !declared.known || !actual.known {
+        return;
+    }
+    if declared.dims.len() != actual.dims.len() {
+        shck_error(c, what + " is " + shp_text(declared.dims) + " but its value is " + shp_text(actual.dims) + ": " + int_to_str(declared.dims.len()) + " dimensions against " + int_to_str(actual.dims.len()) + ".", "give the value the declared shape (reshape it, or change the declared type).");
+        return;
+    }
+    var i: i64 = 0;
+    while i < declared.dims.len() {
+        if !sdim_same(declared.dims.get(i), actual.dims.get(i)) {
+            shck_error(c, what + " is " + shp_text(declared.dims) + " but its value is " + shp_text(actual.dims) + ": dimension " + int_to_str(i) + " differs (" + shape_dim_to_str(declared.dims.get(i)) + " and " + shape_dim_to_str(actual.dims.get(i)) + ").", "give the value the declared shape, or change the declared type to " + shp_text(actual.dims) + ".");
+            return;
+        }
+        i = i + 1;
+    }
+}
+
+/// `[.., M, K]` by `[K, N]` is `[.., M, N]`. `batched`: the left operand
+/// may have leading dimensions (the operator `@`; the function `matmul`
+/// takes exactly two), and so may the right one, when they are the left
+/// operand's: `[.., M, K]` by `[.., K, N]`.
+fn shck_matmul(c: &mut ShapeCk, a: Shp, b: Shp, batched: bool) -> Shp {
+    if !a.known || !b.known {
+        return shp_none();
+    }
+    if batched && b.dims.len() > 2 {
+        return shck_matmul_both(c, a, b);
+    }
+    if !batched && a.dims.len() != 2 && b.dims.len() == 2 {
+        shck_error(c, "matmul of " + shp_text(a.dims) + " by " + shp_text(b.dims) + ": the function `matmul` takes two dimensions on each side, and the left operand has " + int_to_str(a.dims.len()) + ".", "write `a @ b`, which keeps the leading dimensions of the left operand, or reshape it to two dimensions.");
+        return shp_none();
+    }
+    if a.dims.len() < 2 || b.dims.len() != 2 {
+        shck_error(c, "matmul of " + shp_text(a.dims) + " by " + shp_text(b.dims) + ": the left operand needs at least 2 dimensions and the right one exactly 2 (`[.., M, K]` by `[K, N]`).", "reshape the operands to `[.., M, K]` and `[K, N]`.");
+        return shp_none();
+    }
+    var last: i64 = a.dims.len() - 1;
+    if !sdim_same(a.dims.get(last), b.dims.get(0)) {
+        shck_error(c, "matmul of " + shp_text(a.dims) + " by " + shp_text(b.dims) + ": the last dimension of the left operand (" + shape_dim_to_str(a.dims.get(last)) + ") must equal the first dimension of the right operand (" + shape_dim_to_str(b.dims.get(0)) + ").", "multiply by a tensor whose first dimension is " + shape_dim_to_str(a.dims.get(last)) + ", or transpose one operand.");
+        return shp_none();
+    }
+    var out: Vec<ShapeDim> = Vec::new();
+    var i: i64 = 0;
+    while i < last {
+        out.push(a.dims.get(i));
+        i = i + 1;
+    }
+    out.push(b.dims.get(1));
+    return shp_of(out);
+}
+
+/// `[.., M, K]` by `[.., K, N]`, the right operand with leading dimensions
+/// too: both have one number of dimensions, the leading ones are equal pair
+/// by pair, and the result is `[.., M, N]`.
+fn shck_matmul_both(c: &mut ShapeCk, a: Shp, b: Shp) -> Shp {
+    val head: str = "`@` of " + shp_text(a.dims) + " by " + shp_text(b.dims);
+    val n: i64 = b.dims.len();
+    if a.dims.len() != n {
+        shck_error(c, head + ": the right operand has " + int_to_str(n) + " dimensions, so the left one needs " + int_to_str(n) + " too (`[.., M, K]` by `[.., K, N]` with equal leading dimensions), and it has " + int_to_str(a.dims.len()) + ".", "give both operands the same leading dimensions, or a right operand of two dimensions (`[K, N]`).");
+        return shp_none();
+    }
+    var out: Vec<ShapeDim> = Vec::new();
+    var i: i64 = 0;
+    while i < n - 2 {
+        val da: ShapeDim = a.dims.get(i);
+        val db: ShapeDim = b.dims.get(i);
+        if !sdim_same(da, db) {
+            shck_error(c, head + ": leading dimension " + int_to_str(i) + " differs (" + shape_dim_to_str(da) + " and " + shape_dim_to_str(db) + "); the product runs on the last two dimensions, index by index of the leading ones.", "give both operands the same leading dimensions (swap_axes moves a dimension).");
+            return shp_none();
+        }
+        if sdim_is_wild(da) {
+            out.push(db);
+        } else {
+            out.push(da);
+        }
+        i = i + 1;
+    }
+    if !sdim_same(a.dims.get(n - 1), b.dims.get(n - 2)) {
+        shck_error(c, head + ": the last dimension of the left operand (" + shape_dim_to_str(a.dims.get(n - 1)) + ") must equal the second-to-last dimension of the right operand (" + shape_dim_to_str(b.dims.get(n - 2)) + ").", "multiply by a tensor whose second-to-last dimension is " + shape_dim_to_str(a.dims.get(n - 1)) + ", or use transpose_last on one operand.");
+        return shp_none();
+    }
+    out.push(a.dims.get(n - 2));
+    out.push(b.dims.get(n - 1));
+    return shp_of(out);
+}
+
+/// The broadcast of two shapes (aligned from the right; equal, or one of
+/// them 1). `strict`: the two must be equal (the builtins `p_tensor_add`,
+/// `p_tensor_sub` and `p_tensor_mul` do not broadcast).
+fn shck_elementwise(c: &mut ShapeCk, what: str, a: Shp, b: Shp, strict: bool) -> Shp {
+    if !a.known || !b.known {
+        return shp_none();
+    }
+    var ra: i64 = a.dims.len();
+    var rb: i64 = b.dims.len();
+    if strict && ra != rb {
+        shck_error(c, what + " of " + shp_text(a.dims) + " and " + shp_text(b.dims) + ": " + int_to_str(ra) + " dimensions against " + int_to_str(rb) + ", and this function does not broadcast.", "use the operator (`a + b`), which broadcasts, or reshape one operand.");
+        return shp_none();
+    }
+    var n: i64 = ra;
+    if rb > n {
+        n = rb;
+    }
+    var out: Vec<ShapeDim> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        // position i of the result, counted from the left
+        var ia: i64 = i - (n - ra);
+        var ib: i64 = i - (n - rb);
+        if ia < 0 {
+            out.push(b.dims.get(ib));
+        } else if ib < 0 {
+            out.push(a.dims.get(ia));
+        } else {
+            var da: ShapeDim = a.dims.get(ia);
+            var db: ShapeDim = b.dims.get(ib);
+            if sdim_same(da, db) {
+                if sdim_is_wild(da) {
+                    out.push(db);
+                } else {
+                    out.push(da);
+                }
+            } else if !strict && sdim_is_one(da) {
+                out.push(db);
+            } else if !strict && sdim_is_one(db) {
+                out.push(da);
+            } else {
+                var why: str = ", and neither is 1.";
+                if strict {
+                    why = ", and this function does not broadcast.";
+                }
+                shck_error(c, what + " of " + shp_text(a.dims) + " and " + shp_text(b.dims) + ": dimension " + int_to_str(ia) + " of the left operand and " + int_to_str(ib) + " of the right differ (" + shape_dim_to_str(da) + " and " + shape_dim_to_str(db) + ")" + why, "give both operands one shape, or make the differing dimension 1 in one of them so it broadcasts.");
+                return shp_none();
+            }
+        }
+        i = i + 1;
+    }
+    return shp_of(out);
+}
+
+fn shck_reversed(a: Shp) -> Shp {
+    if !a.known {
+        return shp_none();
+    }
+    var out: Vec<ShapeDim> = Vec::new();
+    var i: i64 = a.dims.len();
+    while i > 0 {
+        i = i - 1;
+        out.push(a.dims.get(i));
+    }
+    return shp_of(out);
+}
+
+/// `a` with dimensions `i` and `j` exchanged.
+fn shck_swapped(a: Shp, i: i64, j: i64) -> Shp {
+    var out: Vec<ShapeDim> = Vec::new();
+    var k: i64 = 0;
+    while k < a.dims.len() {
+        if k == i {
+            out.push(a.dims.get(j));
+        } else if k == j {
+            out.push(a.dims.get(i));
+        } else {
+            out.push(a.dims.get(k));
+        }
+        k = k + 1;
+    }
+    return shp_of(out);
+}
+
+/// `transpose_last(a)`: the last two dimensions exchanged.
+fn shck_transpose_last(c: &mut ShapeCk, a: Shp) -> Shp {
+    if !a.known {
+        return shp_none();
+    }
+    val n: i64 = a.dims.len();
+    if n < 2 {
+        shck_error(c, "`transpose_last` of " + shp_text(a.dims) + ": it exchanges the last two dimensions, and there " + shck_count_text(n) + ".", "pass a tensor of at least two dimensions.");
+        return shp_none();
+    }
+    return shck_swapped(a, n - 2, n - 1);
+}
+
+fn shck_count_text(n: i64) -> str {
+    if n == 1 {
+        return "is 1";
+    }
+    return "are " + int_to_str(n);
+}
+
+/// The value of `e` when it is an integer or the name of an integer
+/// constant; `ok` says whether it is.
+struct ShckInt {
+    ok: bool,
+    v: i64,
+}
+
+fn shck_int_of(c: &ShapeCk, e: Expr) -> ShckInt {
+    match e {
+        Expr::IntLit(v) => {
+            return ShckInt { ok: true, v: v };
+        }
+        Expr::Ident(n) => {
+            if !shck_is_local(c, n) && HashMap_contains(c.const_index, n) {
+                return ShckInt { ok: true, v: c.const_vals.get(HashMap_get(c.const_index, n) - 1) };
+            }
+        }
+        Expr::NamedArg(_, x) => {
+            return shck_int_of(c, box_expr_unbox(x));
+        }
+        _ => {
+        }
+    }
+    return ShckInt { ok: false, v: 0 };
+}
+
+/// Whether a variable in scope hides the constant of that name.
+fn shck_is_local(c: &ShapeCk, name: str) -> bool {
+    var i: i64 = c.names.len();
+    while i > 0 {
+        i = i - 1;
+        if c.names.get(i) == name {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// `swap_axes(a, i, j)` with `i` and `j` integers or constants.
+fn shck_swap_axes(c: &mut ShapeCk, a: Shp, ie: Expr, je: Expr) -> Shp {
+    if !a.known {
+        return shp_none();
+    }
+    val i: ShckInt = shck_int_of(c, ie);
+    val j: ShckInt = shck_int_of(c, je);
+    if !i.ok || !j.ok {
+        return shp_none();
+    }
+    val n: i64 = a.dims.len();
+    if i.v < 0 || i.v >= n || j.v < 0 || j.v >= n {
+        var bad: i64 = i.v;
+        if i.v >= 0 && i.v < n {
+            bad = j.v;
+        }
+        shck_error(c, "`swap_axes` of " + shp_text(a.dims) + ": dimension " + int_to_str(bad) + " does not exist (there " + shck_count_text(n) + ", numbered from 0).", "name two dimensions between 0 and " + int_to_str(n - 1) + ".");
+        return shp_none();
+    }
+    return shck_swapped(a, i.v, j.v);
+}
+
+/// `reshape2(a, r, c)`, `reshape3`, `reshape4`: the dimensions written. An
+/// integer or a constant is that size; any other expression is a dimension
+/// nothing is known about. When every size on both sides is a number, the
+/// two shapes must hold one number of elements.
+fn shck_reshape(c: &mut ShapeCk, callee: str, a: Shp, es: Vec<Expr>, from: i64) -> Shp {
+    var out: Vec<ShapeDim> = Vec::new();
+    var total: i64 = 1;
+    var all: bool = true;
+    var i: i64 = from;
+    while i < es.len() {
+        val d: ShckInt = shck_int_of(c, es.get(i));
+        if d.ok {
+            out.push(ShapeDim::Known(d.v));
+            total = total * d.v;
+        } else {
+            out.push(sdim_wild());
+            all = false;
+        }
+        i = i + 1;
+    }
+    if a.known && all {
+        var have: i64 = 1;
+        var k: i64 = 0;
+        while k < a.dims.len() {
+            match a.dims.get(k) {
+                ShapeDim::Known(n) => {
+                    have = have * n;
+                }
+                _ => {
+                    all = false;
+                }
+            }
+            k = k + 1;
+        }
+        if all && have != total {
+            shck_error(c, "`" + callee + "` of " + shp_text(a.dims) + " to " + shp_text(out) + ": " + int_to_str(have) + " elements against " + int_to_str(total) + "; a reshape keeps the number of elements.", "write dimensions whose product is " + int_to_str(have) + ".");
+            return shp_none();
+        }
+    }
+    return shp_of(out);
+}
+
+/// The dimensions a reshape function takes after the tensor: 2 for
+/// `reshape2`, 3 for `reshape3`, 4 for `reshape4`; 0 for another name.
+fn shck_reshape_rank(base: str) -> i64 {
+    if base == "reshape2" {
+        return 2;
+    }
+    if base == "reshape3" {
+        return 3;
+    }
+    if base == "reshape4" {
+        return 4;
+    }
+    return 0;
+}
+
+fn shck_func_is_shaped(c: &ShapeCk, f: Func) -> bool {
+    if shck_ret_shape(c, f).known {
+        return true;
+    }
+    var i: i64 = 0;
+    while i < f.params.len() {
+        if shck_param_shape(c, f.params.get(i)).known {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// A call of `f`, whose signature has shaped types: each symbolic dimension
+/// takes the size of the first argument that fixes it, every later use must
+/// agree, and the result is the declared one with those sizes.
+fn shck_unify(c: &mut ShapeCk, f: Func, shapes: Vec<Shp>) -> Shp {
+    var bnames: Vec<str> = Vec::new();
+    var bvals: Vec<ShapeDim> = Vec::new();
+    var bfrom: Vec<i64> = Vec::new();
+    var failed: bool = false;
+    var i: i64 = 0;
+    while i < f.params.len() && i < shapes.len() && !failed {
+        var ps: Shp = shck_param_shape(c, f.params.get(i));
+        var av: Shp = shapes.get(i);
+        if ps.known && av.known {
+            var head: str = "`" + f.name + "`: argument " + int_to_str(i + 1) + " is " + shp_text(av.dims) + " where parameter `" + f.params.get(i).name + "` is " + shp_text(ps.dims);
+            if ps.dims.len() != av.dims.len() {
+                shck_error(c, head + ": " + int_to_str(av.dims.len()) + " dimensions against " + int_to_str(ps.dims.len()) + ".", "pass a tensor of " + int_to_str(ps.dims.len()) + " dimensions.");
+                failed = true;
+            }
+            var j: i64 = 0;
+            while j < ps.dims.len() && !failed {
+                var pd: ShapeDim = ps.dims.get(j);
+                var ad: ShapeDim = av.dims.get(j);
+                match pd {
+                    ShapeDim::Known(_) => {
+                        if !sdim_same(pd, ad) {
+                            shck_error(c, head + ": dimension " + int_to_str(j) + " differs (" + shape_dim_to_str(ad) + " and " + shape_dim_to_str(pd) + ").", "pass a tensor whose dimension " + int_to_str(j) + " is " + shape_dim_to_str(pd) + ".");
+                            failed = true;
+                        }
+                    }
+                    ShapeDim::Symbolic(s) => {
+                        var at: i64 = -1;
+                        var k: i64 = 0;
+                        while k < bnames.len() {
+                            if bnames.get(k) == s {
+                                at = k;
+                            }
+                            k = k + 1;
+                        }
+                        if at < 0 {
+                            if !sdim_is_wild(ad) && !sdim_is_wild(pd) {
+                                bnames.push(s);
+                                bvals.push(ad);
+                                bfrom.push(i + 1);
+                            }
+                        } else if !sdim_same(bvals.get(at), ad) {
+                            shck_error(c, head + ": dimension " + int_to_str(j) + " differs: " + s + " is " + shape_dim_to_str(bvals.get(at)) + " from argument " + int_to_str(bfrom.get(at)) + ", but " + shape_dim_to_str(ad) + " here.", "pass tensors that agree on " + s + " (" + shape_dim_to_str(bvals.get(at)) + " and " + shape_dim_to_str(ad) + " differ).");
+                            failed = true;
+                        }
+                    }
+                }
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+    var rs: Shp = shck_ret_shape(c, f);
+    if !rs.known || failed {
+        return shp_none();
+    }
+    var out: Vec<ShapeDim> = Vec::new();
+    var r: i64 = 0;
+    while r < rs.dims.len() {
+        var rd: ShapeDim = rs.dims.get(r);
+        match rd {
+            ShapeDim::Symbolic(s2) => {
+                var got: ShapeDim = sdim_wild();
+                var k2: i64 = 0;
+                while k2 < bnames.len() {
+                    if bnames.get(k2) == s2 {
+                        got = bvals.get(k2);
+                    }
+                    k2 = k2 + 1;
+                }
+                out.push(got);
+            }
+            _ => {
+                out.push(rd);
+            }
+        }
+        r = r + 1;
+    }
+    return shp_of(out);
+}
+
+fn shck_arg(shapes: Vec<Shp>, i: i64) -> Shp {
+    if i < shapes.len() {
+        return shapes.get(i);
+    }
+    return shp_none();
+}
+
+/// A call of `callee`; `es` are the argument expressions, one per shape.
+fn shck_call(c: &mut ShapeCk, callee: str, shapes: Vec<Shp>, es: Vec<Expr>) -> Shp {
+    if HashMap_contains(c.fn_index, callee) {
+        var f: Func = c.funcs.get(HashMap_get(c.fn_index, callee) - 1);
+        if shck_func_is_shaped(c, f) {
+            return shck_unify(c, f, shapes);
+        }
+    }
+    var base: str = callee;
+    if str_starts_with(callee, "p_tensor_") {
+        base = str_slice(callee, 9, str_len(callee));
+    }
+    val rr: i64 = shck_reshape_rank(base);
+    if rr > 0 && es.len() == rr + 1 {
+        return shck_reshape(c, callee, shapes.get(0), es, 1);
+    }
+    if base == "transpose_last" && shapes.len() == 1 {
+        return shck_transpose_last(c, shapes.get(0));
+    }
+    if base == "swap_axes" && es.len() == 3 {
+        return shck_swap_axes(c, shapes.get(0), es.get(1), es.get(2));
+    }
+    if base == "matmul" && shapes.len() == 2 {
+        return shck_matmul(c, shapes.get(0), shapes.get(1), false);
+    }
+    if (base == "add" || base == "sub" || base == "mul") && shapes.len() == 2 {
+        return shck_elementwise(c, "`" + callee + "`", shapes.get(0), shapes.get(1), true);
+    }
+    if base == "transpose" && shapes.len() == 1 {
+        return shck_reversed(shapes.get(0));
+    }
+    if base == "scale" || base == "relu" || base == "sigmoid" || base == "softmax" || base == "clone" {
+        return shck_arg(shapes, 0);
+    }
+    return shp_none();
+}
+
+fn shck_method(c: &mut ShapeCk, m: str, recv: Shp, shapes: Vec<Shp>) -> Shp {
+    if !recv.known {
+        return shp_none();
+    }
+    if m == "matmul" && shapes.len() == 1 {
+        return shck_matmul(c, recv, shapes.get(0), true);
+    }
+    if (m == "add" || m == "sub" || m == "mul" || m == "div" || m == "lt" || m == "le" || m == "gt" || m == "ge") && shapes.len() == 1 {
+        return shck_elementwise(c, "`" + m + "`", recv, shapes.get(0), false);
+    }
+    if m == "transpose" && shapes.len() == 0 {
+        return shck_reversed(recv);
+    }
+    if m == "transpose_last" && shapes.len() == 0 {
+        return shck_transpose_last(c, recv);
+    }
+    if m == "neg" || m == "clone" || m == "add_scalar" || m == "sub_scalar" || m == "mul_scalar" || m == "div_scalar" || m == "radd" || m == "rsub" || m == "rmul" || m == "rdiv" {
+        return recv;
+    }
+    return shp_none();
+}
+
+fn shck_binop_text(op: BinOp) -> str {
+    match op {
+        BinOp::Add => {
+            return "`+`";
+        }
+        BinOp::Sub => {
+            return "`-`";
+        }
+        BinOp::Mul => {
+            return "`*`";
+        }
+        BinOp::Div => {
+            return "`/`";
+        }
+        BinOp::Lt => {
+            return "`<`";
+        }
+        BinOp::LtEq => {
+            return "`<=`";
+        }
+        BinOp::Gt => {
+            return "`>`";
+        }
+        BinOp::GtEq => {
+            return "`>=`";
+        }
+        _ => {
+        }
+    }
+    return "";
+}
+
+fn shck_is_number(e: Expr) -> bool {
+    match e {
+        Expr::IntLit(_) => {
+            return true;
+        }
+        Expr::FloatLit(_) => {
+            return true;
+        }
+        Expr::Unary(_, x) => {
+            return shck_is_number(box_expr_unbox(x));
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+fn shck_exprs(c: &mut ShapeCk, es: Vec<Expr>) -> Vec<Shp> {
+    var out: Vec<Shp> = Vec::new();
+    var i: i64 = 0;
+    while i < es.len() {
+        out.push(shck_expr(c, es.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The shape of `e` when it is known; reports the mismatches inside it.
+fn shck_expr(c: &mut ShapeCk, e: Expr) -> Shp {
+    match e {
+        Expr::Ident(n) => {
+            return shck_lookup(c, n);
+        }
+        Expr::Call(callee, args) => {
+            var shapes: Vec<Shp> = shck_exprs(c, args);
+            return shck_call(c, callee, shapes, args);
+        }
+        Expr::MethodCall(recv, m, args) => {
+            var rs: Shp = shck_expr(c, box_expr_unbox(recv));
+            var ms: Vec<Shp> = shck_exprs(c, args);
+            return shck_method(c, m, rs, ms);
+        }
+        Expr::Binary(op, l, r) => {
+            var ls: Shp = shck_expr(c, box_expr_unbox(l));
+            var rsh: Shp = shck_expr(c, box_expr_unbox(r));
+            var sym: str = shck_binop_text(op);
+            if str_len(sym) == 0 {
+                return shp_none();
+            }
+            if ls.known && rsh.known {
+                return shck_elementwise(c, sym, ls, rsh, false);
+            }
+            // a number applies to every element
+            if ls.known && shck_is_number(box_expr_unbox(r)) {
+                return ls;
+            }
+            if rsh.known && shck_is_number(box_expr_unbox(l)) {
+                return rsh;
+            }
+            return shp_none();
+        }
+        Expr::Unary(op, x) => {
+            var xs: Shp = shck_expr(c, box_expr_unbox(x));
+            match op {
+                UnaryOp::Neg => {
+                    return xs;
+                }
+                _ => {
+                }
+            }
+            return shp_none();
+        }
+        Expr::PipeForward(l, r) => {
+            // `x |> f(w)` is `f(x, w)`, `x |> f` is `f(x)`
+            var first: Shp = shck_expr(c, box_expr_unbox(l));
+            match box_expr_unbox(r) {
+                Expr::Call(pc, pargs) => {
+                    var pshapes: Vec<Shp> = Vec::new();
+                    pshapes.push(first);
+                    var pes: Vec<Expr> = Vec::new();
+                    pes.push(box_expr_unbox(l));
+                    var rest: Vec<Shp> = shck_exprs(c, pargs);
+                    var pi: i64 = 0;
+                    while pi < rest.len() {
+                        pshapes.push(rest.get(pi));
+                        pes.push(pargs.get(pi));
+                        pi = pi + 1;
+                    }
+                    return shck_call(c, pc, pshapes, pes);
+                }
+                Expr::Ident(pf) => {
+                    var one: Vec<Shp> = Vec::new();
+                    one.push(first);
+                    var oes: Vec<Expr> = Vec::new();
+                    oes.push(box_expr_unbox(l));
+                    return shck_call(c, pf, one, oes);
+                }
+                _ => {
+                }
+            }
+            return shp_none();
+        }
+        Expr::Cast(x, t) => {
+            shck_expr(c, box_expr_unbox(x));
+            return shck_type_shape(c, t);
+        }
+        Expr::Ref(x, _) => {
+            return shck_expr(c, box_expr_unbox(x));
+        }
+        Expr::Deref(x) => {
+            return shck_expr(c, box_expr_unbox(x));
+        }
+        Expr::Try(x) => {
+            shck_expr(c, box_expr_unbox(x));
+        }
+        Expr::Await(x) => {
+            shck_expr(c, box_expr_unbox(x));
+        }
+        Expr::FieldAccess(x, fname) => {
+            shck_expr(c, box_expr_unbox(x));
+            return shck_field_shape(c, shck_expr_struct(c, box_expr_unbox(x)), fname);
+        }
+        Expr::Index(a, b) => {
+            shck_expr(c, box_expr_unbox(a));
+            shck_expr(c, box_expr_unbox(b));
+        }
+        Expr::TupleLit(items) => {
+            shck_exprs(c, items);
+        }
+        Expr::ArrayLit(_, items) => {
+            shck_exprs(c, items);
+        }
+        Expr::EnumLit(_, _, items) => {
+            shck_exprs(c, items);
+        }
+        Expr::StructLit(sname, fields, _) => {
+            var fi: i64 = 0;
+            while fi < fields.len() {
+                val fv: Shp = shck_expr(c, fields.get(fi).value);
+                shck_assign(c, "field `" + fields.get(fi).name + "` of `" + sname + "`", shck_field_shape(c, sname, fields.get(fi).name), fv);
+                fi = fi + 1;
+            }
+        }
+        Expr::NamedArg(_, x) => {
+            return shck_expr(c, box_expr_unbox(x));
+        }
+        Expr::Block(stmts) => {
+            shck_block(c, stmts);
+        }
+        Expr::If(cond, then_b, else_b) => {
+            shck_expr(c, box_expr_unbox(cond));
+            shck_block(c, then_b);
+            shck_opt_block(c, else_b);
+        }
+        Expr::Match(x, arms) => {
+            shck_expr(c, box_expr_unbox(x));
+            shck_arms(c, arms);
+        }
+        _ => {
+        }
+    }
+    return shp_none();
+}
+
+fn shck_block(c: &mut ShapeCk, stmts: Vec<Stmt>) {
+    var mark: i64 = c.names.len();
+    var i: i64 = 0;
+    while i < stmts.len() {
+        shck_stmt(c, stmts.get(i));
+        i = i + 1;
+    }
+    shck_leave(c, mark);
+}
+
+fn shck_opt_block(c: &mut ShapeCk, b: OptStmts) {
+    match b {
+        OptStmts::Some(stmts) => {
+            shck_block(c, stmts);
+        }
+        OptStmts::None => {
+        }
+    }
+}
+
+fn shck_arms(c: &mut ShapeCk, arms: Vec<MatchArm>) {
+    var i: i64 = 0;
+    while i < arms.len() {
+        var arm: MatchArm = arms.get(i);
+        var mark: i64 = c.names.len();
+        // what the pattern binds hides an outer variable of that name
+        match arm.pattern {
+            Pattern::Ident(n) => {
+                shck_bind(c, n, shp_none());
+            }
+            Pattern::EnumVariant(_, _, binds) => {
+                var b: i64 = 0;
+                while b < binds.len() {
+                    shck_bind(c, binds.get(b).name, shp_none());
+                    b = b + 1;
+                }
+            }
+            _ => {
+            }
+        }
+        shck_block(c, arm.body);
+        shck_leave(c, mark);
+        i = i + 1;
+    }
+}
+
+fn shck_stmt(c: &mut ShapeCk, s: Stmt) {
+    match s {
+        Stmt::Let(name, ty, init, _, _, anns, line) => {
+            c.line = line;
+            var actual: Shp = shck_expr(c, init);
+            var declared: Shp = shck_opt_type_shape(c, ty);
+            if !declared.known {
+                declared = shck_ann_shape(c, anns);
+            }
+            var lt: Type = Type::Infer;
+            match ty {
+                OptType::Some(t) => {
+                    lt = t;
+                }
+                OptType::None => {
+                }
+            }
+            if declared.known {
+                shck_assign(c, "`" + name + "`", declared, actual);
+                shck_bind_typed(c, name, declared, lt);
+            } else {
+                shck_bind_typed(c, name, actual, lt);
+            }
+        }
+        Stmt::LetTuple(names, init, line, _) => {
+            c.line = line;
+            shck_expr(c, init);
+            var ti: i64 = 0;
+            while ti < names.len() {
+                shck_bind(c, names.get(ti), shp_none());
+                ti = ti + 1;
+            }
+        }
+        Stmt::LetUninit(name, ty, anns, line) => {
+            c.line = line;
+            var us: Shp = shck_type_shape(c, ty);
+            if !us.known {
+                us = shck_ann_shape(c, anns);
+            }
+            shck_bind_typed(c, name, us, ty);
+        }
+        Stmt::Assign(name, op, value, line) => {
+            c.line = line;
+            var vs: Shp = shck_expr(c, value);
+            var target: Shp = shck_lookup(c, name);
+            match op {
+                AssignOp::Assign => {
+                    shck_assign(c, "`" + name + "`", target, vs);
+                }
+                _ => {
+                    // `x += e` is `x = x + e`
+                    var sym: str = shck_binop_text(assign_op_binop(op));
+                    if str_len(sym) > 0 && target.known && vs.known {
+                        shck_assign(c, "`" + name + "`", target, shck_elementwise(c, sym, target, vs, false));
+                    }
+                }
+            }
+        }
+        Stmt::IndexAssign(_, idx, _, value, line) => {
+            c.line = line;
+            shck_expr(c, idx);
+            shck_expr(c, value);
+        }
+        Stmt::DerefAssign(target, _, value, line) => {
+            c.line = line;
+            shck_expr(c, target);
+            shck_expr(c, value);
+        }
+        Stmt::FieldAssign(obj, fname, op, value, line) => {
+            c.line = line;
+            shck_expr(c, obj);
+            val fvs: Shp = shck_expr(c, value);
+            match op {
+                AssignOp::Assign => {
+                    val owner: str = shck_expr_struct(c, obj);
+                    shck_assign(c, "field `" + fname + "` of `" + owner + "`", shck_field_shape(c, owner, fname), fvs);
+                }
+                _ => {
+                }
+            }
+        }
+        Stmt::Expr(e, line) => {
+            c.line = line;
+            shck_expr(c, e);
+        }
+        Stmt::Return(value, line) => {
+            c.line = line;
+            match value {
+                OptBoxExpr::Some(v) => {
+                    var rv: Shp = shck_expr(c, box_expr_unbox(v));
+                    shck_assign(c, "the result of `" + c.fname + "`", c.ret, rv);
+                }
+                OptBoxExpr::None => {
+                }
+            }
+        }
+        Stmt::If(cond, then_b, else_b, line) => {
+            c.line = line;
+            shck_expr(c, cond);
+            shck_block(c, then_b);
+            shck_opt_block(c, else_b);
+        }
+        Stmt::While(cond, body, line) => {
+            c.line = line;
+            shck_expr(c, cond);
+            shck_block(c, body);
+        }
+        Stmt::For(v, iter, body, line) => {
+            c.line = line;
+            shck_expr(c, iter);
+            var mark: i64 = c.names.len();
+            shck_bind(c, v, shp_none());
+            shck_block(c, body);
+            shck_leave(c, mark);
+        }
+        Stmt::Loop(body, _) => {
+            shck_block(c, body);
+        }
+        Stmt::Break(value, line) => {
+            c.line = line;
+            match value {
+                OptBoxExpr::Some(v) => {
+                    shck_expr(c, box_expr_unbox(v));
+                }
+                OptBoxExpr::None => {
+                }
+            }
+        }
+        Stmt::Defer(body, _) => {
+            shck_block(c, body);
+        }
+        Stmt::Match(x, arms, line) => {
+            c.line = line;
+            shck_expr(c, x);
+            shck_arms(c, arms);
+        }
+        Stmt::RegionBlock(_, _, _, _, _, body, _) => {
+            shck_block(c, body);
+        }
+        Stmt::Sandbox(body, _) => {
+            shck_block(c, body);
+        }
+        Stmt::Unsafe(body, _) => {
+            shck_block(c, body);
+        }
+        Stmt::Txn(body, _) => {
+            shck_block(c, body);
+        }
+        Stmt::GradBlock(_, body, _) => {
+            shck_block(c, body);
+        }
+        Stmt::SpawnScope(body, _) => {
+            shck_block(c, body);
+        }
+        Stmt::Handle(body, _, _) => {
+            shck_block(c, body);
+        }
+        Stmt::Backward(x, line) => {
+            c.line = line;
+            shck_expr(c, x);
+        }
+        _ => {
+        }
+    }
+}
+
+fn shck_func(c: &mut ShapeCk, f: Func) {
+    c.fname = f.name;
+    c.line = f.line;
+    c.ret = shck_ret_shape(c, f);
+    var mark: i64 = c.names.len();
+    var i: i64 = 0;
+    while i < f.params.len() {
+        shck_bind_typed(c, f.params.get(i).name, shck_param_shape(c, f.params.get(i)), f.params.get(i).ty);
+        i = i + 1;
+    }
+    var n: i64 = f.body.len();
+    var k: i64 = 0;
+    while k < n {
+        var st: Stmt = f.body.get(k);
+        var tail: bool = false;
+        // the last expression of a body is its result
+        if k == n - 1 && c.ret.known {
+            match st {
+                Stmt::Expr(e, line) => {
+                    c.line = line;
+                    var ts: Shp = shck_expr(c, e);
+                    shck_assign(c, "the result of `" + c.fname + "`", c.ret, ts);
+                    tail = true;
+                }
+                _ => {
+                }
+            }
+        }
+        if !tail {
+            shck_stmt(c, st);
+        }
+        k = k + 1;
+    }
+    shck_leave(c, mark);
+}
+
+/// Every function and method of the program; the errors, each with its
+/// line and a Fix. Nothing to do when the program writes no shaped tensor
+/// type.
+fn shck_has_shape_ann(anns: Vec<Annotation>) -> bool {
+    var i: i64 = 0;
+    while i < anns.len() {
+        if anns.get(i).name == "shape" {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+pub fn shape_check(program: Program) -> Vec<str> {
+    // (a module parsed in an earlier build sets no flag: its signatures say)
+    var wanted: bool = parser_saw_shaped();
+    var w: i64 = 0;
+    while !wanted && w < program.funcs.len() {
+        var wf: Func = program.funcs.get(w);
+        if wf.annotations.len() > 0 && shck_has_shape_ann(wf.annotations) {
+            wanted = true;
+        }
+        match wf.ret_ty {
+            Type::ShapedTensor(_, _) => {
+                wanted = true;
+            }
+            _ => {
+            }
+        }
+        var wp: i64 = 0;
+        while !wanted && wp < wf.params.len() {
+            match wf.params.get(wp).ty {
+                Type::ShapedTensor(_, _) => {
+                    wanted = true;
+                }
+                _ => {
+                }
+            }
+            if wf.params.get(wp).annotations.len() > 0 && shck_has_shape_ann(wf.params.get(wp).annotations) {
+                wanted = true;
+            }
+            wp = wp + 1;
+        }
+        w = w + 1;
+    }
+    if !wanted {
+        return Vec::new();
+    }
+    var c: ShapeCk = ShapeCk {
+        funcs: program.funcs, fn_index: HashMap_new(), const_index: HashMap_new(), const_vals: Vec::new(), names: Vec::new(), shapes: Vec::new(), structs: Vec::new(), field_index: HashMap_new(), field_shapes: Vec::new(), field_struct_index: HashMap_new(), field_structs: Vec::new(), errors: Vec::new(), line: 0, ret: shp_none(), fname: ""
+    };
+    var i: i64 = 0;
+    while i < program.funcs.len() {
+        if !HashMap_contains(c.fn_index, program.funcs.get(i).name) {
+            HashMap_insert(c.fn_index, program.funcs.get(i).name, i + 1);
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < program.consts.len() {
+        var cd: ConstDef = program.consts.get(i);
+        match cd.expr {
+            Expr::IntLit(v) => {
+                c.const_vals.push(v);
+                HashMap_insert(c.const_index, cd.name, c.const_vals.len());
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    // the fields with `@shape`, and the fields of struct type (after the
+    // constants: a field's shape may name one)
+    i = 0;
+    while i < program.structs.len() {
+        var sd: StructDef = program.structs.get(i);
+        var fi: i64 = 0;
+        while fi < sd.fields.len() {
+            var fp: Param = sd.fields.get(fi);
+            val fkey: str = sd.name + "." + fp.name;
+            val fs: Shp = shck_param_shape(&c, fp);
+            if fs.known && !HashMap_contains(c.field_index, fkey) {
+                c.field_shapes.push(fs);
+                HashMap_insert(c.field_index, fkey, c.field_shapes.len());
+            }
+            val fst: str = shck_type_struct(fp.ty);
+            if str_len(fst) > 0 && !HashMap_contains(c.field_struct_index, fkey) {
+                c.field_structs.push(fst);
+                HashMap_insert(c.field_struct_index, fkey, c.field_structs.len());
+            }
+            fi = fi + 1;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < program.funcs.len() {
+        shck_func(&mut c, program.funcs.get(i));
+        i = i + 1;
+    }
+    i = 0;
+    while i < program.impls.len() {
+        var imp: ImplDef = program.impls.get(i);
+        var k: i64 = 0;
+        while k < imp.methods.len() {
+            shck_func(&mut c, imp.methods.get(k));
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < program.trait_impls.len() {
+        var ti: TraitImpl = program.trait_impls.get(i);
+        var k2: i64 = 0;
+        while k2 < ti.methods.len() {
+            shck_func(&mut c, ti.methods.get(k2));
+            k2 = k2 + 1;
+        }
+        i = i + 1;
+    }
+    return c.errors;
+}

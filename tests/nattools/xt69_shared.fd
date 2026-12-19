@@ -1,0 +1,164 @@
+// XT69 (docs/roadmap/target-roadmap.md): a shared library written by the
+// machine layer, no C compiler and no linker:
+//   fid build tests/nattools/xt69_shared.fd --shared --target x86_64-linux -o libxt69.so
+// Every `@export` function is a dynamic symbol (STB_GLOBAL, STT_FUNC) that
+// C calls with its own convention (compiler/nat_ir.fd ng_shared_roots: the
+// symbol is the function's C entry adapter). The library has no `main`:
+// the build gives it an empty one, which the dynamic linker calls when the
+// library is loaded (.init_array) and which sets the globals whose
+// initializers are not constants (g_ops below).
+// tests/nattools/xt69_dlopen.c loads it with dlopen and calls each one;
+// tests/nattools/xt69_shared_check.sh builds, inspects and runs it.
+// What each function is for:
+//   xt69_add        integer arguments and result
+//   xt69_scale      f64 arguments and result (xmm0 / d0 / fa0)
+//   xt69_mix        more arguments than registers of one class, i32 and f32
+//   xt69_sum_to     the heap: a Vec made, filled and dropped (the runtime's
+//                   allocator and thread block, made at the first call)
+//   xt69_calls      a global written at run time (the read/write segment)
+//   xt69_loaded     a global whose initializer ran when the library was
+//                   loaded (.init_array)
+//   xt69_name       a pointer into the image (a string constant)
+//   xt69_table      a table of function values: its words are absolute
+//                   addresses, which the dynamic linker relocates
+//                   (R_*_RELATIVE)
+//   xt69_labs       C functions of the C library and of libm, which the
+//   xt69_cbrt       runtime does not have itself (GOT slots bound by the
+//                   dynamic linker: DT_NEEDED and GLOB_DAT relocations)
+//   xt69_format     numbers as text, built on the library's heap
+//   xt69_fail       a panic with a number in its message, under a recursion
+//                   (the trace's repeat count is a number the runtime
+//                   writes itself): the message and the trace of the
+//                   library's own frames on stderr, then the process ends
+//                   with status 1. The runtime's start-up state is set by
+//                   pe_lib_init (stdlib/linux_runtime/base.fd), which the
+//                   dynamic linker calls first when the library is loaded.
+
+extern "C" {
+    fn labs(x: i64) -> i64;
+}
+
+extern "C" link "m" {
+    fn cbrt(x: f64) -> f64;
+}
+
+var g_calls: i64 = 0;
+
+fn twice(x: i64) -> i64 {
+    return x * 2;
+}
+
+fn square(x: i64) -> i64 {
+    return x * x;
+}
+
+fn negate(x: i64) -> i64 {
+    return 0 - x;
+}
+
+var g_ops: Vec<fn(i64)->i64> = Vec::new();
+
+// An initializer that is not a constant: set when the library is loaded
+var g_loaded: i64 = square(12) + 1;
+
+@export
+fn xt69_add(a: i64, b: i64) -> i64 {
+    g_calls = g_calls + 1;
+    return a + b;
+}
+
+@export
+fn xt69_scale(x: f64, by: f64) -> f64 {
+    g_calls = g_calls + 1;
+    return x * by + 0.5;
+}
+
+@export
+fn xt69_mix(a: i32, b: f32, c: i64, d: f64, e: i32, f: i64, g: i64, h: i64, i: i64) -> i64 {
+    g_calls = g_calls + 1;
+    return (a as i64) + (b as i64) + c + (d as i64) + (e as i64) + f + g + h + i;
+}
+
+@export
+fn xt69_sum_to(n: i64) -> i64 {
+    g_calls = g_calls + 1;
+    var v: Vec<i64> = Vec::new();
+    var i: i64 = 1;
+    while i <= n {
+        v.push(i);
+        i = i + 1;
+    }
+    var s: i64 = 0;
+    i = 0;
+    while i < v.len() {
+        s = s + v.get(i);
+        i = i + 1;
+    }
+    return s;
+}
+
+@export
+fn xt69_calls() -> i64 {
+    return g_calls;
+}
+
+@export
+fn xt69_loaded() -> i64 {
+    return g_loaded;
+}
+
+@export
+fn xt69_name(which: i64) -> str {
+    g_calls = g_calls + 1;
+    if which == 0 {
+        return "fides";
+    }
+    return "shared library";
+}
+
+@export
+fn xt69_table(which: i64, x: i64) -> i64 {
+    g_calls = g_calls + 1;
+    if g_ops.len() == 0 {
+        g_ops.push(twice);
+        g_ops.push(square);
+        g_ops.push(negate);
+    }
+    val f: fn(i64) -> i64 = g_ops.get(which % 3);
+    return f(x);
+}
+
+var g_text: str = "";
+
+@export
+fn xt69_format(n: i64, x: f64) -> str {
+    g_calls = g_calls + 1;
+    g_text = "n=" + int_to_str(n) + " x=" + float_to_str(x) + " calls=" + int_to_str(g_calls);
+    return g_text;
+}
+
+fn fail_at(depth: i64, n: i64) -> i64 {
+    if depth == 0 {
+        panic("xt69: bad value " + int_to_str(n));
+    }
+    return fail_at(depth - 1, n) + 1;
+}
+
+@export
+fn xt69_fail(n: i64) -> i64 {
+    return fail_at(6, n);
+}
+
+@export
+@unsafe
+fn xt69_labs(x: i64) -> i64 {
+    g_calls = g_calls + 1;
+    return labs(x);
+}
+
+@export
+@unsafe
+fn xt69_cbrt(x: f64) -> f64 {
+    g_calls = g_calls + 1;
+    return cbrt(x);
+}

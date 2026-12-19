@@ -1,0 +1,145 @@
+// test_autograd_ct_mlp.fd -- AI68: one training step of a two-layer MLP
+// with the gradient written at compile time (compiler/autograd.fd), next to
+// the same step on the run-time tape:
+//   - the transformed step leaves the tape empty (`p_ag_tape_len()` is 0
+//     after it: nothing was recorded per operation), the tape's step
+//     records one entry per tensor operation;
+//   - the four gradients (two weights, two biases) agree within 1e-12;
+//   - the loss falls after the update.
+// The second block reads `p_ag_tape_len()` inside itself, which keeps it on
+// the tape. The loss subtracts with add and a negative scale: the C
+// runtime's tape gives no gradient through `sub` (known-bugs 2g.122).
+// The tape is the interpreter's and the C runtime's.
+//@ backends: run,ccompile
+// Expected: PASS
+
+use tensor;
+
+fn v2(a: i64, b: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(a);
+    v.push(b);
+    return v;
+}
+
+// a tensor of fixed values in (-1, 1), different for each seed
+fn init(rows: i64, cols: i64, seed: i64) -> Tensor {
+    val t = zeros(v2(rows, cols));
+    var s: i64 = seed;
+    var i: i64 = 0;
+    while i < rows {
+        var j: i64 = 0;
+        while j < cols {
+            s = (s * 1103515245 + 12345) % 2147483648;
+            set(t, v2(i, j), ((s % 2000) as f64) / 1000.0 - 1.0);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return t;
+}
+
+@differentiable
+fn forward(x: Tensor, w1: Tensor, b1: Tensor, w2: Tensor, b2: Tensor) -> Tensor {
+    val h = relu(add(matmul(x, w1), b1));
+    return sigmoid(add(matmul(h, w2), b2));
+}
+
+@differentiable
+fn loss_fn(x: Tensor, y: Tensor, w1: Tensor, b1: Tensor, w2: Tensor, b2: Tensor) -> f64 {
+    val d = add(forward(x, w1, b1, w2, b2), scale(y, -1.0));
+    return mean(mul(d, d));
+}
+
+fn absf(x: f64) -> f64 {
+    if x < 0.0 {
+        return 0.0 - x;
+    }
+    return x;
+}
+
+// the largest |a - b| over two tensors of one shape
+fn worst(a: Tensor, b: Tensor) -> f64 {
+    val sh = shape(a);
+    var m: f64 = 0.0;
+    var i: i64 = 0;
+    while i < sh.get(0) {
+        var j: i64 = 0;
+        while j < sh.get(1) {
+            val d = absf(get(a, v2(i, j)) - get(b, v2(i, j)));
+            if d > m {
+                m = d;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return m;
+}
+
+fn yes(b: bool) -> str {
+    if b {
+        return "true";
+    }
+    return "false";
+}
+
+fn main() -> i64 {
+    val x = init(8, 4, 1);
+    val y = scale(add(init(8, 2, 2), ones(v2(8, 2))), 0.5);
+    val w1 = init(4, 6, 3);
+    val b1 = init(8, 6, 4);
+    val w2 = init(6, 2, 5);
+    val b2 = init(8, 2, 6);
+
+    // the step, compiled: no tape
+    var l_ct: f64 = 0.0;
+    grad(w1) {
+        val l = loss_fn(x, y, w1, b1, w2, b2);
+        backward(l);
+        l_ct = l;
+    }
+    val records_ct: i64 = p_ag_tape_len();
+    val g_w1 = p_grad_get(w1);
+    val g_b1 = p_grad_get(b1);
+    val g_w2 = p_grad_get(w2);
+    val g_b2 = p_grad_get(b2);
+
+    // the same step on the tape
+    var l_tape: f64 = 0.0;
+    grad(w1) {
+        val before: i64 = p_ag_tape_len();
+        val l = loss_fn(x, y, w1, b1, w2, b2);
+        backward(l);
+        l_tape = l;
+    }
+    val records_tape: i64 = p_ag_tape_len();
+    var m: f64 = worst(g_w1, p_grad_get(w1));
+    val m2: f64 = worst(g_b1, p_grad_get(b1));
+    if m2 > m {
+        m = m2;
+    }
+    val m3: f64 = worst(g_w2, p_grad_get(w2));
+    if m3 > m {
+        m = m3;
+    }
+    val m4: f64 = worst(g_b2, p_grad_get(b2));
+    if m4 > m {
+        m = m4;
+    }
+
+    println("tape records, compiled step: " + int_to_str(records_ct));
+    println("tape records, tape step: " + int_to_str(records_tape));
+    println("same loss: " + yes(l_ct == l_tape));
+    println("gradients within 1e-12: " + yes(m < 0.000000000001));
+    println("gradients are not all zero: " + yes(sum(mul(g_w1, g_w1)) > 0.0 && sum(mul(g_w2, g_w2)) > 0.0));
+
+    // the update
+    val lr: f64 = 0.5;
+    val n_w1 = add(w1, scale(g_w1, 0.0 - lr));
+    val n_b1 = add(b1, scale(g_b1, 0.0 - lr));
+    val n_w2 = add(w2, scale(g_w2, 0.0 - lr));
+    val n_b2 = add(b2, scale(g_b2, 0.0 - lr));
+    println("loss falls: " + yes(loss_fn(x, y, n_w1, n_b1, n_w2, n_b2) < l_ct));
+    return 0;
+}

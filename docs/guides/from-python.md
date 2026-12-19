@@ -447,5 +447,81 @@ What changed, and why:
   I/O, and the compiler holds the body (and everything it calls) to it
   (book chapter 5).
 
+## Train in PyTorch, serve in Fides (ten minutes)
+
+If your Python code is `torch`, the split is: train and export in Python,
+serve in Fid. The standard library reads the two formats PyTorch exports —
+ONNX for graphs, safetensors/GGUF for LLMs — and ships an
+OpenAI-compatible HTTP server.
+
+**1. Export in Python** (one line): `torch.onnx.export(model, dummy,
+"model.onnx")` for a small graph, or save the LLM's weights as
+safetensors (or convert to GGUF). No Fid-side conversion is needed:
+
+```python
+import torch
+torch.onnx.export(model, dummy_input, "model.onnx",
+                  input_names=["input"], output_names=["logits"])
+```
+
+**2. Run it in Fid** (`use onnx;` reads the file, `onnx_load` parses it;
+LLM weights load with `llm_load(dir)` from `use llm;`, which reads
+safetensors or GGUF plus the tokenizer beside them):
+
+```fides
+use onnx;
+
+fn main() -> i64 {
+    val m: OnnxModel = onnx_load("model.onnx");
+    println(f"nodes {m.nodes.len()} opset {onnx_opset(&m, "")}");
+    return 0;
+}
+```
+
+Training itself also runs in Fid: `use train; use idx;` (the MNIST IDX
+reader) trains an MLP or a small CNN on MNIST and logs the metrics as
+JSONL lines — see `tests/ml/test_train.fd` for the loops, and the measured
+bars on MNIST are in [docs/ml-training-mnist.md](../ml-training-mnist.md).
+
+**3. Serve it** — `stdlib/openai_server.fd` is an OpenAI-compatible server
+(`POST /v1/chat/completions`, `/v1/completions`, `/v1/embeddings`,
+`/v1/models`, `/metrics`, streaming via SSE, with limits, timeouts and a
+draining shutdown). Load the model once, then serve:
+
+```fides
+use openai_server;
+use tcp_local;
+
+fn main() -> i64 {
+    oai_engine_load("path/to/model-dir");      // safetensors or GGUF
+    var cfg: OaiConfig = oai_config_default();
+    cfg.api_key = "sk-local";                  // "" asks for no key
+    val fd: i64 = tcp_listen_local(0);         // 127.0.0.1, free port
+    println("listening on 127.0.0.1:" + int_to_str(tcp_local_port(fd)));
+    val n: i64 = oai_serve(fd, cfg);           // until /admin/shutdown or SIGTERM
+    println("stopped after " + int_to_str(n) + " requests");
+    return 0;
+}
+```
+
+(`tests/tooling/openai_serve.fd` is this as a command-line program with
+`--port`, `--api-key`, `--model` and the other `OaiConfig` knobs.)
+
+**4. Call it with the Python you already have** — any OpenAI client works,
+pointed at the local server:
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="sk-local")
+print(client.chat.completions.create(
+    model="path/to/model-dir",
+    messages=[{"role": "user", "content": "hello"}]).choices[0].message.content)
+```
+
+or with curl: `curl 127.0.0.1:8000/v1/chat/completions -d '{"model":
+"...", "messages": [{"role": "user", "content": "hello"}]}'`. Because the
+API is OpenAI's, switching the Python code from the hosted API to your
+local Fid server is the `base_url` line only.
+
 Next: the book's chapters 2–4 (`docs/book/`) for the language itself,
 then chapter 6 for the error model, which is the biggest change in habit.

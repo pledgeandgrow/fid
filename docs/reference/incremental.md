@@ -6,7 +6,10 @@ on-disk import cache (CB1), a long-lived `fid serve` with incremental checks
 cache is keyed on. The machine layer's per-function code cache is in
 [architecture.md](architecture.md#the-machine-layers-per-function-cache); how fast each stage runs, and the
 switches that compare against the slow path, are in
-[compiler-speed.md](compiler-speed.md).
+[compiler-speed.md](compiler-speed.md). The Dec 5 measurements of what these
+layers actually reuse—and where warm builds can be slower—are in
+[memory-maturity-inventory.md](memory-maturity-inventory.md) and
+[benchmarks.md](../benchmarks.md).
 
 ## The cache key and the version (`fid version`)
 
@@ -187,12 +190,17 @@ merged into the library, the `@cfg` target, `--debug`, `--time`;
 Between build requests the server keeps the lowered IR (ir_ser.fd;
 `FID_SERVE_IRCACHE=0`: not) and the machine layer's per-function code in
 memory (`g_nat_fncache_mem`; no cache file is read or written), so a nat_ir
-build (`--target *-linux`, `*-macos`, `--nat`) of an edited program
-compiles only what the edit reached and writes the image a one-shot `fid
-emit` writes. `--no-cache` or `--no-fncache` builds without it;
-`FID_FNCACHE=<file>` names a file instead. pe_ir builds (the Windows
-default) do not use it. `fid serve --relink` (or `FID_NAT_ON=relink`)
-also relinks in place (below).
+build (`--target *-linux`, `*-macos`, `--nat`) of an edited program is
+intended to compile only what the edit reached. This in-memory reuse is not
+yet byte-stable: the Dec 5 `serve-fncache-check.sh` run had the first
+serve-built image match one-shot `fid emit`, but the second memory-cache
+image differed from byte 41. Use `--no-cache`/`--no-fncache` or a fresh
+process when byte identity matters. Repeated C generation in one server is
+also not fully isolated: OM112's Dec 6 run found the panic file-table order
+can depend on serve state. `--no-cache` or `--no-fncache` builds without
+the function cache; `FID_FNCACHE=<file>` names a file instead. pe_ir builds
+(the Windows default) do not use the machine layer's memory cache. `fid
+serve --relink` (or `FID_NAT_ON=relink`) also relinks in place (below).
 
 ### On a TCP port, shared with `fid check` and the LSP
 

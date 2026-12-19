@@ -1,10 +1,10 @@
-# Memory-maturity inventory: MM81, MM51, MM61, MM31, MM71, MM41 and MM91
+# Memory-maturity inventory: MM1, MM11, MM21, MM31, MM51, MM61, MM71, MM81, MM41 and MM91
 
 Baseline written Dec 5, 2026. This is an inventory of what exists, what owns
 it, what it costs and where memory is still spent. It is not proof that the
 mechanisms themselves are mature: those are the design, prototype and
-integration steps that follow each inventory (MM32+, MM52+, MM62+, MM72+,
-MM82+, MM42+ and MM92+).
+integration steps that follow each inventory (MM2+, MM12+, MM22+, MM32+,
+MM52+, MM62+, MM72+, MM82+, MM42+ and MM92+).
 
 Method: source inspection of `compiler/*.fd`, the existing inventory scripts
 in `tests/tooling/`, `bench/compile-mem-baseline.txt`, and small probes with
@@ -180,6 +180,133 @@ semantic summaries, IR ownership, optimization order, image layout, and cache
 generation management. Parallel cache use is partial and conservative rather
 than a designed invariant.
 
+## MM1 — interned strings and symbols inventory
+
+Dec 18 source and focused-runtime inventory. The mechanism is now present, but
+this section does not claim that MM2–MM10 are complete.
+
+| Aspect | What exists now | Ownership and lifetime | Cost and remaining gap |
+|---|---|---|---|
+| lexer symbols | `compiler/lexer.fd` sends identifier text, lifetime names, ordinary/raw strings and f-string text through `compiler/sym.fd`. | Tokens borrow the returned canonical string on the C runtime. The C runtime owns its process-lifetime copy; dropping a token does not free the table entry. | Previously each repeated spelling allocated ordinary token text. Lexing still constructs slices before canonicalization; removing those temporary slices is separate work. |
+| compiler names | `compiler/ir.fd` canonicalizes selected function/type/field names and `compiler/mono.fd` canonicalizes mangled instance names and structural keys. | IR and mono values use ordinary ownership counts around immutable, process-lifetime strings. | Coverage is deliberately incomplete: local names, every AST symbol and backend-only strings are not all routed through one namespace. No numeric symbol id replaces a string at call sites yet. |
+| runtime boundary | C's locked `p_intern_str` supplies canonical storage. `sym.fd` uses a process-lifetime shared block and atomics for state and optional counters. | The four-word diagnostic block is process-lifetime. `FID_STR_INTERN=0` selects ordinary input strings; `FID_STR_INTERN_STATS=1` enables exact counters. | Interpreter and machine runtimes return ordinary input strings instead of pretending to have process interning; `pert_intern_str` now supplies the `--nat` fallback, and the PE source has the equivalent stub. The C lookup is NUL-terminated, so literals containing NUL deliberately bypass it. |
+| serialization and caches | Serialized AST/IR retain structural text, not addresses. New processes reconstruct canonical strings independently. | Process pointers never cross an artifact boundary. The switches are representation-only and are excluded from output-changing cache keys after byte-parity tests. | Direct `mm_type_unit.fd` replay covers IR types. On Dec 18, one artifact set replayed on/on/off with 782 lowered-IR hits and five import hits on each warm run, with byte-identical C; self-host parity remains required before MM10. |
+
+Focused C leak evidence (`ccompile --leaks`, not whole-compiler peak memory):
+`mm_symbol_unit.fd` retained 5 blocks / 336 bytes enabled versus 7 blocks /
+385 bytes disabled. The residual lexer/test allocations are pre-existing; the
+acceptance relation is enabled no worse than disabled, not zero leaks. Four
+concurrent C workers completed 800 iterations with exactly 3,200 counted
+requests. The `--nat` string unit and four-worker race also passed with the
+ordinary-string fallback. Three-scale process baselines remain the hello,
+generated 100k-line and compiler-sized rows above; dedicated enabled/disabled
+three-scale measurements belong to MM7 and are not inferred from this micro-test.
+
+## MM11 — interned types and monomorphization keys inventory
+
+Dec 18 source and focused-runtime inventory. Structural identity exists in both
+AST/mono and IR; compact ids are process-local and never serialized.
+
+| Aspect | What exists now | Ownership and lifetime | Cost and remaining gap |
+|---|---|---|---|
+| IR structural identity | `ir_type_key` encodes every `IrType` variant with tags, lengths, counts and array sizes. `ir_type_intern` recursively canonicalizes names and child trees, and `ir_type_id` returns a zero-based table position. | A mutex guards the map, key vector, switch state and counters. The table owns only process-lifetime canonical keys, not type trees: each caller owns its returned tree because ordinary `Box`/`Vec` ownership counts are not atomic and cannot safely cross workers. `ir_type_intern_close` drops table owners at isolated serial-test shutdown and permits lazy recreation. | Constructors in `ir.fd`, `lower_type`, box lowering and `ir_ser.fd` call canonicalization. Many pre-existing direct enum constructions still bypass it, and type equality still compares structural trees. Avoiding repeated caller-owned trees remains a memory-work item; numeric identity alone is not a claimed peak-memory saving. |
+| AST/mono structural identity | `mono_type_key` covers every `Type` variant, associated-type receiver/trait/name/arguments, mutability, shapes and nested types. `mono_function_key` and `mono_method_key` include the ordered type-parameter substitution. | Keys are immutable canonical strings. Their portable form is content; no pointer or process id enters an artifact. | This adds key construction on mangle calls. A future compact table must avoid repeated recursive serialization rather than merely moving that cost. |
+| compact instance identity | The mono process tables map structural keys and output names to zero-based numeric ids. `MonoCtx.seen_ids` is sorted numeric storage. | `g_mono_key_lock` guards registration, counters and name/id maps. `mono_instance_key_close` is single-threaded shutdown; dormant contexts must not carry ids across that reset. | Existing mangled output names are unchanged. Distinct structural keys that collide in the legacy name deliberately share the first id, preserving old name-based deduplication rather than silently changing semantics. |
+| concurrency and fallback | `FID_TYPE_INTERN=0` disables both type and compact-mono tables. The interpreter/native runtimes can use structural tables even when C string interning is unavailable. | Map and vector accesses are inside narrow, documented unsafe blocks required by the race checker; the mutex supplies the actual exclusion. | Focused four-worker C tests cover concurrent registration. Broader parallel import/server use and compiler-shutdown ownership still require end-to-end gates. |
+
+Focused C results: `mm_type_unit.fd` produced six unique types and 33 repeated
+lookups, preserved structural identity through direct `iw_irtype`/`ir_irtype`
+replay, and retained 59 blocks / 2,321 bytes both enabled and disabled after
+table shutdown. `mm_mono_unit.fd` retained 47 blocks / 1,928 bytes enabled
+versus 49 / 2,128 disabled; its three names and two repeat registrations were
+stable, and legacy-name collision behavior stayed deduplicated. Four-worker
+type and mono race fixtures each completed 800 iterations. The type/mono unit
+and race fixtures also passed through `--nat`, including 800 iterations per
+race. After an ownership fix on Dec 18, the type race completed 400 consecutive
+enabled/disabled
+process runs without a crash or count mismatch. An earlier shared-tree version
+had a rare `Box_dup_t` dangling-pointer failure; caller-owned trees removed that
+cross-worker non-atomic ownership path. Warm-cache replay on Dec 18 used one
+artifact set on/on/off: each warm run reported 782 lowered-IR hits and five
+import hits, and all three generated C files were byte-identical to the fresh
+enabled output. These are focused correctness/retention measurements, not proof
+of lower peak commit on the three roadmap scales.
+
+## MM21 — arena allocation inventory
+
+Dec 18 inventory of the existing SP11 mechanism and its actual phase coverage.
+The C runtime has allocator marks; the interpreter, PE and machine runtimes do
+not, so every integration must have a tested ordinary-allocation fallback.
+
+| Phase / mechanism | What exists now | Ownership and lifetime | Cost, evidence and gap |
+|---|---|---|---|
+| runtime marks and hold block | `p_arena_save` / `p_arena_restore` mark and restore C arena chunks. Nested marks stay protected; restoration preserves reusable pre-mark free-list blocks, discards post-mark blocks and frees later chunks. `fn_arena_keep_word`, `keep_words` and `keep_str` copy retained results into a raw C `malloc` hold block outside arena chunks and ownership accounting. | `fn_arena_begin` opens one non-nesting compiler window; `fn_arena_end` restores its mark. Kept results are reconstructed after the restore. `fn_arena_take_str` transfers the reconstructed string's original owner with `p_str_adopt`. `fn_arena_close` releases the hold block with the matching C `free`. | The first retained result lazily reserves 8 KiB. Small results grow geometrically; requests above 2 MiB reserve the exact requested capacity, avoiding the old old-block-plus-doubled-block peak. Windows with no kept result reserve nothing. Windows are opt-in through `FID_FN_ARENA`; counters report windows, approximate returned bytes and missed restores. |
+| native register allocation | `compiler/nat_ir.fd` wraps `ng_mir_alloc_body`, pins outside containers, and copies the `NatAlloc` vectors, words and error string through the hold block. | Outside vectors are pinned before the window so their share boxes are not allocated inside it. The result is rebuilt after restoration. | This is a real backend integration, not parser/typechecker/mono/lowering/optimizer coverage. Existing `fn_arena_unit.fd` exercises 321 windows, nested-window refusal, large kept vectors and pinned rows. |
+| parser and AST | Parsing retains a complete `Program`; imports and server caches can retain it longer. No parser-phase arena window is integrated. | AST nodes, token strings and name registries outlive individual parse routines. | A window cannot simply wrap `parse_source`: retained AST containers would be freed wholesale. Temporary-token or per-item windows need a deep ownership boundary first. |
+| typechecker | Whole-program checking owns indexed symbol tables, diagnostics, substitutions and function summaries; no phase arena is integrated. | Many results feed later checking, mono or server-side reuse. | Candidate work must return scalars or explicitly copied results and must not invalidate lazy global indexes. Parallel checking also needs a design for the currently global, non-nesting window state. |
+| mono and lowering | Monomorphization produces retained cloned functions; lowering produces the retained `IrModule`. Neither phase has an arena window after the rejected experiment below. | AST/IR containers escape the work and feed caches and backends. | Only temporary analyses with no retained AST/IR owner are safe initial candidates. Whole-phase arenas require deep-copy or arena-backed persistent containers, neither of which exists here. |
+| optimizer and other backends | Passes create analyses and replacement IR; no optimizer/pe_ir/wasm arena integration exists beyond native register allocation above. | Rewrite results and cache entries outlive individual helper calls; global memo tables are mutable. | Per-function analysis windows are plausible after an ownership audit. Serialization/cache replay must never retain an arena pointer, and output must remain byte-identical in fallback and enabled modes. |
+
+On Dec 18 the existing `fn-arena-check.sh` passed with Zig on all three paths:
+C disabled/enabled output matched, all 321 C windows returned to their marks,
+the interpreter preserved output, and the native executable preserved output
+with zero windows. This validates the primitive and its fallback, not the new
+phase integrations.
+
+The latest generated-C runtime was also extracted directly from `codegen_c.fd`
+into focused fixtures, because the available development compiler predates
+those generator edits. In that focused runtime evidence, disabled/enabled
+`fn_arena_unit.fd` output was byte-identical (173 bytes), all 321 windows were
+restored with zero misses, and both modes retained exactly 41 blocks / 1,656
+bytes under `P_LEAKS`. Before the `p_str_adopt` fix, enabled mode retained an
+additional 120 reconstructed strings / 3,224 bytes. Peak commit was 11,220 KiB
+disabled versus 13,576 KiB enabled; the remaining roughly 2.3 MiB is the
+fixture's deliberately retained oversized result copy, not per-window growth.
+`test_arena_marks.fd` also preserved nested-mark results. Four concurrent
+workers completed 800 scoped iterations, including raw temporary allocations,
+in 25 consecutive process runs. Separately, the Dec 18 C-built compiler built
+and ran `fn_arena_unit.fd` through `--nat` with the new C allocation aliases:
+all expected lines matched and the ordinary-allocation fallback opened zero
+windows. These are fixture results, not a substitute for fresh-compiler and
+self-host gates.
+
+Generic raw `arena_alloc` restoration has an open large-allocation and leak-
+instrumentation limitation. Blocks over 1 MiB bypass arena chunks through
+`__p_malloc_big`, so chunk restoration cannot discover them. Under `P_LEAKS`,
+the separate allocation records of raw blocks reclaimed only by
+`arena_restore` are likewise not removed: `test_arena_marks.fd` reported 8
+blocks / 24,002,000 bytes and `mm_arena_thread.fd` reported 1,600 blocks /
+1,759,200 bytes. The compiler-style retained-result fixture does not have this
+delta because its values are dropped or copied out before restoration. Do not
+interpret its clean on/off comparison as proof that arbitrary raw arena users
+are leak-free; that separate runtime issue remains open and is not skipped.
+
+A lowering prototype around `lw_rc_use_counts` was evaluated and rejected on
+Dec 18. It preserved retained-IR summaries on hello, Vec builtins, mono and
+100k-line input, with 6,667 restored windows at the largest scale, but returned
+zero arena bytes. Copying the result through the hold block raised peak commit
+from 392.8 to 422.9 MiB on the generated input. Pre-sizing the result outside
+the window and making the hold block lazy still left a 416.8 MiB peak because
+pre-sharing every instruction retained ownership boxes. The wrapper and probe
+were removed rather than keeping that regression. The lazy hold block remains.
+`mm-arena-check.sh` now gates the existing native register-allocation windows,
+byte-identical executables, warm-cache replay and leak delta. Parser,
+typechecker, mono, lowering and optimizer coverage remains open; full-compiler
+validation is also blocked by unrelated BG256 typechecker errors.
+
+The scale baseline is the shared hello/100k/compiler table above, not an arena
+saving claim. `scripts/mm-ab-baseline.py` now provides cold cache-disabled
+string/type A/B `dump-c` measurements and native-`emit` arena measurements for
+hello, generated 100k-line and compiler-sized inputs, with byte hashes and
+Windows peak commit explicitly labelled. Its hello harness smoke test passed;
+mechanism-attributed results must come from a fresh current-tree compiler. The
+existing native-allocation window measures returned arena bytes locally; it
+does not establish lower process peak commit or RSS. MM22+ requires a phase-by-phase ownership contract,
+fallback/race/leak/conformance gates, enabled-versus-disabled three-scale
+memory measurements, cache parity and byte-identical self-host output. In
+particular, no retained AST/IR result may be wrapped without copying every
+owned element out of the window.
+
 ## MM31 — compact numeric IR IDs inventory
 
 | Aspect | What exists now | Ownership and lifetime | Current cost / evidence | Main remaining cost or risk |
@@ -188,7 +315,7 @@ than a designed invariant.
 | instructions | `Vec<ValueIdInst>` pairs plus `inst_at` (value id -> position+1, O(1) lookup; parameters have ids but no instruction). `find_inst` binary-searches the id-ordered vector (CS4). | Per function. The same id is stored up to four times: in the pair, in `inst_at`, in the block's instruction list, in the meta entry. | CN39/AGENTS trap 14: lookup through `inst_at`/`fn_index`/`str_index` is mandated because scans used to dominate. | Instructions are copy-on-read in this language: `insts.get(i)` copies the instruction enum; passes that rewrite in place must use the CS4 empty-slot dance, and audit relies on discipline, not types. |
 | blocks | Numeric ids in creation order, `blocks` a Vec indexed by position; block params are (id, type) pairs. | Per function. | Cheap. | `current_block_idx` is a position, not an id — reorder/delete passes must keep the two views straight by hand. |
 | functions | Identity is the name string everywhere: `Inst::Call` carries the callee's name in every call instruction; `fn_index` is a lazy HashMap name -> position+1. | Module-level; index filled on demand and invalidated with `HashMap_clear` when `module.functions` is replaced (trap 14). | A call instruction is one enum node plus a heap string reference per call site rather than a numeric function id. | Function references, dyn calls and callbacks all key off the same strings; renaming/folding passes (icf) must rewrite every call site textually. No numeric function-id space exists across the module. |
-| types | `IrType`: 18 variants; `Struct(name)` and `Generic(name, args)` carry strings and nested trees. No type table, no interning, no numeric type ids. | Type trees are owned per use site: per value meta, per param, per global. | Structurally the largest stringly typed duplication path: the same `Vec<str>`-shaped type is re-materialized at every value that holds it. | Layout-compatible types are deliberately distinct at this layer (MM71 depends on that); any future type-id interning must preserve the distinction or record it alongside. |
+| types | `IrType`: 18 variants; `Struct(name)` and `Generic(name, args)` carry strings and nested trees. `ir_type_key`, the key table and `ir_type_id` now provide structural identity and process-local numeric ids (MM11+). | Type trees remain owned per use site: per value meta, per param, per global. The table owns canonical keys, never a tree shared with callers. | Structural key construction is still paid on canonicalization, and the same type tree is re-materialized at values that hold it. | Layout-compatible types are deliberately distinct at this layer (MM71 depends on that); compact ids preserve structural distinctions and never cross serialization boundaries. Replacing per-use tree storage with a thread-safe persistent representation remains open. |
 | symbols | String constants are interned module-wide (`string_constants` + `str_index` HashMap). Function, type, global and local names are not interned in one table. | `str_index` lives with the module; names elsewhere are ordinary heap strings shared by rc. | 13 of 43 `Inst` variants carry string payloads (`Call`, `ConstFnRef`, `GlobalAddr`, `DynCall`, `Asm`, `Panic`, region/persist ops). | The same callee name string is repeated at every call site. Interning exists only for data strings, not for the symbol namespace the compiler itself manipulates. |
 | sparse metadata | `locals`/`dbg_locals` bind names to value ids with a backward linear scan (shadowing); `secret_values`, `zeroize_locals`, `persist_vars`, `drop_locals` are per-function name/id lists. Effects are per-function (`function_effects` + lazy `effects_index`) and per-value in meta. | Per function, duplicated for debug (`dbg_locals` keeps every binding past scope end, DB4). | Small per function, but the scans are hot during lowering; DB4 doubles binding storage for debuggability whether or not debugging is on. | Metadata that only a few values carry (linearity, secrecy, borrow kind) is stored densely in every meta instead of sparsely — the inverse of what the memory-optimal layout would do. |
 

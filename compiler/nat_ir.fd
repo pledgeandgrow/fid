@@ -9247,6 +9247,53 @@ fn ng_peep_fold(mir: &mut Vec<MInst>, zr: i64) -> i64 {
             };
             mir.set(k, m);
             changed = changed + 1;
+        } else if m.op == MO_ADD || m.op == MO_SUB || m.op == MO_MUL || m.op == MO_DIV {
+            // Algebraic simplifications: ADD d, s, 0 → MOV d, s; MUL d, s, 1 → MOV d, s;
+            // SUB d, s, s → LI d, 0; NEG d, 0 → LI d, 0. r0=dest, r1=left, r2=right.
+            var l_known: bool = ng_pf_known(&kst, m.r1, blk);
+            var r_known: bool = ng_pf_known(&kst, m.r2, blk);
+            var lv: i64 = 0;
+            var rv: i64 = 0;
+            if l_known { lv = kval.get(m.r1); }
+            if r_known { rv = kval.get(m.r2); }
+            var rewritten: bool = false;
+            if m.op == MO_ADD {
+                if r_known && rv == 0 {
+                    m = MInst { op: MO_MOV, r0: m.r0, r1: m.r1, r2: 0, i0: 0, i1: 0, i2: 0 };
+                    rewritten = true;
+                } else if l_known && lv == 0 {
+                    m = MInst { op: MO_MOV, r0: m.r0, r1: m.r2, r2: 0, i0: 0, i1: 0, i2: 0 };
+                    rewritten = true;
+                }
+            } else if m.op == MO_SUB {
+                if r_known && rv == 0 {
+                    m = MInst { op: MO_MOV, r0: m.r0, r1: m.r1, r2: 0, i0: 0, i1: 0, i2: 0 };
+                    rewritten = true;
+                } else if m.r1 == m.r2 {
+                    m = MInst { op: MO_LI, r0: m.r0, r1: 0, r2: 0, i0: 0, i1: 0, i2: 0 };
+                    rewritten = true;
+                }
+            } else if m.op == MO_MUL {
+                if r_known && rv == 1 {
+                    m = MInst { op: MO_MOV, r0: m.r0, r1: m.r1, r2: 0, i0: 0, i1: 0, i2: 0 };
+                    rewritten = true;
+                } else if l_known && lv == 1 {
+                    m = MInst { op: MO_MOV, r0: m.r0, r1: m.r2, r2: 0, i0: 0, i1: 0, i2: 0 };
+                    rewritten = true;
+                } else if m.r1 == m.r2 && l_known && lv == 0 {
+                    m = MInst { op: MO_LI, r0: m.r0, r1: 0, r2: 0, i0: 0, i1: 0, i2: 0 };
+                    rewritten = true;
+                }
+            } else if m.op == MO_DIV {
+                if r_known && rv == 1 {
+                    m = MInst { op: MO_MOV, r0: m.r0, r1: m.r1, r2: 0, i0: 0, i1: 0, i2: 0 };
+                    rewritten = true;
+                }
+            }
+            if rewritten {
+                mir.set(k, m);
+                changed = changed + 1;
+            }
         }
         // What this instruction leaves in its destination
         if m.op >= 0 && mi_defines(m.op) && m.r0 >= NG_VBASE && m.r0 < kst.len() {
@@ -16554,6 +16601,23 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
         }
         total = 0;
     }
+    // RA10: graph-coloring allocator in place of the scan
+    // (FID_NAT_ON=graphcolor; not with the fast allocator of debug builds)
+    if !fast && ng_opt_in("graphcolor") {
+        var n_gc: i64 = ng_graphcolor_assign(g, &lo, &hi, &segs, &ghint, &weight, &calls, &masks, nv, &mut assign);
+        if g_nat_stats {
+            var n_gsp: i64 = 0;
+            var gi3: i64 = 0;
+            while gi3 < nv {
+                if lo.get(gi3) >= 0 && assign.get(gi3) == 0 - 1 {
+                    n_gsp = n_gsp + 1;
+                }
+                gi3 = gi3 + 1;
+            }
+            p_eprint_str("[graphcolor] " + rec.name + ": " + int_to_str(total) + " ranges, " + int_to_str(n_gc) + " spilled\n");
+        }
+        total = 0;
+    }
     // RA2: the linear scan over segments with holes (ng_seg_scan) in
     // place of the one over hulls below
     var seg_done: bool = false;
@@ -19921,6 +19985,298 @@ pub fn nat_greedy_unit(arch: i64, lo: &Vec<i64>, hi: &Vec<i64>, weight: &Vec<i64
     assign.push(n_ev);
     assign.push(ng_pool_caller(&g).len() + ng_callee_saved(&g).len());
     return assign;
+}
+
+/// RA10: the graph-coloring assignment of target `arch` (NAT_A64, NAT_RV64,
+/// NAT_X64) on given hulls with no calls and no copy hints, for
+/// tests/nattools/graphcolor_unit.fd: each range's register (-1 spilled),
+/// then the number of spills, then the size of the integer pool.
+pub fn nat_graphcolor_unit(arch: i64, lo: &Vec<i64>, hi: &Vec<i64>, weight: &Vec<i64>) -> Vec<i64> {
+    var g: NatGen = NatGen_new(arch);
+    var nv: i64 = lo.len();
+    var hint: Vec<i64> = Vec::new();
+    var assign: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < nv {
+        hint.push(0 - 1);
+        assign.push(0 - 2);
+        i = i + 1;
+    }
+    var calls: Vec<i64> = Vec::new();
+    var masks: Vec<i64> = Vec::new();
+    var nosegs: Vec<Vec<i64>> = Vec::new();
+    var n_sp: i64 = ng_graphcolor_assign(&g, lo, hi, &nosegs, &hint, weight, &calls, &masks, nv, &mut assign);
+    assign.push(n_sp);
+    assign.push(ng_pool_caller(&g).len() + ng_callee_saved(&g).len());
+    return assign;
+}
+
+/// RA10: graph-coloring register allocator (FID_NAT_ON=graphcolor). Builds
+/// the interference graph from the live ranges (lo/hi as positions, segs as
+/// exact per-instruction sets when present), then Chaitin-style
+/// simplify/spill/select: nodes with degree < K are pushed onto a stack;
+/// when all remaining nodes have degree >= K, the one with the worst
+/// cost/degree ratio is spilled (removed from the graph, marked for the
+/// frame slot); finally nodes are popped and colored with any register not
+/// used by an already-colored neighbor. Coalesced copy classes (via `crep`
+/// members sharing a representative's range) are handled by the caller
+/// which pre-coalesces lo/hi. Returns the number of spilled vregs.
+fn ng_graphcolor_assign(g: &NatGen, lo: &Vec<i64>, hi: &Vec<i64>, segs: &Vec<Vec<i64>>, hint: &Vec<i64>, weight: &Vec<i64>, calls: &Vec<i64>, masks: &Vec<i64>, nv: i64, assign: &mut Vec<i64>) -> i64 {
+    var seg_mode: bool = nv > 0 && segs.len() == nv;
+    var cand: Vec<i64> = ng_pool_caller(g);
+    var callee: Vec<i64> = ng_callee_saved(g);
+    var i: i64 = 0;
+    while i < callee.len() {
+        cand.push(callee.get(i));
+        i = i + 1;
+    }
+    var kreg: i64 = cand.len();
+    // degree and adjacency for each vreg
+    var deg: Vec<i64> = Vec::new();
+    var adj: Vec<Vec<i64>> = Vec::new();
+    i = 0;
+    while i < nv {
+        deg.push(0);
+        adj.push(Vec::new());
+        i = i + 1;
+    }
+    // Build interference: two ranges conflict when both live at some
+    // position. With segments, exact per-instruction overlap; with hulls,
+    // interval overlap [lo, hi].
+    i = 0;
+    while i < nv {
+        if lo.get(i) < 0 {
+            i = i + 1;
+            continue;
+        }
+        var j: i64 = i + 1;
+        while j < nv {
+            if lo.get(j) < 0 {
+                j = j + 1;
+                continue;
+            }
+            var conf: bool = false;
+            if seg_mode {
+                var vs_i: Vec<i64> = segs.get(i);
+                var vs_j: Vec<i64> = segs.get(j);
+                var pi: i64 = 0;
+                var pj: i64 = 0;
+                while pi < vs_i.len() && pj < vs_j.len() {
+                    if vs_i.get(pi) == vs_j.get(pj) {
+                        conf = true;
+                        break;
+                    }
+                    if vs_i.get(pi) < vs_j.get(pj) {
+                        pi = pi + 1;
+                    } else {
+                        pj = pj + 1;
+                    }
+                }
+            } else {
+                // hull overlap: intervals [lo, hi]
+                if !(hi.get(i) < lo.get(j) || hi.get(j) < lo.get(i)) {
+                    conf = true;
+                }
+            }
+            if conf {
+                deg.set(i, deg.get(i) + 1);
+                deg.set(j, deg.get(j) + 1);
+                adj.get(i).push(j);
+                adj.get(j).push(i);
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    // Simplify / spill / select stack
+    var stack: Vec<i64> = Vec::new();
+    var in_stack: Vec<i64> = Vec::new();
+    var spilled: Vec<i64> = Vec::new();
+    i = 0;
+    while i < nv {
+        in_stack.push(0);
+        spilled.push(0);
+        i = i + 1;
+    }
+    var remaining: i64 = 0;
+    i = 0;
+    while i < nv {
+        if lo.get(i) >= 0 {
+            remaining = remaining + 1;
+        }
+        i = i + 1;
+    }
+    // Simplify loop
+    var guard: i64 = 0;
+    while remaining > 0 && guard < nv * 4 + 16 {
+        guard = guard + 1;
+        var picked: i64 = 0 - 1;
+        var best_ratio: i64 = 0 - 1;
+        var i2: i64 = 0;
+        while i2 < nv {
+            if lo.get(i2) < 0 || in_stack.get(i2) != 0 || spilled.get(i2) != 0 {
+                i2 = i2 + 1;
+                continue;
+            }
+            var d: i64 = deg.get(i2);
+            if d < kreg {
+                picked = i2;
+                break;
+            }
+            // spill candidate: maximize cost / (degree + 1)
+            var cw: i64;
+            if weight.len() == nv {
+                cw = weight.get(i2);
+            } else {
+                cw = hi.get(i2) - lo.get(i2) + 1;
+            }
+            var ratio: i64 = cw * 1000 / (d + 1);
+            if best_ratio < 0 || ratio > best_ratio {
+                best_ratio = ratio;
+                picked = i2;
+            }
+            i2 = i2 + 1;
+        }
+        if picked < 0 {
+            // all remaining nodes have degree >= K and none simplified;
+            // pick the worst cost/degree ratio to spill
+            picked = 0 - 1;
+            best_ratio = 0 - 1;
+            i2 = 0;
+            while i2 < nv {
+                if lo.get(i2) < 0 || in_stack.get(i2) != 0 || spilled.get(i2) != 0 {
+                    i2 = i2 + 1;
+                    continue;
+                }
+                var cw2: i64;
+                if weight.len() == nv {
+                    cw2 = weight.get(i2);
+                } else {
+                    cw2 = hi.get(i2) - lo.get(i2) + 1;
+                }
+                var ratio2: i64 = cw2 * 1000 / (deg.get(i2) + 1);
+                if best_ratio < 0 || ratio2 > best_ratio {
+                    best_ratio = ratio2;
+                    picked = i2;
+                }
+                i2 = i2 + 1;
+            }
+        }
+        if picked < 0 {
+            break;
+        }
+        var d: i64 = deg.get(picked);
+        if d < kreg {
+            // simplify
+            in_stack.set(picked, 1);
+            stack.push(picked);
+            remaining = remaining - 1;
+            // decrement neighbors' degrees
+            var ni: i64 = 0;
+            while ni < adj.get(picked).len() {
+                var nb: i64 = adj.get(picked).get(ni);
+                if spilled.get(nb) == 0 && in_stack.get(nb) == 0 {
+                    deg.set(nb, deg.get(nb) - 1);
+                }
+                ni = ni + 1;
+            }
+        } else {
+            // spill
+            spilled.set(picked, 1);
+            remaining = remaining - 1;
+            var ni2: i64 = 0;
+            while ni2 < adj.get(picked).len() {
+                var nb2: i64 = adj.get(picked).get(ni2);
+                if spilled.get(nb2) == 0 && in_stack.get(nb2) == 0 {
+                    deg.set(nb2, deg.get(nb2) - 1);
+                }
+                ni2 = ni2 + 1;
+            }
+        }
+    }
+    // Select: pop from stack, color with a free register
+    i = 0;
+    while i < nv {
+        assign.set(i, 0 - 1);
+        i = i + 1;
+    }
+    var n_sp: i64 = 0;
+    var si: i64 = stack.len() - 1;
+    while si >= 0 {
+        var v: i64 = stack.get(si);
+        var vl: i64 = lo.get(v);
+        var vh: i64 = hi.get(v);
+        // collect neighbor colors
+        var used: Vec<i64> = Vec::new();
+        var ci2: i64 = 0;
+        while ci2 < kreg {
+            used.push(0);
+            ci2 = ci2 + 1;
+        }
+        var ni3: i64 = 0;
+        while ni3 < adj.get(v).len() {
+            var nb: i64 = adj.get(v).get(ni3);
+            var nr: i64 = assign.get(nb);
+            if nr >= 0 && nr < kreg {
+                used.set(nr, 1);
+            }
+            ni3 = ni3 + 1;
+        }
+        // find a free register
+        var r: i64 = 0 - 1;
+        var cr: i64 = 0;
+        while cr < kreg {
+            if used.get(cr) == 0 {
+                var reg: i64 = cand.get(cr);
+                // check call clobber: register must survive all calls in range
+                var ok: bool = true;
+                var km: i64 = 0;
+                while km < calls.len() && ok {
+                    var ck: i64 = calls.get(km);
+                    if ck >= vl && ck <= vh {
+                        var full: i64 = masks.get(km);
+                        if (full & (1 << reg)) != 0 && !ng_is_callee_saved(g, reg) {
+                            ok = false;
+                        }
+                    }
+                    km = km + 1;
+                }
+                if ok {
+                    r = cr;
+                    break;
+                }
+            }
+            cr = cr + 1;
+        }
+        if r >= 0 {
+            assign.set(v, cand.get(r));
+        } else {
+            // couldn't color: spill (already spilled during simplify, but
+            // re-check: a node pushed then its neighbors got colored in a
+            // way that blocks all registers)
+            n_sp = n_sp + 1;
+            assign.set(v, 0 - 1);
+        }
+        si = si - 1;
+    }
+    // Spilled nodes that were never simplified either
+    i = 0;
+    while i < nv {
+        if lo.get(i) >= 0 && in_stack.get(i) == 0 && spilled.get(i) == 0 {
+            // shouldn't happen, but be safe
+            assign.set(i, 0 - 1);
+            n_sp = n_sp + 1;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < nv {
+        if lo.get(i) >= 0 && spilled.get(i) != 0 {
+            assign.set(i, 0 - 1);
+        }
+        i = i + 1;
+    }
+    return n_sp;
 }
 
 /// RA14: the fast allocator is on (main.fd's g_nat_fast, or FID_NAT_FAST
@@ -28521,44 +28877,18 @@ fn ng_call_builtin(g: &mut NatGen, name: str, nargs: i64) {
 
 /// IR Call: pe_ir's routing (print, p_to_str by argument type), then the
 /// resolved function with its arguments; the result goes to `dst`.
-/// The element code of a Vec of bytes (core's VEC_BYTES; pe_ir's
-/// PEIR_VEC_BYTES): Vec<u8> and Vec<bool> hold one byte per element.
-const NG_VEC_BYTES: i64 = 0x4649445645430009;
-/// Value v's static type is Vec<u8> or Vec<bool>.
-fn ng_vec_bytes_typed(func: &IrFunction, v: i64) -> bool {
-    match IrFunction_get_meta(func, v) {
-        OptValueMeta::Some(m) => {
-            match m.ty {
-                IrType::Generic(n, targs) => {
-                    if n == "Vec" && targs.len() == 1 {
-                        match targs.get(0) {
-                            IrType::U8 => {
-                                return true;
-                            }
-                            IrType::Bool => {
-                                return true;
-                            }
-                            _ => {
-                            }
-                        }
-                    }
-                }
-                _ => {
-                }
-            }
-        }
-        OptValueMeta::None => {
-        }
-    }
-    return false;
+/// Value v's scalar Vec element layout, shared with the other backends.
+/// Parameters are included through ng_meta_ty (they have no instruction).
+fn ng_vec_elem_typed(func: &IrFunction, v: i64) -> IrVecElemInfo {
+    return ir_vec_elem_info(ng_meta_ty(func, v));
 }
 
-/// t3 = 1 when the Vec at t0 holds elements of the static kind (words:
-/// code 0; bytes: NG_VEC_BYTES), via t2; jumps to slow otherwise.
-fn ng_vec_kind_check(g: &mut NatGen, bytes: bool, slow: i64) {
+/// t3 = 1 when the Vec at t0 holds elements with element code `code`, via
+/// t2; jumps to slow otherwise. Code 0 is the one-word representation.
+fn ng_vec_kind_check(g: &mut NatGen, code: i64, slow: i64) {
     ng_load(g, g.t2, g.t0, 24, 8, false);
-    if bytes {
-        ng_li(g, g.t3, NG_VEC_BYTES);
+    if code != 0 {
+        ng_li(g, g.t3, ir_vec_elem_code_word(code));
         ng_setcc(g, g.t3, g.t2, g.t3, NCC_EQ);
         ng_beqz(g, g.t3, slow);
     } else {
@@ -28572,15 +28902,23 @@ fn ng_unchecked(g: &NatGen, id: i64) -> bool {
 }
 
 /// t2 = the address of element t1 of the Vec at t0 (data + t1 * size), via t3.
-fn ng_vec_elem_addr(g: &mut NatGen, bytes: bool) {
+fn ng_vec_elem_addr(g: &mut NatGen, size: i64) {
     ng_load(g, g.t2, g.t0, 0, 8, false);
-    if bytes {
+    if size == 1 {
         ng_add(g, g.t2, g.t2, g.t1);
-    } else if ng_on("addshl") {
-        // MI22: data + index * 8 in one operation
-        ng_addshl(g, g.t2, g.t2, g.t1, 3);
+        return;
+    }
+    var shift: i64 = 3;
+    if size == 2 {
+        shift = 1;
+    } else if size == 4 {
+        shift = 2;
+    }
+    if ng_on("addshl") {
+        // MI22: data + index * size in one operation
+        ng_addshl(g, g.t2, g.t2, g.t1, shift);
     } else {
-        ng_li(g, g.t3, 3);
+        ng_li(g, g.t3, shift);
         ng_shl(g, g.t3, g.t1, g.t3);
         ng_add(g, g.t2, g.t2, g.t3);
     }
@@ -29276,11 +29614,11 @@ fn ng_simd_iop(g: &mut NatGen, kind: i64, d: i64, a: i64, b: i64) {
 }
 
 /// OP23: stdlib/linux_runtime pert_vblk_copy(dst, src, n) (8-aligned, no
-/// overlap; copies n & ~15 bytes, returns that count) as 16-byte MO_VLD /
-/// MO_VST steps. FID_NAT_OFF=simd keeps the call. The call passes __env
-/// first: the three arguments are the last ones. pert_vblk_diff, _cmpz and
-/// _find can follow once nat_enc has a byte compare with mask extraction
-/// (x86 pcmpeqb / pmovmskb, NEON cmeq.16b + umaxv, RVV vmseq + vfirst.m).
+/// overlap) copies n & ~15 bytes as 16-byte MO_VLD / MO_VST steps.
+/// FID_NAT_OFF=simd keeps the call. The call passes __env first: the three
+/// arguments are the last ones. pert_vblk_diff, _cmpz and _find can follow
+/// once nat_enc has a byte compare with mask extraction (x86 pcmpeqb /
+/// pmovmskb, NEON cmeq.16b + umaxv, RVV vmseq + vfirst.m).
 fn ng_vblk_call(g: &mut NatGen, id: i64, name: str, args: Vec<i64>, _func: &IrFunction) -> bool {
     if name != "pert_vblk_copy" || !g.rec || !ng_on("simd") || g_nat_size || !ng_vec_has(g) || args.len() < 3 {
         return false;
@@ -29301,11 +29639,10 @@ fn ng_vblk_call(g: &mut NatGen, id: i64, name: str, args: Vec<i64>, _func: &IrFu
     ng_ld_val(g, d, args.get(k - 3));
     ng_ld_val(g, s, args.get(k - 2));
     ng_ld_val(g, n, args.get(k - 1));
-    // m = n & ~15, off = 0
+    // Copy forward in 16-byte blocks.
     ng_li(g, t, 0 - 16);
     ng_and(g, m, n, t);
     ng_li(g, off, 0);
-    // while off < m: 16 bytes from s + off to d + off
     ng_place(g, vloop);
     ng_setcc(g, c, off, m, NCC_LT);
     ng_beqz(g, c, vexit);
@@ -31467,11 +31804,13 @@ fn ng_gen_call(g: &mut NatGen, id: i64, call_name: str, args: Vec<i64>, func: &I
     if kind == 3 {
         vid = args.get(1);
     }
-    var bytes: bool = ng_vec_bytes_typed(func, vid);
-    var esize: i64 = 8;
-    if bytes {
-        esize = 1;
+    var einfo: IrVecElemInfo = ng_vec_elem_typed(func, vid);
+    if !einfo.known {
+        // Unknown, tagged-compound and aggregate layouts stay explicit calls.
+        ng_gen_call_std(g, id, call_name, args, func);
+        return;
     }
+    var esize: i64 = einfo.size;
     ng_ld_val(g, g.t0, vid);
     if (kind == 1 || kind == 2) && ng_unchecked(g, id) {
         if kind == 1 {
@@ -31498,13 +31837,13 @@ fn ng_gen_call(g: &mut NatGen, id: i64, call_name: str, args: Vec<i64>, func: &I
         ng_load(g, g.t2, g.t0, 32, 8, false);
         ng_bnez(g, g.t2, slow);
     }
-    ng_vec_kind_check(g, bytes, slow);
+    ng_vec_kind_check(g, einfo.code, slow);
     if kind == 1 {
-        ng_vec_elem_addr(g, bytes);
-        ng_load(g, g.t3, g.t2, 0, esize, false);
+        ng_vec_elem_addr(g, esize);
+        ng_load(g, g.t3, g.t2, 0, esize, einfo.signed);
         ng_st_val(g, id, g.t3);
     } else if kind == 2 {
-        ng_vec_elem_addr(g, bytes);
+        ng_vec_elem_addr(g, esize);
         ng_ld_val(g, g.t3, args.get(na - 1));
         if ((g_ng_f32_args >> (na - 1)) & 1) != 0 {
             // BG165: an f64 into a Vec<f32>
@@ -31517,7 +31856,10 @@ fn ng_gen_call(g: &mut NatGen, id: i64, call_name: str, args: Vec<i64>, func: &I
         ng_load(g, g.t2, g.t0, 16, 8, false);
         ng_setcc(g, g.t3, g.t1, g.t2, NCC_LT);
         ng_beqz(g, g.t3, slow);
-        ng_vec_elem_addr(g, bytes);
+        // Owned/tagged elements keep core's ownership and region path.
+        ng_load(g, g.t2, g.t0, 32, 8, false);
+        ng_bnez(g, g.t2, slow);
+        ng_vec_elem_addr(g, esize);
         ng_ld_val(g, g.t3, args.get(2));
         if ((g_ng_f32_args >> 2) & 1) != 0 {
             // BG165: an f64 into a Vec<f32>
@@ -36253,11 +36595,16 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
     // suite has run with it on the three Linux targets); Mach-O is always
     // rebased by dyld.
     g_nat_pie = !win && !mac && nat_pie_wanted() && !g_nat_object;
+    // XT69: a shared library is position-independent too, but the dynamic
+    // linker relocates it (nat_obj.fd nat_elf_shared): no table of its own
+    if ng_shared(&g) {
+        g_nat_pie = true;
+    }
     g_nat_abs_base = nat_elf_image_base();
     if mac {
         g_nat_abs_base = NAT_MACHO_BASE + NAT_MACHO_HDR;
     }
-    if g_nat_pie {
+    if g_nat_pie && !ng_shared(&g) {
         g.pie_table = NatEnc_label(&mut g.e);
     }
     var fi: i64 = 0;
@@ -36369,6 +36716,10 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
     ng_cbx_begin(&module);
     nc_start(&mut g, &module);
     ng_gen_primitives(&mut g);
+    if ng_shared(&g) {
+        // XT69: a library's thread block and start block
+        ng_gen_shared_prims(&mut g);
+    }
     if ng_verify_on() {
         // MI20: every target defines the whole primitive interface
         var perr: str = ng_prim_check(&g);
@@ -36379,7 +36730,13 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
     // Compile what main reaches, as calls are met; the panic stubs' calls
     // come last but are queued like any other
     ng_gen_panic_stubs(&mut g);
-    if lib_mode {
+    if ng_shared(&g) {
+        // XT69: a shared library's roots are its exported functions
+        var sh_err: str = ng_shared_roots(&mut g, &module, lib_mode);
+        if sh_err != "" {
+            return ResultBytes::Err(c_vec1(sh_err));
+        }
+    } else if lib_mode {
         ng_lib_roots(&mut g, &module);
     }
     // A global's string initializer names a function too (`var g: str =
@@ -36535,6 +36892,9 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
         ng_gen_win_imports(&mut g);
     }
     ng_gen_pie_table(&mut g);
+    if ng_shared(&g) {
+        ng_gen_shared_data(&mut g);
+    }
     // CI2: the dynamic linker's tables (none without C imports)
     ng_gen_ldyn(&mut g);
     if g.mac {
@@ -36777,6 +37137,10 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
     }
     // CI2: the dynamic linker's segments when C functions are imported
     ng_ldyn_set_segments(&g);
+    // XT69: a shared library instead of an executable
+    if ng_shared(&g) {
+        return ResultBytes::Ok(ng_shared_image(&g, arch));
+    }
     // TG12: a relocatable object instead of an executable (nat_emit_object)
     if g_nat_object {
         return ResultBytes::Ok(nat_elf_object(arch, g.e.code, entry_off, dnames, dstarts, dends, g.e.fixups));
@@ -37585,7 +37949,8 @@ fn ng_gen_ldyn(g: &mut NatGen) {
         i = i + 1;
     }
     // TG15: macOS needs only the slots (dyld binds them: nat_macho)
-    if g.mac {
+    // XT69: a shared library too (its tables: nat_obj.fd nat_elf_shared)
+    if g.mac || ng_shared(g) {
         return;
     }
     g.ld.interp_label = NatEnc_label(&mut g.e);
@@ -44090,6 +44455,319 @@ fn ng_lib_roots(g: &mut NatGen, module: &IrModule) {
         }
         i = i + 1;
     }
+}
+
+// ===========================================================================
+// XT69: a shared library (`fid build --shared`, nat_obj.fd g_nat_shared and
+// nat_elf_shared). The code is that of a position-independent executable;
+// what differs is who starts it. A library is loaded into a process that is
+// not ours (a C program, a Java VM), on threads whose thread pointer is the
+// C library's, and it is entered through its exported functions:
+//   - an exported function's symbol is its C entry adapter (BG166,
+//     ng_cbx_label): C's convention in, the layer's convention out;
+//   - the thread block is one word of the library's data (nat_tls_get /
+//     nat_tls_set), not the thread pointer's static TLS, which belongs to
+//     the process; the runtime makes the block at the first use (pe_tls).
+//     One block: calls from several threads at once share its heap, and a
+//     thread the library starts itself is not supported;
+//   - there is no start block (argc, argv, envp, auxv): nat_start_sp gives
+//     an empty one, so the library sees no arguments and no environment;
+//   - pe_rt_init is not called (it installs signal handlers and an
+//     alternate signal stack, which are the process's to decide). When the
+//     library is loaded the dynamic linker calls, through .init_array, the
+//     runtime's `pe_lib_init` if the runtime defines one, then the
+//     program's `main` (main.fd gives a library without one an empty one):
+//     lowering puts the initializers of the globals at its start.
+// ===========================================================================
+
+/// XT69: the labels of the library's thread-block word and its empty start
+/// block; the exported symbols and their adapters' labels; the adapters of
+/// the functions of .init_array. Set by ng_gen_shared_prims and
+/// ng_shared_roots.
+var g_ng_sh_tls: i64 = 0;
+var g_ng_sh_blk: i64 = 0;
+var g_ng_sh_names: Vec<str> = Vec::new();
+var g_ng_sh_labels: Vec<i64> = Vec::new();
+var g_ng_sh_init: Vec<i64> = Vec::new();
+
+/// XT69: before the mid-end (main.fd): the functions a shared library
+/// exports (g_ir_exports' entries) and what the dynamic linker calls at
+/// load (the runtime's pe_lib_init, `main`) are called from outside, as
+/// the functions C calls back are: in module.c_callbacks they stay, with
+/// their parameters as declared.
+pub fn nat_shared_pin(module: &mut IrModule) {
+    var entries: Vec<str> = str_split(g_ir_exports + "pe_lib_init,main,", ",");
+    var i: i64 = 0;
+    while i < entries.len() {
+        var name: str = entries.get(i);
+        var eq: i64 = str_find(name, "=");
+        if eq > 0 {
+            name = str_slice(name, 0, eq);
+        }
+        if str_len(name) > 0 && pe_module_has_fn(module, name) {
+            var have: bool = false;
+            var k: i64 = 0;
+            while k < module.c_callbacks.len() {
+                if module.c_callbacks.get(k) == name {
+                    have = true;
+                }
+                k = k + 1;
+            }
+            if !have {
+                module.c_callbacks.push(name);
+            }
+        }
+        i = i + 1;
+    }
+}
+
+/// XT69: is this image a shared library (an ELF of `--shared`)?
+fn ng_shared(g: &NatGen) -> bool {
+    return g_nat_shared && !g.win && !g.mac && !g_nat_object;
+}
+
+/// XT69: nat_tls_get, nat_tls_set and nat_start_sp of a shared library,
+/// after the target's own primitives (these names now mean these).
+fn ng_gen_shared_prims(g: &mut NatGen) {
+    g_ng_sh_tls = NatEnc_label(&mut g.e);
+    g_ng_sh_blk = NatEnc_label(&mut g.e);
+    g_ng_sh_names = Vec::new();
+    g_ng_sh_labels = Vec::new();
+    g_ng_sh_init = Vec::new();
+    var _get: i64 = ng_prim(g, "nat_tls_get");
+    if ng_x64(g) {
+        x64_load_label(&mut g.e, 7, g_ng_sh_tls);
+        x64_ret(&mut g.e);
+    } else if ng_a64(g) {
+        a64_addr(&mut g.e, 1, g_ng_sh_tls);
+        a64_ldr(&mut g.e, 0, 1, 0);
+        a64_ret(&mut g.e);
+    } else {
+        rv_addr(&mut g.e, 28, g_ng_sh_tls);
+        rv_load(&mut g.e, RV_A0, 28, 0, 8, true);
+        rv_ret(&mut g.e);
+    }
+    var _set: i64 = ng_prim(g, "nat_tls_set");
+    if ng_x64(g) {
+        x64_store_label(&mut g.e, 7, g_ng_sh_tls);
+        x64_ret(&mut g.e);
+    } else if ng_a64(g) {
+        a64_addr(&mut g.e, 1, g_ng_sh_tls);
+        a64_str(&mut g.e, 0, 1, 0);
+        a64_ret(&mut g.e);
+    } else {
+        rv_addr(&mut g.e, 28, g_ng_sh_tls);
+        rv_store(&mut g.e, RV_A0, 28, 0, 8);
+        rv_ret(&mut g.e);
+    }
+    var _ssp: i64 = ng_prim(g, "nat_start_sp");
+    if ng_x64(g) {
+        x64_lea_label(&mut g.e, 7, g_ng_sh_blk);
+        x64_ret(&mut g.e);
+    } else if ng_a64(g) {
+        a64_addr(&mut g.e, 0, g_ng_sh_blk);
+        a64_ret(&mut g.e);
+    } else {
+        rv_addr(&mut g.e, RV_A0, g_ng_sh_blk);
+        rv_ret(&mut g.e);
+    }
+}
+
+/// XT69: the thread-block word (0: no block yet) and the empty start block
+/// (argc 0, no argv, no envp, AT_NULL), in the data.
+fn ng_gen_shared_data(g: &mut NatGen) {
+    NatEnc_align(&mut g.e, 8);
+    NatEnc_place(&mut g.e, g_ng_sh_tls);
+    NatEnc_quad(&mut g.e, 0);
+    NatEnc_place(&mut g.e, g_ng_sh_blk);
+    var i: i64 = 0;
+    while i < 8 {
+        NatEnc_quad(&mut g.e, 0);
+        i = i + 1;
+    }
+}
+
+/// XT69: function `name`'s C entry adapter for an exported symbol (0: it
+/// has none: a struct result, or FID_NAT_OFF=cbadapt).
+fn ng_shared_adapter(g: &mut NatGen, module: &IrModule, name: str) -> i64 {
+    var known: bool = false;
+    var i: i64 = 0;
+    while i < g_ng_cbx_names.len() {
+        if g_ng_cbx_names.get(i) == name {
+            known = true;
+        }
+        i = i + 1;
+    }
+    if !known {
+        var sig: str = "";
+        match IrModule_get_function(module, name) {
+            OptIrFunction::Some(cf) => {
+                sig = ng_cbx_sig(&cf);
+            }
+            OptIrFunction::None => {
+            }
+        }
+        g_ng_cbx_names.push(name);
+        g_ng_cbx_sigs.push(sig);
+        g_ng_cbx_labels.push(0);
+    }
+    return ng_cbx_label(g, name);
+}
+
+/// XT69/XT70: the roots of a shared library: every entry of ir.fd's
+/// g_ir_exports that names a function of the module. An entry is `f` (an
+/// `@export` function or a name of `--export`: the symbol is `f`) or
+/// `f=jni:<class>[:<method>[:<signature>]]` (`@jni`: the symbol is
+/// nat_obj.fd nat_jni_symbol's `Java_<class>_<method>`, or with a
+/// signature nat_jni_symbol_long's `Java_<class>_<method>__<signature>`,
+/// the name of an overloaded native method). A name of `--export` that is
+/// no function of the program is an error. "" or what is wrong.
+fn ng_shared_roots(g: &mut NatGen, module: &IrModule, lib_mode: bool) -> str {
+    if lib_mode {
+        // no `main`: the entry code's call of it traps (as ng_lib_roots)
+        NatEnc_place(&mut g.e, 0);
+        ng_trap(g);
+    }
+    var asked: Vec<str> = str_split(g_nat_export_names, ",");
+    var missing: str = "";
+    var ai: i64 = 0;
+    while ai < asked.len() {
+        var an: str = asked.get(ai);
+        if str_len(an) > 0 && !ng_has_fn(g, an) && !str_contains(missing, "`" + an + "`") {
+            if str_len(missing) > 0 {
+                missing = missing + ", ";
+            }
+            missing = missing + "`" + an + "`";
+        }
+        ai = ai + 1;
+    }
+    if str_len(missing) > 0 {
+        return "native backend: --shared: --export names no function of the program: " + missing + " (check the spelling)";
+    }
+    var entries: Vec<str> = str_split(g_ir_exports, ",");
+    var i: i64 = 0;
+    while i < entries.len() {
+        var ent: str = entries.get(i);
+        var fname: str = ent;
+        var sym: str = ent;
+        var jni: bool = false;
+        var eq: i64 = str_find(ent, "=jni:");
+        if eq > 0 {
+            fname = str_slice(ent, 0, eq);
+            var cls: str = str_slice(ent, eq + 5, str_len(ent));
+            var method: str = fname;
+            var jsig: str = "";
+            var has_sig: bool = false;
+            var colon: i64 = str_find(cls, ":");
+            if colon >= 0 {
+                method = str_slice(cls, colon + 1, str_len(cls));
+                cls = str_slice(cls, 0, colon);
+                var colon2: i64 = str_find(method, ":");
+                if colon2 >= 0 {
+                    jsig = str_slice(method, colon2 + 1, str_len(method));
+                    method = str_slice(method, 0, colon2);
+                    has_sig = true;
+                }
+            }
+            if str_len(cls) == 0 || str_len(method) == 0 {
+                return "native backend: @jni on `" + fname + "` names no class: write @jni(\"pkg.Class\")";
+            }
+            if has_sig {
+                sym = nat_jni_symbol_long(cls, method, jsig);
+            } else {
+                sym = nat_jni_symbol(cls, method);
+            }
+            jni = true;
+        }
+        if str_len(fname) > 0 && ng_has_fn(g, fname) {
+            var nparams: i64 = 0;
+            match IrModule_get_function(module, fname) {
+                OptIrFunction::Some(cf) => {
+                    nparams = cf.params.len() - 1;
+                }
+                OptIrFunction::None => {
+                }
+            }
+            if jni && nparams < 2 {
+                return "native backend: @jni function `" + fname + "` must take the JNIEnv pointer and the object (or class) as its first two parameters (two i64 words)";
+            }
+            var l: i64 = ng_shared_adapter(g, module, fname);
+            if l == 0 {
+                return "native backend: --shared cannot export `" + fname + "`: a function C calls takes and returns words and numbers (no struct result)";
+            }
+            var dup: bool = false;
+            var k: i64 = 0;
+            while k < g_ng_sh_names.len() {
+                if g_ng_sh_names.get(k) == sym {
+                    dup = true;
+                    if g_ng_sh_labels.get(k) != l {
+                        if jni {
+                            return "native backend: --shared: two @jni functions are exported as `" + sym + "` (`" + fname + "` is one): overloaded native methods need their argument signatures, @jni(\"pkg.Class\", \"method\", \"<JVM argument signature>\"), as in @jni(\"org.fides.Demo\", \"add\", \"II\")";
+                        }
+                        return "native backend: --shared: two functions are exported as `" + sym + "`";
+                    }
+                }
+                k = k + 1;
+            }
+            if !dup {
+                g_ng_sh_names.push(sym);
+                g_ng_sh_labels.push(l);
+            }
+        }
+        i = i + 1;
+    }
+    if g_ng_sh_names.len() == 0 {
+        return "native backend: --shared: the program exports no function (mark one @export or @jni(\"pkg.Class\"), or name it with --export)";
+    }
+    // .init_array: the runtime's library start, then `main`
+    if ng_has_fn(g, "pe_lib_init") {
+        var rl: i64 = ng_shared_adapter(g, module, "pe_lib_init");
+        if rl != 0 {
+            g_ng_sh_init.push(rl);
+        }
+    }
+    if !lib_mode {
+        var ml: i64 = ng_shared_adapter(g, module, "main");
+        if ml == 0 {
+            return "native backend: --shared: `main` cannot be called when the library is loaded (it must return nothing or a number)";
+        }
+        g_ng_sh_init.push(ml);
+    }
+    return "";
+}
+
+/// XT69: the library file of the finished image (nat_obj.fd
+/// nat_elf_shared): its absolute words, exports, imports and .init_array.
+fn ng_shared_image(g: &NatGen, arch: i64) -> Vec<i64> {
+    var abs: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < g.e.fixups.len() {
+        if g.e.fixups.get(i).kind == NATFIX_ABS64 {
+            abs.push(g.e.fixups.get(i).pos);
+        }
+        i = i + 1;
+    }
+    var exp_names: Vec<str> = Vec::new();
+    var exp_offs: Vec<i64> = Vec::new();
+    i = 0;
+    while i < g_ng_sh_names.len() {
+        exp_names.push(g_ng_sh_names.get(i));
+        exp_offs.push(NatEnc_label_offset(&g.e, g_ng_sh_labels.get(i)));
+        i = i + 1;
+    }
+    var got: Vec<i64> = Vec::new();
+    i = 0;
+    while i < g.ld.got_labels.len() {
+        got.push(NatEnc_label_offset(&g.e, g.ld.got_labels.get(i)));
+        i = i + 1;
+    }
+    var init_offs: Vec<i64> = Vec::new();
+    i = 0;
+    while i < g_ng_sh_init.len() {
+        init_offs.push(NatEnc_label_offset(&g.e, g_ng_sh_init.get(i)));
+        i = i + 1;
+    }
+    return nat_elf_shared(arch, &g.e.code, &abs, &exp_names, &exp_offs, &g.ld.names, &g.ld.libs, &got, &init_offs);
 }
 
 /// TG12: a relocatable object of the program for `arch`, for the driver's

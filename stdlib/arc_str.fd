@@ -1,0 +1,77 @@
+// stdlib/arc_str.fd — ArcStr: a str shared across threads.
+//
+// ArcStr holds an immutable string in a shared heap block with an atomic
+// owner count. Any number of threads may hold an ArcStr to the same text
+// without copying it; because the text is immutable, no reader can tear
+// another's view and no lock is needed.
+//
+// Layout: ArcStr.data points at a 24-byte header block:
+//   +0  owners   (atomic)
+//   +8  len      (atomic, byte count, not including NUL)
+//   +16 text     (pointer to the NUL-terminated bytes, at data + 24)
+//
+// Usage:
+//   use arc_str;
+//   val s: ArcStr = arc_str_new("hello");
+//   val s2 = arc_str_clone(s);   // same text, +1 owner
+//   print(arc_str_len(&s2));     // 5
+//   // s and s2 are dropped at scope end via ArcStr_drop_t
+//
+// ArcStr is always @send and @sync (immutable text). It crosses threads by
+// pointer (zero copy), unlike str which is deep-copied on spawn.
+
+module arc_str;
+
+/// A shared, atomically reference-counted immutable string.
+pub struct ArcStr {
+    data: i64,
+}
+
+/// Internal: the header block address of `s`.
+fn arc_str_hdr(s: ArcStr) -> i64 {
+    return s.data;
+}
+
+/// Internal: read the length from the header.
+fn arc_str_len_hdr(hdr: i64) -> i64 {
+    return p_atomic_load(hdr + 8);
+}
+
+/// Create a new shared string from `s`. Starts with one owner.
+pub fn arc_str_new(s: str) -> ArcStr {
+    var l: i64 = str_len(s);
+    var hdr: i64;
+    unsafe {
+        hdr = p_malloc(24 + l + 1);
+    }
+    p_atomic_store(hdr, 1);           // owners
+    p_atomic_store(hdr + 8, l);       // len
+    var text: i64 = hdr + 24;         // text follows the header
+    unsafe {
+        p_str_copy_n(text, s as i64, l);
+    }
+    // NUL-terminate
+    var nul_ptr: *mut i64 = (text + l) as *mut i64;
+    unsafe {
+        *nul_ptr = 0;
+    }
+    return ArcStr {
+        data: hdr,
+    };
+}
+
+/// Clone: atomically add one owner and return a handle to the same text.
+pub fn arc_str_clone(s: ArcStr) -> ArcStr {
+    var _ia: i64 = p_atomic_add(s.data, 1);
+    return s;
+}
+
+/// The number of bytes in the text (not counting the NUL terminator).
+pub fn arc_str_len(s: &ArcStr) -> i64 {
+    return p_atomic_load(s.data + 8);
+}
+
+/// The current owner count (for tests and debugging).
+pub fn arc_str_owners(s: &ArcStr) -> i64 {
+    return p_atomic_load(s.data);
+}

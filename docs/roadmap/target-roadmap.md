@@ -100,9 +100,20 @@
       a bad --cpu refused. Left for tier 1: both slices running on the
       two macOS runners in CI (xt_elf_notes_check has no macOS lane;
       needs macos runners, XT5/XT6 territory).
-- [ ] XT9. Linking system frameworks (M): `extern "C"` against
+- [~] XT9. Linking system frameworks (M): `extern "C"` against
       libSystem, CoreFoundation and Security by name, binds through dyld
       (the GOT path), with `.tbd`-free lookup; a test calling one of each.
+      Dec 18 (checked by structure, not run on a Mac): the binding was
+      already in the tree (TG15, `nat_macho_dylib_path`): `extern "C" link
+      "CoreFoundation.framework"` names the library in the source.
+      `tests/nattools/xt9_frameworks.fd` calls `getpid`,
+      `CFAbsoluteTimeGetCurrent` and `SecRandomCopyBytes`;
+      `xt9_frameworks_check.sh` finds, for aarch64-macos and x86_64-macos,
+      an `LC_LOAD_DYLIB` for each of the three libraries and one bind per
+      symbol to a `__DATA` pointer, with the ad-hoc signature still valid.
+      Open: run the script on an arm64 and an x86-64 Mac (it runs the
+      program there and expects `pid ok`, `time ok`, `random ok`).
+
 - [ ] XT10. Debug info on macOS (M): DWARF in the Mach-O (or a
       `.dSYM`) that `lldb` reads: breakpoints by line, locals.
 - [ ] XT11. Native self-host on macOS (M): `fid emit compiler/main.fd`
@@ -204,80 +215,7 @@
       imports declared in Fides.
 - [ ] XT37. Threads on WASM (L): shared memory and atomics (wasm
       threads), `spawn` on Web Workers / wasi-threads.
-- [ ] XT38. SIMD on WASM (M): `@simd` loops to wasm SIMD128.
-      Nov 28, stopped by request before verification: tests/wasm/simd-check.sh
-      exists, with compiler/wasm.fd changes. Not run by the parent; the
-      compiler changes are not in any built fid (the tree type-checks: `check
-      compiler/main.fd` no errors).
-      Dec 2, first verification and a half-fix: the check ran 10 pass /
-      5 fail, and the same 10/5 after the fix below — vectorization never
-      engages, everything else passes under both node and wasmtime.
-      (a) ROOT CAUSE, half found: `fid wasm` (compiler/main.fd cmd_wasm)
-      ran NO IR optimizer, so the loop's `v.get(i)`/`v.len()` reach the
-      backend as opaque Calls while the vectorizer (compiler/wasm.fd
-      "Vector loops") is written for the post-inlining shape (`elemptr`+
-      `load`, the counter a `load` of a local — as `fid opt` prints it).
-      Fixed in the tree: cmd_wasm now runs iropt_native on the lowered
-      module, as emit does (build build/fid-wasmopt.exe; inlining is
-      confirmed to happen — a probe's `sumv` disappears into main — and
-      no check regresses; hello grows 0.8%).
-      (b) FIXED Dec 2 evening (build/fid-wv2.exe): the unhandled
-      instruction was the elemptr+load/store shape iropt's inlining of
-      Vec.get/Vec.set leaves (the vectorizer was written for the
-      Vec_get/Vec_set CALL shape). compiler/wasm.fd now has a GetElemPtr
-      arm in wv_class (the index must be the counter, the base an
-      invariant Vec buffer traced back through load+bitcast to the Vec
-      by wv_ep_vec) plus matching element-read/write paths in the Load
-      and Store arms. RESULT — the first wasm vectorization ever:
-      "[vectorize] sum_i: bb1 vectorized: v128 (2 lanes), 1 reads,
-      a reduction, 1 checked (pre-scan), unrolled x2" and "[wasm] simd:
-      1 vector loops" in the module; the vectorized output is correct
-      (sum 0..999 = 499500 under node).
-      (c) THE REAL BLOCKER, precisely isolated (was misdiagnosed as an
-      is_simd-inlining loss — iropt_me's propagation is fine): the
-      wv_prepare gate rejects functions in g.as_set (may give control
-      away, wg_as_analyze — the gate exists because those functions get
-      the switch-loop state-machine rewrite). The contamination is
-      wildly over-broad: add_into/sub_k/diff/fsum and main are ALL in
-      as_set, while NO runtime function ever is (not pert_panic, not
-      println — impossible through call-chain propagation, so the
-      functions reach the seeds DIRECTLY). Proven facts by bisection:
-      writes contaminate (wi), f64 contaminates (rf — while the same
-      i64 loop rr is clean and gets analyzed), and main is contaminated
-      even with zero IO and nothing but Vec::new/push/sumv — so plain
-      allocation or startup suffices. Pure i64 read loops over a
-      by-value Vec (ri/rr/rc/sum_i) stay clean. Everything points to
-      seed edges entering through primitive resolution (wg_as_callees/
-      wg_resolve) rather than the real call graph — the runtime
-      functions the seeds live in are externs invisible to the
-      diagnostics. NEXT, one instrumented build: in wg_as_analyze's
-      propagation loop record WHICH callee edges first contaminate each
-      function (print name+edge under FID_NAT_ON=vzdump), rebuild once,
-      read the answer. NOTE the test's expectation that all four loops
-      vectorize says the contamination is a bug, not the design.
 
-      Dec 2 late, further bisection (fid-wv2.exe): a read loop over a
-      by-reference &Vec<i64> vectorizes cleanly — references innocent.
-      CRITICAL anomaly: pert_panic CONTAINS nat_call_fn(hook,...) at
-      stdlib/linux_runtime/base.fd:2342 yet is NOT in as_set — the
-      analysis misses a direct seed edge it must see, while still
-      contaminating innocent functions. wg_as_analyze is buggy in
-      BOTH directions. Prime suspects: the seed edge construction
-      (edges.push(seed) matching by name) or node indexing in the idx
-      map vs fi positions. Edge-name instrumentation (enames array +
-      [vectorize] as_set chain prints) is written in the tree; the
-      first instrumented self-emit crashed inside the OTHER session's
-      in-flight iropt/checks code (peir_range_ops null access, not our
-      changes); retry build was in lowering when the session ended.
-      (c) NOT SIMD: the simd_ovf_* wasmtime failures (rc 3, stdout
-      'start') reproduce with ANY trivial overflow panic under wasmtime,
-      even compiled by the pinned release/fid.exe: node prints "Panic:
-      Stack overflow" instead of the real message (which accidentally
-      matches the check's /overflow/ and passes), wasmtime traps with
-      nothing. The wasm panic machinery (pert_panic → line-walk/trace)
-      re-panics or overruns — a pre-existing runtime bug in the XT28/
-      XT30 area, independent of SIMD; it gates the check's wasmtime
-      lanes until fixed.
 - [~] XT39. Size (S-M): dead code removed (reach.fd), a hello world
       under 20 KB, measured in CI.
       Nov 27: tests/wasm/size-check.sh measures it (sections, largest
@@ -295,8 +233,21 @@
       look — the limit fails the job if the size creeps up, and the
       ratchet should be tightened as the size comes down). Left: the 20 KB
       itself, then tightening the ratchet to 20480.
-- [ ] XT40. Debug info (M): DWARF custom sections (or source maps) that
+- [~] XT40. Debug info (M): DWARF custom sections (or source maps) that
       Chrome DevTools reads.
+      Dec 18 (written and checked, not loaded in Chrome): `fid wasm -g`
+      writes `.debug_abbrev`, `.debug_info`, `.debug_line` and
+      `.debug_str` (DWARF 4, addresses are offsets into the Code
+      section): one compile unit, one subprogram per function body, one
+      line sequence per function (compiler/wasm.fd "Debug info (XT40)").
+      `tests/wasm/debug-check.sh` passes: a hand decoder
+      (`check_dwarf.py`) finds every marked line of `debug_lines.fd`,
+      `llvm-dwarfdump --verify` reports no error, and wasmtime's trap
+      trace names the right file and lines. Without `-g` the module is
+      unchanged (hello world 99,754 bytes; 116,010 with `-g`). Open: a
+      session in Chrome DevTools; `DW_AT_comp_dir`; variables and types;
+      the check in CI.
+
 - [~] XT41. A CI lane per runtime (S): wasmtime, Node and a headless
       browser run the suite.
       Dec 4: scripts/wasm-test.sh WASM_RUNTIME=node|wasmtime|browser
@@ -314,6 +265,56 @@
       exit, else `fid run`'s) is 126 or more, after the low byte, as SKIP
       with that reason instead of FAIL. Left: a CI run of the three lanes
       (needs a push).
+      Dec 7: two separate causes made the lanes red — the artifact's CPU,
+      which took a whole lane down before any test ran, and 13 tests that
+      were already failing (Dec 5's browser lane: 1468 passed, 13 failed,
+      2 did not build). The three lanes share the image (ubuntu-26.04,
+      provisioner 20261111.635) but not the hardware: Dec 6's browser lane
+      recorded 1576 `BUILD <test>: ` lines with an empty reason and 3152
+      SIGILLs, and Dec 7's node lane died at `release/fid version` (exit
+      132) with a binary that runs under WSL here; the wasmtime lane
+      finished (1522 passed, 13 failed, 0 did not build, 122 skipped of
+      1657). Cause: `zig cc` compiles for the *native* CPU when the target
+      is the host, so the build runner (a CPU with AVX-512) put 46,659
+      `zmm` and 21,506 `ymm` instructions in release/fid-dev.
+      scripts/ci/build-fid.sh now asks zig for `-mcpu=baseline` (a caller's
+      -mcpu/-march/-target is kept), so every CI compiler built through it
+      is portable, and wasm-runtimes.yml rebuilds the artifact on a lane's
+      runner when it still does not run there. Reproducing the 13 with that
+      artifact also taught scripts/wasm-test.sh to say what the red lanes
+      could not: `fid version` and `fid run tests/bootstrap/hello.fd` are
+      checked before the suite and stop it with one message when the
+      compiler cannot run here (a signal is named: SIGILL, SIGSEGV...); a
+      BUILD reason is never empty (the error line, else the status with the
+      signal, else the log's last line — Dec 6's were bare); a coded
+      `error[E0NN]:` (not only the bare `error: `) counts as a compile
+      error, and "needs a native build" is a reason the interpreter is no
+      reference (test_http_server was a FAIL, not a SKIP); a FAIL names the
+      first differing output line (or the two panics); and on wasmtime a
+      trap becomes "Panic: <msg>" with status 1 as scripts/wasm-run.mjs
+      makes it on node, so test_deref_minimal's deliberate dangling deref
+      compares on both. wasmtime also gets `-W max-wasm-stack=8388608`, the
+      stack node has: test_cn80_deep_recursion (10,000 frames) trapped with
+      "call stack exhausted" (134) and now passes.
+      Left for a compiler build (all reproduced with the Dec 7 artifact):
+      the wasm backend prints 0 where `fid run` prints f32 values
+      (test_bg279_print_float_vec, test_bg299_vec_f32_literal_args,
+      test_bg301_vec_f32_sort, test_f32_from_f64_values,
+      test_tg21_vec_f32_compact, test_tg21_vec_f32_construct,
+      test_vec_f32_index; test_fc75_interp_printf, which exercises printf,
+      failed on that lane and passes here, unexplained), and
+      test_zeroize_vec wipes 4 buffers where its Expected output says 3.
+      test_ev6_chan_typed blocks under WASI (a producer spawned into a
+      two-deep channel sends three items before main receives; rc 124)
+      like the skipped test_bg194_chan_task_wait, so it belongs in
+      scripts/lane-skips.txt. test_cn80_deep_recursion is also an
+      interpreter regression: `fid run` of the Dec 7 artifact panics
+      "Invalid memory access" at depth 4000 and up (2000 is fine) where
+      release/fid.exe of Nov 30 runs all 10,000 — for known-bugs.md. The
+      release path shares the zig default (scripts/bootstrap.sh builds the
+      C of release/fid.exe with CC="zig cc" and no -mcpu), so a release on
+      an AVX-512 runner ships an AVX-512 compiler.
+      Left: a CI run of the three lanes (needs a push).
 - [ ] XT42. Tier 1 (S): platforms.md moves `fid wasm` to tier 1; the C
       route for wasm32-wasi becomes optional.
 
@@ -509,7 +510,7 @@
       test_lib_log, test_stdlib_trace, test_trace_spans.
 - [ ] XT67. TLS on Android (M): bionic's TLS layout (the `TPIDR_EL0`
       slots bionic reserves).
-- [ ] XT69. Shared libraries (M): `fid build --shared` writes a `.so`
+- [~] XT69. Shared libraries (M): `fid build --shared` writes a `.so`
       with exported C functions (needed for apps).
       Dec 1, scoped: the ELF writer already has the import side of
       dynamic linking (CI2/TG15 in compiler/nat_ir.fd: .dynamic, GOT,
@@ -525,9 +526,42 @@
       and no _start to relocate itself). Testable on this machine:
       aarch64-linux .so inspection plus a qemu-aarch64 dlopen harness,
       then adb.
-- [ ] XT70. JNI entry points (M): `@jni` (or `extern "jni"`) exports
+      Dec 18 (loads and runs on Linux, not loaded on Android): `fid build
+      f.fd --shared --target <linux or android triple> [-o lib.so]
+      [--export a,b]` writes an ET_DYN image with no PT_INTERP: the
+      `@export`, `--export` and `@jni` functions in `.dynsym` (found
+      through DT_HASH), DT_SONAME, one R_*_RELATIVE per absolute word, one
+      GLOB_DAT per imported C function, and an `.init_array` entry that
+      runs the global initializers (nat_obj.fd `nat_elf_shared`,
+      image_writer.fd `img_elf_dyn`, nat_ir.fd `ng_shared_image`).
+      `tests/nattools/xt69_shared_check.sh` passes: a C harness built by
+      `zig cc` does `dlopen`/`dlsym` and calls every export on
+      x86_64-linux (WSL), aarch64-linux and riscv64-linux (qemu), 15
+      checks each; the aarch64-android and x86_64-android libraries are
+      checked by structure only. Open: a load by bionic (no NDK here); one
+      thread block per library, so calls from several threads share a
+      heap and a thread started inside the library is not supported; the
+      runtime's start-up state (`pe_rt_init`) is not set; a misspelled
+      `--export` name is ignored without a message.
+
+- [~] XT70. JNI entry points (M): `@jni` (or `extern "jni"`) exports
       `Java_<pkg>_<cls>_<method>` with JNIEnv handling; stdlib/jni.fd
       bindings checked.
+      Dec 18 (exported and called through a fake JNIEnv, not run in a
+      VM): `@jni("pkg.Class")` or `@jni("pkg.Class", "method")` on a
+      function exports it as `Java_<pkg>_<cls>_<method>` with the JNI
+      name mangling (nat_obj.fd `nat_jni_symbol`); it takes `JNIEnv*` and
+      the object or class as its first two parameters.
+      `tests/nattools/xt70_jni_check.sh` passes on x86_64, aarch64 and
+      riscv64: the six `Java_org_fides_Demo_*` names are the whole of
+      `.dynsym`, and a C harness calls them with a JNIEnv table.
+      `tests/bootstrap/test_jni_table_spec.fd` checks the 235 slots of
+      stdlib/jni.fd against the specification's order, and
+      `scripts/jni-table-check.py` against a JDK 17 `jni.h`. Open: a run
+      inside a Java VM or ART; overloaded natives (the `__<signature>`
+      suffix); the two-parameter rule is reported at build time, not by
+      `fid check`.
+
 - [ ] XT71. NativeActivity apps (L): `android_main` through
       stdlib/android_ndk.fd, input and a surface, no Java written by the
       user.

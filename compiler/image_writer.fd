@@ -306,6 +306,74 @@ pub fn img_elf_rela(out: &mut Vec<i64>, offset: i64, sym: i64, rtype: i64, adden
     img_u64(out, addend);
 }
 
+/// XT69: the System V ABI's hash of a symbol name (DT_HASH), 32 bits.
+pub fn img_elf_hash(name: str) -> i64 {
+    var h: i64 = 0;
+    var i: i64 = 0;
+    while i < str_len(name) {
+        h = ((h << 4) + (str_byte_at(name, i) & 255)) & 0xFFFFFFFF;
+        var top: i64 = h & 0xF0000000;
+        if top != 0 {
+            h = h ^ (top >> 24);
+        }
+        h = h & (0xFFFFFFFF ^ top);
+        i = i + 1;
+    }
+    return h;
+}
+
+/// XT69: .hash (DT_HASH) of a dynamic symbol table whose symbol k + 1 is
+/// named names[k] (symbol 0 is the null symbol): nbucket, nchain, the
+/// buckets (the first symbol of each chain), the chains (the next symbol
+/// with the same bucket, 0 at the end), as 32-bit words. One bucket per
+/// symbol.
+pub fn img_elf_hash_table(names: &Vec<str>) -> Vec<i64> {
+    var n: i64 = names.len();
+    var nbucket: i64 = n;
+    if nbucket < 1 {
+        nbucket = 1;
+    }
+    var buckets: Vec<i64> = Vec::new();
+    var chains: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < nbucket {
+        buckets.push(0);
+        i = i + 1;
+    }
+    i = 0;
+    while i <= n {
+        chains.push(0);
+        i = i + 1;
+    }
+    i = 0;
+    while i < n {
+        var b: i64 = img_elf_hash(names.get(i)) % nbucket;
+        chains.set(i + 1, buckets.get(b));
+        buckets.set(b, i + 1);
+        i = i + 1;
+    }
+    var out: Vec<i64> = Vec::new();
+    img_u32(&mut out, nbucket);
+    img_u32(&mut out, n + 1);
+    i = 0;
+    while i < nbucket {
+        img_u32(&mut out, buckets.get(i));
+        i = i + 1;
+    }
+    i = 0;
+    while i <= n {
+        img_u32(&mut out, chains.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// XT69: one Elf64_Dyn (16 bytes): the tag and its value or address.
+pub fn img_elf_dyn(out: &mut Vec<i64>, tag: i64, v: i64) {
+    img_u64(out, tag);
+    img_u64(out, v);
+}
+
 // ---------------------------------------------------------------------------
 // ELF headers and sections
 // ---------------------------------------------------------------------------

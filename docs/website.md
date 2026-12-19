@@ -55,6 +55,33 @@ this on a push to `main` that changes a page, after merging the weekly
 benchmark runs into `docs/benchmarks.md` (`bench/page-merge.sh`). A section's `README.md` is also
 written as its `index.html`, so `/docs/book/` works without a server.
 
+## Playground assets (deploying embed.js)
+
+The embeddable playground (`docs/playground/README.md`) ships four files:
+`embed.js`, `embed.html`, `example.html` and, built by the website, the
+compiler `fidesc.wasm` plus `stdlib.json`. They must be served next to each
+other from the website's `public/playground/`, so the URLs in
+`docs/playground/README.md` (`https://fid-lang.org/playground/...`) work.
+Deploy checklist, in the website checkout (`../fides-lang` beside this
+repository):
+
+1. Build the playground assets: `fidesc.wasm` (the WASI build of the
+   bootstrap compiler) and `stdlib.json`, into `public/playground/`.
+2. Copy `docs/playground/embed.js`, `embed.html` and `example.html` of this
+   repository into the same directory — the website's
+   `scripts/sync-playground-assets.mjs` does this copy.
+3. Add `Access-Control-Allow-Origin: *` for `embed.js`, `fidesc.wasm` and
+   `stdlib.json` on that directory: a page on another origin that uses the
+   `<script src=...>` form fetches those three files cross-origin. The
+   `<iframe>` form (`embed.html#<hash>`) needs no CORS header.
+4. Commit and let Pages publish; then check
+   `https://fid-lang.org/playground/embed.html` runs its default program
+   and that `node scripts/playground-embed-check.mjs` (here) still passes
+   against the deployed assets.
+
+Until step 2 lands, the full playground and share links work, but the embed
+form 404s; `docs/playground/README.md` says so.
+
 ## URLs
 
 - `/a/b.html` is the page of `a/b.md`; `/a/b.md` shows the same page.

@@ -54,8 +54,9 @@ passes() {
 
 # check_ir <file> <name>: exact normalized lines of the optimized IR.
 check_ir() {
-    local f=$1 name=$2 spec fn want got safe ir_off
+    local f=$1 name=$2 spec fn want got safe ir_off ir_on
     ir_off=$(sed -n 's|^//@ ir-off: *\([^ ]*\).*$|\1|p' "$f")
+    ir_on=$(sed -n 's|^//@ on: *\([^ ]*\).*$|\1|p' "$f")
     while IFS= read -r spec; do
         [ -n "$spec" ] || continue
         case "$spec" in
@@ -66,7 +67,7 @@ check_ir() {
         want=${spec#*|}
         safe=$(printf '%s' "$fn" | tr -c 'A-Za-z0-9_.-' '_')
         got="$TMP/$name-ir-$safe.out"
-        if ! FID_IROPT_OFF=$ir_off "$FID" opt "$f" --fn "$fn" > "$got" 2> "$got.err"; then
+        if ! FID_IROPT_ON=$ir_on FID_IROPT_OFF=$ir_off "$FID" opt "$f" --fn "$fn" > "$got" 2> "$got.err"; then
             echo "FAIL $name IR $fn: fid opt failed"
             head -5 "$got.err" | sed 's/^/     /'
             fails=$((fails + 1))
@@ -86,19 +87,20 @@ check_ir() {
 # run_lane <file> <lane> <off> <out>: the program's stdout in <out>,
 # returns the exit status (a build failure: 125)
 run_lane() {
-    local f=$1 lane=$2 off=$3 out=$4 exe
+    local f=$1 lane=$2 off=$3 out=$4 exe on
+    on=$(sed -n 's|^//@ on: *\([^ ]*\).*$|\1|p' "$f")
     exe="$TMP/$(basename "$f" .fd)-$lane$EXE"
     rm -f "$exe"
     case $lane in
         run)
-            FID_IROPT_OFF=$off "$FID" run "$f" > "$out" 2> "$out.err"
+            FID_IROPT_ON=$on FID_IROPT_OFF=$off "$FID" run "$f" > "$out" 2> "$out.err"
             return $?
             ;;
         emit)
-            FID_IROPT_OFF=$off "$FID" emit "$f" -o "$exe" > "$out.build" 2>&1 || return 125
+            FID_IROPT_ON=$on FID_IROPT_OFF=$off "$FID" emit "$f" -o "$exe" > "$out.build" 2>&1 || return 125
             ;;
         nat)
-            FID_IROPT_OFF=$off "$FID" emit "$f" --nat -o "$exe" > "$out.build" 2>&1 || return 125
+            FID_IROPT_ON=$on FID_IROPT_OFF=$off "$FID" emit "$f" --nat -o "$exe" > "$out.build" 2>&1 || return 125
             ;;
     esac
     [ -f "$exe" ] || return 125

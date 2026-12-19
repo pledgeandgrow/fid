@@ -23,10 +23,15 @@ trade something for something.
 
 | Mode | Command | Fides mid-end | C compiler | Native code | Gives up |
 |------|---------|---------------|------------|-------------|----------|
-| default | `fid ccompile f.fd -o f` / `fid emit f.fd -o f` | on (native paths; the C path has none) | `-O2` | optimized | nothing: exact panic traces stay |
+| default | `fid ccompile f.fd -o f` / `fid emit f.fd -o f` | on for native paths; off for C unless `--iropt`/`--fid-opt aggressive` | `-O2` | optimized | nothing: exact panic traces stay |
 | debug | `--debug` | off (no iropt, rules or e-graph: SP13) | `-O0` | default code generation | speed of the program; builds fastest |
 | size | `--size` | on, unrolling off | `-Os`, sections and linker GC | no loop alignment, no inline vector bodies (TG19) | some speed; outside profiling (below) |
 | debug info | `-g` (with any mode) | on, named slots kept (OM134) | as the mode says | DWARF / PDB; a panic prints the failing frame's values (CE8) | some size |
+| fast dev | `fid run f.fd --fast` | on, but `--no-pass inline,fold,dce,tailcall,gvn,licm,iv,promote,sccp,spec,devirt,gconst,dse,dalloca,tagcse,simplify,branchfold,branchfacts,ipcp,closuredevirt,hofspec,dynspec,fielddevirt,soleown,vecsroa` | `-O0` | default code generation | mid-end optimizations; builds 2-3x faster |
+
+`--fast` sets `FID_IROPT_OFF` to disable the heavy mid-end passes so a
+dev build compiles in about a third of the time. It is meant for iterative
+editing; ship with the default mode or `--release`.
 
 `--release` asks the C compiler for `-O2` explicitly (the default unless
 `FIDES_CC_OPT` says otherwise). `--cc-opt 0|1|2|3|s` (or `FIDES_CC_OPT`)
@@ -209,8 +214,35 @@ The default mode is the fast one. Beyond it:
   (`FID_NAT_OFF=pgolayout`, `FID_IROPT_OFF=inlinepgo` turn those off).
 - **The target CPU.** `--cpu x86-64-v3|x86-64-v4` lets the machine layer
   use BMI1 and wider vectors; `--cpu cortex-m3|m4|m7` on the Thumb targets.
+- **SSE2 intrinsics on the C path.** `p_simd_add/sub/mul/div/dot/sum/scale`
+  use `__builtin_ia32_addpd/subpd/mulpd/divpd` under
+  `#if defined(__SSE2__) && defined(__x86_64__)`, processing two f64 lanes
+  per instruction, with a scalar loop for the remainder and a scalar
+  `#else` fallback. Pe_ir and the machine layer lower `p_simd_*` through
+  their vector MIR (`NVK_FADD64`, `x64_vec`, `x64_vld`/`x64_vst`).
 - **`@simd`** on a function asks for vectorization with relaxed cost
   limits ([simd-annotation.md](simd-annotation.md)).
+- **SLP vectorization.** `ime_slp()` (`FID_IROPT_ON=slp`) packs groups of
+  2-4 independent same-op f64 BinOps into packed `p_simd_*` calls: a splat
+  (uniform operands) packs with `Vec_filled_typed`; heterogeneous operands
+  gather with `Vec_new` + per-element `Vec_push`. Results are extracted
+  back with `Vec_get` and all uses remapped.
+- **Loop vectorization.** `ime_vec_loop_try()` (`FID_IROPT_ON=vecloop`)
+  vectorizes simple counted loops over `Vec<f64>` elementwise ops
+  (`a[i] = b[i] + c[i]`): it packs up to 4 lanes into a single
+  `p_simd_*` call and leaves the remainder scalar. The detection framework
+  scans back-edges for the induction variable, its `Vec_len` bound, and
+  element loads/stores indexed by it.
+- **Stack allocation for small Vecs.** `Vec_filled_typed` with `n <= 8`
+  allocates a 64-byte stack buffer instead of the heap, sets
+  `P_VEC_STACK_FLAG` in the cap word so `Vec_drop` skips it, and heap-allocates
+  above that. Applies on the C path through `fast_core_vec_body`.
+- **Short string optimization (SSO) helpers.** `Vec_new_sso(data, len)`
+  builds a Vec whose data word holds up to 7 inline bytes (`P_SSO_FLAG` in
+  the cap word), with `Vec_is_sso`, `Vec_sso_data`, `Vec_sso_len`,
+  `Vec_sso_byte`, `str_len_sso` and `byte_at_sso` readers. Lowering does
+  not yet emit `Vec_new_sso` for string literals; the helpers exist for
+  the runtime and for hand-written code.
 - `fid explain f.fd [name]` prints which checks the optimizer removed and
   which it kept, and why (CP3); `fid explain f.fd --alloc` where a
   function allocates (CP2); `fid lint --perf` reports quadratic loop patterns,
@@ -425,16 +457,14 @@ The machine layer (`emit` for Linux, macOS and `--nat`; nat_ir.fd section
 "OP22", `ng_vz_*`) turns counted loops over `Vec<i64>` / `Vec<f64>`
 elements into a vector loop followed by the original loop for the
 iterations left over, using the vector MIR of
-[machine-layer.md](machine-layer.md#vector-operations-tg11-op21). `fid run`, the C path and pe_ir do not
-vectorize.
+[machine-layer.md](machine-layer.md#vector-operations-tg11-op21).
+`fid run`, the C path and pe_ir do not vectorize loops; instead they use
+`p_simd_*` calls emitted by `ime_vec_loop_try()` (`FID_IROPT_ON=vecloop`)
+which processes up to 4 lanes per SIMD instruction.
 
-```fid
-fn saxpy(y: & mut Vec<f64>, x: Vec<f64>, k: f64) {
-    for i in 0..x.len() {
-        y.set(i, k * x.get(i) + y.get(i));
-    }
-}
-```
+The C path now emits real SSE2 intrinsics for `p_simd_add/sub/mul/div/dot/sum/scale`
+(compiler/codegen_c.fd), guarded by `__SSE2__ && __x86_64__`, with a scalar
+`#else` fallback.
 
 A loop is taken when its header compares an `i64` counter `i < n`
 (signed, `n` invariant) and its body (one to four blocks in a chain)
@@ -475,7 +505,8 @@ scalar).
 Not done: an allocator-assigned vector register class; reductions under
 AVX2; `f64` reductions (only with a reassociation flag); integer `*`;
 `f32` lanes; strides and offsets other than `i`; counters stepping by
-more than 1; conditions in the body; vectorization on pe_ir and C.
+more than 1; conditions in the body; vectorization on pe_ir and C beyond
+the `p_simd_*` call emission.
 
 ## 9. Escape hatches
 
@@ -516,17 +547,21 @@ that was expected (OM114), not a wrong result at run time.
 
 ## 11. Limitations
 
-- There is no single `-O` level for the Fides mid-end apart from
-  `--debug` (OM82); its passes are switched one by one.
-- The C path runs no IR optimizer: the C compiler optimizes it.
+- `--fid-opt off|fast|size|aggressive` is a C-path level, not a general
+  mid-end `-O` pipeline for every backend; individual passes are still
+  switched one by one.
+- The C path leaves the IR optimizer off by default: the C compiler optimizes
+  it. `ccompile --iropt`, `dump-c --iropt`, `FID_C_IROPT=1` and
+  `--fid-opt aggressive` run the mid-end before C generation.
 - `--panic compact|minimal` (OM75) is checked by
   tests/tooling/om75-panic-modes-check.sh, on the C path; the smaller line
   table of `--size` (OM76) is run by the size mode of
   tests/tooling/om8-panic-modes-check.sh, which fails there today (OM8),
   and the suite's own tests all run with `--panic full`.
 - `FID_C_REGISTER_ALL`, the `--size` profiling cut and the dropped-function
-  list are recent: see their entries in
-  docs/roadmap/optimisation-roadmap.md for their state.
+  list are recent: completed entries are in
+  docs/roadmap/done/optimisation-roadmap.md and remaining work in
+  docs/roadmap/optimisation-roadmap.md.
 
 ## 12. Locals on the stack (LF13)
 

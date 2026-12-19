@@ -533,6 +533,310 @@
       12 ownership rebinding helpers, 26 loop clones and 9 read-only cases), with
       no suppressions. The report also records 14 unrelated standalone-file lint
       failures rather than presenting those files as clean.
+<!-- archived Dec 7 2026 by scripts/roadmap-archive.py -->
+
+## B. Precise reachability (OM11–OM20)
+
+- [x] OM11. The current reachability set is audited (S).
+      Verified Dec 4 with build/r15 (two-step build r14 -> r15a -> r15; `check compiler/main.fd` clean; conformance 1881/1885, the 4 known task-order/native-reference failures; leak gate 23/23): scripts/reach-audit.py on hello wrote docs/archive/perf/reach-audit-hello.md (175 functions, 364,999 bytes of C, 40 suspect admissions listed with their rule and path).
+      Dec 4, sixth batch (written, not yet built or run): `fid explain
+      <file.fd> --reach-all` (main.fd `cmd_explain_reach_all`, codegen_c.fd
+      `cg_reach_audit`) prints every function in the C with its depth from a
+      root, its IR size, the size of what it brings in (its first-discovery
+      subtree), the edge that admitted it and its root, then the 20 largest
+      admissions other than a call or the entry (string, runtime root, global
+      initializer, dyn call, late root) as the suspects.
+      scripts/reach-audit.py (another session) turns it into a report with
+      generated-C bytes. Left: the report on hello and the hand analysis of
+      its top 20.
+      Dec 4 (written, not yet built or run with a new fid): scripts/reach-audit.py
+      reads `--reach-all`'s table (falls back to one `--reach <fn>` per
+      function on an older fid), measures each kept function's C from `fid
+      dump-c` (its `static` definition; the `__p_fns` table maps C names
+      back), and writes build/reach-audit-hello.md: per-rule totals, the
+      top 20 suspects by the C their subtree brings in (runtime roots, late
+      roots, strings, dyn calls, global initializers, and edges out of the
+      type-id dispatch helpers), every kept function with its path, and a
+      kept hand-written analysis. Run on hello with build/r14/fid.exe
+      (fallback mode): 175 functions, 367 KB of the 835 KB of C; `main`
+      calls no IR function, so all of it comes from the 16 runtime roots
+      and the OM15 map root, which fires wrongly on the Vec runtime's own
+      `vec_elem_drop -> HashMap_drop` edge (analysis in the report). Paths
+      are shortest once the new fid walks breadth first under explain
+      (OM20). Left: re-run with a built fid (`--reach-all` mode) and check
+      the table matches.
+      Today: no report explains which root or edge admitted each hello
+      function.
+      Done when: a tool lists each function with its shortest root path,
+      generated-C cost and admission rule, and identifies the top 20 incorrect
+      or over-conservative admissions.
+- [x] OM20. `fid explain --reach` answers “why is this here?” (M).
+      Verified Dec 4 with build/r15 (two-step build r14 -> r15a -> r15; `check compiler/main.fd` clean; conformance 1881/1885, the 4 known task-order/native-reference failures; leak gate 23/23): tests/tooling/om20-explain-reach-check.sh PASS (path, exact use, referrers, root reason, emitted/address-taken/collectable states, admission rule, @export root, dead function absent).
+      Dec 4, fifth batch (written, not yet built or run): `fid explain
+      <file.fd> --reach <function>` (main.fd `cmd_explain_reach`, codegen_c.fd
+      `cg_explain_reach`) runs the C path's live graph with a record of who
+      admitted each function and why, and prints the path back to its root:
+      entry, C runtime root, export, module without main, global initializer,
+      callback, call, function reference, string (OM16), dyn call, late root;
+      or that pruning is off, or that nothing reaches it. Left: address-taken
+      and linker-collectable state, the annotation that made a symbol live, a
+      test.
+      Dec 4, later (written, not yet built or run): under explain the live
+      graph is walked breadth first (cg_live_graph: a queue when
+      g_cg_why_on; the set is the same, compilation keeps its stack), so
+      the printed path is a shortest root path; each edge prints its exact
+      use (`calls f(..) at line N`, the function value, the string, the
+      global, the dyn call that keeps every `_m`), a root its annotation
+      (@export, @interrupt, @kernel, a --lib export, or the
+      cg_runtime_root listing), OM15's late root the edge that set "uses
+      maps"; then "shortest root path: N edge(s); admitted by: <rule>",
+      every live referrer (cg_why_ref), and the state: emitted (a `static`
+      function listed in __p_fns), address taken (function value, callback,
+      lookup by name, export, and always __p_fns), linker-collectable (no:
+      __p_fns holds every live function's address). The module is lowered
+      as ccompile lowers it (compiler.fd set_c_reach_lowering). Test:
+      tests/tooling/om20-explain-reach-check.sh (FID=). Left: build, run the
+      test.
+      Today: even compiler developers infer composition from generated C.
+      Done when: the command prints the shortest root path, admission rules,
+      emitted/address-taken/linker-collectable state and the exact use or
+      annotation that made a symbol live.
+
+## D. Emit only reachable Fides IR (OM31–OM40)
+
+- [x] OM32. Prototypes match emitted symbols (S).
+      Verified Dec 6 with build/ci-audit/fid-final-windows-c/fid.exe (fid 1.0.0+dev, tree 9350205a): om-c-prune-modes-check.sh passes "ok om32 hello C compiles with -Werror=missing-prototypes" (log build/om10/om-c-prune2.log).
+      Today: hundreds of prototypes and runtime declarations are emitted even
+      when their implementations or users are dead.
+      Progress Dec 1: prototypes are filtered with the same cg_is_live predicate as definitions; strict end-to-end C compilation remains to be rerun on the final compiler.
+      Progress Dec 4 (written, not yet built or run: no build since the stop of Dec 4): the 28 runtime functions codegen_c.fd defined with no prototype before them get one (the `OM32` comments); om-c-prune-modes-check.sh compiles hello's C with zig cc -Werror=missing-prototypes.
+      Done when: prototypes are emitted only for emitted functions, required
+      externs and runtime entry points; generated C compiles with strict
+      missing-prototype warnings enabled where supported.
+- [x] OM34. Dead string constants are pruned (S).
+      Verified Dec 6 with build/ci-audit/fid-final-windows-c/fid.exe (fid 1.0.0+dev, tree 9350205a): om-c-prune-modes-check.sh reports hello's C at 680798 bytes pruned vs 1595998 whole (FID_C_PRUNE=0), 915200 bytes saved, and fails when the pruned C is not smaller (log build/om10/om-c-prune2.log).
+      Today: string constants both help reachability and consume `.rdata`;
+      unused ones can survive because tables or conservative scan rules mention
+      them.
+      Progress Dec 1: string constants are now collected only from live functions and remain deduplicated through the existing string table; dead-string harness coverage is written but not yet executed against the final compiler.
+      Progress Dec 4 (written, not yet built or run: no build since the stop of Dec 4): om-c-prune-modes-check.sh reports the bytes pruning saves on hello's C (pruned against FID_C_PRUNE=0) and fails when the pruned C is not smaller.
+      Done when: only strings reachable from live code/metadata are emitted;
+      duplicate strings are deduplicated; byte reduction is reported.
+
+## E. Split the C runtime by feature (OM41–OM50)
+
+- [x] OM42. Runtime declarations are emitted on demand (S).
+      Verified Dec 4 with build/r15 (two-step build r14 -> r15a -> r15; `check compiler/main.fd` clean; conformance 1881/1885, the 4 known task-order/native-reference failures; leak gate 23/23): tests/tooling/om42-c-decls-check.sh 0 failures (7 programs build and run as with every declaration; -g keeps every declaration).
+      Dec 4, sixth batch (written, not yet built or run): the ECS runtime's
+      declarations (and definitions, OM43) are in the C only when a live
+      function calls or references an `__ecs_` builtin (codegen_c.fd
+      `g_c_ecs`, set by `cg_compute_bare_prims`), as OM47 did for the
+      bare-metal primitives; with pruning off they are all there. Left: the
+      other runtime declarations of hello, the size measurement.
+      Dec 4 (written, not yet built or run): every runtime declaration,
+      by use. After the whole C is written, codegen_c.fd
+      `cg_om42_prune_decls` drops each one-line prototype of the "Runtime
+      function declarations" section whose name nothing else in the C names
+      (a prototype or definition header at the start of a line is not a use;
+      a call, an address, a macro body, a string, a comment or an inactive
+      `#if` branch is, so the rule only errs towards keeping; names a `##`
+      paste could form are kept). Not under -g (#line counts), `--inc`
+      (shared prelude per unit) or over 64 MB of C. Switch:
+      `FID_C_OFF=decls` (docs/verification/kill-switches.md; FID_C_OFF is in
+      inc.fd's build key). Measured on build/r14's hello C (834,519 bytes,
+      28,371 lines) with a Python copy of the same rule: 309 prototypes
+      dropped (port I/O, lgdt, ring 3, context save/restore, PIT/HPET, PCI,
+      ATA, ACPI, framebuffer, SIMD, tensor, JSON, HTTP, DB, ...), 12,979
+      bytes less; the pruned C of hello and 22 suite programs (closures,
+      files, sockets, tasks, process pipes, JSON, regex, tensors, signals)
+      compiled with zig cc -Werror=implicit-function-declaration for
+      Windows, x86_64-linux-musl and aarch64-macos, and the Windows builds
+      ran with the unpruned C's output. Check for the rebuilt compiler:
+      tests/tooling/om42-c-decls-check.sh. Left: run it; the definitions
+      themselves are OM43's.
+      Today: the hello translation unit declares even bare-metal port I/O,
+      page-table and CPU-control functions.
+      Done when: declarations are emitted only for runtime functions that can
+      be referenced or must satisfy platform ABI; unused declarations vanish
+      without breaking compilation.
+
+## H. Cheap panic, trace and debug metadata (OM71–OM80)
+
+- [x] OM74. Panic metadata strings are deduplicated and compacted (S).
+      Verified Dec 6 with build/ci-audit/fid-final-windows-c/fid.exe (fid 1.0.0+dev, tree 9350205a): dump-c --stats on hello.fd prints "panic file names: 3 distinct, 41 bytes stored (2551 as one literal per function); index 175 bytes (1400 as pointers)" (log build/om10/om74-stats.log), and om-c-prune-modes-check.sh passes "ok om74 stdlib/core.fd stored once in the panic file table".
+      Dec 4, fifth batch (written, not yet built or run): the per-function
+      file table is now an index: `__p_ff_tab[]` holds each distinct name once
+      and `__p_fn_file_ix[]` a `uint8_t`/`uint16_t`/`uint32_t` index per
+      function of `__p_fns` (as few bytes as the count of names needs; was an
+      8-byte pointer), read through `__p_fn_file_at(i)`; `--stats` adds `index
+      N bytes (M as pointers)`. Left: the function names' table, a build and
+      the size comparison.
+      Today: file/function names can appear in multiple tables and formats.
+      Progress Dec 4 (written, not yet built or run: no build since the stop of Dec 4): each distinct file name of the panic tables is one `static const char __p_ffN[]` and `__p_fn_files` points at it (tcc does not merge equal literals); `--stats` prints `[c-stats] panic file names: N distinct, B bytes stored (A as one literal per function)`. Compact indexes are not done.
+      Done when: each distinct string is stored once, tables use compact
+      indexes/offsets where profitable, and `.rdata` cost is reported.
+
+## I. User controls and toolchain integration (OM81–OM90)
+
+- [x] OM81. `fid ccompile --size` is a real mode (S).
+      Verified Dec 6 with build/batch50/fid-batch5.exe: om-c-prune-modes-check.sh passes in full. `--size` produces an 89,088-byte hello versus 138,240 by default with identical output; it removes profiling-only C, retains a sampler that the program itself calls, composes with pruning and linker GC, and uses a distinct artifact-cache key. At the same explicit `--cc-opt 2`, default and size builds do not reuse each other's artifacts; repeating either mode reuses its own byte-identical artifact. docs/reference/tool.md and optimization.md document the combined mode.
+      Today: `--size` is meaningful for native output; C users can only guess
+      at `--cc-opt s` and C flags.
+      Progress Dec 4 (written, not yet built or run: no build since the stop of Dec 4): `fid ccompile --size` is one mode: the C without the profiling-only parts (OM48), `-Os` unless `--cc-opt` says otherwise, function and data sections with the linker's GC (not with tcc); `dump-c --size` gives the same C; docs/reference/tool.md documents it. om-c-prune-modes-check.sh: the binary is smaller and prints the same. Left: the C cache key.
+      Done when: `--size` composes Fides-level pruning, `-Os` or equivalent,
+      linker GC, metadata policy and cache keys as one documented mode.
+- [x] OM82. Fides optimization level is distinct from C optimization level (S).
+      Verified Dec 6 with build/batch50/fid-batch5.exe: `dump-c --fid-opt fast|off|size|aggressive` produced distinct expected shapes (689,578 / 1,600,128 / 661,974 / 706,263 bytes on the FC50 test: off retains all code, size drops the profiling anchor, aggressive changes the mid-end output); an unknown level and off with --size were both refused. Defaults and the four levels are documented in tool.md and optimization.md.
+      Dec 4, third batch (written, not yet built or run): `ccompile`/`dump-c
+      --fid-opt off|fast|size|aggressive` (main.fd `apply_fid_opt`): off keeps
+      every function in the C (as FID_C_PRUNE=0), fast is the default, size is
+      `--size`'s Fides half without its C flags, aggressive runs the mid-end
+      (`--iropt`); off with `--iropt` or `--size`, and an unknown level, are
+      refused. Left: reach in lowering under off, docs.
+      Today: `--cc-opt` controls clang/gcc, but there is no clean user control
+      for the Fides mid-end and pruning pipeline.
+      Done when: CLI options or config expose off/fast/size/aggressive Fides
+      optimization independently of `--cc-opt`; invalid combinations are
+      diagnosed; defaults are documented.
+
+## K. Pruning validation and hardening (OM101–OM120)
+
+- [x] OM104. Root modes have a test matrix (M).
+      Today: exports, interrupt/kernel entries, no-main modules and `--lib` are
+      rooted in code but completely untested; a mistake here deletes user ABI.
+      Done when: automated tests cover `--lib` (exported symbols present, private
+      implementations pruned), `@export` in an executable, a no-main module,
+      an `@interrupt` entry and an object-like output; each test has a positive
+      and a negative symbol assertion.
+      Dec 4: the matrix exists — `tests/tooling/om104-root-matrix-check.sh` over
+      `tests/opt/roots/om104_{export_exe,interrupt,nomain,lib}.fd`, five rows with
+      a positive and a negative assertion each. With `build/om5/fid-om5.exe` it
+      fails 3 assertions, exposing two rooting bugs of exactly the kind it exists
+      for: (1) `@interrupt(N)` annotation-form handlers were never rooted — the
+      parser flags only the `interrupt fn` keyword form, so the keep set pruned
+      the handler (fixed in lower.fd: the annotation scan now sets
+      `is_interrupt`); (2) a `--lib` build never pruned anything because a library
+      has no main and `!main_found` keeps every function (fixed in codegen_c.fd:
+      in a lib build with at least one export the export set governs the roots).
+      Both fixes are in the working tree. With `build/om104/fid-om104.exe` (the
+      first build containing them) four of five rows pass — export_exe,
+      interrupt (`on_irq` now rooted: the lowering fix validated), nomain and
+      object. The lib row proved the rooting fix the other way: pruning fired
+      in a lib build for the first time, and the only failure was the OM114
+      verifier's own mirrored `!main_found` assumption false-firing on every
+      rightly pruned function; `cg_check_missing_callees` now mirrors the keep
+      set's lib rule. Validated Dec 4 with `build/r14/fid.exe`:
+      `tests/tooling/om104-root-matrix-check.sh` passes all five rows,
+      including the lib row (`lib_add`, `lib_greet` and the live private
+      `lib_helper` present, `zz_om104_dead` pruned). The spurious E059
+      failures that had blocked this run were not an ed25519 annotation
+      regression: an unrelated user method named `get` was merged into the
+      secrecy summary of `Vec.get`; receiver-aware method lookup in
+      secrecy.fd fixed that imprecision. The object row asserts on the
+      object bytes of the C path — native objects (codegen --coff) expose no
+      user-level symbols at all, not even live ones, so `@export` means nothing
+      there yet; that gap is a native-backend issue of its own.
+- [x] OM114. Missing-callee errors are diagnosable (S).
+      Verified Dec 6 with build/ci-audit/fid-final-windows-c/fid.exe (fid 1.0.0+dev, tree 9350205a): om-c-prune-modes-check.sh passes "ok om114 missing callee named with caller, edge kind and FID_C_PRUNE=0" (forced with FID_C_PRUNE_DROP) and "ok om114 the same program without the forced omission builds and runs" (log build/om10/om-c-prune2.log).
+      Today: a pruning mistake surfaces as a C compile error about an undeclared
+      function, far from the cause.
+      Progress Dec 4 (written, not yet built or run: no build since the stop of Dec 4): after the live set is computed, `cg_check_missing_callees` walks every live body and root for an edge (export, runtime, callback, call, fnref, string, dyn) to a function of the module that is not live, and the compiler stops before any C compiler runs: "C pruning left out `X`, which `Y` reaches by a K edge (an internal compiler error; FID_C_PRUNE=0 emits every function as a workaround)" (also an `#error` line in the C). om-c-prune-modes-check.sh forces it with FID_C_PRUNE_DROP.
+      Done when: when a live emitted body references an omitted symbol, the compiler
+      itself reports the callee, the caller, the edge kind that should have rooted
+      it (string/fnref/dyn/runtime/callback/export/global-init) and the
+      `FID_C_PRUNE=0` workaround, before any C compiler runs.
+- [x] OM119. Registration and definition consistency is checked (S).
+      Dec 4, second batch (written, not yet built or run): codegen_c.fd records what the prototypes, the definitions, the p_thread_register calls and __p_fns each wrote (`cg_om119_*`), and `cg_om119_check` puts an `#error` (and a stderr line) for any registered or tabled function with no definition or prototype. Mutation hook FID_C_DEF_DROP=<name>[,...] leaves definitions out (FC21 registry). Dec 4, opt-tooling validation: tests/tooling/om119-registration-check.py compiles a control program whose helper is spawned through p_thread_spawn; the control keeps the helper with no consistency #error, and FID_C_DEF_DROP=zz_om119_helper fails in C generation with "`zz_om119_helper` is registered for p_thread_spawn but has no definition" (PASS on build/r14/fid.exe).
+      Today: `__p_fns`, `p_thread_register` calls, prototypes and definitions are
+      filtered by the same predicate, but nothing proves they can never drift apart.
+      Done when: a post-generation checker verifies every registered or tabled symbol
+      has a definition and every definition has its needed prototype; a mutation
+      test proves the checker catches a drift.
+
+## L. Mid-end architecture and correctness (OM121–OM132)
+
+- [x] OM131. Optimization explanations are actionable (S).
+      Verified Dec 4 with build/r16 (two-step build r15 -> r16a -> r16; `check compiler/main.fd` clean; conformance 1881/1885, the 4 known task-order/native-reference failures; leak gate 23/23; LSP probes, midend 114 ok, switch-check ok): tests/tooling/om131-explain-reasons-check.sh PASS. Two fixes on the way: its branch cases used functions the mid-end inlines and folds at their only call (nothing missed, so nothing to report): the parameter case is now a function that stays (two calls combined with `-`: a `+` or a self-call is turned into a loop by tail-recursion elimination), the global case a recursive one; and checks.fd explain_slot_param names the parameter when the branch reads a slot whose only store is that parameter.
+      Dec 4 (written, not yet built or run): `fid explain <file.fd> --missed [<name>]` (iropt.fd `iropt_explain_missed`; without a name, the program's own functions) prints one line per optimization not made, each naming its constraint (alias, effect, ownership, panic, input, size): scalar replacement of a small local Vec, probed on a copy with LF14's own tests (`iro_vs_dbg` reasons mapped by `iro_vs_constraint`; a Vec that could go says vecsroa is opt-in); each second owner the ownership rule needs (checks.fd `explain_missed_copies`, CP4's reason); each branch iropt_native did not fold, with what its condition depends on (checks.fd `explain_branch_why`: a parameter, a global or slot read, a call, a block parameter); each call it left with the inliner's reason and a `[<kind> constraint]` suffix (`iro_why_constraint`; `iro_not_inlined_why` now names the callee of a blocking call, and a panic call as such); each runtime check kept, with the range analysis' reason. Flag in cli.fd and main.fd fid_known_flags. Test: tests/tooling/om131-explain-reasons-check.sh (FID=; six programs: Vec handed to a call, Vec at an unproved index, branch on a parameter, branch on a global, a Vec copy, a recursive call). Left: build, run the test, fix expectations the build disagrees with.
+      Today: `fid explain` exposes selected decisions, but users cannot reliably connect a missed optimization to a cause.
+      Done when: for representative missed scalar, branch, copy/drop and inline cases, output names the blocking alias, effect, ownership or panic constraint.
+- [x] OM132. The mid-end has a dedicated regression corpus (S).
+      Verified Dec 6 with build/batch50/fid-final.exe: scripts/midend-check.sh reports 131 ok, 0 failed over tests/midend, including exact optimized-IR assertions, run, pe_ir emit, emit --nat and pass-off output checks. The final build/batch50/fid-tvstore.exe rerun, including gvn_ops.fd, reports 150 ok, 0 failed. The main workflow runs it as "Directed mid-end corpus and exact IR assertions (OM132)"; scripts/ci-wiring-check.sh accepts that wiring.
+      Verified Dec 4 with build/r15 (two-step build r14 -> r15a -> r15; `check compiler/main.fd` clean; conformance 1881/1885, the 4 known task-order/native-reference failures; leak gate 23/23): scripts/midend-check.sh 114 ok, 0 failed over tests/midend/. Still left: wiring it into normal verification (verify.sh / a CI workflow).
+      Today: optimization coverage is mixed into broad bootstrap tests.
+      Done when: `tests/midend/` or an equivalent corpus contains small directed cases per pass with exact IR or generated-output expectations and runs in normal verification.
+      Progress Dec 4 (written; corpus run on build/r14/fid.exe, the new tagcse pass not yet built): tests/midend/ holds 16 programs (fold, sccp, gvn, licm, dse, dce, inline, promote, loops (iv/unroll), version, devirt, tailcall, paramrange, forward, matchfacts, tagcse), each with an `// Expected output:` block, a case where its pass fires and edge cases where it must not (aliasing write, `&mut` callee, printing/global-writing call, zero-trip loop with a division by zero, i64 limits, NaN), and `//@ pass: <FID_IROPT_OFF value>` lines; tests/midend/README.md. scripts/midend-check.sh (FID, default release/fid.exe; MIDEND_MODES, MIDEND_OFF) runs each on `run`, `emit` and `emit --nat` (Windows) and rebuilds the native lanes once per `//@ pass:` line with that switch off: 114 ok, 0 failed on r14. Left: run it on a compiler with tagcse built in; hook it into normal verification (verify-nightly / scripts/nattools-gates.sh); IR-level expectations (the corpus checks output only).
+
+## M. Scalar, memory and dataflow optimization (OM133–OM145)
+
+- [x] OM134. Dead allocas are removed after promotion (S).
+      Verified Dec 6 with build/ci-audit/fid-final-windows-c/fid.exe (fid 1.0.0+dev, tree 9350205a): FID_IROPT_STATS=1 fid emit on the om134 probe reports "dead allocas 82" and "pass dalloca: 124 calls, -507 +0 instructions"; the program prints 90 both with the pass on and with FID_IROPT_OFF=dalloca; om-c-prune-modes-check.sh passes "ok om134 ... same output on and off" (logs build/om10/om134-check2.sh run, build/om10/om-c-prune2.log).
+      Today: optimized IR can retain allocas whose loads and stores were already eliminated.
+      Progress Dec 4 (written, not yet built or run: no build since the stop of Dec 4): iropt pass `dalloca` (`iro_dead_allocas`, after dce; FID_IROPT_OFF=dalloca): an `Alloca` no instruction uses is deleted unless `zeroize_locals`, `persist_vars`, `drop_locals` or, under `emit -g`, `dbg_locals` names it; its own bit in the function cache key; FID_IROPT_STATS counts it. om-c-prune-modes-check.sh has the IR test.
+      Done when: unused stack slots are deleted when not visible to zeroize, persistence, debug or drop machinery; IR tests assert their absence.
+- [x] OM135. Global value numbering is available (M).
+      Verified Dec 6 with build/batch50/fid-tvmodel.exe: tests/midend/gvn_ops.fd has 12 passing exact-IR assertions proving that duplicate arithmetic, checked division, comparisons, integer extension, field addresses and array element addresses reuse their dominating values. The second array load reuses the first elemptr while both bounds-check branches and all 29 instructions remain. The program also passes run, emit and emit --nat with gvn and gvn,forward disabled; gvn.fd retains the dominance and mutation edge cases, and tv/dce_gvn.tvp accepts duplicate checked division but rejects unsafe replacements.
+      Today: local rewrite rules and CSE catch only part of the redundancy exposed after SSA conversion.
+      Done when: pure arithmetic, comparisons, conversions and address calculations participate in scoped or global value numbering; checked/panicking operations are not speculated incorrectly.
+
+## N. Control flow, calls and dispatch (OM146–OM155)
+
+- [x] OM150. Enum tests avoid repeated tag loads (S).
+      Verified Dec 4 with build/r15 (two-step build r14 -> r15a -> r15; `check compiler/main.fd` clean; conformance 1881/1885, the 4 known task-order/native-reference failures; leak gate 23/23): tagcse removes 9 tag loads in 3 functions of the midend corpus; midend-check 114 ok; switch FID_IROPT_OFF=tagcse.
+      Today: nested matches can reload and recompare the same tag through memory or duplicated IR.
+      Done when: repeated tag extraction is commoned when aliasing and mutation rules allow; generated output shows one tag read per immutable decision chain.
+      Progress Dec 4 (written, not yet built or run; `fid check compiler/main.fd` with build/r14 says no errors): iropt pass `tagcse` (iropt_me.fd `ime_tag_cse`, run by iropt.fd after gvn; FID_IROPT_OFF=tagcse, kill-switches.md row, function-cache key bit 23). An i64 load of field 0 (the tag word every match/`if let` test reads) in a block reuses the same place's load from the dominating chain: carried into a block from its immediate dominator when the block's only predecessor is it, else when every block between them (at most 64, no path back into the block) has no ime_barrier and nothing ime_writes says may write the place (stores, struct copies, calls by the LF4 alias query); the else chain of a match, `if let` chains, a match nested in an arm and back-to-back matches of one value. FID_IROPT_STATS=1 prints "iropt: tagcse N tag loads removed in M functions". Test: tests/midend/tagcse.fd (the arm assigning the scrutinee, a `&mut` call between matches, a loop changing the value); passes on r14 without the pass. Left: build, run tagcse.fd and the corpus with it on and off, read the stats line and the emitted code for one tag read per chain; the C path runs no IR optimizer by default, so default C output is unchanged.
+
+## P. C type quality, calls and ABI (OM169–OM178)
+
+- [x] OM169. The generated-C type lattice is written down (S).
+      Verified Dec 6: docs/reference/codegen-c-types.md (row added to INDEX.md) maps every IrType to its canonical C type, storage representation and conversion rule, taken from codegen_c.fd (c_type line 1230, c_type_global line 1304, cast_arg line 1577, ir_type_size ir.fd line 218); tests/tooling/om169-type-lattice-check.py run with build/ci-audit/fid-final-windows-c/fid.exe passes 13/13, including a codegen mutation: narrowing the int64_t slot that receives 2^40 to int32_t changes the output 1099511627790 -> 14 (log build/om10/om169.log).
+      Today: IR types, word-layout types, vector element types and C types are related by local special cases.
+      Done when: one document and one implementation map each IR type to canonical C representation, storage representation and conversion rule; codegen mutations test the rule.
+- [x] OM171. Boolean representation is canonicalized (S).
+      Verified Dec 4 with build/r15 (two-step build r14 -> r15a -> r15; `check compiler/main.fd` clean; conformance 1881/1885, the 4 known task-order/native-reference failures; leak gate 23/23): test_om171_bool_canon prints its expected output on run, ccompile and emit (om42-c-decls-check). The native backends' own bool handling was not changed.
+      Dec 4 (written, not yet built or run): the C path's invariant is
+      written down once (codegen_c.fd, comment "OM171: the bool invariant",
+      and docs/archive/file-analysis/codegen_c.md): every IR Bool is a C99 `bool`,
+      which holds 0 or 1 whatever is stored; the non-canonical entry points
+      are named (a word holding a bool: Vec<bool> elements, thunk and task
+      word arguments, a callee whose C result is not `bool`; `as bool` from
+      a non-bool) and normalize once. Removed: the `(bool)` of a bool stored
+      into a bool slot (`v10 = (bool)v9;`), of a bool function's result
+      (`v = (bool)is_pos(..)`), of a Bool-to-Bool BitCast, and the
+      `(bool)` around `(w != 0)` (`cg_bool_canon`, `cg_word_to_bool`). Every
+      removed cast converted a bool to bool, or sat in an assignment to a C
+      bool that converts anyway: the generated code means the same. Switch:
+      `FID_C_OFF=boolcanon`. On build/r14's C of the new test, the forms
+      the check counts number 326. Test: tests/bootstrap/test_om171_bool_canon.fd
+      (comparisons, `!`/`!!`, `&&`/`||`, bool fields, Vec<bool>, bool
+      arguments and results, bool == bool, `as i64`; expected output
+      checked on `run` and r14's `ccompile`), checked by
+      tests/tooling/om42-c-decls-check.sh on run, ccompile and emit.
+      Left: run it on the rebuilt compiler and the other backends' lanes;
+      `!!x` stays two IR negations (an IR-level fold, not the C
+      generator's); the native backends' bool handling is not looked at.
+      Today: bool values can pass through integer-like casts and comparisons in several representations.
+      Done when: generated C uses one documented bool invariant; non-canonical input points are explicit; redundant normalization is removed and cross-backend bit tests pass.
+
+## S. Compile time, incrementality and reproducibility (OM195–OM204)
+
+- [x] OM199. Function ordering is stable under optimization (S).
+      Verified Dec 6 with build/ci-audit/fid-final-windows-c/fid.exe (fid 1.0.0+dev, tree 9350205a): om199-profile-ties-check.sh exits 0 — "both profiled runs preserve program output", "tied profile records are byte-identical", "the profile contains the tied calls" (log build/om10/om199b.log).
+      Dec 4, second batch (written, not yet built or run): the profile file breaks equal counts by name (pgo.fd `pgo_order_ties`): its names were in first-call order, which threads and tasks change between runs. Layout ties keep the source order, the same on every build. Left: a reproducibility test with two runs.
+      Today: reachability, PGO and inlining can alter emission order in ways that affect reproducibility and cache hit rate.
+      Done when: ordering rules are explicit, stable across platforms and included in reproducibility tests; profile ordering is deterministic for tied scores.
+- [x] OM203. Size and speed modes have a conflict matrix (S).
+      Verified Dec 6: the supported combinations, the refused ones and each combination's expected artifact shape are written down in docs/reference/ccompile-modes.md (row added to INDEX.md); run with build/ci-audit/fid-final-windows-c/fid.exe on tests/bootstrap/hello.fd, the five accepted pairs print their note and exit 0, and --fid-opt off with --iropt or --size exits 1 with "error: --fid-opt off keeps the program as written; it cannot go with --iropt or --size" (log build/om10/om203.log).
+      Dec 4, fourth batch (written, not yet built or run): `ccompile` says on
+      stderr which mode wins when two pull apart (main.fd `c_mode_check`):
+      `--size` with `--debug`/`-g`, `--release`, `--cc-opt <n>`, `--profile`,
+      `--leaks`/`--mem`/`--checked-alloc`, and `--debug` with `--release`;
+      `--fid-opt off` with `--iropt`/`--size` is refused (OM82). Left: the
+      expected artifact shape of each combination written down, tests of the
+      notes.
+      Today: size, speed, debug, panic-detail and stripping choices interact implicitly.
+      Done when: supported combinations are enumerated, invalid combinations diagnosed, and each combination has a documented expected output artifact shape.
 
 <!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
 
@@ -843,9 +1147,11 @@
       its stores, drop and leak semantics as they were. With `-g` the global
       stays too: `ccompile -g` of a store-only global keeps its definition,
       the plain build has none. [x].
-- [x] OM115. Pruning composes with the future C mid-end (M).
-      Today: OM31 speaks of the "post-mid-end live set" but no mid-end runs on the
-      C path yet; when OM21–OM30 land the ordering question reopens.
+- [x] OM115. Pruning composes with the opt-in C mid-end (M).
+      Today: `--iropt`, `FID_C_IROPT=1` and `--fid-opt aggressive` can run the
+      mid-end before C generation, but the ordering question is not fully tested:
+      liveness must be computed from the final mid-end output, not merely from
+      the lowered module.
       Done when: with the C mid-end enabled, liveness is computed after the final
       mid-end pipeline, pre- and post-mid-end pruning are both tested, and no test
       shows a function optimized away yet still emitted or vice versa.
@@ -978,6 +1284,58 @@
       `emit --target x86_64-linux` 424,944 bytes; each prints what `fid run`
       prints). With no TARGET the Windows rows are as before (396,800 /
       166,912 / 112,640 / 112,640 / 221,543).
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## M. Scalar, memory and dataflow optimization (OM133–OM145)
+
+- [x] OM140. Small aggregates are scalarized (L).
+      Today: small structs and fixed arrays often stay memory objects even when fields are independently scalar.
+      Done when: non-escaping aggregates are split into scalar SSA values; ABI, layout, union/enum and aliasing exceptions are explicit; aggregate-heavy tests show fewer memory operations.
+      Dec 18 (build/goal-vec-native/fid-final-opt.exe): tests/midend/sra.fd
+      covers local structs, constant-index arrays, mutable-array reference
+      temporaries and aggregate copy chains. Dynamic indices, escaped or owned
+      aggregates, zeroization, pointer-bearing copies and enum/union storage
+      retain allocations explicitly. The full mid-end corpus passes 178 of 178;
+      the focused pass matrix has no difference with sra off. The directed
+      benchmark drops from 62 to 46 memory/address/allocation operations and
+      133 to 117 instructions. Seven-run implementation benchmarks before the
+      final correctness rebuild give medians of 0.013804 -> 0.012934 s on PE
+      and 0.014590 -> 0.014876 s on --nat (parity). [x].
+
+## N. Control flow, calls and dispatch (OM146–OM155)
+
+- [x] OM151. Guaranteed tail calls are exploited (M).
+      Today: tail-position calls generally keep ordinary frame setup and trace behavior.
+      Done when: sibling/tail-call optimization is applied where ABI, ownership drops, trace fidelity and target rules permit; recursion and panic tests document the cases that must not tail-call.
+      Dec 18: the frame-address gate passes on Windows, x86-64 Linux, AArch64
+      and RISC-V, including three-million-level recursion, stack arguments and
+      the tailcall/tailframe kill switches; all 16 narrow/mutual deep-recursion
+      lanes pass. The final compiler's eight-test focused suite passes on PE,
+      --nat and C, covering self/mutual recursion, ownership-heavy locals and
+      accumulator overflow. tests/tooling/om151-tailcall-trace-check.sh passes
+      on run, PE, --nat and C, plus all three Linux native targets: optimized
+      PE/native sibling calls elide the tail caller, FID_PE_OFF=tail and
+      FID_NAT_OFF=tailcall restore it, and a caller that uses the result keeps
+      its frame on every backend. The focused pass matrix reports no switch
+      differences. [x].
+
+## Q. Runtime fast paths and fixed overhead (OM179–OM186)
+
+- [x] OM180. Typed Vec fast paths cover all scalar element kinds (M).
+      Today: typed vector inlining is partial and depends on layout-code recognition.
+      Done when: all integer, float, bool and pointer-like element kinds have correct fast paths; tagged/owned/compound kinds fall back explicitly; endianness is tested.
+      Dec 18 (build/goal-vec-native/fid-final-opt.exe):
+      test_om180_typed_vec_scalars.fd covers every integer width, f32/f64,
+      bool, pointers, functions and strings, aliasing, compound fallback and
+      endianness through element addresses. Negative indices and out-of-bounds
+      set still panic. The eight-test focused suite passes on PE, --nat and C;
+      the four Vec tests also pass on x86-64 Linux, AArch64 and RISC-V with
+      FID_VERIFY=1. The pass matrix reports no vecinline differences.
+      Seven-run implementation benchmarks (fid-om180.exe, before the final
+      correctness rebuild) give medians of 0.325216 -> 0.061144 s on PE and
+      0.281838 -> 0.039281 s on --nat; C is 0.095100 -> 0.096256 s (parity).
+      [x].
 
 <!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
 

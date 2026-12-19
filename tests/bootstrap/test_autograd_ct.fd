@@ -1,0 +1,296 @@
+// test_autograd_ct.fd -- AI68: autograd at compile time. The gradient the
+// compiler writes for a `grad` block (compiler/autograd.fd: the forward
+// statements, then the reverse sweep, no tape) for sixteen functions, each
+// checked against central finite differences of the function itself, and
+// five of them against the gradient written by hand. No tape is involved,
+// so the three backends agree; test_autograd_ct_tape.fd compares the same
+// gradients with the run-time tape's.
+// Expected: PASS
+
+use tensor;
+
+fn v2(a: i64, b: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(a);
+    v.push(b);
+    return v;
+}
+
+fn mat(a: f64, b: f64, c: f64, d: f64) -> Tensor {
+    val t = zeros(v2(2, 2));
+    set(t, v2(0, 0), a);
+    set(t, v2(0, 1), b);
+    set(t, v2(1, 0), c);
+    set(t, v2(1, 1), d);
+    return t;
+}
+
+fn row(a: f64, b: f64) -> Tensor {
+    val t = zeros(v2(1, 2));
+    set(t, v2(0, 0), a);
+    set(t, v2(0, 1), b);
+    return t;
+}
+
+fn absf(x: f64) -> f64 {
+    if x < 0.0 {
+        return 0.0 - x;
+    }
+    return x;
+}
+
+// 1. relu
+@differentiable
+fn f_relu(x: Tensor) -> f64 {
+    return sum(relu(x));
+}
+
+// 2. a square
+@differentiable
+fn f_square(x: Tensor) -> f64 {
+    return sum(mul(x, x));
+}
+
+// 3. mean and scale
+@differentiable
+fn f_mean(x: Tensor) -> f64 {
+    return mean(scale(x, 3.0));
+}
+
+// 4. sigmoid
+@differentiable
+fn f_sigmoid(x: Tensor) -> f64 {
+    return sum(sigmoid(x));
+}
+
+// 5. matmul, on either side
+@differentiable
+fn f_matmul(x: Tensor, w: Tensor) -> f64 {
+    return sum(matmul(matmul(x, w), x));
+}
+
+// 6. add and mul
+@differentiable
+fn f_addmul(x: Tensor, w: Tensor) -> f64 {
+    return sum(add(x, mul(x, w)));
+}
+
+// 7. sub
+@differentiable
+fn f_sub(x: Tensor) -> f64 {
+    return sum(sub(x, scale(mul(x, x), 2.0)));
+}
+
+// 8. transpose
+@differentiable
+fn f_transpose(x: Tensor, w: Tensor) -> f64 {
+    return sum(mul(transpose(matmul(w, x)), w));
+}
+
+// 9. the operators + * @ and unary minus
+@differentiable
+fn f_ops(x: Tensor, w: Tensor) -> f64 {
+    val h = x * w + x;
+    return sum((-h) @ w);
+}
+
+// 10. operators with a number, and a division
+@differentiable
+fn f_scalar_ops(x: Tensor, w: Tensor) -> f64 {
+    val h = (x * 0.5 - 1.0) / w;
+    return sum(2.0 / (h * h + 3.0)) + mean(1.5 - x);
+}
+
+// 11. f64 arithmetic between tensor operations
+@differentiable
+fn f_f64(x: Tensor) -> f64 {
+    val s = sum(x);
+    val m = mean(mul(x, x));
+    return s * m - m / (s + 10.0) + 2.0 * s;
+}
+
+// 12. an if, and a variable assigned on both sides
+@differentiable
+fn f_if(x: Tensor) -> f64 {
+    var h = scale(x, 2.0);
+    if sum(x) > 0.0 {
+        h = relu(h);
+    } else {
+        val t = sigmoid(h);
+        h = mul(t, x);
+    }
+    return sum(mul(h, h));
+}
+
+// 13. an early return
+@differentiable
+fn f_early(x: Tensor) -> f64 {
+    if mean(x) < 0.0 {
+        return sum(scale(x, -1.0));
+    }
+    val y = mul(x, x);
+    return mean(y);
+}
+
+// 14. a call of a differentiable function, twice, with different
+// arguments the loss depends on
+@differentiable
+fn layer(x: Tensor, w: Tensor) -> Tensor {
+    return relu(matmul(x, w));
+}
+
+@differentiable
+fn f_mlp(x: Tensor, w: Tensor) -> f64 {
+    val h = layer(x, w);
+    val o = sigmoid(layer(h, w));
+    return mean(mul(o, o));
+}
+
+// 15. a broadcast operand: the adjoint is summed over the rows
+@differentiable
+fn f_broadcast(x: Tensor, w: Tensor) -> f64 {
+    val b = reshape(matmul(filled(v2(1, 2), 1.0), x), v2(1, 2));
+    return sum((w + b) * w);
+}
+
+// 16. a value used several times, a compound assignment and a dot
+@differentiable
+fn f_reuse(x: Tensor) -> f64 {
+    var acc = x;
+    acc += mul(x, x);
+    acc = add(acc, x);
+    val k = sum(acc);
+    return k * k * 0.25 + sum(clone(acc));
+}
+
+// the largest difference between g and central differences of f at x
+fn fd1(f: fn(Tensor) -> f64, g: Tensor, x: Tensor) -> f64 {
+    val h: f64 = 0.000001;
+    var worst: f64 = 0.0;
+    var i: i64 = 0;
+    while i < 2 {
+        var j: i64 = 0;
+        while j < 2 {
+            val at = v2(i, j);
+            val x0 = get(x, at);
+            set(x, at, x0 + h);
+            val up = f(x);
+            set(x, at, x0 - h);
+            val dn = f(x);
+            set(x, at, x0);
+            val d = absf((up - dn) / (2.0 * h) - get(g, at));
+            if d > worst {
+                worst = d;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return worst;
+}
+
+// the same for a function of two tensors, with respect to the first
+// (which = 0) or the second
+fn fd2(f: fn(Tensor, Tensor) -> f64, g: Tensor, x: Tensor, w: Tensor, which: i64) -> f64 {
+    val h: f64 = 0.000001;
+    var worst: f64 = 0.0;
+    var p = x;
+    if which == 1 {
+        p = w;
+    }
+    var i: i64 = 0;
+    while i < 2 {
+        var j: i64 = 0;
+        while j < 2 {
+            val at = v2(i, j);
+            val p0 = get(p, at);
+            set(p, at, p0 + h);
+            val up = f(x, w);
+            set(p, at, p0 - h);
+            val dn = f(x, w);
+            set(p, at, p0);
+            val d = absf((up - dn) / (2.0 * h) - get(g, at));
+            if d > worst {
+                worst = d;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return worst;
+}
+
+fn report(name: str, worst: f64) {
+    if worst < 0.00001 {
+        println(name + " ok");
+    } else {
+        println(name + " WRONG by " + float_to_str(worst));
+    }
+}
+
+fn exact(name: str, g: Tensor, a: f64, b: f64, c: f64, d: f64) {
+    val e = absf(get(g, v2(0, 0)) - a) + absf(get(g, v2(0, 1)) - b) + absf(get(g, v2(1, 0)) - c) + absf(get(g, v2(1, 1)) - d);
+    if e < 0.000000000001 {
+        println(name + " exact");
+    } else {
+        println(name + " NOT exact: " + float_to_str(e));
+    }
+}
+
+fn main() -> i64 {
+    val x = mat(1.5, -2.0, 0.25, 3.0);
+    val w = mat(0.5, 1.0, -1.5, 2.0);
+
+    report("relu", fd1(f_relu, grad_of(f_relu)(x), x));
+    exact("relu", grad_of(f_relu)(x), 1.0, 0.0, 1.0, 1.0);
+    report("square", fd1(f_square, grad_of(f_square)(x), x));
+    exact("square", grad_of(f_square)(x), 3.0, -4.0, 0.5, 6.0);
+    report("mean", fd1(f_mean, grad_of(f_mean)(x), x));
+    exact("mean", grad_of(f_mean)(x), 0.75, 0.75, 0.75, 0.75);
+    report("sigmoid", fd1(f_sigmoid, grad_of(f_sigmoid)(x), x));
+    report("matmul x", fd2(f_matmul, grad_of(f_matmul)(x, w), x, w, 0));
+    report("matmul w", fd2(f_matmul, grad_of(f_matmul, 1)(x, w), x, w, 1));
+    report("addmul", fd2(f_addmul, grad_of(f_addmul)(x, w), x, w, 0));
+    exact("addmul", grad_of(f_addmul)(x, w), 1.5, 2.0, -0.5, 3.0);
+    report("sub", fd1(f_sub, grad_of(f_sub)(x), x));
+    exact("sub", grad_of(f_sub)(x), -5.0, 9.0, 0.0, -11.0);
+    report("transpose x", fd2(f_transpose, grad_of(f_transpose)(x, w), x, w, 0));
+    report("transpose w", fd2(f_transpose, grad_of(f_transpose, 1)(x, w), x, w, 1));
+    report("ops x", fd2(f_ops, grad_of(f_ops)(x, w), x, w, 0));
+    report("ops w", fd2(f_ops, grad_of(f_ops, 1)(x, w), x, w, 1));
+    report("scalar ops x", fd2(f_scalar_ops, grad_of(f_scalar_ops)(x, w), x, w, 0));
+    report("scalar ops w", fd2(f_scalar_ops, grad_of(f_scalar_ops, 1)(x, w), x, w, 1));
+    report("f64", fd1(f_f64, grad_of(f_f64)(x), x));
+    report("if, then", fd1(f_if, grad_of(f_if)(x), x));
+    val xn = mat(-1.5, -2.0, 0.25, 1.0);
+    report("if, else", fd1(f_if, grad_of(f_if)(xn), xn));
+    report("early, falls through", fd1(f_early, grad_of(f_early)(x), x));
+    report("early, returns", fd1(f_early, grad_of(f_early)(xn), xn));
+    report("mlp x", fd2(f_mlp, grad_of(f_mlp)(x, w), x, w, 0));
+    report("mlp w", fd2(f_mlp, grad_of(f_mlp, 1)(x, w), x, w, 1));
+    report("broadcast x", fd2(f_broadcast, grad_of(f_broadcast)(x, w), x, w, 0));
+    report("broadcast w", fd2(f_broadcast, grad_of(f_broadcast, 1)(x, w), x, w, 1));
+    report("reuse", fd1(f_reuse, grad_of(f_reuse)(x), x));
+
+    // a block written out, two gradients read after it, and statements
+    // after the backward
+    val a = mat(1.0, 2.0, 3.0, 4.0);
+    val b = mat(1.0, 2.0, 3.0, 4.0);
+    var seen: f64 = 0.0;
+    grad(a) {
+        val l = sum(matmul(a, b));
+        backward(l);
+        seen = l;
+    }
+    exact("block dA", p_grad_get(a), 3.0, 7.0, 3.0, 7.0);
+    exact("block dB", p_grad_get(b), 4.0, 4.0, 6.0, 6.0);
+    println("block loss " + float_to_str(seen));
+
+    // a tensor the loss does not depend on has a gradient of zeros
+    grad(a) {
+        val l2 = sum(relu(a));
+        backward(l2);
+    }
+    exact("block unused", p_grad_get(b), 0.0, 0.0, 0.0, 0.0);
+    return 0;
+}

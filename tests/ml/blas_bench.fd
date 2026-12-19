@@ -1,0 +1,222 @@
+// AI15 / AI18: times the Fides f32 GEMM of stdlib/blas.fd (no library) on
+// N x N x N, and writes the product for tests/tooling/blas_bench.py to
+// compare with NumPy. Not a check.sh test (it takes arguments):
+// tests/tooling/blas-bench.sh runs it.
+//
+//   blas_bench <N> <mode> [<out prefix>]
+//
+//   mode vec     blas_fides_sgemm_ref      Vec<f32> in and out, one thread
+//        par     blas_fides_sgemm_par      Vec<f32> in and out, the work pool
+//        raw     blas_fides_sgemm_raw      raw f32 arrays, one thread
+//        rawpar  blas_fides_sgemm_raw_par  raw f32 arrays, the work pool
+//
+// The threads of the pool: FIDES_THREADS (stdlib/parallel.fd). A and B come
+// from the 64-bit LCG of tests/ml/blas_1024.fd. The call is repeated until
+// 300 ms have passed (3 times at least; BLAS_BENCH_RUNS=<n> in the
+// environment: n times at least) and the best time is printed, in
+// microseconds:
+//
+//   GEMM <mode> N <n> threads <t> us <best> gflops <2 N^3 / best>
+//
+// With an out prefix the product is written as <prefix>.<i>.f32, files of
+// 256 rows of little-endian f32.
+use simd;
+use blas;
+use parallel;
+use file;
+
+var g_lcg: i64 = 88172645463325252;
+@wrapping
+fn lcg_next() -> f32 {
+    g_lcg = g_lcg * 6364136223846793005 + 1442695040888963407;
+    val v: i64 = (g_lcg >> 40) & 0xFFFFFF;
+    return (((v as f64) - 8388608.0) / 8388608.0) as f32;
+}
+
+fn fill(n: i64) -> Vec<f32> {
+    var v: Vec<f32> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        v.push(lcg_next());
+        i = i + 1;
+    }
+    return v;
+}
+
+@wrapping
+fn raw_of(v: &Vec<f32>) -> i64 {
+    var p: i64 = 0;
+    // SAFETY: room for v.len() f32, each written below; freed by main
+    unsafe {
+        p = p_malloc(v.len() * 4 + 64);
+    }
+    var i: i64 = 0;
+    while i < v.len() {
+        // SAFETY: element i of the block
+        unsafe {
+            *((p + i * 4) as *mut f32) = v.get(i);
+        }
+        i = i + 1;
+    }
+    return p;
+}
+
+@wrapping
+fn raw_bits(p: i64, i: i64) -> i64 {
+    var x: f32 = 0.0 as f32;
+    // SAFETY: element i of a block of n * n f32
+    unsafe {
+        x = *((p + i * 4) as *mut f32);
+    }
+    return f32_bits(x);
+}
+
+@wrapping
+fn write_rows(prefix: str, n: i64, raw: i64, c: &Vec<f32>) -> bool {
+    var part: i64 = 0;
+    var row: i64 = 0;
+    while row < n {
+        var rows: i64 = n - row;
+        if rows > 256 {
+            rows = 256;
+        }
+        var bytes: Vec<i64> = Vec::new();
+        var i: i64 = row * n;
+        while i < (row + rows) * n {
+            var bits: i64 = 0;
+            if raw != 0 {
+                bits = raw_bits(raw, i);
+            } else {
+                bits = f32_bits(c.get(i));
+            }
+            bytes.push(bits & 0xFF);
+            bytes.push((bits >> 8) & 0xFF);
+            bytes.push((bits >> 16) & 0xFF);
+            bytes.push((bits >> 24) & 0xFF);
+            i = i + 1;
+        }
+        if file_write_bytes(prefix + "." + int_to_str(part) + ".f32", bytes) != 0 {
+            return false;
+        }
+        part = part + 1;
+        row = row + rows;
+    }
+    return true;
+}
+
+fn main() -> i64 {
+    var n: i64 = 256;
+    match arg_at(1) {
+        Option::Some(s) => {
+            n = str_parse_int(s);
+        }
+        Option::None => {
+        }
+    }
+    var mode: str = "vec";
+    match arg_at(2) {
+        Option::Some(s) => {
+            mode = s;
+        }
+        Option::None => {
+        }
+    }
+    var prefix: str = "";
+    match arg_at(3) {
+        Option::Some(s) => {
+            prefix = s;
+        }
+        Option::None => {
+        }
+    }
+    val is_raw: bool = mode == "raw" || mode == "rawpar";
+    val is_par: bool = mode == "par" || mode == "rawpar";
+    if !is_raw && !is_par && mode != "vec" {
+        print("blas_bench: mode is vec, par, raw or rawpar\n");
+        return 2;
+    }
+    var threads: i64 = 1;
+    if is_par {
+        threads = par_threads();
+    }
+    val a: Vec<f32> = fill(n * n);
+    val b: Vec<f32> = fill(n * n);
+    val zeros: Vec<f32> = Vec::filled(n * n, 0.0 as f32);
+    var c: Vec<f32> = Vec::new();
+    var ra: i64 = 0;
+    var rb: i64 = 0;
+    var rc: i64 = 0;
+    if is_raw {
+        ra = raw_of(&a);
+        rb = raw_of(&b);
+        rc = raw_of(&zeros);
+    }
+    var min_runs: i64 = 3;
+    match env_var("BLAS_BENCH_RUNS") {
+        Option::Some(s) => {
+            if str_len(s) > 0 {
+                min_runs = str_parse_int(s);
+            }
+        }
+        Option::None => {
+        }
+    }
+    var best: i64 = 0;
+    var spent: i64 = 0;
+    var runs: i64 = 0;
+    while runs < min_runs || spent < 300000 {
+        if is_raw {
+            // SAFETY: n * n f32 zeros in the block of rc
+            unsafe {
+                p_memset(rc, 0, n * n * 4);
+            }
+        }
+        val t0: i64 = p_clock_now_us();
+        if mode == "vec" {
+            c = blas_fides_sgemm_ref(n, n, n, 1.0 as f32, &a, &b, 0.0 as f32, &zeros);
+        } else if mode == "par" {
+            c = blas_fides_sgemm_par(n, n, n, 1.0 as f32, &a, &b, 0.0 as f32, &zeros);
+        } else if mode == "raw" {
+            // SAFETY: three blocks of n * n f32 made above
+            unsafe {
+                blas_fides_sgemm_raw(n, n, n, ra, rb, rc);
+            }
+        } else {
+            // SAFETY: as above
+            unsafe {
+                blas_fides_sgemm_raw_par(n, n, n, ra, rb, rc);
+            }
+        }
+        val dt: i64 = p_clock_now_us() - t0;
+        if runs == 0 || dt < best {
+            best = dt;
+        }
+        spent = spent + dt;
+        runs = runs + 1;
+        if runs >= 200 {
+            break;
+        }
+    }
+    if best < 1 {
+        best = 1;
+    }
+    val gf: f64 = 2.0 * (n as f64) * (n as f64) * (n as f64) / (best as f64) / 1000.0;
+    print("GEMM " + mode + " N " + int_to_str(n) + " threads " + int_to_str(threads) + " us "
+        + int_to_str(best) + " gflops " + float_to_str(gf) + "\n");
+    if str_len(prefix) > 0 {
+        if !write_rows(prefix, n, rc, &c) {
+            print("could not write " + prefix + "\n");
+            return 1;
+        }
+        print("WROTE " + prefix + "\n");
+    }
+    if is_raw {
+        // SAFETY: the three blocks of raw_of, not used after this
+        unsafe {
+            p_free(ra);
+            p_free(rb);
+            p_free(rc);
+        }
+    }
+    return 0;
+}

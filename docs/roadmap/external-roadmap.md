@@ -87,6 +87,11 @@ cross-references still work. None of these blocks a release.
   - [ ] Lab exercises, using the playground.
   - [ ] Partner with at least one university to teach it (also the L10 exit
         criterion).
+  Dec 7: the repo side is verified — `python3 tests/course/check_labs.py
+        --structure-only` passes 13/13 labs, and lab01 runs clean with
+        release/fid.exe (13 weeks of notes in docs/course/, 13 labs with
+        starter/solution/expected.txt). Still open: a university partner
+        (external).
 - [ ] **AD22. The book in print**: free online, paid print and ebook (from
       roadmap.md L10B). The book itself, `docs/book/`, is code-side work
       (competitive AD6).

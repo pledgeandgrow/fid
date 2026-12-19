@@ -46,7 +46,7 @@ source .fd
   │ reach.fd, lower.fd, ir.fd ..... SSA IR with ownership (proposal 0004)
   │ lockcheck.fd .................. lock-order cycles are errors
   ├─ run ............ interp.fd (IR interpreter)
-  ├─ ccompile ....... codegen_c.fd → C compiler            (no IR optimizer)
+  ├─ ccompile ....... codegen_c.fd → C compiler            (mid-end opt-in)
   ├─ emit (Windows) . iropt.fd → pe_ir*.fd → PE
   ├─ emit --target *-linux|*-macos, --nat, Cortex-M
   │                 iropt.fd → rules.fd → egraph.fd → machine layer
@@ -124,10 +124,12 @@ optimizer; `fid verify` and `FID_VERIFY=1` run irverify.fd on it.
 
 iropt.fd, iropt_me.fd and ssa.fd, then rules.fd and egraph.fd on the
 machine layer: [optimization.md](optimization.md) owns them (passes,
-defaults, switches, the facts they use). The C path runs no IR optimizer:
-the C compiler optimizes. checks.fd's range and counted-loop analysis,
-which removes bounds and overflow checks it proves cannot fail, runs on
-every compiled path.
+defaults, switches, the facts they use). The C path leaves the mid-end off
+by default and lets the C compiler optimize; `ccompile --iropt`,
+`dump-c --iropt`, `FID_C_IROPT=1` or `--fid-opt aggressive` runs the same
+pass manager before C generation. checks.fd's range and counted-loop
+analysis, which removes bounds and overflow checks it proves cannot fail,
+runs on every compiled path.
 
 ## Backends
 
@@ -189,8 +191,9 @@ are archived in [docs/archive/file-analysis/](../archive/file-analysis/).
 
 ## Compile time
 
-What `fid` reuses or runs in parallel so a build is faster. None of it
-changes the output: each has a switch to compare against the slow path.
+What `fid` reuses or runs in parallel so a build is faster. None of it is
+allowed to change the output, and each mechanism has a switch to compare
+against the slow path; known current exceptions are called out below.
 Front-end and mid-end speed (parallel imports, mono and comptime
 skipping) are in [compiler-speed.md](compiler-speed.md); the build cache,
 the import cache, `ccompile --inc` and `fid serve` in
@@ -201,10 +204,12 @@ the import cache, `ccompile --inc` and `fid serve` in
 
 `fid emit` on the machine layer (nat_ir.fd, section "CS6") keeps each
 function's bytes, fixups by name and debug rows in a cache file; a later
-build replays a function whose key matches instead of compiling it. A
-replayed image is byte for byte the image a build without the cache makes.
-pe_ir has its own cache, `<output>.fides-fncache.pe`
-(tests/nattools/pe_fncache_check.sh).
+build replays a function whose key matches instead of compiling it. The
+on-disk cache is designed and gated so a replayed image is byte for byte the
+image a build without the cache makes. The separate in-memory `fid serve`
+path is not there yet: its second memory-cache image differed in the Dec 5
+check (see [incremental.md](incremental.md)). pe_ir has its own cache,
+`<output>.fides-fncache.pe` (tests/nattools/pe_fncache_check.sh).
 
 Where it is (`nc_path_pick`):
 

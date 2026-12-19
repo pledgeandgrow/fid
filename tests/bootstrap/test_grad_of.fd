@@ -1,0 +1,148 @@
+// test_grad_of.fd -- AI69: `grad_of(f)` is the gradient of a function as a
+// value: stored, passed to a function, called, taken of a closure and with
+// respect to a later parameter. Ten functions, each checked against the
+// gradient written by hand.
+// The tape is the interpreter's and the C runtime's (as test_fc128_mul_matmul_grad.fd).
+//@ backends: run,ccompile
+// Expected: PASS
+
+use tensor;
+use math;
+
+fn pair(a: f64, b: f64) -> Tensor {
+    var s: Vec<i64> = Vec::new();
+    s.push(1);
+    s.push(2);
+    var d: Vec<i64> = Vec::new();
+    d.push(0);
+    d.push(0);
+    val t: Tensor = from_vec(d, s);
+    var at: Vec<i64> = Vec::new();
+    at.push(0);
+    at.push(0);
+    set(t, at, a);
+    at.set(1, 1);
+    set(t, at, b);
+    return t;
+}
+
+fn at2(t: Tensor, i: i64) -> f64 {
+    var at: Vec<i64> = Vec::new();
+    at.push(0);
+    at.push(i);
+    return get(t, at);
+}
+
+fn near(a: f64, b: f64) -> bool {
+    var d: f64 = a - b;
+    if d < 0.0 {
+        d = 0.0 - d;
+    }
+    return d < 0.000000001;
+}
+
+fn check(name: str, g: Tensor, e0: f64, e1: f64) {
+    if near(at2(g, 0), e0) && near(at2(g, 1), e1) {
+        println(name + " ok");
+    } else {
+        println(name + " WRONG " + float_to_str(at2(g, 0)) + " " + float_to_str(at2(g, 1)));
+    }
+}
+
+// 1. sum(x): gradient 1
+@differentiable
+fn f_sum(x: Tensor) -> f64 {
+    return sum(x);
+}
+
+// 2. sum(relu(x)): 1 where x > 0
+@differentiable
+fn f_relu(x: Tensor) -> f64 {
+    return sum(relu(x));
+}
+
+// 3. sum(x * x): 2x
+@differentiable
+fn f_square(x: Tensor) -> f64 {
+    return sum(mul(x, x));
+}
+
+// 4. sum(3x): 3
+@differentiable
+fn f_scale(x: Tensor) -> f64 {
+    return sum(scale(x, 3.0));
+}
+
+// 5. sum(x + x): 2
+@differentiable
+fn f_add(x: Tensor) -> f64 {
+    return sum(add(x, x));
+}
+
+// 6. sum(x - 2x) = -sum(x): -1
+@differentiable
+fn f_sub(x: Tensor) -> f64 {
+    return sum(sub(x, scale(x, 2.0)));
+}
+
+// 7. mean(x): 1 / n
+@differentiable
+fn f_mean(x: Tensor) -> f64 {
+    return mean(x);
+}
+
+// 8. sum(sigmoid(x)): s (1 - s)
+@differentiable
+fn f_sigmoid(x: Tensor) -> f64 {
+    return sum(sigmoid(x));
+}
+
+// 9. sum(x * w), with respect to w (parameter 1): x
+@differentiable
+fn f_weighted(x: Tensor, w: Tensor) -> f64 {
+    return sum(mul(x, w));
+}
+
+// 10. sum(relu(-x)): -1 where x < 0
+@differentiable
+fn f_neg_relu(x: Tensor) -> f64 {
+    return sum(relu(scale(x, -1.0)));
+}
+
+fn apply(df: fn(Tensor) -> Tensor, x: Tensor) -> Tensor {
+    return df(x);
+}
+
+fn sig(v: f64) -> f64 {
+    return 1.0 / (1.0 + math_exp(0.0 - v));
+}
+
+fn main() -> i64 {
+    val x: Tensor = pair(1.5, -2.0);
+    val w: Tensor = pair(4.0, 0.5);
+
+    // stored, then called
+    val d_sum = grad_of(f_sum);
+    check("sum", d_sum(x), 1.0, 1.0);
+    // called at once
+    check("relu", grad_of(f_relu)(x), 1.0, 0.0);
+    // passed to a function
+    check("square", apply(grad_of(f_square), x), 3.0, -4.0);
+    check("scale", apply(grad_of(f_scale), x), 3.0, 3.0);
+    val d_add = grad_of(f_add);
+    check("add", d_add(x), 2.0, 2.0);
+    check("sub", grad_of(f_sub)(x), -1.0, -1.0);
+    check("mean", grad_of(f_mean)(x), 0.5, 0.5);
+    val s0: f64 = sig(1.5);
+    val s1: f64 = sig(-2.0);
+    check("sigmoid", grad_of(f_sigmoid)(x), s0 * (1.0 - s0), s1 * (1.0 - s1));
+    check("neg_relu", grad_of(f_neg_relu)(x), 0.0, -1.0);
+    // with respect to the second parameter
+    val d_w = grad_of(f_weighted, 1);
+    check("weighted", d_w(x, w), 1.5, -2.0);
+    // a closure over a parameter of the model
+    val loss = fn(v: Tensor) -> f64 { return f_weighted(v, w); };
+    val d_loss = grad_of(loss);
+    check("closure", d_loss(x), 4.0, 0.5);
+    return 0;
+}

@@ -1,0 +1,144 @@
+// OM180: every scalar Vec layout uses the same element-word semantics.
+// Owned, tagged and compound elements keep core's fallback; endianness is
+// checked through the element address rather than assumed to be little-endian.
+//
+// Expected output:
+// i8 -127 -8 / u8 255 7
+// i16 -32768 -2 / u16 65535 258
+// i32 -2147483648 -3 / u32 4294967295 9
+// i64 -9223372036854775808 / u64 18446744073709551615
+// bool true false
+// f32 1.5 -2.25 / f64 1.25 -3.5
+// ptr 6 42
+// fn 7 12 7
+// str first third
+// alias 10 999 / 10 -7 / 1000
+// struct 1 2 / 8 9
+// endian ok
+
+fn add(a: i64, b: i64) -> i64 {
+    return a + b;
+}
+
+fn mul(a: i64, b: i64) -> i64 {
+    return a * b;
+}
+
+struct Pair {
+    a: i64,
+    b: i64,
+}
+
+fn main() {
+    var i8s: Vec<i8> = Vec::new();
+    i8s.push(-127);
+    i8s.push(12);
+    i8s.set(1, -8);
+    var u8s: Vec<u8> = Vec::new();
+    u8s.push(255);
+    u8s.push(1);
+    u8s.set(1, 7);
+    println(f"i8 {i8s.get(0)} {i8s.get(1)} / u8 {u8s.get(0)} {u8s.get(1)}");
+
+    var i16s: Vec<i16> = Vec::new();
+    i16s.push(-32768);
+    i16s.push(12);
+    i16s.set(1, -2);
+    var u16s: Vec<u16> = Vec::new();
+    u16s.push(65535);
+    u16s.push(1);
+    u16s.set(1, 258);
+    println(f"i16 {i16s.get(0)} {i16s.get(1)} / u16 {u16s.get(0)} {u16s.get(1)}");
+
+    var i32s: Vec<i32> = Vec::new();
+    i32s.push(-2147483648);
+    i32s.push(12);
+    i32s.set(1, -3);
+    var u32s: Vec<u32> = Vec::new();
+    u32s.push(4294967295);
+    u32s.push(1);
+    u32s.set(1, 9);
+    println(f"i32 {i32s.get(0)} {i32s.get(1)} / u32 {u32s.get(0)} {u32s.get(1)}");
+
+    var i64s: Vec<i64> = Vec::new();
+    i64s.push(-9223372036854775807 - 1);
+    var u64s: Vec<u64> = Vec::new();
+    u64s.push(18446744073709551615);
+    println(f"i64 {i64s.get(0)} / u64 {u64s.get(0)}");
+
+    var bools: Vec<bool> = Vec::new();
+    bools.push(true);
+    bools.push(false);
+    bools.set(1, false);
+    println(f"bool {bools.get(0)} {bools.get(1)}");
+
+    var f32s: Vec<f32> = Vec::new();
+    f32s.push(1.5);
+    f32s.push(0.5);
+    f32s.set(1, -2.25);
+    var f64s: Vec<f64> = Vec::new();
+    f64s.push(1.25);
+    f64s.push(0.5);
+    f64s.set(1, -3.5);
+    println(f"f32 {f32s.get(0)} {f32s.get(1)} / f64 {f64s.get(0)} {f64s.get(1)}");
+
+    var x: i64 = 1;
+    var y: i64 = 2;
+    var ptrs: Vec<*mut i64> = Vec::new();
+    unsafe {
+        ptrs.push(&mut x as *mut i64);
+        ptrs.push(&mut y as *mut i64);
+        val p0 = ptrs.get(0);
+        *p0 = 6;
+        ptrs.set(1, &mut x as *mut i64);
+        val p1 = ptrs.get(1);
+        *p1 += 36;
+    }
+    println(f"ptr {x} {y}");
+
+    var fns: Vec<fn(i64, i64) -> i64> = Vec::new();
+    fns.push(add);
+    fns.push(mul);
+    val f0 = fns.get(0);
+    val f1 = fns.get(1);
+    fns.set(1, add);
+    val f2 = fns.get(1);
+    println(f"fn {f0(3, 4)} {f1(3, 4)} {f2(3, 4)}");
+
+    var strs: Vec<str> = Vec::new();
+    strs.push("first");
+    strs.push("second");
+    strs.set(1, "third");
+    println(f"str {strs.get(0)} {strs.get(1)}");
+
+    var original: Vec<i16> = Vec::new();
+    var n: i64 = 0;
+    while n < 1000 {
+        original.push((n % 1000) as i16);
+        n = n + 1;
+    }
+    var shared = original;
+    shared.set(999, -7);
+    println(f"alias {original.get(0)} {original.get(999)} / {shared.get(0)} {shared.get(999)} / {original.len()}");
+
+    var pairs: Vec<Pair> = Vec::new();
+    pairs.push(Pair { a: 1, b: 2 });
+    val before = pairs.get(0);
+    pairs.set(0, Pair { a: 8, b: 9 });
+    val after = pairs.get(0);
+    println(f"struct {before.a} {before.b} / {after.a} {after.b}");
+
+    var endian: Vec<u16> = Vec::new();
+    endian.push(258);
+    val ep: *mut u8 = Vec_elem_addr(endian, 0, 0, 0) as *mut u8;
+    unsafe {
+        val b0 = *ep;
+        val ep1: *mut u8 = (ep as i64 + 1) as *mut u8;
+        val b1 = *ep1;
+        if (b0 == 2 && b1 == 1) || (b0 == 1 && b1 == 2) {
+            println("endian ok");
+        } else {
+            println(f"endian bad {b0} {b1}");
+        }
+    }
+}

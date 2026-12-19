@@ -17,6 +17,7 @@ module compiler::lexer;
 use vec;
 use core;
 use compiler::token;
+use compiler::sym;
 // --- Lexer ----------------------------------------------------------------
 
 pub struct Lexer {
@@ -32,12 +33,16 @@ pub struct Lexer {
     /// (a lexer on a worker thread, lex_text_alone); 0: the shared
     /// g_lex_not_kw (one thread).
     pub own_kw: i64,
+    /// Proposal 0010: the text of the number just read when it is an
+    /// integer past 64 bits that fits 128 (decimal digits, or `0x...`);
+    /// "" otherwise. tokenize turns it into a call of stdlib/wide.fd.
+    pub wide_lit: str,
 }
 
 impl Lexer {
     pub fn new(source: str) -> Lexer {
         return Lexer {
-            source: source, src_len: str_len(source), pos: 0, line: 1, col: 1, errors: Vec::new(), own_kw: 0,
+            source: source, src_len: str_len(source), pos: 0, line: 1, col: 1, errors: Vec::new(), own_kw: 0, wide_lit: "",
         };
     }
 
@@ -81,11 +86,13 @@ impl Lexer {
                 tokens.push(self.read_field_index());
             } else if lex_is_digit(c) {
                 tokens.push(self.read_number());
+                self.wide_number(&mut tokens);
                 self.read_number_suffix(&mut tokens);
             } else if c == 46 && lex_is_digit(self.peek_at(1)) && !lex_ends_operand(tokens) {
                 // CN58: `.5` is 0.5 where an operand starts (after `x` or
                 // `)` a `.` stays field access, so `p.0` keeps its error)
                 tokens.push(self.read_number());
+                self.wide_number(&mut tokens);
                 self.read_number_suffix(&mut tokens);
             } else if c == 34 {
                 // '"'
@@ -363,7 +370,7 @@ impl Lexer {
         while self.pos < self.src_len && (lex_is_alphanumeric(self.peek()) || self.peek() == 95) {
             name = name + byte_to_str(self.advance());
         }
-        return token_new(TokenKind::Lifetime(name), line, col);
+        return token_new(TokenKind::Lifetime(sym_intern(name)), line, col);
     }
 
     /// R1.7: char literal 'c' -> IntLit holding the Unicode scalar value, so it
@@ -471,7 +478,7 @@ impl Lexer {
 
         // Extract the identifier directly from the source string
         // instead of building it char-by-char with str_concat (O(n^2)).
-        var s: str = str_slice_len(self.source, self.src_len, start_pos, self.pos);
+        var s: str = sym_intern(str_slice_len(self.source, self.src_len, start_pos, self.pos));
         var kind: TokenKind = keyword_or_ident_own(self.own_kw, s);
         return token_new(kind, line, col);
     }
@@ -684,8 +691,43 @@ impl Lexer {
     /// digits in `radix` without its prefix or `_`, `text` as written.
     fn check_int_fits(self: &mut Lexer, digits: str, radix: i64, text: str, line: i64, col: i64) {
         if lex_int_too_big(digits, radix) {
-            self.errors.push(lex_error(line, col, "integer literal " + text + " does not fit in 64 bits\n    Fix: no integer type holds 2^64 or more (u64::MAX is 18446744073709551615); for a bigger number use a float such as 1.0e20, or a big-integer type"));
+            // Proposal 0010: up to 128 bits it is an i128 / u128 literal
+            if radix == 10 && lex_dec_fits(digits, "340282366920938463463374607431768211455") {
+                self.wide_lit = digits;
+                return;
+            }
+            if radix == 16 && lex_sig_digits(digits) <= 32 {
+                self.wide_lit = "0x" + digits;
+                return;
+            }
+            var lim: str = "64";
+            if radix == 10 || radix == 16 {
+                lim = "128";
+            }
+            self.errors.push(lex_error(line, col, "integer literal " + text + " does not fit in " + lim + " bits\n    Fix: a decimal or 0x literal is at most 128 bits (u128::MAX is 340282366920938463463374607431768211455), a 0b or 0o one 64; for a bigger number use a float such as 1.0e40"));
         }
+    }
+
+    /// Proposal 0010: the number token just pushed, when it was past 64
+    /// bits (self.wide_lit), becomes `__i128_lit("digits")`, or
+    /// `__u128_lit("digits")` when it does not fit an i128: calls of
+    /// stdlib/wide.fd that give the value (as `b"..."` is `str_bytes(..)`).
+    fn wide_number(self: &mut Lexer, tokens: &mut Vec<Token>) {
+        if str_len(self.wide_lit) == 0 {
+            return;
+        }
+        val text: str = self.wide_lit;
+        self.wide_lit = "";
+        val num: Token = tokens.get(tokens.len() - 1);
+        tokens.pop();
+        var fname: str = "__u128_lit";
+        if lex_wide_fits_signed(text) {
+            fname = "__i128_lit";
+        }
+        tokens.push(token_new(TokenKind::Ident(fname), num.line, num.col));
+        tokens.push(token_new(TokenKind::LParen, num.line, num.col));
+        tokens.push(token_new(TokenKind::StringLit(text), num.line, num.col));
+        tokens.push(token_new(TokenKind::RParen, num.line, num.col));
     }
 
     /// BG296: a 0x / 0b / 0o literal needs at least one digit, and a letter
@@ -801,7 +843,7 @@ impl Lexer {
             self.errors.push(lex_error(line, col, "unterminated f-string\n    Fix: end the f-string with `\"` on the same line (write \\n for a line break), and close each `{` with `}`"));
         }
 
-        return token_new(TokenKind::FString(lex_acc_done(&parts, s)), line, col);
+        return token_new(TokenKind::FString(sym_intern_literal(lex_acc_done(&parts, s))), line, col);
     }
 
     fn read_string(self: &mut Lexer) -> Token {
@@ -871,7 +913,7 @@ impl Lexer {
             self.errors.push(lex_error(line, col, "unterminated string\n    Fix: end the string with `\"`; write \\\" for a quote inside it and \\n for a line break"));
         }
 
-        return token_new(TokenKind::StringLit(lex_acc_done(&parts, s)), line, col);
+        return token_new(TokenKind::StringLit(sym_intern_literal(lex_acc_done(&parts, s))), line, col);
     }
 
     /// Read a raw string: r"..." or r#"..."# (with N hash signs).
@@ -923,7 +965,7 @@ impl Lexer {
                         // consume each '#'
                         j = j + 1;
                     }
-                    return token_new(TokenKind::StringLit(lex_acc_done(&parts, s)), line, col);
+                    return token_new(TokenKind::StringLit(sym_intern_literal(lex_acc_done(&parts, s))), line, col);
                 }
             }
             // FC86: a run of plain bytes as one slice (it stops at a `\`
@@ -933,7 +975,7 @@ impl Lexer {
         }
 
         self.errors.push(lex_error(line, col, "unterminated raw string\n    Fix: end it with `\"` followed by as many # as after the r that opened it, as in r#\"a \"b\" c\"#"));
-        return token_new(TokenKind::StringLit(lex_acc_done(&parts, s)), line, col);
+        return token_new(TokenKind::StringLit(sym_intern_literal(lex_acc_done(&parts, s))), line, col);
     }
 
     fn read_operator(self: &mut Lexer) -> Token {
@@ -1743,12 +1785,69 @@ fn lex_suffix_bits(s: str) -> i64 {
     if s == "i64" || s == "u64" || s == "f64" || s == "usize" || s == "isize" {
         return 64;
     }
+    // proposal 0010
+    if s == "i128" || s == "u128" {
+        return 128;
+    }
     return 0;
+}
+
+/// The number of digits of `d` after its leading zeros.
+fn lex_sig_digits(d: str) -> i64 {
+    var n: i64 = str_len(d);
+    var i: i64 = 0;
+    while i < n && str_byte_at(d, i) == 48 {
+        i = i + 1;
+    }
+    return n - i;
+}
+
+/// Whether the decimal digits `d` are a number of at most `max` (decimal
+/// digits too, no leading zero).
+fn lex_dec_fits(d: str, max: str) -> bool {
+    var n: i64 = str_len(d);
+    var i: i64 = 0;
+    while i < n && str_byte_at(d, i) == 48 {
+        i = i + 1;
+    }
+    val sig: i64 = n - i;
+    val mlen: i64 = str_len(max);
+    if sig != mlen {
+        return sig < mlen;
+    }
+    var k: i64 = 0;
+    while k < mlen {
+        val a: i64 = str_byte_at(d, i + k);
+        val b: i64 = str_byte_at(max, k);
+        if a != b {
+            return a < b;
+        }
+        k = k + 1;
+    }
+    return true;
+}
+
+/// Proposal 0010: whether the 128-bit literal `text` (decimal digits or
+/// `0x` and hex digits) fits an i128 (it is at most 2^127 - 1).
+fn lex_wide_fits_signed(text: str) -> bool {
+    if str_starts_with(text, "0x") {
+        val h: str = str_slice(text, 2, str_len(text));
+        val sig: i64 = lex_sig_digits(h);
+        if sig != 32 {
+            return sig < 32;
+        }
+        // the top hex digit is below 8
+        return str_byte_at(h, str_len(h) - 32) < 56;
+    }
+    return lex_dec_fits(text, "170141183460469231731687303715884105727");
 }
 
 /// CN58: whether the literal `v` (as lexed: never negative, a minus is an
 /// operator) fits the suffix's type.
 fn lex_fits_suffix(v: i64, suffix: str, bits: i64) -> bool {
+    if bits == 128 {
+        return true;
+    }
     if bits == 64 {
         if str_starts_with(suffix, "u") || suffix == "usize" {
             return true;

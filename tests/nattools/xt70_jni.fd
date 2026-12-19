@@ -1,0 +1,117 @@
+// XT70 (docs/roadmap/target-roadmap.md): JNI entry points. `@jni("pkg.Class")`
+// on a function exports it from a shared library (XT69) under the name the
+// Java VM resolves a native method by: `Java_`, the mangled class name, `_`,
+// the mangled method name (JNI specification, "Resolving Native Method
+// Names": `.` is `_`, `_` is `_1`, `;` is `_2`, `[` is `_3`, any other
+// character that is not an ASCII letter or digit is `_0xxxx`, its UTF-16
+// code unit in lower-case hex). The method name is the function's, or the
+// annotation's second argument. Overloaded native methods (one name, several
+// argument lists) have the long name: the short one, `__`, and the mangled
+// argument signature of the method's descriptor, which the annotation's
+// third argument gives: `@jni("org.fides.Demo", "sum", "II")` is
+// `Java_org_fides_Demo_sum__II` (`/` is `_`, `;` is `_2`, `[` is `_3`).
+// Two `@jni` functions of one class and method without a signature are an
+// error (xt70_jni_clash.fd). The function takes what the VM passes: the
+// JNIEnv pointer, the object (or the class of a static method), then the
+// method's arguments (jint is i32, jlong i64, jdouble f64, a reference a
+// word).
+//   fid build tests/nattools/xt70_jni.fd --shared --target aarch64-android -o libxt70.so
+// tests/nattools/xt70_jni_harness.c loads the library and calls each
+// function the way a VM does, with a JNIEnv whose function table has
+// GetVersion, NewStringUTF, GetStringUTFChars, ReleaseStringUTFChars and
+// GetArrayLength at the specification's slots (stdlib/jni.fd's constants).
+// In Java:
+//   package org.fides;
+//   class Demo {
+//       static native int add(int a, int b);
+//       native int jniVersion();
+//       native String greet(String who);
+//       native int length(int[] a);
+//       static native long under_score(long x);
+//       static native double größe(double x);
+//       static native int sum();
+//       static native int sum(int a, int b);
+//       static native int sum(int[] a, String s);
+//   }
+use jni;
+
+/// Slot `index` of the JNIEnv's function table, called with `env` first.
+@unsafe
+fn env_call1(env: i64, index: i64) -> i64 {
+    val f: fn(i64) -> i64 = jni_read_table_entry(env, index) as fn(i64) -> i64;
+    return f(env);
+}
+
+@unsafe
+fn env_call2(env: i64, index: i64, a: i64) -> i64 {
+    val f: fn(i64, i64) -> i64 = jni_read_table_entry(env, index) as fn(i64, i64) -> i64;
+    return f(env, a);
+}
+
+@unsafe
+fn env_call3(env: i64, index: i64, a: i64, b: i64) -> i64 {
+    val f: fn(i64, i64, i64) -> i64 = jni_read_table_entry(env, index) as fn(i64, i64, i64) -> i64;
+    return f(env, a, b);
+}
+
+@jni("org.fides.Demo")
+fn add(env: i64, cls: i64, a: i32, b: i32) -> i32 {
+    return a + b;
+}
+
+@jni("org.fides.Demo", "jniVersion")
+@unsafe
+fn demo_version(env: i64, this: i64) -> i32 {
+    return env_call1(env, JNI_FN_GET_VERSION) as i32;
+}
+
+/// "hello, <who>" as a new java.lang.String: GetStringUTFChars, the text
+/// built on the Fides heap, ReleaseStringUTFChars, NewStringUTF.
+@jni("org.fides.Demo")
+@unsafe
+fn greet(env: i64, this: i64, who: i64) -> i64 {
+    val chars: i64 = env_call3(env, JNI_FN_GET_STRING_UTF_CHARS, who, 0);
+    val name: str = str_from_bytes(jni_cbuf_read(chars));
+    val _rel: i64 = env_call3(env, JNI_FN_RELEASE_STRING_UTF_CHARS, who, chars);
+    val text: str = "hello, " + name;
+    val buf: i64 = jni_cbuf(jni_mutf8_encode(text));
+    val out: i64 = env_call2(env, JNI_FN_NEW_STRING_UTF, buf);
+    jni_cbuf_free(buf);
+    return out;
+}
+
+@jni("org.fides.Demo")
+@unsafe
+fn length(env: i64, this: i64, arr: i64) -> i32 {
+    return env_call2(env, JNI_FN_GET_ARRAY_LENGTH, arr) as i32;
+}
+
+@jni("org.fides.Demo")
+fn under_score(env: i64, cls: i64, x: i64) -> i64 {
+    return x * 3;
+}
+
+@jni("org.fides.Demo", "größe")
+fn groesse(env: i64, cls: i64, x: f64) -> f64 {
+    return x / 2.0;
+}
+
+// An overloaded method: each has the long name, with its argument signature
+@jni("org.fides.Demo", "sum", "")
+fn sum_none(env: i64, cls: i64) -> i32 {
+    return 0 - 1;
+}
+
+@jni("org.fides.Demo", "sum", "II")
+fn sum_ints(env: i64, cls: i64, a: i32, b: i32) -> i32 {
+    return a + b;
+}
+
+@jni("org.fides.Demo", "sum", "[ILjava/lang/String;")
+@unsafe
+fn sum_array(env: i64, cls: i64, arr: i64, s: i64) -> i32 {
+    val chars: i64 = env_call3(env, JNI_FN_GET_STRING_UTF_CHARS, s, 0);
+    val n: i64 = jni_cbuf_read(chars).len();
+    val _rel: i64 = env_call3(env, JNI_FN_RELEASE_STRING_UTF_CHARS, s, chars);
+    return (env_call2(env, JNI_FN_GET_ARRAY_LENGTH, arr) * 100 + n) as i32;
+}

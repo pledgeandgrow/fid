@@ -1,0 +1,61 @@
+// XT40 (tests/wasm/debug-check.sh): `fid wasm -g` writes DWARF custom
+// sections whose line rows name these lines. A line marked `// ROW` must
+// have a row of this file in .debug_line; `// DECL <name>` is the line
+// DW_AT_decl_line of function <name> must give. The last call stores
+// through a null pointer: the trap's trace under wasmtime names
+// debug_lines.fd and the line marked `// TRAP`.
+//
+// Expected output:
+// 3628800
+// 55
+// 12
+// before
+
+fn fact(n: i64) -> i64 { // DECL fact
+    if n <= 1 {
+        return 1;
+    }
+    return n * fact(n - 1); // ROW
+}
+
+fn fib(n: i64) -> i64 { // DECL fib
+    var a: i64 = 0;
+    var b: i64 = 1;
+    var i: i64 = 0;
+    while i < n {
+        val t: i64 = a + b; // ROW
+        a = b;
+        b = t;
+        i = i + 1; // ROW
+    }
+    return a;
+}
+
+struct Acc {
+    total: i64,
+}
+
+impl Acc {
+    fn add(self: &mut Acc, x: i64) { // DECL Acc_add
+        self.total = self.total + x; // ROW
+    }
+}
+
+@unsafe
+fn poke(p: *mut i64) { // DECL poke
+    *p = 42; // TRAP
+}
+
+fn main() { // DECL main
+    println(int_to_str(fact(10))); // ROW
+    println(int_to_str(fib(10))); // ROW
+    var acc: Acc = Acc { total: 5 };
+    acc.add(7); // ROW
+    println(int_to_str(acc.total)); // ROW
+    println("before"); // ROW
+    unsafe {
+        var q: *mut i64 = 0;
+        poke(q); // ROW
+    }
+    println("after");
+}

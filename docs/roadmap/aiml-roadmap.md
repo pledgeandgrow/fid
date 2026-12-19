@@ -147,19 +147,6 @@ add, sub, mul, div and sqrt on the three backends, in f32 and in f64.
       Left: `e ~> q8` syntax, the reference byte layout, and GGUF's exact
       block order when AI27 lands.
 
-- [ ] AI9. Operators on tensors (M, a decision first).
-      `a + b`, `a * w`, `a @ w`, `-a`, the comparisons (a bool tensor) and
-      `+=`, through a trait implemented in `impl` blocks. The decision:
-      which operators, whether `@` joins the language, and how they meet
-      the checked arithmetic. Until it is taken, the pipe reads well
-      enough: `x |> linear(w, b) |> relu`.
-      Today: the reference has no operator overloading; every tensor
-      operation is a function call.
-      Done when: a program written with operators and the same program
-      with calls give the oracle's results on the three backends, the
-      reference states precedence and the rules, `fid fmt` handles them,
-      and three conformance tests (`//! error:`) reject a misuse.
-
 - [~] AI12. The same bits on every path (M).
       Every reduction (sum, dot, matmul, softmax, a norm) returns the same
       bits whatever the backend, the thread count (AI18) and the vector
@@ -224,7 +211,7 @@ PyTorch, and the GEMM is within 2 times OpenBLAS.
 
       Open clauses Nov 29: the OpenBLAS FFI path itself is unverified (the machine's only libscipy_openblas64 is ILP64, the bindings are the 32-bit cblas interface); Linux and macOS runs are CI's, not yet made.
 
-- [ ] AI15. A blocked f32 GEMM written in Fides (L).
+- [~] AI15. A blocked f32 GEMM written in Fides (L).
       Packed panels, a micro-kernel on the f32 lanes of AI16, blocking for
       the L2 cache; single-threaded within 2 times OpenBLAS on the same
       CPU from N = 256 to 4096. The C path and the native paths are
@@ -243,6 +230,25 @@ PyTorch, and the GEMM is within 2 times OpenBLAS.
       contiguous f32, generated C keeps mutable locals in memory, and the
       compiler has no f32 vector lane type/vectorizer. L2 blocking and the
       full N=256..4096 comparison remain open.
+      Dec 18 (L2 blocking written; the bar met on one build only):
+      `stdlib/blas.fd` has the GotoBLAS loop nest (NC 4096, KC 256, MC
+      384, operands packed per block) over an 8x8 micro-kernel, with C
+      held as 8x8 tiles while it is computed. Each element is still
+      summed in ascending order with one rounding per operation, so the
+      result has the plain loop's bits on every backend
+      (`tests/ml/test_blas_blocked.fd`, 77 cases; the 352 exact-oracle
+      cases still pass). `docs/perf/blas-gemm.md`, single thread, N = 256
+      to 4096, against NumPy with OpenBLAS at about 115 to 130 GFLOP/s,
+      on a loaded machine: through C with gcc and `--cpu x86-64-v3`, 74
+      to 86 GFLOP/s (1.4 to 1.8 times OpenBLAS's time: inside the bar);
+      gcc without `--cpu`, 28 to 35 (3.3 to 4.1 times); zig cc, 6 to 10
+      (clang does not vectorize the generated C); native emit, 1.0 to
+      1.5 (no f32 vector lane: AI16, AI19). Against NumPy the largest
+      difference is 2.9e-6 of the largest element at every N; the
+      absolute 1e-5 holds at N = 256 only (float32 itself is 3.4e-5 from
+      the float64 product at N = 1024), so that clause needs rewording.
+      Open: the bar on zig cc and on emit; KC, MC and NC tuned on an idle
+      machine.
 
 - [ ] AI17. AVX-512 (M).
       Under `--cpu x86-64-v4`: loads and stores of 512 bits, masked tails
@@ -254,7 +260,7 @@ PyTorch, and the GEMM is within 2 times OpenBLAS.
       (Intel's SDE emulator if none is at hand), and the bits are those of
       AI12.
 
-- [ ] AI18. A work pool for tensors (M).
+- [~] AI18. A work pool for tensors (M).
       A parallel loop over row blocks on one pool per process; nested
       loops that do not oversubscribe; results that do not depend on the
       thread count (AI12).
@@ -266,6 +272,25 @@ PyTorch, and the GEMM is within 2 times OpenBLAS.
       cores of this machine, and the tests in `tests/par` are unchanged.
       The entry takes the decision of BG256, or passes a function pointer
       and a context word.
+      Dec 18 (the pool written and tested; the 70% bar not shown):
+      `stdlib/parallel.fd` has one pool per process (`FIDES_THREADS`,
+      else the core count), `par_rows(n, grain, f, ctx)` with the task a
+      plain function and a context word (the way out of BG256 this entry
+      allows), `par_reduce_blocks` folding in block order, and a busy
+      flag that runs a nested or concurrent loop inline. The partition
+      depends only on `n` and `grain`, so results do not depend on the
+      thread count (`tests/bootstrap/test_par_pool.fd`, same output with
+      1, 2, 5 and 16 threads on emit and ccompile; `fid run` is always
+      inline). `blas_fides_sgemm_raw_par` splits the AI15 kernel over row
+      blocks: at N = 2048 with 16 threads it runs 5.0 to 5.3 times the
+      single-thread time through C on this 8-core machine, which is 63
+      to 66% of the cores, measured while other builds ran (OpenBLAS
+      reached 3.8 times in the same run). `tests/par`: the imports and
+      parse checks pass; `par_check.sh` fails on `test_par_escape`,
+      whose expected text predates the compiler's `Fix:` lines and which
+      does not use parallel.fd. Open: the measurement on an idle
+      machine; `par_map`, `par_for_each`, `par_reduce`, `par_sum` and
+      `par_dot` are as before (they take Vecs and closures).
 
 - [ ] AI19. `@simd` on f32 loops (M).
       The vectorizer of the machine layer (`@simd`, checked operations,
@@ -277,13 +302,33 @@ PyTorch, and the GEMM is within 2 times OpenBLAS.
       Done when: `infer_matvec`, `infer_rmsnorm` and `infer_softmax` marked
       `@simd` show vector instructions in `FID_NAT_DUMP`, the speed-up is
       on the scoreboard, and `@simd` alone leaves the bits unchanged.
+      Dec 18, not started: the three loops are f64 loops with a float
+      reduction (`acc + w * x`) and `push`. `@simd` alone must keep the
+      bits, so the reduction needs an ordered form (vector multiply,
+      lanes added in order), which is new MIR on three encoders. The
+      vectorizer's part of compiler/nat_ir.fd was being changed by
+      another session that day (`--nat` failed the MIR verifier on a
+      vector register), so the work was left for a quiet tree.
 
-- [ ] AI20. Fused kernels (M).
+- [~] AI20. Fused kernels (M).
       Bias and activation, RMS norm, layer norm, softmax and gelu, each in
       one pass over memory.
       Done when: each fused kernel reads its input once (bandwidth of at
       least 80% of the machine's stream bandwidth on large tensors) and is
       within 2 ulp of the same operations composed.
+      Dec 18 (written and tested, the bandwidth bar not met):
+      `stdlib/fused.fd` has `fused_bias_act` (none, relu, gelu, silu),
+      `fused_rmsnorm`, `fused_layernorm`, `fused_softmax` and `fused_gelu`,
+      each with an `_into` form that allocates nothing.
+      `tests/ml/test_fused.fd` passes 61 cases on run, emit and ccompile
+      with the same bytes; the largest distance from the composed
+      operations is 0 ulp over 13,275 values. Bandwidth
+      (`docs/perf/fused-qinfer-2026-12-18.md`, measured on a loaded
+      machine): bias+relu 36% of the stream loop on emit and 57% through
+      C, RMS norm 34% / 46%, layer norm 21% / 26%, softmax 10% / 17%,
+      gelu under 1%. Open: the 80% bar. The loops are scalar (it waits
+      for AI19), `math_exp` costs about 10 ns a call and the erfc of gelu
+      about 500 ns. No f32 forms yet.
 
 - [~] AI21. Flash attention on a CPU (L).
       Attention in tiles, without the T by T matrix of scores: several
@@ -560,7 +605,7 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
 Proof at the end: a 0.5B model answers from one binary through an
 OpenAI-compatible API.
 
-- [ ] AI42. Quantized inference, end to end (M).
+- [~] AI42. Quantized inference, end to end (M).
       A model in Q8_0 or Q4_0 (AI8, AI23, AI27) with f32 activations, and
       its perplexity on wikitext-2-raw (the usual stride of 2048) next to
       the f32 model's.
@@ -568,6 +613,22 @@ OpenAI-compatible API.
       Done when: for a 0.5B model q8_0 is within 0.5% of the f32
       perplexity and q4_0 within 3%, at 1.5 times the speed of f32 or
       better on this machine.
+      Dec 18 (the library written and tested, the bar not measured):
+      `stdlib/qinfer.fd` keeps GGUF's Q8_0 and Q4_0 blocks as they are
+      (`QiLin`, `QiModel`), multiplies them by f32 activations
+      (`qi_matvec_q8`, `qi_matvec_q4`) in a fixed order, runs the decoder
+      through one forward path (`qi_forward`) and measures perplexity
+      (`qi_perplexity`, stride 2048). `tests/ml/test_qinfer.fd` passes 39
+      cases on run, emit and ccompile with the same bytes. On the models
+      on disk (`docs/perf/fused-qinfer-2026-12-18.md`): stories260K, Q8_0
+      is 0.09% from f32 and Q4_0 13.2%; stories15M, the Q8_0 and Q4_0
+      kernels run at 1.5 to 1.8 times the f32 kernel through C and 1.3
+      times on emit. Open: the 0.5B model and wikitext-2-raw (neither is
+      on disk), a tokenizer for GGUF vocabularies, and the emit speed.
+      Found on the way, not fixed: `stdlib/llm.fd` rotates RoPE pairs
+      (i, i + d/2) for every model, where llama-architecture files need
+      (2i, 2i + 1); stories260K's perplexity is 95.7 with it and 6.56
+      without.
 
 - [~] AI43. Speculative decoding (L).
       A small draft model proposes k tokens and the target verifies them
@@ -1043,6 +1104,7 @@ get the result without a copy.
       yet.
 
       Open clauses Nov 29: rendering in the kernel (AI54) and the loss curves of AI86 in docs — both dependencies are themselves open.
+      Dec 7: the AI86 curves/numbers are in docs (docs/ml-training-mnist.md); kernel rendering still waits on AI54.
 
 - [~] AI57. `fid profile` for operations (M).
       The time, the calls and the peak memory of each operation of a model
@@ -1113,7 +1175,7 @@ Proof at the end: a decoder whose shapes are checked at compile time, whose
 forward pass is pure by type, under a hard memory ceiling, with signed
 weights.
 
-- [ ] AI60. Shapes checked at compile time (L).
+- [~] AI60. Shapes checked at compile time (L).
       `Tensor<f32, [B, T, D]>`: the dimensions are comptime values
       (generics and comptime exist), symbolic ones unify, a matmul of
       `[B, T, D]` by `[D, F]` type-checks and one by `[T, D]` does not,
@@ -1129,6 +1191,27 @@ weights.
       `tests/conformance`; the decoder of AI37 written with shape types
       passes `fid check`; the error names both shapes and the dimension
       that differs.
+      Dec 18 (built; one clause short): compiler/shapecheck.fd runs
+      after the type checker on programs that write a shaped type. A
+      dimension is an integer, an integer constant's name, or a name that
+      is one size through a signature; a call binds the names and checks
+      every later use; `a @ b` is `[.., M, K]` by `[K, N]`; the
+      arithmetic operators broadcast (stdlib/tensor.fd does the same at
+      run time); `transpose` reverses; a declaration, an assignment and
+      a result must have the value's shape. A plain `Tensor` stays
+      dynamic. An error names both shapes and the dimension:
+      "`lin`: argument 2 is [4, 5] where parameter `w` is [D, F]:
+      dimension 0 differs: D is 3 from argument 1, but 4 here."
+      20 conformance tests, 10 of them `//! error:`
+      (`tests/conformance/s3_2_shape_*.fd`), pass with a one-stage build
+      of the tree. `tests/ml/test_shape_decoder.fd` is a decoder block
+      written with shape types (RMS norm, single-head causal attention,
+      the residual adds, a gated MLP, the head) that passes `fid check`
+      and runs on run, emit and ccompile. Open: that block is on f64
+      `Tensor` values with one head; stdlib/llm.fd itself (f32 buffers,
+      grouped-query attention, RoPE) is not rewritten with shape types.
+      A shape is not checked at run time where a plain `Tensor` is
+      given to a shaped declaration. positioning.md §6 was not revised.
 
 - [~] AI61. Differential privacy that means something (M-L).
       `@dp(epsilon=N)` today adds noise and counts epsilon (`p_dp_noise`,
@@ -1249,12 +1332,25 @@ trained in Fides, and a run that resumes bit for bit.
       gives the tape's gradients within 1e-12; `test_autodiff*.fd` and the
       gradients of `tests/ml` pass on the three backends.
 
-- [ ] AI69. The gradient of a function, as a value (M-L).
+- [~] AI69. The gradient of a function, as a value (M-L).
       `grad_of(loss_fn)`: the backward twin of any `@differentiable`
       function, to pass around and to call, for functions closed over
       parameters too.
       Today: `grad(x) { }` is a block written around expressions.
       Done when: it holds for ten functions, with the test of AI68.
+      Dec 18 (built on the run-time tape; AI68 still open): `grad_of(f)`
+      and `grad_of(f, k)` give the gradient of `f` with respect to
+      parameter `k` as a function value, to store, pass and call
+      (`grad_of(loss)(x)`), for a function of the file and for a closure
+      bound by `val` (parser.fd `pd_grad_of`, `pd_grad_functions`: the
+      parser writes a function that runs `f` under `grad`, sends its
+      result backward and returns the tape's gradient).
+      `tests/bootstrap/test_grad_of.fd` checks ten functions and a
+      closure over a parameter against gradients written by hand, on run
+      and ccompile. Open: "the test of AI68" (there is no compile-time
+      transform yet, so this is the tape's gradient); emit has no tape
+      for these (as test_fc128_mul_matmul_grad.fd); the C runtime's tape
+      gives no gradient through `sub` (known-bugs 2g.122).
 
 - [~] AI71. Checkpointing, measured (M).
       Activation checkpointing at the level of a block
@@ -1440,39 +1536,6 @@ trained in Fides, and a run that resumes bit for bit.
       three tests on ccompile and emit, and
       tests/ml/bench/bench_cifar.fd on real CIFAR-10 for the 5,000
       images/s bar with four threads; then [x].
-
-- [ ] AI86. Train, validate, and the two bars (S-M).
-      The training and the validation loops as library functions; metrics
-      logged as lines of JSON; the curves of AI55; and the reference runs:
-      an MLP on MNIST above 97% of test accuracy and a small CNN above 99%.
-      Done when: both bars are met on this machine in under 5 and under 15
-      minutes (recorded with the binary), through `ccompile` and through
-      `emit`, and the curves are in docs.
-      Nov 28, stopped by request before verification: stdlib/train.fd,
-      stdlib/idx.fd (MNIST IDX reader), tests/ml/test_train.fd and
-      tests/ml/mnist/ exist; the agent was starting the full 10,000-image run.
-      Not verified.
-      Partly verified Nov 29 (current-tree fid, emit): test_train passes 560
-      cases — the loops, the JSONL metrics, the bars' rendering.
-      MLP Nov 29 (fid-cn78d, real IDX files downloaded into tests/ml/mnist/):
-      emit PASSES the bar — test accuracy 0.9759 (97.59% > 97%) in 87 s
-      (< 5 min), 5 epochs. ccompile: identical 0.9759 — the two backends
-      train bit-for-bit the same — but in 510 s, over the 5-minute bar on
-      that backend (~6x slower than emit).
-      CNN Nov 29 (tests/ml/mnist/mnist_cnn.fd, emit): the spawned training
-      OOM'd mid-run at every thread count >1 — root cause found and fixed
-      (bugs-roadmap BG497: each spawned thread kept a committed 4 MB chunk
-      because only a trim released dead threads' chunks and no thread ever
-      trimmed; pert_alloc_thread_end now runs the release pass itself).
-      After the fix: emit PASSES the bar — test accuracy 0.9903 (99.03% >
-      99%) in 322 s (< 15 min), 6 epochs, 8 threads, no OOM.
-      CNN ccompile Nov 29 (same build, 8 threads): PASSES the bar — test
-      accuracy 0.9903 (99.03% > 99%) in 814.5 s (13.6 min < 15 min), 6
-      epochs, ~121 s/epoch (2.5x emit, not the MLP's ~6x — the CNN is
-      conv-compute-bound where the MLP is call-bound).
-      Open: the ccompile leg of the MLP bar (trained identically at 0.9759
-      but in 510 s — over the 5-minute bar on that backend), and the
-      curves in docs.
 
 ## I. GPU (AI87–AI96)
 

@@ -106,3 +106,13 @@ examples/    small programs
   stable yet (`docs/reference/stability.md`); when the book and `fid`
   disagree, `fid` and `docs/reference/reference.md` win, and the book is
   wrong: please report it.
+
+## Run something real
+
+After installing, read the five programs of
+[`examples/tour/`](../../examples/tour/README.md) — each under 300 lines,
+standard library only, with its expected output in a comment at the top.
+Start with [`01_cli.fd`](../../examples/tour/01_cli.fd) (a command-line
+tool) and [`02_http.fd`](../../examples/tour/02_http.fd) (a service and its
+client); chapters 2–5 below each end with the tour program that shows the
+chapter's ideas.

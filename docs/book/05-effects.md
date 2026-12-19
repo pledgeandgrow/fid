@@ -476,3 +476,13 @@ experiment, not the way to structure I/O.
   names are `IO`, `Net`, `Spawn`, `Diverge`, `Alloc`.
 - **Printing a secret "just for debugging".** The secrecy check follows
   helpers; it will find it. Return a `@declassify`d summary instead.
+
+## See it run
+
+[`examples/tour/05_effects.fd`](../../examples/tour/05_effects.fd) is this
+whole chapter in one small program: a capability grant (`use core with
+{ IO }`), `!{}` and `!{IO, Alloc}` declarations, a `sandbox { }` block,
+`@crashfree`, and a user effect `Log` handled by `handle { } with { }`.
+`fid run examples/tour/05_effects.fd` prints its expected output, and the
+comments in the file say what to change to watch each check reject the
+program.

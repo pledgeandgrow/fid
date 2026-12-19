@@ -666,3 +666,93 @@
       Dec 18: android.yml ran twice, green both times: run 50175846471 (Dec
       17, 7ecb4894) and 49312298299 (Dec 14). The emulator boots and "The
       suite through adb (XT68)" passes; the per-test results are kept. [x].
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## C. WASM native to tier 1, WASI preview 2, the browser (XT28-XT42)
+
+- [x] XT38. SIMD on WASM (M): `@simd` loops to wasm SIMD128.
+      Nov 28, stopped by request before verification: tests/wasm/simd-check.sh
+      exists, with compiler/wasm.fd changes. Not run by the parent; the
+      compiler changes are not in any built fid (the tree type-checks: `check
+      compiler/main.fd` no errors).
+      Dec 2, first verification and a half-fix: the check ran 10 pass /
+      5 fail, and the same 10/5 after the fix below — vectorization never
+      engages, everything else passes under both node and wasmtime.
+      (a) ROOT CAUSE, half found: `fid wasm` (compiler/main.fd cmd_wasm)
+      ran NO IR optimizer, so the loop's `v.get(i)`/`v.len()` reach the
+      backend as opaque Calls while the vectorizer (compiler/wasm.fd
+      "Vector loops") is written for the post-inlining shape (`elemptr`+
+      `load`, the counter a `load` of a local — as `fid opt` prints it).
+      Fixed in the tree: cmd_wasm now runs iropt_native on the lowered
+      module, as emit does (build build/fid-wasmopt.exe; inlining is
+      confirmed to happen — a probe's `sumv` disappears into main — and
+      no check regresses; hello grows 0.8%).
+      (b) FIXED Dec 2 evening (build/fid-wv2.exe): the unhandled
+      instruction was the elemptr+load/store shape iropt's inlining of
+      Vec.get/Vec.set leaves (the vectorizer was written for the
+      Vec_get/Vec_set CALL shape). compiler/wasm.fd now has a GetElemPtr
+      arm in wv_class (the index must be the counter, the base an
+      invariant Vec buffer traced back through load+bitcast to the Vec
+      by wv_ep_vec) plus matching element-read/write paths in the Load
+      and Store arms. RESULT — the first wasm vectorization ever:
+      "[vectorize] sum_i: bb1 vectorized: v128 (2 lanes), 1 reads,
+      a reduction, 1 checked (pre-scan), unrolled x2" and "[wasm] simd:
+      1 vector loops" in the module; the vectorized output is correct
+      (sum 0..999 = 499500 under node).
+      (c) THE REAL BLOCKER, precisely isolated (was misdiagnosed as an
+      is_simd-inlining loss — iropt_me's propagation is fine): the
+      wv_prepare gate rejects functions in g.as_set (may give control
+      away, wg_as_analyze — the gate exists because those functions get
+      the switch-loop state-machine rewrite). The contamination is
+      wildly over-broad: add_into/sub_k/diff/fsum and main are ALL in
+      as_set, while NO runtime function ever is (not pert_panic, not
+      println — impossible through call-chain propagation, so the
+      functions reach the seeds DIRECTLY). Proven facts by bisection:
+      writes contaminate (wi), f64 contaminates (rf — while the same
+      i64 loop rr is clean and gets analyzed), and main is contaminated
+      even with zero IO and nothing but Vec::new/push/sumv — so plain
+      allocation or startup suffices. Pure i64 read loops over a
+      by-value Vec (ri/rr/rc/sum_i) stay clean. Everything points to
+      seed edges entering through primitive resolution (wg_as_callees/
+      wg_resolve) rather than the real call graph — the runtime
+      functions the seeds live in are externs invisible to the
+      diagnostics. NEXT, one instrumented build: in wg_as_analyze's
+      propagation loop record WHICH callee edges first contaminate each
+      function (print name+edge under FID_NAT_ON=vzdump), rebuild once,
+      read the answer. NOTE the test's expectation that all four loops
+      vectorize says the contamination is a bug, not the design.
+
+      Dec 2 late, further bisection (fid-wv2.exe): a read loop over a
+      by-reference &Vec<i64> vectorizes cleanly — references innocent.
+      CRITICAL anomaly: pert_panic CONTAINS nat_call_fn(hook,...) at
+      stdlib/linux_runtime/base.fd:2342 yet is NOT in as_set — the
+      analysis misses a direct seed edge it must see, while still
+      contaminating innocent functions. wg_as_analyze is buggy in
+      BOTH directions. Prime suspects: the seed edge construction
+      (edges.push(seed) matching by name) or node indexing in the idx
+      map vs fi positions. Edge-name instrumentation (enames array +
+      [vectorize] as_set chain prints) is written in the tree; the
+      first instrumented self-emit crashed inside the OTHER session's
+      in-flight iropt/checks code (peir_range_ops null access, not our
+      changes); retry build was in lowering when the session ended.
+      (c) NOT SIMD: the simd_ovf_* wasmtime failures (rc 3, stdout
+      'start') reproduce with ANY trivial overflow panic under wasmtime,
+      even compiled by the pinned release/fid.exe: node prints "Panic:
+      Stack overflow" instead of the real message (which accidentally
+      matches the check's /overflow/ and passes), wasmtime traps with
+      nothing. The wasm panic machinery (pert_panic → line-walk/trace)
+      re-panics or overruns — a pre-existing runtime bug in the XT28/
+      XT30 area, independent of SIMD; it gates the check's wasmtime
+      lanes until fixed.
+      Closed Dec 18: `tests/wasm/simd-check.sh` passes 15 of 15 under node
+      and wasmtime with a compiler built from the tree (`add_into`,
+      `sub_k`, `diff` and `sum_i` vectorize, `fsum` stays scalar, the three
+      overflow programs panic; the bench runs 487 ms with vector loops and
+      2344 ms without, same checksums). The blocker of (c) was already
+      fixed by commit 56ce03f0 (Dec 4): `nat_call_fn` and
+      `nat_clone_thread` are indirect-call edges, no longer seeds of
+      as_set. Dec 18 adds the emitter's own roots to `wg_as_analyze`
+      (`pe_rt_init`, `pe_wasi_syscall`, `pe_wasi_start_sp`, `pert_c_fmod`)
+      and `tests/wasm/simd-yield-check.sh` (5 of 5): a `@simd` function
+      that yields is still left scalar. Neither check is in CI yet.

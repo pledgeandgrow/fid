@@ -1,0 +1,106 @@
+// 2g.122: the C runtime's tape recorded nothing for `sub`, so a `ccompile`d
+// program got a zero gradient through every subtraction (the interpreter's
+// tape was right). Gradients through sub alone, on both sides, and under
+// mul, relu, mean and matmul, with the other recorded operations beside
+// them; each line is the gradient worked by hand.
+//@ backends: run,ccompile
+// Expected output:
+// sub left: [[1, 1], [1, 1]]
+// sub right: [[-1, -1], [-1, -1]]
+// sub self: [[-1, -1], [-1, -1]]
+// mean sub mul x: [[0.7500, -0.1875], [-0.5000, 0.2500]]
+// mean sub mul y: [[0.3750, -0.5000], [0.1250, 0.7500]]
+// scale: [[3, 3], [3, 3]]
+// relu sub x: [[0, 0], [1, 1]]
+// relu sub y: [[0, 0], [-1, -1]]
+// sigmoid: [[0.0904, 0.0353], [0.3932, 0.0049]]
+// mean: [[0.2500, 0.2500], [0.2500, 0.2500]]
+// matmul x: [[4.2500, 1], [4.2500, 1]]
+// matmul y: [[2, 2], [1, 1]]
+// matmul sub x: [[4.2500, 1], [4.2500, 1]]
+// matmul sub y: [[-5.2500, -2], [-5.5000, -2.2500]]
+// add sub sub x: [[0, 0], [0, 0]]
+// add sub sub y: [[0, 0], [0, 0]]
+
+use tensor;
+
+fn v2(a: i64, b: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(a);
+    v.push(b);
+    return v;
+}
+
+fn mat(a: f64, b: f64, c: f64, d: f64) -> Tensor {
+    val t = zeros(v2(2, 2));
+    set(t, v2(0, 0), a);
+    set(t, v2(0, 1), b);
+    set(t, v2(1, 0), c);
+    set(t, v2(1, 1), d);
+    return t;
+}
+
+fn show(name: str, x: Tensor) {
+    println(name + ": " + to_str(p_grad_get(x)));
+}
+
+fn main() {
+    val x: Tensor = mat(1.5, -2.0, 0.5, 3.0);
+    val y: Tensor = mat(4.0, 0.25, -1.0, 2.0);
+    grad(x) {
+        val l = sum(sub(x, y));
+        backward(l);
+    }
+    show("sub left", x);
+    show("sub right", y);
+    grad(x) {
+        val l = sum(sub(x, scale(x, 2.0)));
+        backward(l);
+    }
+    show("sub self", x);
+    grad(x) {
+        val l = mean(sub(mul(x, y), x));
+        backward(l);
+    }
+    show("mean sub mul x", x);
+    show("mean sub mul y", y);
+    grad(x) {
+        val l = sum(scale(x, 3.0));
+        backward(l);
+    }
+    show("scale", x);
+    grad(x) {
+        val l = sum(relu(sub(x, y)));
+        backward(l);
+    }
+    show("relu sub x", x);
+    show("relu sub y", y);
+    grad(x) {
+        val l = sum(sigmoid(scale(x, 2.0)));
+        backward(l);
+    }
+    show("sigmoid", x);
+    grad(x) {
+        val l = mean(x);
+        backward(l);
+    }
+    show("mean", x);
+    grad(x) {
+        val l = sum(matmul(x, y));
+        backward(l);
+    }
+    show("matmul x", x);
+    show("matmul y", y);
+    grad(x) {
+        val l = sum(matmul(sub(x, y), y));
+        backward(l);
+    }
+    show("matmul sub x", x);
+    show("matmul sub y", y);
+    grad(x) {
+        val l = sum(add(sub(x, y), sub(y, x)));
+        backward(l);
+    }
+    show("add sub sub x", x);
+    show("add sub sub y", y);
+}

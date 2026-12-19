@@ -1,0 +1,468 @@
+// stdlib/qinfer.fd (aiml-roadmap AI42): quantized weights, f32 activations.
+//
+// No oracle file: the model is built here (random f32 weights from a fixed
+// seed) and every check is against arithmetic written out in this file or
+// against stdlib/llm.fd's f32 forward.
+//
+//   blocks     GGUF-layout bytes packed into words give back every quant
+//   kernels    qi_matvec_f32 / _q8 / _q4 bit for bit the documented order,
+//              and within rounding of the dequantized weights in f64
+//   forward    the F32 model against llm_forward_pure; the Q8_0 model
+//              against its own dequantized weights run as F32
+//   perplexity window counts, the scores against the logits, and f32
+//              against Q8_0 and Q4_0 on a token stream (loose bounds for
+//              this random model: the bench measures real ones)
+//
+// The model is one block of hidden size 32 and the stream ten tokens: the
+// interpreter runs about seventy token-forwards of it.
+//
+// The last line is `PASS qinfer <n> cases` or `FAIL qinfer <k> of <n>`.
+
+use llm;
+use math;
+use qinfer;
+use qmatmul;
+use simd;
+
+var g_cases: i64 = 0;
+var g_fails: i64 = 0;
+var g_seed: i64 = 20261218;
+
+fn check(ok: bool, what: str) {
+    g_cases = g_cases + 1;
+    if !ok {
+        g_fails = g_fails + 1;
+        print("MISMATCH " + what + "\n");
+    }
+}
+
+// A uniform value in [0, 1).
+fn rnd() -> f64 {
+    g_seed = (g_seed * 1103515245 + 12345) % 2147483648;
+    return (g_seed as f64) / 2147483648.0;
+}
+
+fn rnd_vec(n: i64, lo: f64, hi: f64) -> Vec<f32> {
+    var out: Vec<f32> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        out.push((lo + (hi - lo) * rnd()) as f32);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn fabs(x: f64) -> f64 {
+    if x < 0.0 {
+        return 0.0 - x;
+    }
+    return x;
+}
+
+fn max_abs_diff(a: &Vec<f32>, b: &Vec<f32>) -> f64 {
+    if a.len() != b.len() {
+        return 1.0e30;
+    }
+    var m: f64 = 0.0;
+    var i: i64 = 0;
+    while i < a.len() {
+        val d: f64 = fabs(a.get(i) as f64 - b.get(i) as f64);
+        if d > m {
+            m = d;
+        }
+        i = i + 1;
+    }
+    return m;
+}
+
+fn same_bits(a: &Vec<f32>, b: &Vec<f32>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if f32_bits(a.get(i)) != f32_bits(b.get(i)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn text(x: f64) -> str {
+    val scaled: i64 = (x * 1000000.0 + 0.5) as i64;
+    var frac: str = int_to_str(scaled % 1000000);
+    while str_len(frac) < 6 {
+        frac = "0" + frac;
+    }
+    return int_to_str(scaled / 1000000) + "." + frac;
+}
+
+// ─── Reference arithmetic ───────────────────────────────────────────────
+
+fn i8_of(b: i64) -> i64 {
+    if b >= 128 {
+        return b - 256;
+    }
+    return b;
+}
+
+// Quant j of block b of a row of `kind` in GGUF-layout bytes at o.
+fn ref_quant(kind: i64, bytes: &Vec<i64>, o: i64, j: i64) -> i64 {
+    if kind == QI_Q8_0 {
+        return i8_of(bytes.get(o + 2 + j));
+    }
+    if j < 16 {
+        return (bytes.get(o + 2 + j) & 15) - 8;
+    }
+    return (bytes.get(o + 2 + j - 16) >> 4) - 8;
+}
+
+// Which of the four partial sums element j of a block goes to.
+fn ref_lane(kind: i64, j: i64) -> i64 {
+    if kind == QI_Q8_0 {
+        return j % 4;
+    }
+    if j < 16 {
+        return (2 * j) % 4;
+    }
+    return (2 * (j - 16) + 1) % 4;
+}
+
+// The documented arithmetic of a quantized row times x, from the bytes.
+fn ref_row(kind: i64, qm: &QmMat, r: i64, x: &Vec<f32>) -> f32 {
+    val bb: i64 = qm_block_bytes(kind);
+    val nb: i64 = qm.cols / 32;
+    var acc: f32 = 0.0 as f32;
+    var b: i64 = 0;
+    while b < nb {
+        val o: i64 = (r * nb + b) * bb;
+        var lanes: Vec<f32> = Vec::filled(4, 0.0 as f32);
+        // Q4_0 reads byte j's low nibble (element j), then its high nibble
+        // (element j + 16); Q8_0 reads the elements in order.
+        var step: i64 = 0;
+        while step < 32 {
+            var j: i64 = step;
+            if kind == QI_Q4_0 {
+                j = step / 2;
+                if step % 2 == 1 {
+                    j = j + 16;
+                }
+            }
+            val l: i64 = ref_lane(kind, j);
+            lanes.set(l, lanes.get(l) + (ref_quant(kind, &qm.bytes, o, j) as f32) * x.get(b * 32
+                + j));
+            step = step + 1;
+        }
+        val d: f32 = f32_from_bits(st_f16_to_f32_bits(qm.bytes.get(o) | (qm.bytes.get(o
+            + 1) << 8)));
+        acc = acc + d * ((lanes.get(0) + lanes.get(1)) + (lanes.get(2) + lanes.get(3)));
+        b = b + 1;
+    }
+    return acc;
+}
+
+fn ref_row_f32(w: &Vec<f32>, r: i64, cols: i64, x: &Vec<f32>) -> f32 {
+    var lanes: Vec<f32> = Vec::filled(4, 0.0 as f32);
+    val c8: i64 = cols - cols % 8;
+    var c: i64 = 0;
+    while c < c8 {
+        lanes.set(c % 4, lanes.get(c % 4) + w.get(r * cols + c) * x.get(c));
+        c = c + 1;
+    }
+    var acc: f32 = (lanes.get(0) + lanes.get(1)) + (lanes.get(2) + lanes.get(3));
+    while c < cols {
+        acc = acc + w.get(r * cols + c) * x.get(c);
+        c = c + 1;
+    }
+    return acc;
+}
+
+// ─── Blocks and kernels ─────────────────────────────────────────────────
+
+fn empty_model() -> QiModel {
+    val cfg: LlmConfig = LlmConfig {
+        vocab_size: 0, hidden_size: 0, intermediate_size: 0, num_hidden_layers: 0,
+        num_attention_heads: 0, num_key_value_heads: 0, head_dim: 0, max_position_embeddings: 0,
+        rope_theta: 10000.0, rms_norm_eps: 0.00001, tie_word_embeddings: false,
+        attention_bias: false,
+    };
+    return QiModel {
+        cfg: cfg, rope_pairs: false, f: Vec::new(), q: Vec::new(), d: Vec::new(), embed: QiLin {
+            kind: QI_F32, rows: 0, cols: 0, off: 0, doff: 0
+        }, head: QiLin {
+            kind: QI_F32, rows: 0, cols: 0, off: 0, doff: 0
+        }, layers: Vec::new(), final_ln: 0
+    };
+}
+
+fn kernel_cases(kind: i64, rows: i64, cols: i64) {
+    val name: str = qi_kind_name(kind) + "/" + int_to_str(rows) + "x" + int_to_str(cols);
+    val w: Vec<f32> = rnd_vec(rows * cols, -0.5, 0.5);
+    val x: Vec<f32> = rnd_vec(cols, -2.0, 2.0);
+    var wd: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < w.len() {
+        wd.push(w.get(i) as f64);
+        i = i + 1;
+    }
+    val qm: QmMat = qm_quantize(kind, rows, cols, &wd);
+    var m: QiModel = empty_model();
+    // something before it in the arenas, so the offsets are not zero
+    m.q.push(-1);
+    m.d.push(3.0 as f32);
+    val l: QiLin = qi_add_quantized(&mut m, kind, rows, cols, &w);
+    check(l.kind == kind && l.off == 1 && l.doff == 1, name + " placed");
+    // every quant, dequantized, is the bytes' own value
+    val vals: Vec<f32> = qi_values(&m, l);
+    val bb: i64 = qm_block_bytes(kind);
+    var bad: i64 = 0;
+    i = 0;
+    while i < rows * cols {
+        val o: i64 = (i / 32) * bb;
+        val d: f32 = f32_from_bits(st_f16_to_f32_bits(qm.bytes.get(o) | (qm.bytes.get(o
+            + 1) << 8)));
+        val want: f32 = d * (ref_quant(kind, &qm.bytes, o, i % 32) as f32);
+        if f32_bits(vals.get(i)) != f32_bits(want) {
+            bad = bad + 1;
+        }
+        i = i + 1;
+    }
+    check(bad == 0, name + " quants: " + int_to_str(bad) + " differ");
+    // the kernel, bit for bit the documented order
+    var y: Vec<f32> = Vec::filled(rows + 2, 7.0 as f32);
+    qi_matvec_into(&m, l, &x, 0, &mut y, 1);
+    var want_y: Vec<f32> = Vec::new();
+    want_y.push(7.0 as f32);
+    var r: i64 = 0;
+    while r < rows {
+        want_y.push(ref_row(kind, &qm, r, &x));
+        r = r + 1;
+    }
+    want_y.push(7.0 as f32);
+    check(same_bits(&y, &want_y), name + " kernel bits");
+    // and within rounding of the dequantized weights summed in f64
+    var worst: f64 = 0.0;
+    r = 0;
+    while r < rows {
+        var s: f64 = 0.0;
+        var mag: f64 = 0.0;
+        var c: i64 = 0;
+        while c < cols {
+            val p: f64 = (vals.get(r * cols + c) as f64) * (x.get(c) as f64);
+            s = s + p;
+            mag = mag + fabs(p);
+            c = c + 1;
+        }
+        val e: f64 = fabs(y.get(1 + r) as f64 - s) / (mag + 1.0e-30);
+        if e > worst {
+            worst = e;
+        }
+        r = r + 1;
+    }
+    check(worst < 0.00001, name + " kernel against f64: " + float_to_str(worst));
+}
+
+fn f32_kernel_case(rows: i64, cols: i64) {
+    val name: str = "F32/" + int_to_str(rows) + "x" + int_to_str(cols);
+    val w: Vec<f32> = rnd_vec(rows * cols, -0.5, 0.5);
+    val x: Vec<f32> = rnd_vec(cols, -2.0, 2.0);
+    var m: QiModel = empty_model();
+    m.f.push(9.0 as f32);
+    val l: QiLin = qi_add_quantized(&mut m, QI_Q8_0, rows, cols, &w);
+    if cols % 32 != 0 {
+        check(l.kind == QI_F32, name + " stays F32 (rows are not whole blocks)");
+    }
+    val lf: QiLin = qi_add_f32(&mut m.f, rows, cols, &w);
+    var y: Vec<f32> = Vec::filled(rows, 0.0 as f32);
+    qi_matvec_into(&m, lf, &x, 0, &mut y, 0);
+    var want: Vec<f32> = Vec::new();
+    var r: i64 = 0;
+    while r < rows {
+        want.push(ref_row_f32(&w, r, cols, &x));
+        r = r + 1;
+    }
+    check(same_bits(&y, &want), name + " kernel bits");
+}
+
+// ─── A small model ──────────────────────────────────────────────────────
+
+fn put(vals: &mut Vec<f32>, n: i64, lo: f64, hi: f64) -> LlmTensorRef {
+    val off: i64 = vals.len();
+    var i: i64 = 0;
+    while i < n {
+        vals.push((lo + (hi - lo) * rnd()) as f32);
+        i = i + 1;
+    }
+    return LlmTensorRef {
+        offset: off, length: n
+    };
+}
+
+// One block, hidden size 32 (one quantized block a row), two heads over
+// one key/value head, biases on q, k and v, a vocabulary of 16: small
+// enough for the interpreter.
+fn small_model() -> LlmModel {
+    val cfg: LlmConfig = LlmConfig {
+        vocab_size: 16, hidden_size: 32, intermediate_size: 32, num_hidden_layers: 1,
+        num_attention_heads: 2, num_key_value_heads: 1, head_dim: 16, max_position_embeddings: 64,
+        rope_theta: 10000.0, rms_norm_eps: 0.00001, tie_word_embeddings: false,
+        attention_bias: true,
+    };
+    val e: i64 = 32;
+    var vals: Vec<f32> = Vec::new();
+    var layers: Vec<LlmLayer> = Vec::new();
+    val input_ln: LlmTensorRef = put(&mut vals, e, 0.8, 1.2);
+    val q: LlmTensorRef = put(&mut vals, 32 * e, -0.3, 0.3);
+    val k: LlmTensorRef = put(&mut vals, 16 * e, -0.3, 0.3);
+    val v: LlmTensorRef = put(&mut vals, 16 * e, -0.3, 0.3);
+    val o: LlmTensorRef = put(&mut vals, e * 32, -0.3, 0.3);
+    val q_bias: LlmTensorRef = put(&mut vals, 32, -0.1, 0.1);
+    val k_bias: LlmTensorRef = put(&mut vals, 16, -0.1, 0.1);
+    val v_bias: LlmTensorRef = put(&mut vals, 16, -0.1, 0.1);
+    val post_ln: LlmTensorRef = put(&mut vals, e, 0.8, 1.2);
+    val gate: LlmTensorRef = put(&mut vals, 32 * e, -0.3, 0.3);
+    val up: LlmTensorRef = put(&mut vals, 32 * e, -0.3, 0.3);
+    val down: LlmTensorRef = put(&mut vals, e * 32, -0.3, 0.3);
+    layers.push(LlmLayer {
+        input_ln: input_ln, q: q, k: k, v: v, o: o, q_bias: q_bias, k_bias: k_bias, v_bias: v_bias,
+        post_ln: post_ln, gate: gate, up: up, down: down
+    });
+    val embed: LlmTensorRef = put(&mut vals, 16 * e, -1.0, 1.0);
+    val final_ln: LlmTensorRef = put(&mut vals, e, 0.8, 1.2);
+    val lm_head: LlmTensorRef = put(&mut vals, e * 16, -0.6, 0.6);
+    var weights: Vec<i64> = Vec::filled((vals.len() + 1) / 2, 0);
+    var i: i64 = 0;
+    while i < vals.len() {
+        val bits: i64 = f32_bits(vals.get(i)) & 0xFFFFFFFF;
+        if i % 2 == 0 {
+            weights.set(i / 2, bits);
+        } else {
+            weights.set(i / 2, weights.get(i / 2) | (bits << 32));
+        }
+        i = i + 1;
+    }
+    return LlmModel {
+        cfg: cfg, weights: weights, embed: embed, layers: layers, final_ln: final_ln,
+        lm_head: lm_head,
+    };
+}
+
+fn model_cases() {
+    val src: LlmModel = small_model();
+    val vocab: i64 = src.cfg.vocab_size;
+    val mf: QiModel = qi_from_llm(&src, QI_F32);
+    val m8: QiModel = qi_from_llm(&src, QI_Q8_0);
+    val m4: QiModel = qi_from_llm(&src, QI_Q4_0);
+    check(mf.q.len() == 0 && mf.head.kind == QI_F32, "model/F32 has no quantized matrix");
+    check(m8.head.kind == QI_Q8_0 && m8.embed.kind == QI_Q8_0
+        && m8.layers.get(0).down.kind == QI_Q8_0, "model/Q8_0 matrices are Q8_0");
+    check(m4.head.kind == QI_Q4_0 && m4.layers.get(0).q.kind == QI_Q4_0,
+        "model/Q4_0 matrices are Q4_0");
+    check(qi_model_bytes(&m8) < qi_model_bytes(&mf) && qi_model_bytes(&m4) < qi_model_bytes(&m8),
+        "model/sizes fall with the bits");
+
+    // a token stream from the generator
+    var stream: Vec<i64> = Vec::new();
+    while stream.len() < 10 {
+        stream.push((rnd() * (vocab as f64)) as i64);
+    }
+    var first: Vec<i64> = Vec::new();
+    var j: i64 = 0;
+    while j < 5 {
+        first.push(stream.get(j));
+        j = j + 1;
+    }
+
+    // the F32 model is llm.fd's forward (another order of additions)
+    val want: Vec<f32> = llm_forward_pure(&src, first.clone());
+    val lf: Vec<f32> = qi_forward(&mf, &first);
+    val l8: Vec<f32> = qi_forward(&m8, &first);
+    val l4: Vec<f32> = qi_forward(&m4, &first);
+    val d_llm: f64 = max_abs_diff(&lf, &want);
+    check(lf.len() == 5 * vocab && d_llm < 0.0001,
+        "forward/F32 against llm_forward_pure: " + float_to_str(d_llm));
+    // the quantized kernels are the dequantized weights' arithmetic
+    val m8f: QiModel = qi_dequantized(&m8);
+    check(m8f.q.len() == 0 && m8f.head.kind == QI_F32
+        && qi_model_bytes(&m8f) == qi_model_bytes(&mf), "forward/dequantized model is F32");
+    val l8f: Vec<f32> = qi_forward(&m8f, &first);
+    val d_deq: f64 = max_abs_diff(&l8, &l8f);
+    check(d_deq < 0.0001, "forward/Q8_0 against its dequantized weights: " + float_to_str(d_deq));
+    val d8: f64 = max_abs_diff(&l8, &lf);
+    val d4: f64 = max_abs_diff(&l4, &lf);
+    check(d8 > 0.0 && d8 < 0.3, "forward/Q8_0 near F32: " + float_to_str(d8));
+    check(d4 > d8 && d4 < 3.0, "forward/Q4_0 near F32, further than Q8_0: " + float_to_str(d4));
+    // RoPE over the pairs (2i, 2i + 1) is another model
+    var mp: QiModel = qi_quantized(&mf, QI_F32);
+    mp.rope_pairs = true;
+    val lp: Vec<f32> = qi_forward(&mp, &first);
+    var same_first: bool = true;
+    j = 0;
+    while j < vocab {
+        if f32_bits(lp.get(j)) != f32_bits(lf.get(j)) {
+            same_first = false;
+        }
+        j = j + 1;
+    }
+    check(same_first && max_abs_diff(&lp, &lf) > 0.001,
+        "forward/rope_pairs changes every position but the first");
+
+    // perplexity: the windows
+    val p_dis: QiPpl = qi_perplexity(&mf, &stream, 5, 5);
+    check(p_dis.windows == 2 && p_dis.count == 8, "ppl/disjoint windows score n_ctx - 1 each");
+    val p_ovl: QiPpl = qi_perplexity(&mf, &stream, 6, 4);
+    check(p_ovl.windows == 2 && p_ovl.count == 9, "ppl/overlapping windows score every token once");
+    // a window's scores are the logits' own
+    var nll: f64 = 0.0;
+    j = 1;
+    while j < 5 {
+        var row: Vec<f32> = Vec::new();
+        var c: i64 = 0;
+        while c < vocab {
+            row.push(lf.get((j - 1) * vocab + c));
+            c = c + 1;
+        }
+        nll = nll + qi_nll(&row, first.get(j));
+        j = j + 1;
+    }
+    val p_first: QiPpl = qi_perplexity(&mf, &first, 5, 5);
+    check(fabs(p_first.nll - nll) < 0.000000001 && p_first.count == 4 && p_first.windows == 1,
+        "ppl/nll is the logits' own");
+    check(fabs(p_first.ppl - math_exp(nll / 4.0)) < 0.000000001,
+        "ppl/perplexity is exp(nll / count)");
+    var uni: Vec<f32> = Vec::filled(8, 0.25 as f32);
+    check(fabs(qi_nll(&uni, 3) - math_log(8.0)) < 0.000000000001, "ppl/uniform logits give log n");
+
+    // perplexity: f32 against the quantized models
+    val p8: QiPpl = qi_perplexity(&m8, &stream, 5, 5);
+    val p4: QiPpl = qi_perplexity(&m4, &stream, 5, 5);
+    val r8: f64 = fabs(p8.ppl - p_dis.ppl) / p_dis.ppl;
+    val r4: f64 = fabs(p4.ppl - p_dis.ppl) / p_dis.ppl;
+    print("perplexity F32 " + text(p_dis.ppl) + " Q8_0 " + text(p8.ppl) + " Q4_0 " + text(p4.ppl)
+        + "\n");
+    // Bounds for this model and stream (random weights, random tokens:
+    // measured 0.07% and 0.61%), not the roadmap's bars: tests/ml/bench/bench_qppl.fd measures real
+    // models.
+    check(p_dis.ppl > 1.0, "ppl/F32 is a perplexity: " + float_to_str(p_dis.ppl));
+    check(r8 < 0.01, "ppl/Q8_0 within 1% of F32: " + float_to_str(r8));
+    check(r4 > r8 && r4 < 0.05, "ppl/Q4_0 within 5% of F32, further than Q8_0: "
+        + float_to_str(r4));
+}
+
+fn main() -> i64 {
+    kernel_cases(QI_Q8_0, 2, 32);
+    kernel_cases(QI_Q8_0, 3, 96);
+    kernel_cases(QI_Q4_0, 2, 32);
+    kernel_cases(QI_Q4_0, 3, 96);
+    f32_kernel_case(3, 44);
+    f32_kernel_case(2, 7);
+    f32_kernel_case(2, 64);
+    model_cases();
+    if g_fails > 0 {
+        print("FAIL qinfer " + int_to_str(g_fails) + " of " + int_to_str(g_cases) + "\n");
+        return 1;
+    }
+    print("PASS qinfer " + int_to_str(g_cases) + " cases\n");
+    return 0;
+}

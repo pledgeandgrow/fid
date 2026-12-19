@@ -283,13 +283,6 @@ fn pd_has_no_grad(anns: Vec<Annotation>) -> bool {
     return false;
 }
 
-/// FC28: `i128` and `u128` are rejected wherever a type is written. The
-/// lowering has no 128-bit values yet (it narrowed them to one 64-bit word,
-/// known-bugs 2c.10; proposal 0010 is the plan to lower them), so a program
-/// that names them is an error instead of a silently wrong result.
-fn parse_wide_int_err(tok: Token, name: str) -> str {
-    return "Parse error at " + int_to_str(tok.line) + ":" + int_to_str(tok.col) + ": the type `" + name + "` is not supported yet: 128-bit integers are not implemented (reference §3.1)\n    Fix: use a 64-bit type (`i64`, `u64`), or the two-word W128 of `use wide;` (stdlib/wide.fd: i128_add, u128_mul, ...)";
-}
 /// Every turbofish call's type arguments, by number.
 pub fn turbofish_all() -> Vec<Type> {
     return g_turbofish_types;
@@ -351,6 +344,7 @@ pub fn parser_reset_build() {
     g_turbofish_types = Vec::new();
     g_saw_secret = false;
     g_saw_splice = false;
+    g_saw_shaped = false;
 }
 
 // --- SP9: parses on worker threads -------------------------------------------
@@ -567,6 +561,17 @@ pub struct Parser {
     // `s[a:b]` of a slice is `s.sub(a, b)`, `r[a:b]` of a reference
     // `slice_of(r, a, b)`, anything else `slice_of(&v, a, b)`
     pub pd_slice_used: bool,
+    // Proposal 0010: the file names `i128` or `u128` (stdlib/wide.fd holds
+    // the struct and the functions the lowering calls)
+    pub pd_wide_used: bool,
+    // AI69: the `grad_of(f)` forms of this file that name a function (the
+    // function, and the index of the parameter to differentiate), for
+    // parse() to write their gradient functions; and the closures bound
+    // by a `val` in the function being parsed, with their parameters
+    pub pd_grad_names: Vec<str>,
+    pub pd_grad_idx: Vec<i64>,
+    pub pd_closure_names: Vec<str>,
+    pub pd_closure_params: Vec<PdParams>,
     pub pd_slice_names: str,
     pub pd_ref_names: str,
     // CN67: the file's unit structs and tuple structs (name -> number of
@@ -611,7 +616,7 @@ pub fn parse_error_list(p: &Parser, joined: str) -> Vec<str> {
 /// theirs here.
 pub fn pd_parser_make(tokens: Vec<Token>, sn: Vec<str>, en: Vec<str>, sn_set: i64, en_set: i64) -> Parser {
     return Parser {
-        tokens: tokens, pos: 0, struct_names: sn, enum_names: en, struct_name_set: sn_set, enum_name_set: en_set, alias_set: HashMap_new(), errors: Vec::new(), expr_depth: 0, max_expr_depth: 256, nest_depth: 0, nest_hit: false, pd_labels: Vec::new(), lt_seen: Vec::new(), p_ct_type_params: Vec::new(), g_sequential_type: false, pd_last_impl_self: Vec::new(), pd_impl_selfs: Vec::new(), pd_last_timpl_self: Vec::new(), pd_timpl_selfs: Vec::new(), pd_impl_lts: Vec::new(), own_side: false, own_kw: 0, side_imports: 0, side_import_adds: Vec::new(), side_qcalls: Vec::new(), side_at_paths: Vec::new(), side_at_flags: Vec::new(), side_turbofish: Vec::new(), side_pcalls: 0, side_secret: false, side_splice: false, pd_slice_used: false, pd_slice_names: ",", pd_ref_names: ",", pd_unit_structs: HashMap_new(), pd_tuple_structs: HashMap_new(), pd_any_tuple_struct: false, pd_sv_keys: Vec::new(), pd_sv_fields: Vec::new(), pd_disc_consts: Vec::new(), pd_cn67_pending: false, pd_aborts: 0,
+        tokens: tokens, pos: 0, struct_names: sn, enum_names: en, struct_name_set: sn_set, enum_name_set: en_set, alias_set: HashMap_new(), errors: Vec::new(), expr_depth: 0, max_expr_depth: 256, nest_depth: 0, nest_hit: false, pd_labels: Vec::new(), lt_seen: Vec::new(), p_ct_type_params: Vec::new(), g_sequential_type: false, pd_last_impl_self: Vec::new(), pd_impl_selfs: Vec::new(), pd_last_timpl_self: Vec::new(), pd_timpl_selfs: Vec::new(), pd_impl_lts: Vec::new(), own_side: false, own_kw: 0, side_imports: 0, side_import_adds: Vec::new(), side_qcalls: Vec::new(), side_at_paths: Vec::new(), side_at_flags: Vec::new(), side_turbofish: Vec::new(), side_pcalls: 0, side_secret: false, side_splice: false, pd_slice_used: false, pd_wide_used: false, pd_grad_names: Vec::new(), pd_grad_idx: Vec::new(), pd_closure_names: Vec::new(), pd_closure_params: Vec::new(), pd_slice_names: ",", pd_ref_names: ",", pd_unit_structs: HashMap_new(), pd_tuple_structs: HashMap_new(), pd_any_tuple_struct: false, pd_sv_keys: Vec::new(), pd_sv_fields: Vec::new(), pd_disc_consts: Vec::new(), pd_cn67_pending: false, pd_aborts: 0,
     };
 }
 
@@ -1033,7 +1038,9 @@ impl Parser {
                 return ParseResultStr::Ok("i64");
             }
             TokenKind::I128 => {
-                return ParseResultStr::Err(parse_wide_int_err(tok, "i128"));
+                self.advance();
+                self.pd_wide_used = true;
+                return ParseResultStr::Ok("__I128");
             }
             TokenKind::U8 => {
                 self.advance();
@@ -1052,7 +1059,9 @@ impl Parser {
                 return ParseResultStr::Ok("u64");
             }
             TokenKind::U128 => {
-                return ParseResultStr::Err(parse_wide_int_err(tok, "u128"));
+                self.advance();
+                self.pd_wide_used = true;
+                return ParseResultStr::Ok("__U128");
             }
             TokenKind::F32 => {
                 self.advance();
@@ -1141,6 +1150,21 @@ impl Parser {
                 self.pd_import_add("slice");
             }
         }
+        // Proposal 0010: `i128`/`u128` use stdlib/wide.fd
+        if self.pd_wide_used {
+            var has_wide_use: bool = false;
+            var wi: i64 = 0;
+            while wi < program.imports.len() {
+                if program.imports.get(wi).path == "wide" {
+                    has_wide_use = true;
+                }
+                wi = wi + 1;
+            }
+            if !has_wide_use {
+                program.imports.push(ImportDef_new("wide", false));
+                self.pd_import_add("wide");
+            }
+        }
         // L8H: several definitions of a name, one generic: specializations
         pd_name_specializations(&mut program);
         // ... and methods of a narrower impl that a generic impl also has
@@ -1154,6 +1178,14 @@ impl Parser {
         if tspec_errs.len() > 0 {
             self.errors = tspec_errs;
             return ParseResultProgram::Err(vec_str_join(tspec_errs, "\n"));
+        }
+        // AI69: the gradient functions `grad_of(f)` names
+        if self.pd_grad_names.len() > 0 {
+            val grad_errs: Vec<str> = self.pd_grad_functions(&mut program);
+            if grad_errs.len() > 0 {
+                self.errors = grad_errs;
+                return ParseResultProgram::Err(vec_str_join(grad_errs, "\n"));
+            }
         }
         return ParseResultProgram::Ok(program);
     }
@@ -3614,7 +3646,121 @@ impl Parser {
         return pd_tokens_join(parts);
     }
 
+    /// AI69: `grad_of(f)` or `grad_of(f, k)`, parsed as the call `ge`: the
+    /// gradient of `f` with respect to its parameter `k` (0 when not
+    /// written), a function of f's parameters that returns a Tensor. For
+    /// a closure bound by a `val` in this function it is a closure; for a
+    /// function of this file it is the function `__grad_of_<f>_<k>`, which
+    /// parse() writes.
+    fn pd_grad_of(self: &mut Parser, ge: Expr, line: i64) -> ParseResultExpr {
+        var fname: str = "";
+        var k: i64 = 0;
+        var ok: bool = false;
+        match ge {
+            Expr::Call(_, gargs) => {
+                if gargs.len() == 1 || gargs.len() == 2 {
+                    match gargs.get(0) {
+                        Expr::Ident(n) => {
+                            fname = n;
+                            ok = true;
+                        }
+                        _ => {
+                        }
+                    }
+                    if gargs.len() == 2 {
+                        match gargs.get(1) {
+                            Expr::IntLit(v) => {
+                                k = v;
+                            }
+                            _ => {
+                                ok = false;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {
+            }
+        }
+        if !ok || k < 0 {
+            return ParseResultExpr::Err("grad_of takes the name of a function and, after it, the index of the parameter to differentiate (0 when left out): `grad_of(loss)`, `grad_of(loss, 1)`\n    Fix: name a function of this file or a closure bound by `val`; for any other expression bind it to a name first.");
+        }
+        var ci: i64 = self.pd_closure_names.len();
+        while ci > 0 {
+            ci = ci - 1;
+            if self.pd_closure_names.get(ci) == fname {
+                val cps: Vec<Param> = self.pd_closure_params.get(ci).params;
+                if k >= cps.len() {
+                    return ParseResultExpr::Err("grad_of(" + fname + ", " + int_to_str(k) + "): the closure `" + fname + "` has " + int_to_str(cps.len()) + " parameter(s)\n    Fix: give the index of one of its parameters, counted from 0.");
+                }
+                if !pd_type_is_tensor(cps.get(k).ty) {
+                    return ParseResultExpr::Err("grad_of(" + fname + ", " + int_to_str(k) + "): parameter `" + cps.get(k).name + "` of the closure is not declared a Tensor\n    Fix: write its type (`fn(x: Tensor) -> f64 { .. }`), or give the index of a Tensor parameter.");
+                }
+                return ParseResultExpr::Ok(Expr::Closure(cps, pd_grad_body(fname, cps, k, line, true), OptType::Some(Type::Named("Tensor"))));
+            }
+        }
+        var seen: bool = false;
+        var gi: i64 = 0;
+        while gi < self.pd_grad_names.len() {
+            if self.pd_grad_names.get(gi) == fname && self.pd_grad_idx.get(gi) == k {
+                seen = true;
+            }
+            gi = gi + 1;
+        }
+        if !seen {
+            self.pd_grad_names.push(fname);
+            self.pd_grad_idx.push(k);
+        }
+        val gname: str = "__grad_of_" + fname + "_" + int_to_str(k);
+        // `grad_of(f)(x)`: called at once
+        if self.match_tok(TokenKind::LParen) {
+            return self.parse_call_expr(gname);
+        }
+        return ParseResultExpr::Ok(Expr::Ident(gname));
+    }
+
+    /// AI69: the gradient functions the file's `grad_of(f)` forms asked
+    /// for, added to `program`; the errors, when one names no function of
+    /// this file or a parameter that is no Tensor.
+    fn pd_grad_functions(self: &mut Parser, program: &mut Program) -> Vec<str> {
+        var errs: Vec<str> = Vec::new();
+        var gi: i64 = 0;
+        while gi < self.pd_grad_names.len() {
+            val fname: str = self.pd_grad_names.get(gi);
+            val k: i64 = self.pd_grad_idx.get(gi);
+            var at: i64 = -1;
+            var fi: i64 = 0;
+            while fi < program.funcs.len() && at < 0 {
+                if program.funcs.get(fi).name == fname {
+                    at = fi;
+                }
+                fi = fi + 1;
+            }
+            if at < 0 {
+                errs.push("grad_of(" + fname + "): no function `" + fname + "` in this file\n    Fix: grad_of takes a function of the file it is written in, or a closure bound by `val` in the same function; wrap a function of another module in one here (`fn my_loss(x: Tensor) -> f64 { return " + fname + "(x); }`).");
+            } else {
+                val f: Func = program.funcs.get(at);
+                if f.type_params.len() > 0 {
+                    errs.push("grad_of(" + fname + "): `" + fname + "` is generic\n    Fix: take the gradient of a function with no type parameter (wrap the generic one for the type you need).");
+                } else if k >= f.params.len() {
+                    errs.push("grad_of(" + fname + ", " + int_to_str(k) + "): `" + fname + "` has " + int_to_str(f.params.len()) + " parameter(s)\n    Fix: give the index of one of its parameters, counted from 0.");
+                } else if !pd_type_is_tensor(f.params.get(k).ty) {
+                    errs.push("grad_of(" + fname + ", " + int_to_str(k) + "): parameter `" + f.params.get(k).name + "` of `" + fname + "` is not a Tensor\n    Fix: give the index of a Tensor parameter: the gradient is taken with respect to a tensor.");
+                } else {
+                    var g: Func = Func_new_full("__grad_of_" + fname + "_" + int_to_str(k), f.params, Type::Named("Tensor"), pd_grad_body(fname, f.params, k, f.line, false), false);
+                    g.line = f.line;
+                    program.funcs.push(g);
+                }
+            }
+            gi = gi + 1;
+        }
+        return errs;
+    }
+
     fn parse_func(self: &mut Parser) -> ParseResultFunc {
+        // AI69: the closures of the function before are out of scope
+        self.pd_closure_names = Vec::new();
+        self.pd_closure_params = Vec::new();
         // TL2: the line of `fn`, for diagnostics about the whole function
         val fn_line: i64 = self.peek_token().line;
         match self.expect(TokenKind::Fn, "fn") {
@@ -4895,8 +5041,14 @@ impl Parser {
             self.advance();
             return ParseResultType::Ok(Type::I64);
         }
+        // Proposal 0010: a 128-bit integer is the two-word struct of
+        // stdlib/wide.fd (`__I128`, `__U128`); the type checker knows the
+        // two names as integer types and the lowering turns each operator
+        // on them into a call of wide.fd (`__i128_add`, ...)
         if token_kind_eq(k, TokenKind::I128) {
-            return ParseResultType::Err(parse_wide_int_err(tok, "i128"));
+            self.advance();
+            self.pd_wide_used = true;
+            return ParseResultType::Ok(Type::Named("__I128"));
         }
         if token_kind_eq(k, TokenKind::U8) {
             self.advance();
@@ -4915,7 +5067,9 @@ impl Parser {
             return ParseResultType::Ok(Type::U64);
         }
         if token_kind_eq(k, TokenKind::U128) {
-            return ParseResultType::Err(parse_wide_int_err(tok, "u128"));
+            self.advance();
+            self.pd_wide_used = true;
+            return ParseResultType::Ok(Type::Named("__U128"));
         }
         if token_kind_eq(k, TokenKind::F32) {
             self.advance();
@@ -5072,6 +5226,7 @@ impl Parser {
                                 ParseResultUnit::Ok => {
                                 }
                             }
+                            g_saw_shaped = true;
                             return ParseResultType::Ok(Type::ShapedTensor(Box::new(elem), shape));
                         }
                     }
@@ -6937,6 +7092,15 @@ impl Parser {
         expr = pd_array_lit_declared(ty, expr);
         // EV12: whether the name is a slice or a reference from here on
         self.pd_ev12_note_let(name, ty, expr);
+        // AI69: a closure bound to a name, for a later `grad_of(name)`
+        match expr {
+            Expr::Closure(cl_params, _, _) => {
+                self.pd_closure_names.push(name);
+                self.pd_closure_params.push(PdParams { params: cl_params });
+            }
+            _ => {
+            }
+        }
         return ParseResultStmt::Ok(Stmt::Let(name, ty, expr, is_mut, false, Vec::new(), line));
     }
 
@@ -9218,7 +9382,14 @@ impl Parser {
         var cmp_closed: bool = false;
         loop {
             val k: TokenKind = self.peek();
-            val lvl: i64 = self.pd_binop_level(k);
+            // AI9: `a @ b` is the matrix product, `a.matmul(b)`, at the level
+            // of `*`. The `@` stands on the line of its left operand: at the
+            // start of a line it opens an annotation.
+            val is_matmul: bool = token_kind_eq(k, TokenKind::At) && self.pos > 0 && self.tokens.get(self.pos - 1).line == self.tokens.get(self.pos).line;
+            var lvl: i64 = self.pd_binop_level(k);
+            if is_matmul {
+                lvl = 10;
+            }
             if lvl == 0 || lvl < min_level {
                 break;
             }
@@ -9273,7 +9444,13 @@ impl Parser {
                     return ParseResultExpr::Err(rerr);
                 }
             }
-            left = Expr::Binary(self.pd_binop_of(k), Box::new(left), Box::new(right));
+            if is_matmul {
+                var mm_args: Vec<Expr> = Vec::new();
+                mm_args.push(right);
+                left = Expr::MethodCall(Box::new(left), "matmul", mm_args);
+            } else {
+                left = Expr::Binary(self.pd_binop_of(k), Box::new(left), Box::new(right));
+            }
             last_level = lvl;
         }
         return ParseResultExpr::Ok(left);
@@ -10421,6 +10598,11 @@ impl Parser {
                 _ => {
                 }
             }
+            // Proposal 0010: a literal past 64 bits is a call of
+            // stdlib/wide.fd (lexer.fd wide_number): the module is imported
+            if str_starts_with(name, "__") && (name == "__i128_lit" || name == "__u128_lit") {
+                self.pd_wide_used = true;
+            }
             self.advance();
             // Check for asm! macro
             if name == "asm" && self.match_tok(TokenKind::Bang) {
@@ -10440,6 +10622,19 @@ impl Parser {
                         return ParseResultExpr::Ok(Expr::StructLit(name, tinits, OptBoxExpr::None));
                     }
                     ParseResultExprs::Err(e) => {
+                        return ParseResultExpr::Err(e);
+                    }
+                }
+            }
+            // AI69: `grad_of(f)`
+            if name == "grad_of" && self.check(TokenKind::LParen) {
+                val go_line: i64 = self.peek_token().line;
+                self.advance();
+                match self.parse_call_expr(name) {
+                    ParseResultExpr::Ok(go_e) => {
+                        return self.pd_grad_of(go_e, go_line);
+                    }
+                    ParseResultExpr::Err(e) => {
                         return ParseResultExpr::Err(e);
                     }
                 }
@@ -13269,6 +13464,70 @@ pub fn reduce_one_op(vals: &mut Vec<Expr>, ops: &mut Vec<OpEntry>) -> bool {
         }
     }
     return false;
+}
+
+/// AI69: the parameters of a closure bound by a `val` (Parser.pd_closure_params).
+pub struct PdParams {
+    pub params: Vec<Param>,
+}
+
+/// AI69: whether `t` is a tensor type in any spelling.
+fn pd_type_is_tensor(t: Type) -> bool {
+    match t {
+        Type::Named(n) => {
+            return n == "Tensor";
+        }
+        Type::Generic(n, _) => {
+            return n == "Tensor";
+        }
+        Type::ShapedTensor(_, _) => {
+            return true;
+        }
+        Type::Ref(inner, _) => {
+            return pd_type_is_tensor(box_type_unbox(inner));
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// AI69: the body of the gradient of `fname` with respect to parameter `k`
+/// of `params`: the function run under `grad`, its result sent backward,
+/// and the gradient the tape holds for that parameter.
+/// `local`: `fname` is a closure held in a variable; the body reads the
+/// variable first, so that the closure made around this body captures it
+/// (a call by name alone captures nothing).
+fn pd_grad_body(fname: str, params: Vec<Param>, k: i64, line: i64, local: bool) -> Vec<Stmt> {
+    var args: Vec<Expr> = Vec::new();
+    var i: i64 = 0;
+    while i < params.len() {
+        args.push(Expr::Ident(params.get(i).name));
+        i = i + 1;
+    }
+    val wrt: str = params.get(k).name;
+    var inner: Vec<Stmt> = Vec::new();
+    var body: Vec<Stmt> = Vec::new();
+    var callee: str = fname;
+    if local {
+        callee = "__grad_fn";
+        body.push(Stmt::Let(callee, OptType::None, Expr::Ident(fname), false, false, Vec::new(), line));
+    }
+    inner.push(Stmt::Let("__grad_loss", OptType::None, Expr::Call(callee, args), false, false, Vec::new(), line));
+    inner.push(Stmt::Backward(Expr::Ident("__grad_loss"), line));
+    body.push(Stmt::GradBlock(wrt, inner, line));
+    var gargs: Vec<Expr> = Vec::new();
+    gargs.push(Expr::Ident(wrt));
+    // (the builtin is declared to give a word: the cast names what it holds)
+    body.push(Stmt::Return(OptBoxExpr::Some(Box::new(Expr::Cast(Box::new(Expr::Call("p_grad_get", gargs)), Type::Named("Tensor")))), line));
+    return body;
+}
+
+// AI60: a shaped tensor type (`Tensor<f32, [B, T]>`) was parsed: the shape
+// check (shapecheck.fd) has work to do.
+var g_saw_shaped: bool = false;
+pub fn parser_saw_shaped() -> bool {
+    return g_saw_shaped;
 }
 
 // An @secret annotation was parsed: the secrecy analysis has work to do.

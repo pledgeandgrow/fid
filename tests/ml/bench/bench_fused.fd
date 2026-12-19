@@ -1,0 +1,331 @@
+// tests/ml/bench/bench_fused.fd — the bandwidth of the fused kernels of
+// stdlib/fused.fd next to the machine's stream bandwidth as a Fides loop
+// reaches it (aiml-roadmap AI20).
+//
+//   bench_fused [--mb N] [--cols N] [--slow-mb N]
+//
+// The tensor is rows x cols f64 (--cols, default 1024: a row of 8 KiB
+// stays in the L1 cache) of --mb MiB (default 64: larger than the caches);
+// the kernels that call exp or erfc per element (softmax, gelu, bias+gelu,
+// bias+silu) run on --slow-mb MiB (default 8). Each prints
+//
+//   STREAM <what> <MiB> <seconds> <GB/s>
+//   BENCH  <kernel> <MiB> <seconds> <GB/s> <percent of stream> composed <GB/s> <times faster>
+//
+// GB/s counts the input's bytes and the output's bytes once each (16 per
+// element), over the best of three timings, each of enough calls to last
+// 0.2 s. `stream` is the scale loop
+// out[i] = x[i] * s (the copy loop is printed too); `composed` is the same
+// result by the library's separate operations (one pass and one new Vec
+// each), timed the same way.
+
+use core;
+use activations;
+use args;
+use fused;
+use infer;
+use math;
+use nn_layers;
+use nn_module;
+use time;
+
+fn now_s() -> f64 {
+    return (clock_now_ns() as f64) / 1000000000.0;
+}
+
+fn fmt(v: f64, dec: i64) -> str {
+    var p: i64 = 1;
+    var k: i64 = 0;
+    while k < dec {
+        p = p * 10;
+        k = k + 1;
+    }
+    val q: i64 = (v * (p as f64) + 0.5) as i64;
+    var f: str = int_to_str(q % p);
+    while str_len(f) < dec {
+        f = "0" + f;
+    }
+    return int_to_str(q / p) + "." + f;
+}
+
+fn fill(n: i64) -> Vec<f64> {
+    var x: Vec<f64> = Vec::filled(n, 0.0);
+    var s: i64 = 12345;
+    var i: i64 = 0;
+    while i < n {
+        s = (s * 1103515245 + 12345) % 2147483648;
+        x.set(i, ((s as f64) / 2147483648.0) * 6.0 - 3.0);
+        i = i + 1;
+    }
+    return x;
+}
+
+fn stream_copy(x: &Vec<f64>, out: &mut Vec<f64>) {
+    val n: i64 = x.len();
+    var i: i64 = 0;
+    while i < n {
+        out.set(i, x.get(i));
+        i = i + 1;
+    }
+}
+
+fn stream_scale(x: &Vec<f64>, s: f64, out: &mut Vec<f64>) {
+    val n: i64 = x.len();
+    var i: i64 = 0;
+    while i < n {
+        out.set(i, x.get(i) * s);
+        i = i + 1;
+    }
+}
+
+// ─── The composed operations (as tests/ml/test_fused.fd) ────────────────
+
+fn add_bias(x: &Vec<f64>, rows: i64, cols: i64, bias: &Vec<f64>) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var r: i64 = 0;
+    while r < rows {
+        var c: i64 = 0;
+        while c < cols {
+            out.push(x.get(r * cols + c) + bias.get(c));
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    return out;
+}
+
+fn row_of(x: &Vec<f64>, r: i64, cols: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var c: i64 = 0;
+    while c < cols {
+        out.push(x.get(r * cols + c));
+        c = c + 1;
+    }
+    return out;
+}
+
+fn append(out: &mut Vec<f64>, v: &Vec<f64>) {
+    var i: i64 = 0;
+    while i < v.len() {
+        out.push(v.get(i));
+        i = i + 1;
+    }
+}
+
+// kernel: 0 bias+relu, 1 rmsnorm, 2 layernorm, 3 softmax, 4 gelu,
+// 5 bias+gelu, 6 bias+silu.
+fn composed(kernel: i64, x: &Vec<f64>, rows: i64, cols: i64, w: &Vec<f64>,
+        b: &Vec<f64>) -> Vec<f64> {
+    if kernel == 0 {
+        return act_relu(add_bias(x, rows, cols, b));
+    }
+    if kernel == 4 {
+        return act_gelu(x.clone());
+    }
+    if kernel == 5 {
+        return act_gelu(add_bias(x, rows, cols, b));
+    }
+    if kernel == 6 {
+        return act_silu(add_bias(x, rows, cols, b));
+    }
+    if kernel == 2 {
+        var shape: Vec<i64> = Vec::new();
+        shape.push(cols);
+        var ln: LayerNorm = layer_norm(shape, 0.00001, true, true);
+        ln.weight = w.clone();
+        ln.bias = b.clone();
+        var xs: Vec<i64> = Vec::new();
+        xs.push(rows);
+        xs.push(cols);
+        val nx: NdVec = NdVec {
+            shape: xs, data: x.clone()
+        };
+        val y: NdVec = ln.forward(&nx);
+        return y.data;
+    }
+    var out: Vec<f64> = Vec::new();
+    var r: i64 = 0;
+    while r < rows {
+        if kernel == 1 {
+            val y: Vec<f64> = infer_rmsnorm(row_of(x, r, cols), w.clone(), 0.00001);
+            append(&mut out, &y);
+        } else {
+            val y: Vec<f64> = infer_softmax(row_of(x, r, cols));
+            append(&mut out, &y);
+        }
+        r = r + 1;
+    }
+    return out;
+}
+
+fn run_fused(kernel: i64, x: &Vec<f64>, rows: i64, cols: i64, w: &Vec<f64>, b: &Vec<f64>,
+        out: &mut Vec<f64>) {
+    if kernel == 0 {
+        fused_bias_act_into(x, rows, cols, b, FUSED_RELU, out);
+    } else if kernel == 1 {
+        fused_rmsnorm_into(x, rows, cols, w, 0.00001, out);
+    } else if kernel == 2 {
+        fused_layernorm_into(x, rows, cols, w, b, 0.00001, out);
+    } else if kernel == 3 {
+        fused_softmax_into(x, rows, cols, out);
+    } else if kernel == 4 {
+        fused_gelu_into(x, out);
+    } else if kernel == 5 {
+        fused_bias_act_into(x, rows, cols, b, FUSED_GELU, out);
+    } else {
+        fused_bias_act_into(x, rows, cols, b, FUSED_SILU, out);
+    }
+}
+
+fn kernel_name(kernel: i64) -> str {
+    if kernel == 0 {
+        return "bias_relu";
+    }
+    if kernel == 1 {
+        return "rmsnorm";
+    }
+    if kernel == 2 {
+        return "layernorm";
+    }
+    if kernel == 3 {
+        return "softmax";
+    }
+    if kernel == 4 {
+        return "gelu";
+    }
+    if kernel == 5 {
+        return "bias_gelu";
+    }
+    return "bias_silu";
+}
+
+fn gbs(n: i64, seconds: f64) -> f64 {
+    return 16.0 * (n as f64) / seconds / 1000000000.0;
+}
+
+// How many calls make a timing of 0.2 s or more, from one call's time (the
+// clock is coarse on Windows).
+fn calls_for(one: f64) -> i64 {
+    if one >= 0.2 {
+        return 1;
+    }
+    if one < 0.0005 {
+        return 400;
+    }
+    return (0.2 / one) as i64 + 1;
+}
+
+// The stream bandwidth of n elements: GB/s of the scale loop.
+fn stream(n: i64) -> f64 {
+    val x: Vec<f64> = fill(n);
+    var out: Vec<f64> = Vec::filled(n, 0.0);
+    var t0: f64 = now_s();
+    stream_scale(&x, 1.5, &mut out);
+    val calls: i64 = calls_for(now_s() - t0);
+    var best_copy: f64 = 1.0e30;
+    var best_scale: f64 = 1.0e30;
+    var rep: i64 = 0;
+    while rep < 3 {
+        t0 = now_s();
+        var k: i64 = 0;
+        while k < calls {
+            stream_copy(&x, &mut out);
+            k = k + 1;
+        }
+        var dt: f64 = (now_s() - t0) / (calls as f64);
+        if dt < best_copy {
+            best_copy = dt;
+        }
+        t0 = now_s();
+        k = 0;
+        while k < calls {
+            stream_scale(&x, 1.5, &mut out);
+            k = k + 1;
+        }
+        dt = (now_s() - t0) / (calls as f64);
+        if dt < best_scale {
+            best_scale = dt;
+        }
+        rep = rep + 1;
+    }
+    val mib: str = int_to_str(n * 8 / 1048576);
+    print("STREAM copy " + mib + " " + fmt(best_copy, 4) + " " + fmt(gbs(n, best_copy), 2) + "\n");
+    print("STREAM scale " + mib + " " + fmt(best_scale, 4) + " " + fmt(gbs(n, best_scale), 2)
+        + "\n");
+    return gbs(n, best_scale);
+}
+
+fn bench(kernel: i64, n: i64, cols: i64, stream_gbs: f64) {
+    val rows: i64 = n / cols;
+    val x: Vec<f64> = fill(rows * cols);
+    val w: Vec<f64> = fill(cols);
+    val b: Vec<f64> = fill(cols);
+    var out: Vec<f64> = Vec::filled(rows * cols, 0.0);
+    var t0: f64 = now_s();
+    run_fused(kernel, &x, rows, cols, &w, &b, &mut out);
+    val calls: i64 = calls_for(now_s() - t0);
+    var best: f64 = 1.0e30;
+    var best_c: f64 = 1.0e30;
+    var same: bool = true;
+    var rep: i64 = 0;
+    while rep < 3 {
+        t0 = now_s();
+        var k: i64 = 0;
+        while k < calls {
+            run_fused(kernel, &x, rows, cols, &w, &b, &mut out);
+            k = k + 1;
+        }
+        var dt: f64 = (now_s() - t0) / (calls as f64);
+        if dt < best {
+            best = dt;
+        }
+        // the composed operations: one call is long enough to time (each
+        // allocates its results)
+        t0 = now_s();
+        val y: Vec<f64> = composed(kernel, &x, rows, cols, &w, &b);
+        dt = now_s() - t0;
+        if dt < best_c {
+            best_c = dt;
+        }
+        if rep == 0 {
+            var i: i64 = 0;
+            while i < rows * cols {
+                if p_f64_to_bits(y.get(i)) != p_f64_to_bits(out.get(i)) {
+                    same = false;
+                }
+                i = i + 1;
+            }
+        }
+        rep = rep + 1;
+    }
+    val g: f64 = gbs(rows * cols, best);
+    val gc: f64 = gbs(rows * cols, best_c);
+    var verdict: str = "same bits";
+    if !same {
+        verdict = "BITS DIFFER";
+    }
+    print("BENCH " + kernel_name(kernel) + " " + int_to_str(rows * cols * 8 / 1048576) + " "
+        + fmt(best, 4) + " " + fmt(g, 2) + " " + fmt(100.0 * g / stream_gbs, 1) + "% composed "
+        + fmt(gc, 2) + " " + fmt(g / gc, 2) + "x " + verdict + "\n");
+}
+
+fn main() -> i64 {
+    val av: Vec<str> = args_all();
+    val mb: i64 = args_int_in(av.clone(), "", "--mb", 64);
+    val slow_mb: i64 = args_int_in(av.clone(), "", "--slow-mb", 8);
+    val cols: i64 = args_int_in(av.clone(), "", "--cols", 1024);
+    val n: i64 = mb * 1048576 / 8;
+    val ns: i64 = slow_mb * 1048576 / 8;
+    print("SHAPE cols " + int_to_str(cols) + ", " + int_to_str(mb) + " MiB (" + int_to_str(n / cols)
+        + " rows), exp/erfc kernels " + int_to_str(slow_mb) + " MiB\n");
+    val s: f64 = stream(n);
+    bench(0, n, cols, s);
+    bench(1, n, cols, s);
+    bench(2, n, cols, s);
+    val s2: f64 = stream(ns);
+    bench(3, ns, cols, s2);
+    bench(6, ns, cols, s2);
+    bench(4, ns, cols, s2);
+    bench(5, ns, cols, s2);
+    return 0;
+}

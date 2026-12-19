@@ -955,6 +955,89 @@
 
 <!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
 
+## A. The tensor core (AI2–AI12)
+
+- [x] AI9. Operators on tensors (M, a decision first).
+      `a + b`, `a * w`, `a @ w`, `-a`, the comparisons (a bool tensor) and
+      `+=`, through a trait implemented in `impl` blocks. The decision:
+      which operators, whether `@` joins the language, and how they meet
+      the checked arithmetic. Until it is taken, the pipe reads well
+      enough: `x |> linear(w, b) |> relu`.
+      Today: the reference has no operator overloading; every tensor
+      operation is a function call.
+      Done when: a program written with operators and the same program
+      with calls give the oracle's results on the three backends, the
+      reference states precedence and the rules, `fid fmt` handles them,
+      and three conformance tests (`//! error:`) reject a misuse.
+      Closed Dec 18 (proposal 0013; the decision: the full set, with
+      `@`). `a + b`, `a - b`, `a * b`, `a / b`, `-a`, `a < b` and the
+      other orderings, `a @ b` and `a += b` on tensors, with a number on
+      either side of the arithmetic ones, and broadcasting. They are
+      methods of `impl Tensor` in stdlib/tensor.fd, found by the rule
+      structs already had (CL10), which now also knows `neg`, `lt` / `le`
+      / `gt` / `ge`, `matmul` and the `_scalar` forms. `@` has the
+      precedence of `*`; the parser writes the method call
+      (parser.fd `pd_binary`). Elements are f64: the operators follow
+      float arithmetic, and the checked integer arithmetic is unchanged.
+      Checked with a one-stage build of the tree: a program of 21
+      operator results prints the same on run, emit and ccompile;
+      `s4_2_tensor_operators.fd`, `_matmul_operator`, `_compare`,
+      `_broadcast` and `s4_2_struct_neg_compare_methods.fd` hold, and
+      `s4_2_tensor_plus_str_rejected.fd`, `_matmul_number_rejected` and
+      `_compare_number_rejected` reject a misuse; reference §4.1 and
+      §4.2 state the precedence and the rules; `fid fmt` spaces `a @ b`
+      as an operator and leaves annotations alone. `==` and `!=` stay
+      whole-value comparisons. Not run: the suites and the fixpoint.
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## H. The neural network library (AI78–AI86)
+
+- [x] AI86. Train, validate, and the two bars (S-M).
+      The training and the validation loops as library functions; metrics
+      logged as lines of JSON; the curves of AI55; and the reference runs:
+      an MLP on MNIST above 97% of test accuracy and a small CNN above 99%.
+      Done when: both bars are met on this machine in under 5 and under 15
+      minutes (recorded with the binary), through `ccompile` and through
+      `emit`, and the curves are in docs.
+      Nov 28, stopped by request before verification: stdlib/train.fd,
+      stdlib/idx.fd (MNIST IDX reader), tests/ml/test_train.fd and
+      tests/ml/mnist/ exist; the agent was starting the full 10,000-image run.
+      Not verified.
+      Partly verified Nov 29 (current-tree fid, emit): test_train passes 560
+      cases — the loops, the JSONL metrics, the bars' rendering.
+      MLP Nov 29 (fid-cn78d, real IDX files downloaded into tests/ml/mnist/):
+      emit PASSES the bar — test accuracy 0.9759 (97.59% > 97%) in 87 s
+      (< 5 min), 5 epochs. ccompile: identical 0.9759 — the two backends
+      train bit-for-bit the same — but in 510 s, over the 5-minute bar on
+      that backend (~6x slower than emit).
+      CNN Nov 29 (tests/ml/mnist/mnist_cnn.fd, emit): the spawned training
+      OOM'd mid-run at every thread count >1 — root cause found and fixed
+      (bugs-roadmap BG497: each spawned thread kept a committed 4 MB chunk
+      because only a trim released dead threads' chunks and no thread ever
+      trimmed; pert_alloc_thread_end now runs the release pass itself).
+      After the fix: emit PASSES the bar — test accuracy 0.9903 (99.03% >
+      99%) in 322 s (< 15 min), 6 epochs, 8 threads, no OOM.
+      CNN ccompile Nov 29 (same build, 8 threads): PASSES the bar — test
+      accuracy 0.9903 (99.03% > 99%) in 814.5 s (13.6 min < 15 min), 6
+      epochs, ~121 s/epoch (2.5x emit, not the MLP's ~6x — the CNN is
+      conv-compute-bound where the MLP is call-bound).
+      Open: the ccompile leg of the MLP bar (trained identically at 0.9759
+      but in 510 s — over the 5-minute bar on that backend), and the
+      curves in docs.
+      Dec 7: the numbers and the reproduction commands are written up in
+      docs/ml-training-mnist.md ("curves in docs" clause); the ccompile
+      MLP leg stays open.
+      Closed Dec 18: the ccompile leg of the MLP bar. `fid ccompile
+      tests/ml/mnist/mnist_mlp.fd` built by a one-stage compiler of the
+      Dec 18 tree, run as `mlp.exe tests/ml/mnist`: test accuracy 0.9803
+      after 8 epochs in 128.6 s (under 5 minutes; 510 s on Nov 29). With
+      `FID_C_IROPT=1` the same accuracy in 139.8 s, on a machine that
+      was not idle. The emit leg and both CNN legs are the Nov 29 runs
+      above; they were not repeated.
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
 ## C. Formats, and the way in from Python (AI25–AI36)
 
 - [x] AI36. Columnar and tabular data (L).

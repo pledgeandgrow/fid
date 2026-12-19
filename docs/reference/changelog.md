@@ -49,6 +49,117 @@ cross-platform correctness and CI repairs; it is not the stable 1.0 release.
   use. The 0.9.0 release is reserved for the remaining 1.0-readiness
   hardening; stable 1.0 waits for all included open and partial roadmap goals.
 
+## Unreleased: Dec 4–7, 2026 — bootstrap provenance, compiler memory, C output modes and verification tooling
+
+Not a release. Work landed after v0.8.8-unstable; current test counts and
+platform caveats are in [status.md](status.md).
+
+- **Bootstrap and provenance:** the normal bootstrap no longer falls back to
+  `fidesc`; it requires a pinned self-hosted stage 0 (CN7). The experimental
+  `scripts/cold-bootstrap.sh` reaches stage 2 on Windows x64 with `P_GC=1`:
+  stage 1 checked the compiler in 548 s at about 1.7 GiB RSS, emitted stage 2
+  in 14 minutes at about 4.5 GiB peak RSS, and stage 2 passed smoke tests. It
+  is a provenance proof, not a practical or portable build path (2g.79). The
+  frozen Rust compiler received only correctness repairs needed for that
+  proof. A same-source self-hosted parent/child validation emitted identical
+  C (117,741,805 bytes), the six stage-0 seeds were re-pinned, and the tree
+  was reformatted so the format gate can run. Correctness fixes include
+  negative global initializers in fidesc-generated C and dropped compile-time
+  mutations inside `for`/`while` bodies.
+- **Value-semantics correctness fixes and the first ownership-shape verifier:**
+  fixed arrays through `&mut [T; N]` parameters now write through to the caller
+  (2g.51 closed), and mutating or assigning a `Vec`/`HashMap` match binding of
+  an enum payload copies the payload instead of mutating the scrutinee
+  (2g.120 closed), with regression tests
+  `tests/bootstrap/test_2g51_array_mut_param.fd` and
+  `test_2g120_enum_payload_value_copy.fd`. `scripts/memory-matrix.py` runs the
+  ownership/value-semantics suite across the interpreter, C backend, pe_ir and
+  the machine layer: the 10 core programs and all 23 `tests/leaks` programs
+  pass on every backend with the leak report clean. Sharp reachability no
+  longer drops machine-entry runtime hooks (OS syscall forwarders, thread and
+  exception entries, `pe_rt_init`/`pe_rt_exit`), which had broken `emit --nat`.
+  `compiler/irverify.fd` gains the first enforcing ownership-shape checker
+  (proposal 0009): `FID_OWN_VERIFY=1` rejects malformed scalar-owner drops —
+  wrong arity, a literal or null owner, a use of an SSA owner after its drop
+  must have run, or two drops of one owner on a path that runs both — after
+  lowering on the C and machine-layer paths. Aggregate memory drops
+  (`__own_drop_*`) are arity-checked only: verifying them needs the memory-state
+  analysis the IR does not yet carry. Negative coverage is in
+  `tests/bootstrap/test_ownverify_negative.fd`.
+- **Compiler memory and incremental compilation:** the MM31/MM51/MM61/MM71/MM81
+  inventories are written in
+  [memory-maturity-inventory.md](memory-maturity-inventory.md). Compiler-memory
+  baseline: `check`/`dump-c`/`emit` of `compiler/main.fd` peak at 1,150 /
+  3,220 / 4,190 MB; a compiler-sized opt-in lowered-IR serialization probe
+  peaked at 13,251 MiB. On a generated 100k-line program a warm native rebuild
+  took 0.75x cold wall time and a one-line edit 0.61x, while hello's warm
+  emit was slower than cold because the three cache layers interact badly.
+  Proposal 0011 is open for the rest of peak-memory work; its first mechanism,
+  per-run e-graph ceilings `FID_EGRAPH_MAX_NODES` and `FID_EGRAPH_MAX_WORK`,
+  is implemented and cache-keyed. The negative result is part of the current
+  state too: `fid serve` memory-cache reuse is not byte-stable, and OM112's
+  repeated-compilation probe still finds panic file-table ordering depending
+  on serve state.
+- **C output and optimization:** completed and verified OM11, OM20, OM32,
+  OM34, OM42, OM74, OM81, OM82, OM104, OM114, OM119, OM131, OM132, OM134,
+  OM135, OM150, OM169, OM171, OM199 and OM203. User-visible results: generated
+  C is pruned consistently (`hello` C 680,798 bytes versus 1,595,998 unpruned in
+  the OM34 gate), panic file metadata is deduplicated, missing callees are
+  diagnosed at generation time, `--size` is a real `ccompile` mode (89,088-
+  versus 138,240-byte hello in its gate), `--fid-opt off|fast|size|aggressive`
+  separates Fides optimization from `--cc-opt`, `--iropt`/`FID_C_IROPT=1` can
+  run the mid-end before C generation, the C type lattice and the mode
+  conflict matrix are documented, dead allocas are removed, GVN and enum-tag
+  CSE are in the mid-end, tied PGO ordering is deterministic, and the root-mode
+  matrix covers exports, interrupt entries, no-main modules and `--lib` (fixing
+  the annotation-form interrupt and library rooting bugs it exposed). OM184 is
+  partial: panic runtime functions now carry `__attribute__((cold))` with
+  identical panic output, but Windows PE `.text` did not shrink because
+  lld-link merges the cold section on COFF.
+- **Native backends and verification:** completed and verified FC96 and FC97:
+  the pe_ir encoder oracle compares 824 forms with clang with 0 mismatches
+  (7 accepted one-byte-longer empty-REX forms), and 40 PE images round-trip
+  through `fid disasm` with 0 undecoded instructions or byte differences.
+  FC108 fixed large by-value fixed arrays on pe_ir. The directed mid-end
+  corpus passes 131 checks (150 in the final instrumented rerun including
+  `gvn_ops`). Branch relaxation, PE import pruning and translation-validation
+  coverage advanced but remain open where their entries say so. The pe_ir
+  async scheduler now keeps a yielded child from being resumed before its
+  caller continues (D23 stress), plain OS threads release their children
+  before thread-local teardown, and the pe runtime now implements C-style
+  `printf` formatting in Fides for machine-layer images instead of depending
+  on a libc printf.
+- **Compiler correctness and language edges:** completed and verified FC28,
+  FC35, FC41, FC42, FC69, FC113, FC119, BG507 and BG508. Fixes include
+  rejection of unimplemented `i128`/`u128`, spawn-scope registration, `@gas`,
+  effect-derived secrecy sinks, one command-line flag table, the optimizer
+  memo by default, one-probe HashMap upsert, multiline string literals in
+  imported modules and inferred Slice methods. The interpreter's 1 MiB memory
+  is now allocated in one `Vec::filled` call rather than one word at a time;
+  parser state for experimental `Vec<E..>` values is reset between
+  compilations in one process; C sanitization handles double-underscore user
+  names without hiding `__ecs_*` runtime builtins. Proposal 0008's first part,
+  `Vec<E..>` variant streams behind `FID_CONTIGUOUS=1`, is in parser and
+  lowering but remains experimental.
+- **Tooling and documentation gates:** completed and verified FC131, FC132,
+  FC133, FC135, FC136, FC145, FC147, FC148, FC87 and CN84: compiler-compatible
+  module resolution, reuse, diagnostic severity/ranges, rename and hover in
+  the LSP; per-file user coverage with `--fail-under` in veil; a Debug Adapter
+  Protocol server; `@repr(C)` structs plus float/string macros in
+  `fid parse-header`; a builtin-coverage gate proving every interpreter
+  builtin is implemented or loudly refused (46 currently accepted silent
+  cases frozen in `scripts/builtin-silent-baseline.txt`); and generated
+  positioning tables whose positive claims resolve to checked evidence in
+  `docs/reference/features.json`.
+- **Platform evidence added:** FreeBSD 15.1 in QEMU passed 42/42 native and C
+  image checks; the sys module's page size, CPU, memory, process-id and
+  user/group-id primitives now have explicit FreeBSD implementations (with the
+  documented `_SC_AVPHYS_PAGES` fallback). Android x86-64 emulator ran 1,558
+  passing native images with
+  98 skipped and no build failures (the one `adb push` transport failure
+  passed its isolated rerun); strict ARM64/RISC-V bare-metal QEMU gates passed
+  11/11. These are manual machine results, not a green CI claim.
+
 ## v0.8.8-unstable, language additions, the AI/ML library and fixes (Nov 30, 2026)
 
 Built on Nov 30, published on Dec 1 (Fid-Setup-0.8.8.exe). Its `fid.exe`

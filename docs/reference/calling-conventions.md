@@ -50,8 +50,9 @@ the program calls (`iropt.fd`):
   functions, `DynCall` targets, externs, C callbacks, runtime helpers
   (`p_`, `pe_`, `pert_`, `nat_` names), interrupt handlers, GPU kernels.
 - **WP6 internal convention**: such functions (`internal_conv`) may use the
-  extra argument registers of section 5. The C path runs no IR optimizer and
-  keeps the full convention.
+  extra argument registers of section 5. The C path keeps the full convention
+  unless `--iropt`, `FID_C_IROPT=1` or `--fid-opt aggressive` enables the
+  mid-end before C generation.
 
 ## 2. Values in the C backend
 

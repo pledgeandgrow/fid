@@ -2651,15 +2651,20 @@ fn substitute_stmt(stmt: &mut Stmt, original: &Program, errs: &mut Vec<str>) {
             // Only a value comptime computed is checked here (BG47): a plain
             // literal is the type checker's (E079), and a u64 literal above
             // i64::MAX is held as its raw bits, which read negative
-            val ct_had: bool = ct_scan_expr_sub(expr);
-            substitute_expr(&mut expr, original, errs);
-            // §4.11: the value comptime computed must fit the declared type
-            if ct_had {
-                match lty {
-                    OptType::Some(ct_fit_ty) => {
-                        ct_check_int_fit(ct_fit_ty, &expr, lname, errs);
-                    }
-                    OptType::None => {
+            // Proposal 0010: the evaluator computes on 64-bit words, so a
+            // `comptime` value declared i128 / u128 is left to run time
+            // (the lowering runs a comptime expression it still finds)
+            if !(ct_wide_decl(lty) && ct_is_comptime_form(expr)) {
+                val ct_had: bool = ct_scan_expr_sub(expr);
+                substitute_expr(&mut expr, original, errs);
+                // §4.11: the value comptime computed must fit the declared type
+                if ct_had {
+                    match lty {
+                        OptType::Some(ct_fit_ty) => {
+                            ct_check_int_fit(ct_fit_ty, &expr, lname, errs);
+                        }
+                        OptType::None => {
+                        }
                     }
                 }
             }
@@ -3018,6 +3023,40 @@ fn substitute_expr(expr: &mut Expr, original: &Program, errs: &mut Vec<str>) {
         _ => {
         }
     }
+}
+
+/// Proposal 0010: a declared type that is a 128-bit integer (the structs
+/// `__I128` / `__U128` of stdlib/wide.fd).
+fn ct_wide_decl(t: OptType) -> bool {
+    match t {
+        OptType::Some(ty) => {
+            match ty {
+                Type::Named(n) => {
+                    return n == "__I128" || n == "__U128";
+                }
+                _ => {
+                }
+            }
+        }
+        OptType::None => {
+        }
+    }
+    return false;
+}
+
+/// `comptime <expr>` or `comptime { ... }`.
+fn ct_is_comptime_form(e: Expr) -> bool {
+    match e {
+        Expr::Comptime(_) => {
+            return true;
+        }
+        Expr::ComptimeBlock(_) => {
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
 }
 
 // --- comptime splice (LG9) ---------------------------------------------------
@@ -7284,7 +7323,7 @@ pub fn expand_comptime(program: Program) -> Program {
     var errs: Vec<str> = Vec::new();
     var fi: i64 = 0;
     while fi < prog.funcs.len() {
-        if prog.funcs.get(fi).type_params.len() == 0 {
+        if prog.funcs.get(fi).type_params.len() == 0 && ec_needs(prog.funcs.get(fi).body) {
             var f: Func = prog.funcs.get(fi);
             f.body = ec_stmts(f.body, &prog, &mut errs);
             prog.funcs.set(fi, f);
@@ -7297,7 +7336,7 @@ pub fn expand_comptime(program: Program) -> Program {
             var im: ImplDef = prog.impls.get(ii);
             var mi: i64 = 0;
             while mi < im.methods.len() {
-                if im.methods.get(mi).type_params.len() == 0 {
+                if im.methods.get(mi).type_params.len() == 0 && ec_needs(im.methods.get(mi).body) {
                     var m: Func = im.methods.get(mi);
                     m.body = ec_stmts(m.body, &prog, &mut errs);
                     im.methods.set(mi, m);
@@ -7313,7 +7352,7 @@ pub fn expand_comptime(program: Program) -> Program {
         var tim: TraitImpl = prog.trait_impls.get(ti);
         var tmi: i64 = 0;
         while tmi < tim.methods.len() {
-            if tim.methods.get(tmi).type_params.len() == 0 {
+            if tim.methods.get(tmi).type_params.len() == 0 && ec_needs(tim.methods.get(tmi).body) {
                 var m2: Func = tim.methods.get(tmi);
                 m2.body = ec_stmts(m2.body, &prog, &mut errs);
                 tim.methods.set(tmi, m2);
@@ -7433,6 +7472,124 @@ fn ec_unroll_inline(out: &mut Vec<Stmt>, fvar: str, range_e: Expr, body: Vec<Stm
 /// unrolled copies; every other statement recurses into the statement lists
 /// it holds. Expressions are untouched: `comptime` there is a value, as
 /// before.
+/// `stmts` holds something ec_stmts changes: a statement `comptime ...` or
+/// an `inline for`, in this list or in one ec_stmts recurses into (the
+/// same forms, in the same places). ec_stmts rebuilds every list it
+/// visits, so a body without either is left as it is (MM53: the rebuilt
+/// copies of the whole program were 149 MB of `check compiler/main.fd`'s
+/// peak, scripts/mm-census.sh, Dec 11).
+fn ec_needs(stmts: Vec<Stmt>) -> bool {
+    var i: i64 = 0;
+    while i < stmts.len() {
+        match stmts.get(i) {
+            Stmt::Expr(e, _) => {
+                match e {
+                    Expr::Comptime(_) => {
+                        return true;
+                    }
+                    _ => {
+                    }
+                }
+            }
+            Stmt::For(_, iterator, body, _) => {
+                match iterator {
+                    Expr::Comptime(_) => {
+                        return true;
+                    }
+                    _ => {
+                    }
+                }
+                if ec_needs(body) {
+                    return true;
+                }
+            }
+            Stmt::If(_, t, eb, _) => {
+                if ec_needs(t) {
+                    return true;
+                }
+                match eb {
+                    OptStmts::Some(eb2) => {
+                        if ec_needs(eb2) {
+                            return true;
+                        }
+                    }
+                    OptStmts::None => {
+                    }
+                }
+            }
+            Stmt::While(_, b, _) => {
+                if ec_needs(b) {
+                    return true;
+                }
+            }
+            Stmt::Loop(b, _) => {
+                if ec_needs(b) {
+                    return true;
+                }
+            }
+            Stmt::Match(_, arms, _) => {
+                var ai: i64 = 0;
+                while ai < arms.len() {
+                    if ec_needs(arms.get(ai).body) {
+                        return true;
+                    }
+                    ai = ai + 1;
+                }
+            }
+            Stmt::Defer(b, _) => {
+                if ec_needs(b) {
+                    return true;
+                }
+            }
+            Stmt::Txn(b, _) => {
+                if ec_needs(b) {
+                    return true;
+                }
+            }
+            Stmt::Sandbox(b, _) => {
+                if ec_needs(b) {
+                    return true;
+                }
+            }
+            Stmt::Unsafe(b, _) => {
+                if ec_needs(b) {
+                    return true;
+                }
+            }
+            Stmt::SpawnScope(b, _) => {
+                if ec_needs(b) {
+                    return true;
+                }
+            }
+            Stmt::Parallel(brs, _) => {
+                var bi: i64 = 0;
+                while bi < brs.len() {
+                    if ec_needs(brs.get(bi)) {
+                        return true;
+                    }
+                    bi = bi + 1;
+                }
+            }
+            Stmt::Handle(b, hs, _) => {
+                if ec_needs(b) {
+                    return true;
+                }
+                var hi: i64 = 0;
+                while hi < hs.len() {
+                    if ec_needs(hs.get(hi).body) {
+                        return true;
+                    }
+                    hi = hi + 1;
+                }
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
 fn ec_stmts(stmts: Vec<Stmt>, original: &Program, errs: &mut Vec<str>) -> Vec<Stmt> {
     var out: Vec<Stmt> = Vec::new();
     var si: i64 = 0;

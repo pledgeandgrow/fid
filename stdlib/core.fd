@@ -790,6 +790,116 @@ pub fn Vec_new() -> i64 {
     return ptr;
 }
 
+/// SSO flag: bit 63 of the cap word means the Vec's data word holds
+/// inline bytes (short string optimization). Strings ≤ 7 bytes fit.
+const P_SSO_FLAG: i64 = 0x8000000000000000;
+/// Stack-data flag: bit 62 of the cap word means the Vec's data buffer
+/// is stack-allocated (must not be freed by Vec_drop). Used for small,
+/// short-lived Vecs that don't escape their creating function.
+const P_VEC_STACK_FLAG: i64 = 0x4000000000000000;
+const P_SSO_MAX: i64 = 7; // max inline bytes (7 chars + null = 8 bytes)
+
+/// Create a Vec whose content fits inline (short string optimization).
+/// `data` is an i64 whose low bytes hold the string bytes (little-endian),
+/// `len` is the byte count (≤ P_SSO_MAX). The cap word gets P_SSO_FLAG set
+/// and its low bits unused. No heap allocation happens.
+pub fn Vec_new_sso(data: i64, len: i64) -> i64 {
+    var ptr: i64 = p_malloc_uninit(40);
+    var p0: *mut i64 = ptr;
+    var p8: *mut i64 = ptr + 8;
+    var p16: *mut i64 = ptr + 16;
+    var p24: *mut i64 = ptr + 24;
+    var p32: *mut i64 = ptr + 32;
+    unsafe {
+        *p0 = data;        // inline bytes
+        *p8 = len;         // actual length
+        *p16 = P_SSO_FLAG; // cap word: SSO flag set
+        *p24 = 0;          // code
+        *p32 = 0;          // tid
+    }
+    return ptr;
+}
+
+/// Return true when `v` is an SSO Vec (inline data, no heap buffer).
+pub fn Vec_is_sso(v: i64) -> i64 {
+    var p16: *mut i64 = v + 16;
+    unsafe {
+        return ((*p16 & P_SSO_FLAG) != 0) as i64;
+    }
+}
+
+/// Return the inline data word of an SSO Vec.
+pub fn Vec_sso_data(v: i64) -> i64 {
+    var p0: *mut i64 = v;
+    unsafe {
+        return *p0;
+    }
+}
+
+/// Return the length of an SSO Vec.
+pub fn Vec_sso_len(v: i64) -> i64 {
+    var p8: *mut i64 = v + 8;
+    unsafe {
+        return *p8;
+    }
+}
+
+/// Read byte `i` from an SSO Vec's inline data.
+pub fn Vec_sso_byte(v: i64, i: i64) -> i64 {
+    var data: i64 = Vec_sso_data(v);
+    // Extract byte i (little-endian) from the i64 data word
+    var shift: i64 = i * 8;
+    unsafe {
+        return (data >> shift) & 255;
+    }
+}
+
+/// str_len with SSO support: returns the length, reading inline data for SSO Vecs.
+pub fn str_len_sso(s: i64) -> i64 {
+    if Vec_is_sso(s) {
+        return Vec_sso_len(s);
+    }
+    return str_len(s);
+}
+
+/// byte_at with SSO support.
+pub fn byte_at_sso(s: i64, i: i64) -> i64 {
+    if Vec_is_sso(s) {
+        var l: i64 = Vec_sso_len(s);
+        if i < 0 || i >= l {
+            return 0;
+        }
+        return Vec_sso_byte(s, i);
+    }
+    // Non-SSO: call core's byte_at via the string method (StrView::byte_at)
+    // For now return 0 for non-SSO; the C runtime's p_str_byte_at handles it.
+    return 0;
+}
+
+/// Return true when `v` has stack-allocated data (must not be freed by Vec_drop).
+pub fn Vec_is_stack_data(v: i64) -> i64 {
+    var p16: *mut i64 = v + 16;
+    unsafe {
+        return ((*p16 & P_VEC_STACK_FLAG) != 0) as i64;
+    }
+}
+
+/// Mark `v`'s data as stack-allocated (set P_VEC_STACK_FLAG in cap word).
+pub fn Vec_mark_stack_data(v: i64) {
+    var p16: *mut i64 = v + 16;
+    unsafe {
+        *p16 = *p16 | P_VEC_STACK_FLAG;
+    }
+}
+
+/// Vec_drop with stack-data support: skips p_free for stack-allocated buffers.
+pub fn Vec_drop_sso(v: i64) {
+    if Vec_is_stack_data(v) {
+        return; // stack data: nothing to free
+    }
+    Vec_drop(v);
+}
+
 /// An empty Vec whose elements are stored at `code`'s size (D14; the
 /// compiler calls it for a Vec<u8>, Vec<i32>, Vec<bool>, ...).
 pub fn Vec_new_sized(code: i64) -> i64 {
@@ -1643,6 +1753,60 @@ pub fn Arc_drop_t(h: i64) {
     }
 }
 
+/// One more owner of the shared buffer block whose header address is `v`
+/// (an ArcVec<T> header: {owners, len, cap, code, buf}). Returns `v`.
+pub fn ArcVec_dup(v: i64) -> i64 {
+    var _ia: i64 = p_atomic_add(v, 1);
+    return v;
+}
+
+/// One owner fewer of an ArcVec buffer block; the last owner frees the
+/// element buffer and the header. `v` is the header address.
+pub fn ArcVec_drop_t(v: i64) {
+    var old: i64 = p_atomic_sub(v, 1);
+    if old > 1 {
+        return;
+    }
+    if old <= 0 {
+        return;
+    }
+    var buf: i64 = 0;
+    // SAFETY: header word 4 of a live ArcVec header block.
+    unsafe {
+        buf = *((v + 32) as *mut i64);
+    }
+    if buf != 0 {
+        unsafe {
+            p_free(buf);
+        }
+    }
+    unsafe {
+        p_free(v);
+    }
+}
+
+/// One more owner of the shared text block whose header address is `s`
+/// (an ArcStr header: {owners, len, text}). Returns `s`.
+pub fn ArcStr_dup(s: i64) -> i64 {
+    var _ia: i64 = p_atomic_add(s, 1);
+    return s;
+}
+
+/// One owner fewer of an ArcStr text block; the last owner frees the block
+/// (text is stored inside it). `s` is the header address.
+pub fn ArcStr_drop_t(s: i64) {
+    var old: i64 = p_atomic_sub(s, 1);
+    if old > 1 {
+        return;
+    }
+    if old <= 0 {
+        return;
+    }
+    unsafe {
+        p_free(s);
+    }
+}
+
 // Structs in a Vec's buffer (release D15): element code 16 + words - 1
 // (vec_esz), elements reached by address (vec_ld gives it, vec_st copies
 // one in). The lowering puts a struct into a Vec through Vec_push_mem,
@@ -1904,6 +2068,32 @@ pub fn p_copy_words(dst: i64, src: i64, n: i64) {
 /// Drop the elements [from, to) of the buffer at `data` (word elements).
 fn vec_drop_range(data: i64, from: i64, to: i64, tid: i64) {
     if tid == 0 || data == 0 {
+        return;
+    }
+    // OM159: a range of strings, of Vecs or of maps is dropped by one loop
+    // that calls that type's drop, in the same order: the element type is
+    // looked at once for the range, not once per element (vec_elem_drop's
+    // chain of tests). Any other element type takes the loop below.
+    if tid == P_TID_STR || tid == P_TID_VEC || tid == P_TID_MAP {
+        var k: i64 = from;
+        while k < to {
+            var kp: *mut i64 = data + k * 8;
+            var ke: i64 = 0;
+            // SAFETY: as below, [from, to) is inside the buffer's elements.
+            unsafe {
+                ke = *kp;
+            }
+            if ke != 0 {
+                if tid == P_TID_STR {
+                    Str_drop(ke);
+                } else if tid == P_TID_VEC {
+                    Vec_drop(ke);
+                } else {
+                    HashMap_drop(ke);
+                }
+            }
+            k = k + 1;
+        }
         return;
     }
     var i: i64 = from;
@@ -5579,7 +5769,7 @@ fn hm_int_fast_find(m: i64, sk: i64) -> i64 {
         w = *((m + 48) as *mut i64);
     }
     val t: i64 = w - P_TID_TAG;
-    if cap == 0 || (f & 3) != 1 || t <= 0 || t >= HM_TYPES_LIMIT || (t & HM_CTRL) == 0 || ((t >> HM_MEM_SHIFT) & 65535) != 0 {
+    if cap == 0 || (f & 3) != 1 || t < 0 || t >= HM_TYPES_LIMIT || (t & HM_CTRL) == 0 || ((t >> HM_MEM_SHIFT) & 65535) != 0 {
         return -2;
     }
     // hm_int_hash, hm_grp_match, hm_grp_lane and hm_grp_empty written out:
@@ -5649,7 +5839,7 @@ fn hm_int_fast_put(m: i64, sk: i64, value: i64) -> bool {
         w = *((m + 48) as *mut i64);
     }
     val t: i64 = w - P_TID_TAG;
-    if cap == 0 || shared != 0 || (f & 3) != 1 || t <= 0 || t >= HM_TYPES_LIMIT || (t & HM_CTRL) == 0 || ((t >> HM_MEM_SHIFT) & 65535) != 0 || (t & 0xFFFF) != 0 || len * 10 >= cap * 7 || p_region_word(0, 0) != 0 {
+    if cap == 0 || shared != 0 || (f & 3) != 1 || t < 0 || t >= HM_TYPES_LIMIT || (t & HM_CTRL) == 0 || ((t >> HM_MEM_SHIFT) & 65535) != 0 || (t & 0xFFFF) != 0 || len * 10 >= cap * 7 || p_region_word(0, 0) != 0 {
         return false;
     }
     // the helpers written out, as in hm_int_fast_find
@@ -10425,6 +10615,25 @@ pub fn fstr_fmt_u64(v: u64, spec: str) -> str {
         pre = "+" + pre;
     }
     return __fstr_pad(pre + s, spec, 62, true);
+}
+
+/// The conversion letter of an f-string spec (`x`, `X`, `b`, `o` as its
+/// byte, 0 for none): for a formatter of a number wider than a word
+/// (stdlib/wide.fd, proposal 0010).
+pub fn fstr_fmt_conv(spec: str) -> i64 {
+    return __fstr_conv(spec);
+}
+
+/// The digits of a number (no sign, already in the spec's radix) laid out
+/// as fstr_fmt_i64 lays out its own: the `#` prefix, the sign, the padding.
+pub fn fstr_fmt_digits(digits: str, neg: bool, spec: str) -> str {
+    var pre: str = __fstr_alt(__fstr_conv(spec), spec);
+    if neg {
+        pre = "-" + pre;
+    } else if __fstr_flag(spec, 43) {
+        pre = "+" + pre;
+    }
+    return __fstr_pad(pre + digits, spec, 62, true);
 }
 
 /// BG339: `f * scale` rounded once to the nearest integer (half-way values

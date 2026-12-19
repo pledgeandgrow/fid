@@ -617,6 +617,390 @@ pub fn nat_elf_img(arch: i64, image: &Vec<i64>, entry: i64) -> Vec<i64> {
     return out;
 }
 
+// ===========================================================================
+// XT69: an ELF shared library (`fid build <file> --shared`). The image is
+// the position-independent one of TG14 (ET_DYN, image offset 0 at address
+// 0x1000, code read/execute and data read/write from a page boundary), but
+// a library has no `_start` of its own and does not choose where it is
+// mapped, so the dynamic linker does what the executable's start code did:
+//   - no PT_INTERP and no entry point (e_entry 0);
+//   - .dynsym / .dynstr / .hash (DT_HASH, the System V hash) name the
+//     exported functions (STB_GLOBAL, STT_FUNC): each is the C entry
+//     adapter of an `@export` or `@jni` function (nat_ir.fd
+//     ng_shared_roots), so `dlsym` finds it and C calls it;
+//   - .rela.dyn holds one R_*_RELATIVE relocation per absolute word of the
+//     image (the words the executable's self-relocation table listed:
+//     NATFIX_ABS64), then one GLOB_DAT relocation per imported C function's
+//     GOT slot (its library a DT_NEEDED entry);
+//   - .dynamic: DT_NEEDED, DT_SONAME, DT_HASH, DT_STRTAB, DT_SYMTAB,
+//     DT_STRSZ, DT_SYMENT, DT_RELA, DT_RELASZ, DT_RELAENT, DT_RELACOUNT,
+//     DT_INIT_ARRAY and DT_INIT_ARRAYSZ, DT_FLAGS (DF_BIND_NOW) and
+//     DT_FLAGS_1 (DF_1_NOW);
+//   - .init_array: the functions the dynamic linker calls once the library
+//     is loaded and relocated, in order: the runtime's library start
+//     function when it has one, then the program's `main`, which sets the
+//     globals whose initializers are not constants (lowering puts them at
+//     the start of `main`) and then runs whatever the library's `main`
+//     says;
+//   - section headers (.text, .data, .init_array, .dynsym, .dynstr, .hash,
+//     .rela.dyn, .dynamic, .shstrtab): Android's linker refuses a library
+//     without them and reads .dynamic's sh_link, and tools (readelf,
+//     objdump) list the tables from them.
+// The tables come after the image, in the read/write segment; every
+// address is its file offset (the first PT_LOAD maps file offset 0 at 0).
+// ===========================================================================
+
+/// XT69: main.fd sets it for `--shared`: nat_ir.fd then writes a library.
+pub var g_nat_shared: bool = false;
+/// XT69: the library's DT_SONAME (the output's file name); "": none.
+pub var g_nat_soname: str = "";
+/// XT69: the names `--export a,b` gave ("a,b"): each must be a function of
+/// the program (nat_ir.fd ng_shared_roots).
+pub var g_nat_export_names: str = "";
+
+/// XT69: the relocation that adds the load address to a word:
+/// R_X86_64_RELATIVE, R_AARCH64_RELATIVE, R_RISCV_RELATIVE.
+pub fn nat_elf_rel_relative(arch: i64) -> i64 {
+    if arch == NAT_X64 {
+        return 8;
+    }
+    if arch == NAT_A64 {
+        return 1027;
+    }
+    return 3;
+}
+
+/// XT69: the relocation that binds a GOT slot to a symbol's address (as
+/// nat_ir.fd ng_ldyn_rel_type): R_X86_64_GLOB_DAT, R_AARCH64_GLOB_DAT,
+/// R_RISCV_64.
+pub fn nat_elf_rel_glob_dat(arch: i64) -> i64 {
+    if arch == NAT_X64 {
+        return 6;
+    }
+    if arch == NAT_A64 {
+        return 1025;
+    }
+    return 2;
+}
+
+/// XT69: the DT_NEEDED name of `link "<lib>"` in a shared library ("" or
+/// "c": the C library). glibc: libc.so.6 (pthread, dl and rt are part of
+/// it), libm.so.6. Android (bionic): libc.so (pthread and rt are part of
+/// it), libm.so, libdl.so. A name holding ".so" stays; anything else is
+/// lib<name>.so.
+pub fn nat_elf_so_needed(lib: str) -> str {
+    var android: bool = g_nat_elf_os == "android";
+    if lib == "" || lib == "c" || lib == "pthread" || lib == "rt" {
+        if android {
+            return "libc.so";
+        }
+        return "libc.so.6";
+    }
+    if lib == "dl" {
+        if android {
+            return "libdl.so";
+        }
+        return "libc.so.6";
+    }
+    if lib == "m" {
+        if android {
+            return "libm.so";
+        }
+        return "libm.so.6";
+    }
+    if str_contains(lib, ".so") {
+        return lib;
+    }
+    return "lib" + lib + ".so";
+}
+
+/// XT69: the shared library of `image` (see above). `abs`: the image
+/// offsets of its absolute words (each already holds its link address);
+/// `exp_names` at image offsets `exp_offs`: the exported functions;
+/// `imp_names` of `imp_libs` with GOT slots at image offsets `imp_got`: the
+/// C functions the dynamic linker binds; `init_offs`: the image offsets of
+/// the functions the linker calls after loading, in order (.init_array).
+pub fn nat_elf_shared(arch: i64, image: &Vec<i64>, abs: &Vec<i64>, exp_names: &Vec<str>, exp_offs: &Vec<i64>, imp_names: &Vec<str>, imp_libs: &Vec<str>, imp_got: &Vec<i64>, init_offs: &Vec<i64>) -> Vec<i64> {
+    var base: i64 = 0x1000;
+    var dsplit: i64 = g_nat_elf_data_off;
+    if dsplit <= 0 || dsplit > image.len() || ((0x1000 + dsplit) & (nat_elf_page(arch) - 1)) != 0 {
+        dsplit = 0 - 1;
+    }
+    var nimp: i64 = imp_names.len();
+    var nexp: i64 = exp_names.len();
+    // .dynstr: "", the library's name, the needed libraries, the symbols
+    var dynstr: Vec<i64> = Vec::new();
+    dynstr.push(0);
+    var soname_at: i64 = 0;
+    if str_len(g_nat_soname) > 0 {
+        soname_at = img_str_add(&mut dynstr, g_nat_soname);
+    }
+    var needed_at: Vec<i64> = Vec::new();
+    var seen: i64 = HashMap_new();
+    var i: i64 = 0;
+    while i < nimp {
+        var lf: str = nat_elf_so_needed("");
+        if i < imp_libs.len() {
+            lf = nat_elf_so_needed(imp_libs.get(i));
+        }
+        if !HashMap_contains(seen, lf) {
+            HashMap_insert(seen, lf, 1);
+            needed_at.push(img_str_add(&mut dynstr, lf));
+        }
+        i = i + 1;
+    }
+    // the C library too, whatever libraries the imports name (as an
+    // executable's dynamic section: nat_ir.fd ng_gen_ldyn)
+    if nimp > 0 && !HashMap_contains(seen, nat_elf_so_needed("")) {
+        needed_at.push(img_str_add(&mut dynstr, nat_elf_so_needed("")));
+    }
+    // .dynsym: the null symbol, the imports (undefined; GOT slot i binds
+    // symbol i + 1), the exports (defined in .text, section 1)
+    var dynsym: Vec<i64> = Vec::new();
+    var sym_names: Vec<str> = Vec::new();
+    img_elf_sym(&mut dynsym, 0, 0, 0, 0, 0);
+    i = 0;
+    while i < nimp {
+        img_elf_sym(&mut dynsym, img_str_add(&mut dynstr, imp_names.get(i)), 0x12, 0, 0, 0);
+        sym_names.push(imp_names.get(i));
+        i = i + 1;
+    }
+    i = 0;
+    while i < nexp {
+        img_elf_sym(&mut dynsym, img_str_add(&mut dynstr, exp_names.get(i)), 0x12, 1, base + exp_offs.get(i), 0);
+        sym_names.push(exp_names.get(i));
+        i = i + 1;
+    }
+    var hash: Vec<i64> = img_elf_hash_table(&sym_names);
+    // .init_array, right after the image: each word a function's link
+    // address (relocated as the image's absolute words are)
+    var init_at: i64 = img_round(0x1000 + image.len(), 8);
+    var init_arr: Vec<i64> = Vec::new();
+    i = 0;
+    while i < init_offs.len() {
+        img_u64(&mut init_arr, base + init_offs.get(i));
+        i = i + 1;
+    }
+    // .rela.dyn: the relative relocations first (DT_RELACOUNT), each
+    // word's link address its addend; then the GOT slots
+    var rela: Vec<i64> = Vec::new();
+    i = 0;
+    while i < abs.len() {
+        img_elf_rela(&mut rela, base + abs.get(i), 0, nat_elf_rel_relative(arch), nat_elf_rd(image, abs.get(i), 8));
+        i = i + 1;
+    }
+    i = 0;
+    while i < init_offs.len() {
+        img_elf_rela(&mut rela, init_at + 8 * i, 0, nat_elf_rel_relative(arch), base + init_offs.get(i));
+        i = i + 1;
+    }
+    i = 0;
+    while i < nimp && i < imp_got.len() {
+        img_elf_rela(&mut rela, base + imp_got.get(i), i + 1, nat_elf_rel_glob_dat(arch), 0);
+        i = i + 1;
+    }
+    // Where each table goes (file offset = address), 8-aligned
+    var dynsym_at: i64 = init_at + init_arr.len();
+    var dynstr_at: i64 = dynsym_at + dynsym.len();
+    var hash_at: i64 = img_round(dynstr_at + dynstr.len(), 8);
+    var rela_at: i64 = img_round(hash_at + hash.len(), 8);
+    var dyn_at: i64 = rela_at + rela.len();
+    var dynamic: Vec<i64> = Vec::new();
+    i = 0;
+    while i < needed_at.len() {
+        // DT_NEEDED
+        img_elf_dyn(&mut dynamic, 1, needed_at.get(i));
+        i = i + 1;
+    }
+    if soname_at > 0 {
+        // DT_SONAME
+        img_elf_dyn(&mut dynamic, 14, soname_at);
+    }
+    // DT_HASH, DT_STRTAB, DT_SYMTAB, DT_STRSZ, DT_SYMENT
+    img_elf_dyn(&mut dynamic, 4, hash_at);
+    img_elf_dyn(&mut dynamic, 5, dynstr_at);
+    img_elf_dyn(&mut dynamic, 6, dynsym_at);
+    img_elf_dyn(&mut dynamic, 10, dynstr.len());
+    img_elf_dyn(&mut dynamic, 11, 24);
+    if rela.len() > 0 {
+        // DT_RELA, DT_RELASZ, DT_RELAENT, DT_RELACOUNT
+        img_elf_dyn(&mut dynamic, 7, rela_at);
+        img_elf_dyn(&mut dynamic, 8, rela.len());
+        img_elf_dyn(&mut dynamic, 9, 24);
+        img_elf_dyn(&mut dynamic, 0x6FFFFFF9, abs.len() + init_offs.len());
+    }
+    if init_arr.len() > 0 {
+        // DT_INIT_ARRAY, DT_INIT_ARRAYSZ
+        img_elf_dyn(&mut dynamic, 25, init_at);
+        img_elf_dyn(&mut dynamic, 27, init_arr.len());
+    }
+    // DT_FLAGS: DF_BIND_NOW; DT_FLAGS_1: DF_1_NOW
+    img_elf_dyn(&mut dynamic, 30, 8);
+    img_elf_dyn(&mut dynamic, 0x6FFFFFFB, 1);
+    img_elf_dyn(&mut dynamic, 0, 0);
+    var load_end: i64 = dyn_at + dynamic.len();
+    // The program headers: the code (with the headers), the data and the
+    // tables, PT_DYNAMIC, PT_GNU_STACK, the system's note
+    var note: Vec<i64> = nat_elf_note();
+    var phnum: i64 = 3;
+    if dsplit > 0 {
+        phnum = phnum + 1;
+    }
+    if note.len() > 0 {
+        phnum = phnum + 1;
+    }
+    var out: Vec<i64> = Vec::new();
+    img_elf_header(&mut out, 3, nat_elf_machine(arch), 0, 64, 0, nat_elf_flags(arch), 56, phnum, 0, 0);
+    out.set(7, nat_elf_osabi());
+    if dsplit > 0 {
+        img_elf_phdr(&mut out, 1, 5, 0, 0, 0x1000 + dsplit, 0x1000 + dsplit, 0x10000);
+        img_elf_phdr(&mut out, 1, 6, 0x1000 + dsplit, 0x1000 + dsplit, load_end - 0x1000 - dsplit, load_end - 0x1000 - dsplit, 0x10000);
+    } else {
+        // FID_NAT_OFF=wxsplit: one read/write/execute segment
+        img_elf_phdr(&mut out, 1, 7, 0, 0, load_end, load_end, 0x10000);
+    }
+    img_elf_phdr(&mut out, 2, 6, dyn_at, dyn_at, dynamic.len(), dynamic.len(), 8);
+    img_elf_phdr(&mut out, 0x6474E551, 6, 0, 0, 0, 0, 16);
+    if note.len() > 0 {
+        img_elf_phdr(&mut out, 4, 4, NAT_ELF_NOTE_AT, NAT_ELF_NOTE_AT, note.len(), note.len(), 4);
+        img_pad_to(&mut out, NAT_ELF_NOTE_AT);
+        img_append(&mut out, &note);
+    }
+    img_pad_to(&mut out, 0x1000);
+    img_append(&mut out, image);
+    img_pad_to(&mut out, init_at);
+    img_append(&mut out, &init_arr);
+    img_append(&mut out, &dynsym);
+    img_append(&mut out, &dynstr);
+    img_pad_to(&mut out, hash_at);
+    img_append(&mut out, &hash);
+    img_pad_to(&mut out, rela_at);
+    img_append(&mut out, &rela);
+    img_append(&mut out, &dynamic);
+    // The section headers (not loaded), after their string table.
+    // SHT_PROGBITS 1, SHT_STRTAB 3, SHT_RELA 4, SHT_HASH 5, SHT_DYNAMIC 6,
+    // SHT_NOTE 7, SHT_DYNSYM 11, SHT_INIT_ARRAY 14; SHF_WRITE 1, SHF_ALLOC 2,
+    // SHF_EXECINSTR 4
+    var secs: Vec<ImgSec> = Vec::new();
+    secs.push(img_sec("", 0, 0, 0, 0, 0, 0, 0, 0, 0));
+    if dsplit > 0 {
+        secs.push(img_sec(".text", 1, 6, 0x1000, 0x1000, dsplit, 0, 0, 16, 0));
+        secs.push(img_sec(".data", 1, 3, 0x1000 + dsplit, 0x1000 + dsplit, image.len() - dsplit, 0, 0, 8, 0));
+    } else {
+        secs.push(img_sec(".text", 1, 7, 0x1000, 0x1000, image.len(), 0, 0, 16, 0));
+    }
+    if init_arr.len() > 0 {
+        secs.push(img_sec(".init_array", 14, 3, init_at, init_at, init_arr.len(), 0, 0, 8, 8));
+    }
+    var dynsym_ix: i64 = secs.len();
+    // .dynsym: sh_link .dynstr (the next section), sh_info 1 (the first
+    // global symbol)
+    secs.push(img_sec(".dynsym", 11, 2, dynsym_at, dynsym_at, dynsym.len(), dynsym_ix + 1, 1, 8, 24));
+    secs.push(img_sec(".dynstr", 3, 2, dynstr_at, dynstr_at, dynstr.len(), 0, 0, 1, 0));
+    secs.push(img_sec(".hash", 5, 2, hash_at, hash_at, hash.len(), dynsym_ix, 0, 8, 4));
+    secs.push(img_sec(".rela.dyn", 4, 2, rela_at, rela_at, rela.len(), dynsym_ix, 0, 8, 24));
+    secs.push(img_sec(".dynamic", 6, 3, dyn_at, dyn_at, dynamic.len(), dynsym_ix + 1, 0, 8, 16));
+    if note.len() > 0 {
+        secs.push(img_sec(nat_elf_note_section(), 7, 2, NAT_ELF_NOTE_AT, NAT_ELF_NOTE_AT, note.len(), 0, 0, 4, 0));
+    }
+    var names: Vec<str> = img_sec_names(&secs);
+    names.push(".shstrtab");
+    var shstr: Vec<i64> = img_elf_shstrtab(&names);
+    secs.push(img_sec(".shstrtab", 3, 0, 0, out.len(), shstr.len(), 0, 0, 1, 0));
+    img_append(&mut out, &shstr);
+    img_align(&mut out, 8);
+    img_elf_sections(&mut out, &secs);
+    return out;
+}
+
+// --- XT70: JNI entry points -------------------------------------------------
+// `@jni("pkg.Class")` on a function exports it from a shared library under
+// the name the Java VM looks a native method up by (JNI specification,
+// "Resolving Native Method Names"): `Java_`, the mangled fully qualified
+// class name, `_`, the mangled method name. Mangling: a letter or digit
+// stays; `.` and `/` become `_`; `_` becomes `_1`, `;` `_2`, `[` `_3`; any
+// other character becomes `_0xxxx`, its UTF-16 code unit in four lower-case
+// hex digits (a character past U+FFFF: its two surrogates). An overloaded
+// native method has the long name: the short one, `__`, and the mangled
+// argument signature of the method's descriptor (what stands between its
+// parentheses: `II`, `Ljava/lang/String;`, `[J`), which the source gives as
+// the annotation's third argument, `@jni("pkg.Class", "method", "II")`.
+
+fn nat_jni_hex4(out: &mut Vec<i64>, v: i64) {
+    out.push(95);
+    out.push(48);
+    var sh: i64 = 12;
+    while sh >= 0 {
+        var d: i64 = (v >> sh) & 15;
+        if d < 10 {
+            out.push(48 + d);
+        } else {
+            out.push(87 + d);
+        }
+        sh = sh - 4;
+    }
+}
+
+/// XT70: `s` (UTF-8) mangled for a JNI native method name.
+pub fn nat_jni_mangle(s: str) -> str {
+    var out: Vec<i64> = Vec::new();
+    var n: i64 = str_len(s);
+    var i: i64 = 0;
+    while i < n {
+        var c: i64 = str_byte_at(s, i) & 255;
+        var cp: i64 = c;
+        var more: i64 = 0;
+        if c >= 0xF0 {
+            cp = c & 7;
+            more = 3;
+        } else if c >= 0xE0 {
+            cp = c & 15;
+            more = 2;
+        } else if c >= 0xC0 {
+            cp = c & 31;
+            more = 1;
+        }
+        i = i + 1;
+        while more > 0 && i < n {
+            cp = (cp << 6) | (str_byte_at(s, i) & 63);
+            i = i + 1;
+            more = more - 1;
+        }
+        if (cp >= 48 && cp <= 57) || (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) {
+            out.push(cp);
+        } else if cp == 46 || cp == 47 {
+            out.push(95);
+        } else if cp == 95 {
+            out.push(95);
+            out.push(49);
+        } else if cp == 59 {
+            out.push(95);
+            out.push(50);
+        } else if cp == 91 {
+            out.push(95);
+            out.push(51);
+        } else if cp < 0x10000 {
+            nat_jni_hex4(&mut out, cp);
+        } else {
+            nat_jni_hex4(&mut out, 0xD800 + ((cp - 0x10000) >> 10));
+            nat_jni_hex4(&mut out, 0xDC00 + ((cp - 0x10000) & 0x3FF));
+        }
+    }
+    return str_from_bytes(out);
+}
+
+/// XT70: the symbol of native method `method` of class `cls`
+/// ("pkg.sub.Class" or "pkg/sub/Class"): Java_<class>_<method>.
+pub fn nat_jni_symbol(cls: str, method: str) -> str {
+    return "Java_" + nat_jni_mangle(cls) + "_" + nat_jni_mangle(method);
+}
+
+/// XT70: the long name of an overloaded native method: the short name,
+/// `__`, and the mangled argument signature `sig` ("" for no argument).
+pub fn nat_jni_symbol_long(cls: str, method: str, sig: str) -> str {
+    return nat_jni_symbol(cls, method) + "__" + nat_jni_mangle(sig);
+}
+
 /// TG15: the DLL a `--nat` Windows executable imports a C function of
 /// `extern "C" link "<lib>"` from (as pe_ir's pe_link_dll): the classic C
 /// runtime msvcrt.dll for the C library ("", "c", "msvcrt" and the Unix

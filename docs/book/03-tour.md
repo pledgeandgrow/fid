@@ -429,3 +429,13 @@ which it only records; chapter 8 covers `@send`.
   user.
 - **`for (i, x) in v`.** It does not parse; the index form is
   `for i, x in v`.
+
+## Run the tour programs
+
+The ideas of this chapter in running code:
+[`examples/tour/03_convert.fd`](../../examples/tour/03_convert.fd) (modules,
+`Vec`, `HashMap`, CSV and JSON round-trip) and
+[`examples/tour/04_game.fd`](../../examples/tour/04_game.fd) (a struct with
+`impl` and `&mut self` methods, `match`, reading standard input; play it
+with `fid run examples/tour/04_game.fd -- --play`). Both print exactly their
+`// Expected output:` block, so you can diff what you read with what runs.

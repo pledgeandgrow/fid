@@ -36,12 +36,15 @@
 //   val c: Vec<f32> = blas_sgemm(2, 2, 2, 1.0 as f32, a, b, 0.0 as f32, c0);
 //   println(blas_backend());   // "openblas (libopenblas.dll)" or "fides (...)"
 //
-// The Fides kernels are plain loops (i, p, j order for gemm, one f32 or f64
-// rounding per multiply and per add, sums in order of p). They are what
-// runs when no library is found, until the blocked kernel of AI15 exists.
+// The Fides kernels are what runs when no library is found: plain loops (one
+// f32 or f64 rounding per multiply and per add, sums in order of p), and for
+// the f32 gemm the blocked kernel of AI15 ("blocked f32 GEMM" below), which
+// gives the same bits as the plain loop. blas_sgemm_par and
+// blas_fides_sgemm_par run it on the work pool of stdlib/parallel.fd (AI18).
 
 module blas;
 use simd;
+use parallel;
 
 pub const CBLAS_ROW_MAJOR: i64 = 101;
 pub const CBLAS_NO_TRANS: i64 = 111;
@@ -317,22 +320,15 @@ pub fn blas_sgemm_range(m: i64, n: i64, k: i64, alpha: f32, a: &Vec<f32>, b: &Ve
         blas_free(pc);
         return r;
     }
-    var r: Vec<f32> = Vec::filled(m * n, 0.0 as f32);
-    var i: i64 = 0;
-    while i < m {
-        var j: i64 = 0;
-        while j < n {
-            var sum: f32 = 0.0 as f32;
-            var p: i64 = 0;
-            while p < k {
-                sum = sum + a.get(i * k + p) * b.get(b_offset + p * n + j);
-                p = p + 1;
-            }
-            r.set(i * n + j, alpha * sum + beta * c.get(i * n + j));
-            j = j + 1;
-        }
-        i = i + 1;
-    }
+    blas_k_check(m, n, k);
+    val ap: i64 = blas_raw_from_vec(a, 0, m * k);
+    val bp: i64 = blas_raw_from_vec(b, b_offset, k * n);
+    val t: i64 = blas_tiles_zero(m, n);
+    blas_k_gemm(m, n, k, ap, bp, t);
+    val r: Vec<f32> = blas_k_result(t, m, n, alpha, beta, c, true);
+    blas_raw_free(ap);
+    blas_raw_free(bp);
+    blas_raw_free(t);
     return r;
 }
 
@@ -420,215 +416,897 @@ pub fn blas_sgemm(m: i64, n: i64, k: i64, alpha: f32, a: Vec<f32>, b: Vec<f32>, 
     return blas_fides_sgemm(m, n, k, alpha, a, b, beta, c);
 }
 
-// ─── packed f32 fallback GEMM ─────────────────────────────────────────
+// ─── blocked f32 GEMM (aiml-roadmap AI15) ────────────────────────────────
+//
+// What runs when no library does. The loop nest is the usual one (Goto and
+// van de Geijn; BLIS): columns of B in blocks of BLAS_NC, then the k
+// dimension in blocks of BLAS_KC, the block of B packed once into panels of
+// 8 columns; then rows of A in blocks of BLAS_MC, each packed into panels of
+// 8 rows; then an 8 x 8 micro-kernel over two packed panels, which holds its
+// 64 sums in locals. A packed panel of B (BLAS_KC x 8 f32, 8 KB) stays in
+// the first-level cache while the packed block of A (BLAS_MC x BLAS_KC f32,
+// 384 KB) is read from the second-level one.
+//
+// The work is done on raw f32 arrays (4 bytes an element; a Vec<f32> has
+// 8-byte elements): the entry points copy their operands in and the result
+// out once. A and B are row-major. The product is kept in tiles while it is
+// computed: 8 x 8 blocks of C, each 64 consecutive f32, the tiles of a
+// column of tiles one after the other. The micro-kernel reads and writes
+// one tile. With C row-major it would touch 8 rows that are 4n bytes apart,
+// and for n a multiple of 1024 those 8 addresses fall in the same set of
+// the first-level cache: measured, half the speed at n = 1024 and 2048.
+// Rows and columns beyond the edge of C are zeros in the packed panels, so
+// a tile at the edge needs no kernel of its own.
+//
+// Rounding: every element of the product is the sum over p of
+// A[i][p] * B[p][j] taken in ascending p from 0.0, one f32 rounding per
+// multiply and per add, as the plain i, j, p loop gives it. Blocking over k
+// keeps that order (the micro-kernel starts from what the earlier k blocks
+// left in the tile), and no multiply-add is fused. So the result has the
+// same bits whatever the block sizes, the backend, or the number of threads
+// (blas_fides_sgemm_par), and a C compiler may turn the 8 sums of a row
+// into one vector operation without changing them. gcc 15 does (4 lanes
+// with SSE2, 8 under `--cpu x86-64-v3`); clang (zig cc) does not, since the
+// generated C computes addresses as integers, and keeps 64 scalar sums.
+// The measurements are in docs/perf/blas-gemm.md.
+const BLAS_KC: i64 = 256;
+const BLAS_MC: i64 = 384;
+const BLAS_NC: i64 = 4096;
+// Rows of C per block of the work pool (blas_fides_sgemm_par; a multiple of
+// 8, so that a tile belongs to one block), and packed panels of B per block
+// when a block of B is packed on the pool.
+const BLAS_PAR_ROWS: i64 = 64;
+const BLAS_PAR_PANELS: i64 = 16;
 
-// The fallback keeps the exact ascending-k scalar rounding, but runs the
-// arithmetic on compact raw f32 panels. Vec<f32> elements are 8-byte words,
-// so copying once to packed 4-row / 4-column panels both halves the memory
-// traffic and gives the 4 x 4 micro-kernel contiguous operand streams.
 @wrapping
 fn blas_raw_alloc(nf32: i64) -> i64 {
     var p: i64 = 0;
+    // SAFETY: a fresh block of 4 * nf32 + 64 bytes; its users write and
+    // read the first nf32 f32 of it only
     unsafe {
         p = p_malloc(nf32 * 4 + 64);
+    }
+    if p == 0 {
+        panic("blas: out of memory");
     }
     return p;
 }
 
 @wrapping
 fn blas_raw_free(p: i64) {
+    // SAFETY: a block of blas_raw_alloc, freed once by the function that
+    // made it, after its last use
     unsafe {
         p_free(p);
     }
 }
 
+// v[start .. start + n] as a raw f32 array (out of bounds panics).
 @wrapping
-fn blas_pack_a4(a: &Vec<f32>, m: i64, k: i64) -> i64 {
-    val out: i64 = blas_raw_alloc(m / 4 * k * 4);
-    var w: i64 = out;
+fn blas_raw_from_vec(v: &Vec<f32>, start: i64, n: i64) -> i64 {
+    val out: i64 = blas_raw_alloc(n);
     var i: i64 = 0;
-    while i + 3 < m {
-        var p: i64 = 0;
-        while p < k {
-            unsafe {
-                *(w as *mut f32) = a.get((i + 0) * k + p);
-                w = w + 4;
-                *(w as *mut f32) = a.get((i + 1) * k + p);
-                w = w + 4;
-                *(w as *mut f32) = a.get((i + 2) * k + p);
-                w = w + 4;
-                *(w as *mut f32) = a.get((i + 3) * k + p);
-                w = w + 4;
-            }
-            p = p + 1;
-        }
-        i = i + 4;
-    }
-    return out;
-}
-
-@wrapping
-fn blas_pack_b4(b: &Vec<f32>, k: i64, n: i64) -> i64 {
-    val out: i64 = blas_raw_alloc(n / 4 * k * 4);
-    var w: i64 = out;
-    var j: i64 = 0;
-    while j + 3 < n {
-        var p: i64 = 0;
-        while p < k {
-            unsafe {
-                *(w as *mut f32) = b.get((p * n + j + 0));
-                w = w + 4;
-                *(w as *mut f32) = b.get((p * n + j + 1));
-                w = w + 4;
-                *(w as *mut f32) = b.get((p * n + j + 2));
-                w = w + 4;
-                *(w as *mut f32) = b.get((p * n + j + 3));
-                w = w + 4;
-            }
-            p = p + 1;
-        }
-        j = j + 4;
-    }
-    return out;
-}
-
-// 4 x 4 packed-panel micro-kernel. A is packed as [row-panel][p][4 rows],
-// B as [column-panel][p][4 columns]; both streams advance by 16 bytes per k.
-@wrapping
-fn blas_sgemm_micro_packed(ap: i64, bp: i64, cp: i64, n: i64, k: i64, ii: i64, jj: i64) {
-    var c00: f32 = 0.0 as f32;
-    var c01: f32 = 0.0 as f32;
-    var c02: f32 = 0.0 as f32;
-    var c03: f32 = 0.0 as f32;
-    var c10: f32 = 0.0 as f32;
-    var c11: f32 = 0.0 as f32;
-    var c12: f32 = 0.0 as f32;
-    var c13: f32 = 0.0 as f32;
-    var c20: f32 = 0.0 as f32;
-    var c21: f32 = 0.0 as f32;
-    var c22: f32 = 0.0 as f32;
-    var c23: f32 = 0.0 as f32;
-    var c30: f32 = 0.0 as f32;
-    var c31: f32 = 0.0 as f32;
-    var c32: f32 = 0.0 as f32;
-    var c33: f32 = 0.0 as f32;
-    var aa: i64 = ap + ii / 4 * k * 16;
-    var bb: i64 = bp + jj / 4 * k * 16;
-    var p: i64 = 0;
-    while p < k {
+    while i < n {
+        // SAFETY: element i of the n the block has room for
         unsafe {
-            val a0: f32 = *((aa + 0) as *mut f32);
-            val a1: f32 = *((aa + 4) as *mut f32);
-            val a2: f32 = *((aa + 8) as *mut f32);
-            val a3: f32 = *((aa + 12) as *mut f32);
+            *((out + i * 4) as *mut f32) = v.get(start + i);
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+// The words of one GEMM's state, shared by the tasks that work on it:
+//   [0] A (raw, m x k)   [1] B (raw, k x n)   [2] the tiles of C
+//   [3] m  [4] n  [5] k  [6] the packed block of B
+//   [7] pc [8] kc: the block of k in hand   [9] jc [10] nc: the columns
+//   [11] C (raw, m x n), for the tasks that fill the tiles from it and
+//        write them back
+const BLAS_CTX_WORDS: i64 = 12;
+
+@wrapping
+fn blas_w(p: i64, i: i64) -> i64 {
+    var x: i64 = 0;
+    // SAFETY: word i < BLAS_CTX_WORDS of a GEMM state block
+    unsafe {
+        x = *((p + i * 8) as *mut i64);
+    }
+    return x;
+}
+
+@wrapping
+fn blas_w_set(p: i64, i: i64, x: i64) {
+    // SAFETY: as blas_w
+    unsafe {
+        *((p + i * 8) as *mut i64) = x;
+    }
+}
+
+// The tiles of an m x n matrix: ceil(m / 8) rows of ceil(n / 8) tiles of 64
+// f32. Tile (it, jt) holds rows 8 it .. 8 it + 8 and columns 8 jt ..
+// 8 jt + 8, row after row, at byte (jt * ceil(m / 8) + it) * 256.
+@wrapping
+fn blas_tiles_bytes(m: i64, n: i64) -> i64 {
+    return ((m + 7) / 8) * ((n + 7) / 8) * 256;
+}
+
+// Zeroed tiles for an m x n matrix.
+@wrapping
+fn blas_tiles_zero(m: i64, n: i64) -> i64 {
+    val bytes: i64 = blas_tiles_bytes(m, n);
+    val t: i64 = blas_raw_alloc(bytes / 4);
+    // SAFETY: the bytes just allocated
+    unsafe {
+        p_memset(t, 0, bytes);
+    }
+    return t;
+}
+
+// Rows lo..hi of the row-major C into its tiles (lo a multiple of 8). A
+// task of the work pool (ctx, lo, hi).
+@wrapping
+fn blas_k_tiles_in(ctx: i64, lo: i64, hi: i64) -> i64 {
+    val t: i64 = blas_w(ctx, 2);
+    val m: i64 = blas_w(ctx, 3);
+    val n: i64 = blas_w(ctx, 4);
+    val c: i64 = blas_w(ctx, 11);
+    val mt: i64 = (m + 7) / 8;
+    var i: i64 = lo;
+    while i < hi {
+        val src: i64 = c + i * n * 4;
+        val dst: i64 = t + (i / 8) * 256 + (i % 8) * 32;
+        var j: i64 = 0;
+        while j < n {
+            // SAFETY: element (i, j) of C, and its place in tile
+            // (i / 8, j / 8), inside the tiles of an m x n matrix
+            unsafe {
+                *((dst + (j / 8) * mt * 256 + (j % 8) * 4) as *mut f32) = *((src + j * 4) as *mut f32);
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+// The tiles back into rows lo..hi of the row-major C. A task of the work
+// pool (ctx, lo, hi).
+@wrapping
+fn blas_k_tiles_out(ctx: i64, lo: i64, hi: i64) -> i64 {
+    val t: i64 = blas_w(ctx, 2);
+    val m: i64 = blas_w(ctx, 3);
+    val n: i64 = blas_w(ctx, 4);
+    val c: i64 = blas_w(ctx, 11);
+    val mt: i64 = (m + 7) / 8;
+    var i: i64 = lo;
+    while i < hi {
+        val dst: i64 = c + i * n * 4;
+        val src: i64 = t + (i / 8) * 256 + (i % 8) * 32;
+        var j: i64 = 0;
+        while j < n {
+            // SAFETY: as blas_k_tiles_in
+            unsafe {
+                *((dst + j * 4) as *mut f32) = *((src + (j / 8) * mt * 256 + (j % 8) * 4) as *mut f32);
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+// Pack panels lo..hi of the block of B in hand: panel q holds columns
+// jc + 8q .. jc + 8q + 8 as [p][8 columns], kc steps; the last panel of a
+// block whose width is not a multiple of 8 is filled with zeros. Rows of B
+// are read in order. A task of the work pool (ctx, lo, hi).
+@wrapping
+fn blas_k_pack_b(ctx: i64, lo: i64, hi: i64) -> i64 {
+    val b: i64 = blas_w(ctx, 1);
+    val n: i64 = blas_w(ctx, 4);
+    val bp: i64 = blas_w(ctx, 6);
+    val pc: i64 = blas_w(ctx, 7);
+    val kc: i64 = blas_w(ctx, 8);
+    val jc: i64 = blas_w(ctx, 9);
+    val nc: i64 = blas_w(ctx, 10);
+    val full: i64 = nc / 8;
+    var hf: i64 = hi;
+    if hf > full {
+        hf = full;
+    }
+    val pstride: i64 = kc * 32;
+    var p: i64 = 0;
+    while p < kc {
+        var src: i64 = b + ((pc + p) * n + jc + lo * 8) * 4;
+        var dst: i64 = bp + lo * pstride + p * 32;
+        var q: i64 = lo;
+        while q < hf {
+            // SAFETY: 8 f32 (4 words) of row pc + p of B, inside its k x n
+            // elements, to step p of panel q of the packed block, which
+            // has room for ceil(nc / 8) panels of kc steps
+            unsafe {
+                *(dst as *mut i64) = *(src as *mut i64);
+                *((dst + 8) as *mut i64) = *((src + 8) as *mut i64);
+                *((dst + 16) as *mut i64) = *((src + 16) as *mut i64);
+                *((dst + 24) as *mut i64) = *((src + 24) as *mut i64);
+            }
+            src = src + 32;
+            dst = dst + pstride;
+            q = q + 1;
+        }
+        p = p + 1;
+    }
+    if hi > full {
+        val rem: i64 = nc - full * 8;
+        p = 0;
+        while p < kc {
+            val src: i64 = b + ((pc + p) * n + jc + full * 8) * 4;
+            val dst: i64 = bp + full * pstride + p * 32;
+            var r: i64 = 0;
+            while r < 8 {
+                var x: f32 = 0.0 as f32;
+                // SAFETY: the `rem` last columns of row pc + p of B, and
+                // step p of the last panel
+                unsafe {
+                    if r < rem {
+                        x = *((src + r * 4) as *mut f32);
+                    }
+                    *((dst + r * 4) as *mut f32) = x;
+                }
+                r = r + 1;
+            }
+            p = p + 1;
+        }
+    }
+    return 0;
+}
+
+// Pack rows ic .. ic + mc, columns pc .. pc + kc of A (raw, k columns) into
+// panels of 8 rows, [p][8 rows]; a last panel of fewer rows is filled with
+// zeros.
+@wrapping
+fn blas_k_pack_a(a: i64, k: i64, ic: i64, mc: i64, pc: i64, kc: i64, ap: i64) {
+    val rs: i64 = k * 4;
+    val rs2: i64 = rs * 2;
+    val rs3: i64 = rs * 3;
+    val rs4: i64 = rs * 4;
+    val rs5: i64 = rs * 5;
+    val rs6: i64 = rs * 6;
+    val rs7: i64 = rs * 7;
+    var w: i64 = ap;
+    var i: i64 = 0;
+    while i + 8 <= mc {
+        var s: i64 = a + ((ic + i) * k + pc) * 4;
+        val e: i64 = s + kc * 4;
+        while s < e {
+            // SAFETY: column p of rows ic + i .. ic + i + 8 of A, and one
+            // step of the packed block (ceil(mc / 8) panels of kc steps)
+            unsafe {
+                *(w as *mut f32) = *(s as *mut f32);
+                *((w + 4) as *mut f32) = *((s + rs) as *mut f32);
+                *((w + 8) as *mut f32) = *((s + rs2) as *mut f32);
+                *((w + 12) as *mut f32) = *((s + rs3) as *mut f32);
+                *((w + 16) as *mut f32) = *((s + rs4) as *mut f32);
+                *((w + 20) as *mut f32) = *((s + rs5) as *mut f32);
+                *((w + 24) as *mut f32) = *((s + rs6) as *mut f32);
+                *((w + 28) as *mut f32) = *((s + rs7) as *mut f32);
+            }
+            w = w + 32;
+            s = s + 4;
+        }
+        i = i + 8;
+    }
+    if i < mc {
+        val rem: i64 = mc - i;
+        var p: i64 = 0;
+        while p < kc {
+            var r: i64 = 0;
+            while r < 8 {
+                var x: f32 = 0.0 as f32;
+                // SAFETY: the `rem` last rows of the block of A, and one
+                // step of the last panel
+                unsafe {
+                    if r < rem {
+                        x = *((a + ((ic + i + r) * k + pc + p) * 4) as *mut f32);
+                    }
+                    *((w + r * 4) as *mut f32) = x;
+                }
+                r = r + 1;
+            }
+            w = w + 32;
+            p = p + 1;
+        }
+    }
+}
+
+// The micro-kernel: C[r][j] = C[r][j] + sum over p of a[p][r] * b[p][j] for
+// one tile of C (8 rows of 8 f32 at `c`), the sum taken in ascending p onto
+// what the tile holds. Row r's 8 sums take the same a[p][r] and the 8
+// values of b[p]: one vector operation for a C compiler.
+@wrapping
+fn blas_k_micro8x8(kc: i64, ap: i64, bp: i64, c: i64) {
+    var c0_0: f32 = 0.0 as f32;
+    var c0_1: f32 = 0.0 as f32;
+    var c0_2: f32 = 0.0 as f32;
+    var c0_3: f32 = 0.0 as f32;
+    var c0_4: f32 = 0.0 as f32;
+    var c0_5: f32 = 0.0 as f32;
+    var c0_6: f32 = 0.0 as f32;
+    var c0_7: f32 = 0.0 as f32;
+    var c1_0: f32 = 0.0 as f32;
+    var c1_1: f32 = 0.0 as f32;
+    var c1_2: f32 = 0.0 as f32;
+    var c1_3: f32 = 0.0 as f32;
+    var c1_4: f32 = 0.0 as f32;
+    var c1_5: f32 = 0.0 as f32;
+    var c1_6: f32 = 0.0 as f32;
+    var c1_7: f32 = 0.0 as f32;
+    var c2_0: f32 = 0.0 as f32;
+    var c2_1: f32 = 0.0 as f32;
+    var c2_2: f32 = 0.0 as f32;
+    var c2_3: f32 = 0.0 as f32;
+    var c2_4: f32 = 0.0 as f32;
+    var c2_5: f32 = 0.0 as f32;
+    var c2_6: f32 = 0.0 as f32;
+    var c2_7: f32 = 0.0 as f32;
+    var c3_0: f32 = 0.0 as f32;
+    var c3_1: f32 = 0.0 as f32;
+    var c3_2: f32 = 0.0 as f32;
+    var c3_3: f32 = 0.0 as f32;
+    var c3_4: f32 = 0.0 as f32;
+    var c3_5: f32 = 0.0 as f32;
+    var c3_6: f32 = 0.0 as f32;
+    var c3_7: f32 = 0.0 as f32;
+    var c4_0: f32 = 0.0 as f32;
+    var c4_1: f32 = 0.0 as f32;
+    var c4_2: f32 = 0.0 as f32;
+    var c4_3: f32 = 0.0 as f32;
+    var c4_4: f32 = 0.0 as f32;
+    var c4_5: f32 = 0.0 as f32;
+    var c4_6: f32 = 0.0 as f32;
+    var c4_7: f32 = 0.0 as f32;
+    var c5_0: f32 = 0.0 as f32;
+    var c5_1: f32 = 0.0 as f32;
+    var c5_2: f32 = 0.0 as f32;
+    var c5_3: f32 = 0.0 as f32;
+    var c5_4: f32 = 0.0 as f32;
+    var c5_5: f32 = 0.0 as f32;
+    var c5_6: f32 = 0.0 as f32;
+    var c5_7: f32 = 0.0 as f32;
+    var c6_0: f32 = 0.0 as f32;
+    var c6_1: f32 = 0.0 as f32;
+    var c6_2: f32 = 0.0 as f32;
+    var c6_3: f32 = 0.0 as f32;
+    var c6_4: f32 = 0.0 as f32;
+    var c6_5: f32 = 0.0 as f32;
+    var c6_6: f32 = 0.0 as f32;
+    var c6_7: f32 = 0.0 as f32;
+    var c7_0: f32 = 0.0 as f32;
+    var c7_1: f32 = 0.0 as f32;
+    var c7_2: f32 = 0.0 as f32;
+    var c7_3: f32 = 0.0 as f32;
+    var c7_4: f32 = 0.0 as f32;
+    var c7_5: f32 = 0.0 as f32;
+    var c7_6: f32 = 0.0 as f32;
+    var c7_7: f32 = 0.0 as f32;
+    // SAFETY: the 64 f32 of one tile of C
+    unsafe {
+        c0_0 = *((c + 0) as *mut f32);
+        c0_1 = *((c + 4) as *mut f32);
+        c0_2 = *((c + 8) as *mut f32);
+        c0_3 = *((c + 12) as *mut f32);
+        c0_4 = *((c + 16) as *mut f32);
+        c0_5 = *((c + 20) as *mut f32);
+        c0_6 = *((c + 24) as *mut f32);
+        c0_7 = *((c + 28) as *mut f32);
+        c1_0 = *((c + 32) as *mut f32);
+        c1_1 = *((c + 36) as *mut f32);
+        c1_2 = *((c + 40) as *mut f32);
+        c1_3 = *((c + 44) as *mut f32);
+        c1_4 = *((c + 48) as *mut f32);
+        c1_5 = *((c + 52) as *mut f32);
+        c1_6 = *((c + 56) as *mut f32);
+        c1_7 = *((c + 60) as *mut f32);
+        c2_0 = *((c + 64) as *mut f32);
+        c2_1 = *((c + 68) as *mut f32);
+        c2_2 = *((c + 72) as *mut f32);
+        c2_3 = *((c + 76) as *mut f32);
+        c2_4 = *((c + 80) as *mut f32);
+        c2_5 = *((c + 84) as *mut f32);
+        c2_6 = *((c + 88) as *mut f32);
+        c2_7 = *((c + 92) as *mut f32);
+        c3_0 = *((c + 96) as *mut f32);
+        c3_1 = *((c + 100) as *mut f32);
+        c3_2 = *((c + 104) as *mut f32);
+        c3_3 = *((c + 108) as *mut f32);
+        c3_4 = *((c + 112) as *mut f32);
+        c3_5 = *((c + 116) as *mut f32);
+        c3_6 = *((c + 120) as *mut f32);
+        c3_7 = *((c + 124) as *mut f32);
+        c4_0 = *((c + 128) as *mut f32);
+        c4_1 = *((c + 132) as *mut f32);
+        c4_2 = *((c + 136) as *mut f32);
+        c4_3 = *((c + 140) as *mut f32);
+        c4_4 = *((c + 144) as *mut f32);
+        c4_5 = *((c + 148) as *mut f32);
+        c4_6 = *((c + 152) as *mut f32);
+        c4_7 = *((c + 156) as *mut f32);
+        c5_0 = *((c + 160) as *mut f32);
+        c5_1 = *((c + 164) as *mut f32);
+        c5_2 = *((c + 168) as *mut f32);
+        c5_3 = *((c + 172) as *mut f32);
+        c5_4 = *((c + 176) as *mut f32);
+        c5_5 = *((c + 180) as *mut f32);
+        c5_6 = *((c + 184) as *mut f32);
+        c5_7 = *((c + 188) as *mut f32);
+        c6_0 = *((c + 192) as *mut f32);
+        c6_1 = *((c + 196) as *mut f32);
+        c6_2 = *((c + 200) as *mut f32);
+        c6_3 = *((c + 204) as *mut f32);
+        c6_4 = *((c + 208) as *mut f32);
+        c6_5 = *((c + 212) as *mut f32);
+        c6_6 = *((c + 216) as *mut f32);
+        c6_7 = *((c + 220) as *mut f32);
+        c7_0 = *((c + 224) as *mut f32);
+        c7_1 = *((c + 228) as *mut f32);
+        c7_2 = *((c + 232) as *mut f32);
+        c7_3 = *((c + 236) as *mut f32);
+        c7_4 = *((c + 240) as *mut f32);
+        c7_5 = *((c + 244) as *mut f32);
+        c7_6 = *((c + 248) as *mut f32);
+        c7_7 = *((c + 252) as *mut f32);
+    }
+    var aa: i64 = ap;
+    var bb: i64 = bp;
+    var p: i64 = 0;
+    while p < kc {
+        // SAFETY: step p of two packed panels of kc steps, 8 f32 a step
+        unsafe {
             val b0: f32 = *((bb + 0) as *mut f32);
             val b1: f32 = *((bb + 4) as *mut f32);
             val b2: f32 = *((bb + 8) as *mut f32);
             val b3: f32 = *((bb + 12) as *mut f32);
-            c00 = c00 + a0 * b0;
-            c01 = c01 + a0 * b1;
-            c02 = c02 + a0 * b2;
-            c03 = c03 + a0 * b3;
-            c10 = c10 + a1 * b0;
-            c11 = c11 + a1 * b1;
-            c12 = c12 + a1 * b2;
-            c13 = c13 + a1 * b3;
-            c20 = c20 + a2 * b0;
-            c21 = c21 + a2 * b1;
-            c22 = c22 + a2 * b2;
-            c23 = c23 + a2 * b3;
-            c30 = c30 + a3 * b0;
-            c31 = c31 + a3 * b1;
-            c32 = c32 + a3 * b2;
-            c33 = c33 + a3 * b3;
-            aa = aa + 16;
-            bb = bb + 16;
+            val b4: f32 = *((bb + 16) as *mut f32);
+            val b5: f32 = *((bb + 20) as *mut f32);
+            val b6: f32 = *((bb + 24) as *mut f32);
+            val b7: f32 = *((bb + 28) as *mut f32);
+            val a0: f32 = *((aa + 0) as *mut f32);
+            c0_0 = c0_0 + a0 * b0;
+            c0_1 = c0_1 + a0 * b1;
+            c0_2 = c0_2 + a0 * b2;
+            c0_3 = c0_3 + a0 * b3;
+            c0_4 = c0_4 + a0 * b4;
+            c0_5 = c0_5 + a0 * b5;
+            c0_6 = c0_6 + a0 * b6;
+            c0_7 = c0_7 + a0 * b7;
+            val a1: f32 = *((aa + 4) as *mut f32);
+            c1_0 = c1_0 + a1 * b0;
+            c1_1 = c1_1 + a1 * b1;
+            c1_2 = c1_2 + a1 * b2;
+            c1_3 = c1_3 + a1 * b3;
+            c1_4 = c1_4 + a1 * b4;
+            c1_5 = c1_5 + a1 * b5;
+            c1_6 = c1_6 + a1 * b6;
+            c1_7 = c1_7 + a1 * b7;
+            val a2: f32 = *((aa + 8) as *mut f32);
+            c2_0 = c2_0 + a2 * b0;
+            c2_1 = c2_1 + a2 * b1;
+            c2_2 = c2_2 + a2 * b2;
+            c2_3 = c2_3 + a2 * b3;
+            c2_4 = c2_4 + a2 * b4;
+            c2_5 = c2_5 + a2 * b5;
+            c2_6 = c2_6 + a2 * b6;
+            c2_7 = c2_7 + a2 * b7;
+            val a3: f32 = *((aa + 12) as *mut f32);
+            c3_0 = c3_0 + a3 * b0;
+            c3_1 = c3_1 + a3 * b1;
+            c3_2 = c3_2 + a3 * b2;
+            c3_3 = c3_3 + a3 * b3;
+            c3_4 = c3_4 + a3 * b4;
+            c3_5 = c3_5 + a3 * b5;
+            c3_6 = c3_6 + a3 * b6;
+            c3_7 = c3_7 + a3 * b7;
+            val a4: f32 = *((aa + 16) as *mut f32);
+            c4_0 = c4_0 + a4 * b0;
+            c4_1 = c4_1 + a4 * b1;
+            c4_2 = c4_2 + a4 * b2;
+            c4_3 = c4_3 + a4 * b3;
+            c4_4 = c4_4 + a4 * b4;
+            c4_5 = c4_5 + a4 * b5;
+            c4_6 = c4_6 + a4 * b6;
+            c4_7 = c4_7 + a4 * b7;
+            val a5: f32 = *((aa + 20) as *mut f32);
+            c5_0 = c5_0 + a5 * b0;
+            c5_1 = c5_1 + a5 * b1;
+            c5_2 = c5_2 + a5 * b2;
+            c5_3 = c5_3 + a5 * b3;
+            c5_4 = c5_4 + a5 * b4;
+            c5_5 = c5_5 + a5 * b5;
+            c5_6 = c5_6 + a5 * b6;
+            c5_7 = c5_7 + a5 * b7;
+            val a6: f32 = *((aa + 24) as *mut f32);
+            c6_0 = c6_0 + a6 * b0;
+            c6_1 = c6_1 + a6 * b1;
+            c6_2 = c6_2 + a6 * b2;
+            c6_3 = c6_3 + a6 * b3;
+            c6_4 = c6_4 + a6 * b4;
+            c6_5 = c6_5 + a6 * b5;
+            c6_6 = c6_6 + a6 * b6;
+            c6_7 = c6_7 + a6 * b7;
+            val a7: f32 = *((aa + 28) as *mut f32);
+            c7_0 = c7_0 + a7 * b0;
+            c7_1 = c7_1 + a7 * b1;
+            c7_2 = c7_2 + a7 * b2;
+            c7_3 = c7_3 + a7 * b3;
+            c7_4 = c7_4 + a7 * b4;
+            c7_5 = c7_5 + a7 * b5;
+            c7_6 = c7_6 + a7 * b6;
+            c7_7 = c7_7 + a7 * b7;
         }
+        aa = aa + 32;
+        bb = bb + 32;
         p = p + 1;
     }
+    // SAFETY: as the loads above
     unsafe {
-        *((cp + ((ii + 0) * n + jj + 0) * 4) as *mut f32) = c00;
-        *((cp + ((ii + 0) * n + jj + 1) * 4) as *mut f32) = c01;
-        *((cp + ((ii + 0) * n + jj + 2) * 4) as *mut f32) = c02;
-        *((cp + ((ii + 0) * n + jj + 3) * 4) as *mut f32) = c03;
-        *((cp + ((ii + 1) * n + jj + 0) * 4) as *mut f32) = c10;
-        *((cp + ((ii + 1) * n + jj + 1) * 4) as *mut f32) = c11;
-        *((cp + ((ii + 1) * n + jj + 2) * 4) as *mut f32) = c12;
-        *((cp + ((ii + 1) * n + jj + 3) * 4) as *mut f32) = c13;
-        *((cp + ((ii + 2) * n + jj + 0) * 4) as *mut f32) = c20;
-        *((cp + ((ii + 2) * n + jj + 1) * 4) as *mut f32) = c21;
-        *((cp + ((ii + 2) * n + jj + 2) * 4) as *mut f32) = c22;
-        *((cp + ((ii + 2) * n + jj + 3) * 4) as *mut f32) = c23;
-        *((cp + ((ii + 3) * n + jj + 0) * 4) as *mut f32) = c30;
-        *((cp + ((ii + 3) * n + jj + 1) * 4) as *mut f32) = c31;
-        *((cp + ((ii + 3) * n + jj + 2) * 4) as *mut f32) = c32;
-        *((cp + ((ii + 3) * n + jj + 3) * 4) as *mut f32) = c33;
+        *((c + 0) as *mut f32) = c0_0;
+        *((c + 4) as *mut f32) = c0_1;
+        *((c + 8) as *mut f32) = c0_2;
+        *((c + 12) as *mut f32) = c0_3;
+        *((c + 16) as *mut f32) = c0_4;
+        *((c + 20) as *mut f32) = c0_5;
+        *((c + 24) as *mut f32) = c0_6;
+        *((c + 28) as *mut f32) = c0_7;
+        *((c + 32) as *mut f32) = c1_0;
+        *((c + 36) as *mut f32) = c1_1;
+        *((c + 40) as *mut f32) = c1_2;
+        *((c + 44) as *mut f32) = c1_3;
+        *((c + 48) as *mut f32) = c1_4;
+        *((c + 52) as *mut f32) = c1_5;
+        *((c + 56) as *mut f32) = c1_6;
+        *((c + 60) as *mut f32) = c1_7;
+        *((c + 64) as *mut f32) = c2_0;
+        *((c + 68) as *mut f32) = c2_1;
+        *((c + 72) as *mut f32) = c2_2;
+        *((c + 76) as *mut f32) = c2_3;
+        *((c + 80) as *mut f32) = c2_4;
+        *((c + 84) as *mut f32) = c2_5;
+        *((c + 88) as *mut f32) = c2_6;
+        *((c + 92) as *mut f32) = c2_7;
+        *((c + 96) as *mut f32) = c3_0;
+        *((c + 100) as *mut f32) = c3_1;
+        *((c + 104) as *mut f32) = c3_2;
+        *((c + 108) as *mut f32) = c3_3;
+        *((c + 112) as *mut f32) = c3_4;
+        *((c + 116) as *mut f32) = c3_5;
+        *((c + 120) as *mut f32) = c3_6;
+        *((c + 124) as *mut f32) = c3_7;
+        *((c + 128) as *mut f32) = c4_0;
+        *((c + 132) as *mut f32) = c4_1;
+        *((c + 136) as *mut f32) = c4_2;
+        *((c + 140) as *mut f32) = c4_3;
+        *((c + 144) as *mut f32) = c4_4;
+        *((c + 148) as *mut f32) = c4_5;
+        *((c + 152) as *mut f32) = c4_6;
+        *((c + 156) as *mut f32) = c4_7;
+        *((c + 160) as *mut f32) = c5_0;
+        *((c + 164) as *mut f32) = c5_1;
+        *((c + 168) as *mut f32) = c5_2;
+        *((c + 172) as *mut f32) = c5_3;
+        *((c + 176) as *mut f32) = c5_4;
+        *((c + 180) as *mut f32) = c5_5;
+        *((c + 184) as *mut f32) = c5_6;
+        *((c + 188) as *mut f32) = c5_7;
+        *((c + 192) as *mut f32) = c6_0;
+        *((c + 196) as *mut f32) = c6_1;
+        *((c + 200) as *mut f32) = c6_2;
+        *((c + 204) as *mut f32) = c6_3;
+        *((c + 208) as *mut f32) = c6_4;
+        *((c + 212) as *mut f32) = c6_5;
+        *((c + 216) as *mut f32) = c6_6;
+        *((c + 220) as *mut f32) = c6_7;
+        *((c + 224) as *mut f32) = c7_0;
+        *((c + 228) as *mut f32) = c7_1;
+        *((c + 232) as *mut f32) = c7_2;
+        *((c + 236) as *mut f32) = c7_3;
+        *((c + 240) as *mut f32) = c7_4;
+        *((c + 244) as *mut f32) = c7_5;
+        *((c + 248) as *mut f32) = c7_6;
+        *((c + 252) as *mut f32) = c7_7;
     }
 }
 
+// The macro-kernel: `ma` panels of a packed block of A against `nb` panels
+// of the packed block of B, kc steps each, onto the tiles at `t`: those of
+// the block's first row of tiles and first column of tiles, a column of
+// tiles being `cstride` bytes after the one before.
 @wrapping
-fn blas_sgemm_edge_raw(n: i64, k: i64, a: &Vec<f32>, b: &Vec<f32>, cp: i64, i: i64, j: i64) {
-    var acc: f32 = 0.0 as f32;
-    var p: i64 = 0;
-    while p < k {
-        acc = acc + a.get(i * k + p) * b.get(p * n + j);
-        p = p + 1;
+fn blas_k_macro(ma: i64, nb: i64, kc: i64, ap: i64, bp: i64, t: i64, cstride: i64) {
+    val pstride: i64 = kc * 32;
+    var j: i64 = 0;
+    var bq: i64 = bp;
+    var tj: i64 = t;
+    while j < nb {
+        var i: i64 = 0;
+        var aq: i64 = ap;
+        var ti: i64 = tj;
+        while i < ma {
+            blas_k_micro8x8(kc, aq, bq, ti);
+            i = i + 1;
+            aq = aq + pstride;
+            ti = ti + 256;
+        }
+        j = j + 1;
+        bq = bq + pstride;
+        tj = tj + cstride;
     }
+}
+
+// Rows lo..hi of C (lo a multiple of 8) for the block of k and the columns
+// in hand: blocks of BLAS_MC rows of A, packed here, against the packed
+// block of B. A task of the work pool (ctx, lo, hi): it writes the tiles of
+// rows lo..hi only.
+@wrapping
+fn blas_k_rows(ctx: i64, lo: i64, hi: i64) -> i64 {
+    val a: i64 = blas_w(ctx, 0);
+    val t: i64 = blas_w(ctx, 2);
+    val m: i64 = blas_w(ctx, 3);
+    val k: i64 = blas_w(ctx, 5);
+    val bp: i64 = blas_w(ctx, 6);
+    val pc: i64 = blas_w(ctx, 7);
+    val kc: i64 = blas_w(ctx, 8);
+    val jc: i64 = blas_w(ctx, 9);
+    val nc: i64 = blas_w(ctx, 10);
+    val mt: i64 = (m + 7) / 8;
+    var mcmax: i64 = hi - lo;
+    if mcmax > BLAS_MC {
+        mcmax = BLAS_MC;
+    }
+    val ap: i64 = blas_raw_alloc((mcmax + 7) / 8 * 8 * kc);
+    var ic: i64 = lo;
+    while ic < hi {
+        var mc: i64 = hi - ic;
+        if mc > BLAS_MC {
+            mc = BLAS_MC;
+        }
+        blas_k_pack_a(a, k, ic, mc, pc, kc, ap);
+        blas_k_macro((mc + 7) / 8, (nc + 7) / 8, kc, ap, bp, t + ((jc / 8) * mt + ic / 8) * 256, mt * 256);
+        ic = ic + mc;
+    }
+    blas_raw_free(ap);
+    return 0;
+}
+
+// A GEMM's state block and its packed block of B (freed by blas_k_end).
+// `t`: the tiles of C; `c`: the row-major C, or 0.
+@wrapping
+fn blas_k_begin(m: i64, n: i64, k: i64, a: i64, b: i64, t: i64, c: i64) -> i64 {
+    var ctx: i64 = 0;
+    // SAFETY: BLAS_CTX_WORDS words, written here and by the one thread
+    // that drives the GEMM, read by its tasks; freed by blas_k_end
     unsafe {
-        *((cp + (i * n + j) * 4) as *mut f32) = acc;
+        ctx = p_malloc(BLAS_CTX_WORDS * 8 + 8);
+    }
+    if ctx == 0 {
+        panic("blas: out of memory");
+    }
+    var ncmax: i64 = n;
+    if ncmax > BLAS_NC {
+        ncmax = BLAS_NC;
+    }
+    var kcmax: i64 = k;
+    if kcmax > BLAS_KC {
+        kcmax = BLAS_KC;
+    }
+    blas_w_set(ctx, 0, a);
+    blas_w_set(ctx, 1, b);
+    blas_w_set(ctx, 2, t);
+    blas_w_set(ctx, 3, m);
+    blas_w_set(ctx, 4, n);
+    blas_w_set(ctx, 5, k);
+    blas_w_set(ctx, 6, blas_raw_alloc((ncmax + 7) / 8 * 8 * kcmax));
+    blas_w_set(ctx, 7, -1);
+    blas_w_set(ctx, 11, c);
+    return ctx;
+}
+
+@wrapping
+fn blas_k_end(ctx: i64) {
+    blas_raw_free(blas_w(ctx, 6));
+    // SAFETY: the state block of blas_k_begin, not used after this
+    unsafe {
+        p_free(ctx);
+    }
+}
+
+// The next block of the two outer loops (columns jc, then k), or false when
+// the GEMM is over (blas_k_begin sets pc to -1: the first block).
+@wrapping
+fn blas_k_next(ctx: i64) -> bool {
+    val n: i64 = blas_w(ctx, 4);
+    val k: i64 = blas_w(ctx, 5);
+    var jc: i64 = 0;
+    var pc: i64 = 0;
+    if blas_w(ctx, 7) >= 0 {
+        jc = blas_w(ctx, 9);
+        pc = blas_w(ctx, 7) + blas_w(ctx, 8);
+        if pc >= k {
+            pc = 0;
+            jc = jc + blas_w(ctx, 10);
+        }
+    }
+    if jc >= n {
+        return false;
+    }
+    var nc: i64 = n - jc;
+    if nc > BLAS_NC {
+        nc = BLAS_NC;
+    }
+    var kc: i64 = k - pc;
+    if kc > BLAS_KC {
+        kc = BLAS_KC;
+    }
+    blas_w_set(ctx, 7, pc);
+    blas_w_set(ctx, 8, kc);
+    blas_w_set(ctx, 9, jc);
+    blas_w_set(ctx, 10, nc);
+    return true;
+}
+
+// The tiles at `t` (of an m x n matrix) get A * B added, one thread.
+@wrapping
+fn blas_k_gemm(m: i64, n: i64, k: i64, a: i64, b: i64, t: i64) {
+    if m <= 0 || n <= 0 || k <= 0 {
+        return;
+    }
+    val ctx: i64 = blas_k_begin(m, n, k, a, b, t, 0);
+    while blas_k_next(ctx) {
+        blas_k_pack_b(ctx, 0, (blas_w(ctx, 10) + 7) / 8);
+        blas_k_rows(ctx, 0, m);
+    }
+    blas_k_end(ctx);
+}
+
+// blas_k_gemm on the work pool: for each block of k, the block of B is
+// packed and then the rows are computed, in blocks of BLAS_PAR_ROWS rows.
+@wrapping
+fn blas_k_gemm_par(m: i64, n: i64, k: i64, a: i64, b: i64, t: i64) {
+    if m <= 0 || n <= 0 || k <= 0 {
+        return;
+    }
+    val ctx: i64 = blas_k_begin(m, n, k, a, b, t, 0);
+    while blas_k_next(ctx) {
+        par_rows((blas_w(ctx, 10) + 7) / 8, BLAS_PAR_PANELS, blas_k_pack_b, ctx);
+        par_rows(m, BLAS_PAR_ROWS, blas_k_rows, ctx);
+    }
+    blas_k_end(ctx);
+}
+
+/// C = C + A * B on raw row-major f32 arrays (4 bytes an element): A at
+/// address `a` is m x k, B at `b` is k x n, C at `c` is m x n. Each element
+/// of C gets its products added in ascending p, one f32 rounding per
+/// multiply and per add. One thread. The caller owns the three arrays;
+/// C may not overlap A or B.
+@unsafe
+@wrapping
+pub fn blas_fides_sgemm_raw(m: i64, n: i64, k: i64, a: i64, b: i64, c: i64) {
+    if m <= 0 || n <= 0 || k <= 0 {
+        return;
+    }
+    val t: i64 = blas_tiles_zero(m, n);
+    val ctx: i64 = blas_k_begin(m, n, k, a, b, t, c);
+    blas_k_tiles_in(ctx, 0, m);
+    while blas_k_next(ctx) {
+        blas_k_pack_b(ctx, 0, (blas_w(ctx, 10) + 7) / 8);
+        blas_k_rows(ctx, 0, m);
+    }
+    blas_k_tiles_out(ctx, 0, m);
+    blas_k_end(ctx);
+    blas_raw_free(t);
+}
+
+/// blas_fides_sgemm_raw on the work pool of stdlib/parallel.fd (AI18): for
+/// each block of k, the block of B is packed and then the rows of C are
+/// computed in blocks of 64 rows, each block by one thread. The same bits
+/// as blas_fides_sgemm_raw with any number of threads: an element of C is
+/// computed by one thread, in the same order.
+@unsafe
+@wrapping
+pub fn blas_fides_sgemm_raw_par(m: i64, n: i64, k: i64, a: i64, b: i64, c: i64) {
+    if m <= 0 || n <= 0 || k <= 0 {
+        return;
+    }
+    val t: i64 = blas_tiles_zero(m, n);
+    val ctx: i64 = blas_k_begin(m, n, k, a, b, t, c);
+    par_rows(m, BLAS_PAR_ROWS, blas_k_tiles_in, ctx);
+    while blas_k_next(ctx) {
+        par_rows((blas_w(ctx, 10) + 7) / 8, BLAS_PAR_PANELS, blas_k_pack_b, ctx);
+        par_rows(m, BLAS_PAR_ROWS, blas_k_rows, ctx);
+    }
+    par_rows(m, BLAS_PAR_ROWS, blas_k_tiles_out, ctx);
+    blas_k_end(ctx);
+    blas_raw_free(t);
+}
+
+// alpha * x + beta * c for the m x n sums in the tiles at `t` (alpha * x
+// alone when beta is 0 and `always_beta` is not set), as a row-major Vec.
+@wrapping
+fn blas_k_result(t: i64, m: i64, n: i64, alpha: f32, beta: f32, c: &Vec<f32>, always_beta: bool) -> Vec<f32> {
+    var r: Vec<f32> = Vec::filled(m * n, 0.0 as f32);
+    val plain: bool = beta == (0.0 as f32) && !always_beta;
+    val mt: i64 = (m + 7) / 8;
+    var q: i64 = 0;
+    var i: i64 = 0;
+    while i < m {
+        val row: i64 = t + (i / 8) * 256 + (i % 8) * 32;
+        var j: i64 = 0;
+        while j < n {
+            var x: f32 = 0.0 as f32;
+            // SAFETY: element (i, j) in tile (i / 8, j / 8) of the tiles
+            // of an m x n matrix
+            unsafe {
+                x = *((row + (j / 8) * mt * 256 + (j % 8) * 4) as *mut f32);
+            }
+            if plain {
+                r.set(q, alpha * x);
+            } else {
+                r.set(q, alpha * x + beta * c.get(q));
+            }
+            q = q + 1;
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return r;
+}
+
+fn blas_k_check(m: i64, n: i64, k: i64) {
+    if m < 0 || n < 0 || k < 0 {
+        panic("blas: a negative dimension");
     }
 }
 
 /// The Fides kernel of blas_sgemm over borrowed matrices (what runs without a library).
 pub fn blas_fides_sgemm_ref(m: i64, n: i64, k: i64, alpha: f32, a: &Vec<f32>, b: &Vec<f32>, beta: f32, c: &Vec<f32>) -> Vec<f32> {
-    val mf: i64 = m / 4 * 4;
-    val nf: i64 = n / 4 * 4;
-    val ap: i64 = blas_pack_a4(a, m, k);
-    val bp: i64 = blas_pack_b4(b, k, n);
-    val cp: i64 = blas_raw_alloc(m * n);
-    var i: i64 = 0;
-    while i < mf {
-        var j: i64 = 0;
-        while j < nf {
-            blas_sgemm_micro_packed(ap, bp, cp, n, k, i, j);
-            j = j + 4;
-        }
-        while j < n {
-            var ir: i64 = i;
-            while ir < i + 4 {
-                blas_sgemm_edge_raw(n, k, a, b, cp, ir, j);
-                ir = ir + 1;
-            }
-            j = j + 1;
-        }
-        i = i + 4;
-    }
-    while i < m {
-        var j2: i64 = 0;
-        while j2 < n {
-            blas_sgemm_edge_raw(n, k, a, b, cp, i, j2);
-            j2 = j2 + 1;
-        }
-        i = i + 1;
-    }
-    var r: Vec<f32> = Vec::filled(m * n, 0.0 as f32);
-    var q: i64 = 0;
-    while q < m * n {
-        var x: f32 = 0.0 as f32;
-        unsafe {
-            x = *((cp + q * 4) as *mut f32);
-        }
-        if beta == (0.0 as f32) {
-            r.set(q, alpha * x);
-        } else {
-            r.set(q, alpha * x + beta * c.get(q));
-        }
-        q = q + 1;
-    }
+    blas_k_check(m, n, k);
+    val ap: i64 = blas_raw_from_vec(a, 0, m * k);
+    val bp: i64 = blas_raw_from_vec(b, 0, k * n);
+    val t: i64 = blas_tiles_zero(m, n);
+    blas_k_gemm(m, n, k, ap, bp, t);
+    val r: Vec<f32> = blas_k_result(t, m, n, alpha, beta, c, false);
     blas_raw_free(ap);
     blas_raw_free(bp);
-    blas_raw_free(cp);
+    blas_raw_free(t);
     return r;
+}
+
+/// blas_fides_sgemm_ref on the work pool (AI18; stdlib/parallel.fd): the
+/// same result, bit for bit, with any number of threads. The operands are
+/// copied in and the result out by the calling thread.
+pub fn blas_fides_sgemm_par(m: i64, n: i64, k: i64, alpha: f32, a: &Vec<f32>, b: &Vec<f32>, beta: f32, c: &Vec<f32>) -> Vec<f32> {
+    blas_k_check(m, n, k);
+    val ap: i64 = blas_raw_from_vec(a, 0, m * k);
+    val bp: i64 = blas_raw_from_vec(b, 0, k * n);
+    val t: i64 = blas_tiles_zero(m, n);
+    blas_k_gemm_par(m, n, k, ap, bp, t);
+    val r: Vec<f32> = blas_k_result(t, m, n, alpha, beta, c, false);
+    blas_raw_free(ap);
+    blas_raw_free(bp);
+    blas_raw_free(t);
+    return r;
+}
+
+/// alpha * A * B + beta * C as blas_sgemm_ref, on several threads: a BLAS
+/// library when one is loaded (it has its own threads), else the Fides
+/// kernel on the work pool (blas_fides_sgemm_par).
+pub fn blas_sgemm_par(m: i64, n: i64, k: i64, alpha: f32, a: &Vec<f32>, b: &Vec<f32>, beta: f32, c: &Vec<f32>) -> Vec<f32> {
+    blas_need("A", a.len(), m * k);
+    blas_need("B", b.len(), k * n);
+    blas_need("C", c.len(), m * n);
+    blas_init();
+    if g_blas_state == 1 {
+        return blas_sgemm_ref(m, n, k, alpha, a, b, beta, c);
+    }
+    return blas_fides_sgemm_par(m, n, k, alpha, a, b, beta, c);
 }
 
 /// The Fides kernel of blas_sgemm (what runs without a library).

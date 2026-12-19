@@ -81,16 +81,19 @@ too. A new test of that kind goes into `scripts/long-tests.txt`.
 | `scripts/tooling-check.sh`, `scripts/tl-check.sh` | `explain --stages`, `--remarks`, `--time`, `serve`; `fuzz`, did-you-mean, `fix`, the LSP's hints and code actions |
 | `scripts/diag-coverage.py` | Every diagnostic has a test, a Fix line and a code |
 | `scripts/reference-check.sh` | Every rule of reference.md §1–§13 names functions and error codes that exist and has its conformance test |
+| `scripts/feature-tables.py --check --report` | positioning.md's comparison tables match docs/reference/features.json, and every positive Fides claim names evidence |
+| `scripts/builtin-coverage.py` | Every runtime builtin of `fid run` is implemented or loudly refused; new silent/unhandled builtins fail against scripts/builtin-silent-baseline.txt |
 
 `FID_VERIFY=1` turns on the IR verifier and the register-allocation checker
 for any native build.
 
 ## In CI
 
-- **Every push** (`ci.yml`, `tier1.yml`, `tier2.yml`, `suite-all.yml`): the
-  suite on the tier-1 and tier-2 platforms, the own-backend gate on Linux,
-  the z3 rules; `bench.yml` runs the compile-time gate and the benchmark
-  check.
+- **Every push** (`main.yml` after the Dec 5 consolidation): the suite on
+  the tier-1 and tier-2 platforms, the own-backend gate on Linux, the z3
+  rules, and the static tree gates (counts, reference, feature-table and
+  builtin-coverage consistency); `bench.yml` runs the compile-time gate and
+  the benchmark check.
 - **Nightly** (`verify-nightly.yml`): fuzzing, sanitizers, an HTTP soak,
   the nattools gates.
 - **Weekly** (`verify-weekly.yml`): a clean bootstrap from `git archive`,

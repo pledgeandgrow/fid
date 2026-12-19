@@ -96,7 +96,7 @@ What these do not give:
 | Feature | Rust | Zig | Go | C | Fides |
 |---|---|---|---|---|---|
 | OS threads | ✅ `std::thread` | ✅ `std.Thread` | ✅ goroutines (runtime) | ✅ pthreads | ✅ `spawn` (OS threads), `spawn_scope` |
-| Data race prevention | ✅ Send/Sync (compile-time) | ❌ None | ✅ Race detector (runtime) | ❌ None | ⚠️ `@send` on spawned arguments, globals need a lock (E082); the owner counts behind shared `Vec`/`str`/`HashMap` buffers are not atomic (CN52) |
+| Data race prevention | ✅ Send/Sync (compile-time) | ❌ None | ✅ Race detector (runtime) | ❌ None | ⚠️ `@send` isolation and lock-typed shared globals (E082); function values are not `@send`, and `unsafe`/raw shared memory remains outside the proof |
 | Channels / message passing | ✅ `std::sync::mpsc` | ❌ None | ✅ Built-in channels | ⚠️ Manual | ✅ bounded MPSC channels (`stdlib/channel.fd`, `p_chan_*`) |
 | Mutex / RwLock / Condvar | ✅ `std::sync` | ⚠️ Basic | ✅ `sync` package | ⚠️ pthreads | ✅ `Mutex<T>`, `SyncMutex`, `SyncRwLock` (`stdlib/sync.fd`) |
 | Async runtime | ✅ Tokio (mature) | ❌ None | ✅ Built-in (goroutines) | ❌ None | ✅ `async fn` green tasks and an executor (`p_executor_*`, `stdlib/async.fd`) |

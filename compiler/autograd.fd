@@ -1,0 +1,3239 @@
+// autograd.fd -- AI68: autograd at compile time.
+//
+// `grad(x) { ..; backward(loss); .. }` is rewritten, on the AST and before
+// type checking, into straight-line code with no tape: the block's
+// statements (the forward pass), then the reverse sweep that accumulates
+// the adjoint of every value the loss depends on, then the gradients the
+// function reads afterwards. Nothing is recorded per operation at run time.
+//
+//   grad(x) { val l = sum(mul(x, y)); backward(l); }
+//   val g = p_grad_get(x);
+//
+// becomes
+//
+//   var __ag0_g_x: Tensor = x;
+//   if true {
+//       <forward: every operation's value in a name of its own>
+//       <reverse: adjoints, last statement first>
+//       __ag0_g_x = <the adjoint of x, or zeros of x's shape>;
+//   }
+//   val g = __ag0_g_x;
+//
+// Where the gradient is kept. `p_grad_get(x)` after a transformed block is
+// rewritten to the block's gradient variable: there is no run-time builtin
+// that stores a gradient where `p_grad_get` looks (the tape's store is
+// private to each runtime), and a variable costs nothing. So a read must be
+// bound to its block when the program is compiled: the nearest block before
+// it in the same function, with nothing between them that could run
+// another block. A read this pass cannot bind that way keeps the tape:
+// see "What keeps the tape" below.
+//
+// What is differentiated (ag_flat, ag_rev):
+//   - the functions of stdlib/tensor.fd that call one tensor builtin (a
+//     function is recognised by its body, `p_tensor_X(params..)`, so a
+//     program's own `relu` is not mistaken for it): add, sub, mul, matmul,
+//     scale, relu, sigmoid, transpose, reshape, sum, mean, dot, clone, and
+//     the builtins themselves;
+//   - the operators on tensors `+ - * /` (broadcasting, as tensor.fd does
+//     at run time), `@` (also `[.., M, K] @ [K, N]`) and unary minus, with
+//     a tensor or an f64 on either side;
+//   - f64 arithmetic `+ - * /` and unary minus between them (the tape does
+//     not follow f64 values at all: there the transform's gradient is the
+//     mathematical one and the tape's is not);
+//   - a call of a function of the program: its backward twin
+//     `__ag_bwd_<f>_<mask>` is generated once per set of arguments the loss
+//     depends on (mask: one digit per parameter). The twin takes the
+//     function's arguments and the adjoint of its result, runs the body
+//     forward, sweeps it backward and returns the adjoints of the marked
+//     parameters (one value, or a struct `__ag_r_<f>_<mask>`). This is what
+//     `@differentiable` promises; a function without the mark gets a twin
+//     too when its body can be transformed, as the tape followed it too.
+//   - `if` (the condition is kept, the reverse sweep takes the same
+//     branch), `val`/`var`, assignment and `op=` to a tensor or f64.
+//
+// What keeps the tape, block by block (FID_AUTOGRAD_DUMP=1 prints each
+// block's fate and the reason on stderr):
+//   - a loop, match, defer, early exit or nested block inside the block;
+//   - a loss that depends on something outside the list above (softmax,
+//     `get`, a closure, a method, a function whose body is not covered);
+//   - `no_grad`, `p_ag_tape_len`, a `set` on a tensor inside the block
+//     (the sweep reads the values the forward pass left);
+//   - a `p_grad_get` that is not of a tensor variable declared before the
+//     block, or whose variable was assigned since the block.
+// And all blocks of the program keep the tape when some `p_grad_get` reads
+// a gradient that no block of its own function made (the tape's store is
+// global; the transform's variables are not).
+//
+// FID_AUTOGRAD=tape turns the pass off: every block runs on the run-time
+// tape (the interpreter's is the oracle the transform is tested against).
+
+module compiler::autograd;
+use core;
+use vec;
+use string;
+use compiler::ast;
+use compiler::lexer;
+use compiler::parser;
+use compiler::reach;
+
+// Kinds of a value: 0 unknown, 1 Tensor, 2 f64, 3 another scalar, 4 bool
+// (the type of a saved condition).
+
+struct AgVar {
+    name: str,
+    kind: i64,
+    // the loss may depend on it through operations the transform follows
+    active: bool,
+    // it depends on an active value through something not followed
+    tainted: bool,
+    // the adjoint's variable ("" until one is needed); a Tensor's has a
+    // flag `<adj>s`: whether it holds a value yet
+    adj: str,
+}
+
+// One operation of an expression, or a leaf.
+//   1 a variable, 2 a constant
+//   10 add 11 sub 12 mul 13 matmul 14 scale 15 relu 16 sigmoid
+//   17 transpose 18 reshape 19 sum 20 mean 21 dot 22 clone (functions)
+//   30 + 31 - 32 * 33 / (tensor, tensor: broadcast) 34 @ 35 -t
+//   40..43 tensor op f64, 44..47 f64 op tensor, 50..53 f64 op f64, 54 -f
+//   60 a call of a function of the program
+struct AgNode {
+    op: i64,
+    kind: i64,
+    active: bool,
+    // the expression that reads its value in the reverse sweep
+    prim: Expr,
+    a: i64,
+    b: i64,
+    v: i64,
+    twin: str,
+    args: Vec<i64>,
+    argx: Vec<Expr>,
+    single: bool,
+    sname: str,
+}
+
+struct AgPair {
+    fwd: Vec<Stmt>,
+    rev: Vec<Stmt>,
+}
+
+struct Ag {
+    funcs: Vec<Func>,
+    fn_index: i64,
+    trusted: i64,
+    ufuncs: Vec<Func>,
+    umeths: Vec<Func>,
+    umeth_keys: Vec<str>,
+    pure_memo: i64,
+    twin_memo: i64,
+    out_funcs: Vec<Func>,
+    out_structs: Vec<StructDef>,
+    nodes: Vec<AgNode>,
+    uid: i64,
+    dump: bool,
+    // the walk over the program (mode 0: what each read is bound to;
+    // mode 1: the rewrite)
+    mode: i64,
+    env_names: Vec<str>,
+    env_kinds: Vec<i64>,
+    // the block a read here is bound to: its number, -1 none yet in this
+    // function, -2 a block on the tape, -3 not known
+    cur: i64,
+    cur_zero: bool,
+    since: Vec<str>,
+    reg_start: i64,
+    reg_veto: bool,
+    nblocks: i64,
+    want_blk: Vec<i64>,
+    want_name: Vec<str>,
+    veto: Vec<str>,
+    wild: str,
+    fname: str,
+    changed: bool,
+    // the block or function being transformed
+    vars: Vec<AgVar>,
+    sc_names: Vec<str>,
+    sc_vars: Vec<i64>,
+    out_names: Vec<str>,
+    out_vars: Vec<i64>,
+    hoist: Vec<Stmt>,
+    adjdecl: Vec<Stmt>,
+    depth: i64,
+    unstable: i64,
+    prefix: str,
+    ph: str,
+    in_twin: bool,
+    ret_kind: i64,
+    fail: str,
+    soft: bool,
+    why: str,
+    line: i64,
+}
+
+// --- small builders ---------------------------------------------------------
+
+fn ag_kind_ty(k: i64) -> Type {
+    if k == 1 {
+        return Type::Named("Tensor");
+    }
+    if k == 4 {
+        return Type::Bool;
+    }
+    return Type::F64;
+}
+
+fn ag_type_kind(t: Type) -> i64 {
+    match t {
+        Type::Named(n) => {
+            if n == "Tensor" {
+                return 1;
+            }
+            return 0;
+        }
+        Type::Generic(gn, _) => {
+            if gn == "Tensor" {
+                return 1;
+            }
+            return 0;
+        }
+        Type::ShapedTensor(_, _) => {
+            return 1;
+        }
+        Type::F64 => {
+            return 2;
+        }
+        Type::I64 => {
+            return 3;
+        }
+        Type::I32 => {
+            return 3;
+        }
+        Type::U64 => {
+            return 3;
+        }
+        Type::Bool => {
+            return 3;
+        }
+        Type::Str => {
+            return 3;
+        }
+        _ => {
+        }
+    }
+    return 0;
+}
+
+fn ag_let(name: str, ty: Type, init: Expr, is_mut: bool, line: i64) -> Stmt {
+    return Stmt::Let(name, OptType::Some(ty), init, is_mut, false, Vec::new(), line);
+}
+
+fn ag_set(name: str, e: Expr, line: i64) -> Stmt {
+    return Stmt::Assign(name, AssignOp::Assign, e, line);
+}
+
+fn ag_c1(name: str, a: Expr) -> Expr {
+    var args: Vec<Expr> = Vec::new();
+    args.push(a);
+    return Expr::Call(name, args);
+}
+
+fn ag_c2(name: str, a: Expr, b: Expr) -> Expr {
+    var args: Vec<Expr> = Vec::new();
+    args.push(a);
+    args.push(b);
+    return Expr::Call(name, args);
+}
+
+fn ag_c3(name: str, a: Expr, b: Expr, d: Expr) -> Expr {
+    var args: Vec<Expr> = Vec::new();
+    args.push(a);
+    args.push(b);
+    args.push(d);
+    return Expr::Call(name, args);
+}
+
+fn ag_bin(op: BinOp, a: Expr, b: Expr) -> Expr {
+    return Expr::Binary(op, box_expr_new(a), box_expr_new(b));
+}
+
+fn ag_neg_f(g: Expr) -> Expr {
+    return ag_bin(BinOp::Sub, Expr::FloatLit(0.0), g);
+}
+
+fn ag_append(dst: &mut Vec<Stmt>, src: Vec<Stmt>) {
+    var i: i64 = 0;
+    while i < src.len() {
+        dst.push(src.get(i));
+        i = i + 1;
+    }
+}
+
+fn ag_fresh(c: &mut Ag, tag: str) -> str {
+    c.uid = c.uid + 1;
+    return c.prefix + tag + int_to_str(c.uid);
+}
+
+fn ag_note(c: &mut Ag, msg: str) {
+    if c.dump {
+        p_eprint_str("[autograd] " + msg + "\n");
+    }
+}
+
+fn ag_opt_stmts(o: OptStmts) -> Vec<Stmt> {
+    match o {
+        OptStmts::Some(b) => {
+            return b;
+        }
+        OptStmts::None => {
+        }
+    }
+    var e: Vec<Stmt> = Vec::new();
+    return e;
+}
+
+// --- statements inside statements ------------------------------------------
+
+fn ag_sub_lists(s: Stmt) -> Vec<Vec<Stmt>> {
+    var out: Vec<Vec<Stmt>> = Vec::new();
+    match s {
+        Stmt::If(_, st, se, _) => {
+            out.push(st);
+            out.push(ag_opt_stmts(se));
+        }
+        Stmt::While(_, sw, _) => {
+            out.push(sw);
+        }
+        Stmt::For(_, _, sf, _) => {
+            out.push(sf);
+        }
+        Stmt::Loop(sl, _) => {
+            out.push(sl);
+        }
+        Stmt::Defer(sd, _) => {
+            out.push(sd);
+        }
+        Stmt::Match(_, sarms, _) => {
+            var ai: i64 = 0;
+            while ai < sarms.len() {
+                out.push(sarms.get(ai).body);
+                ai = ai + 1;
+            }
+        }
+        Stmt::Handle(sh, shs, _) => {
+            out.push(sh);
+            var hi: i64 = 0;
+            while hi < shs.len() {
+                out.push(shs.get(hi).body);
+                hi = hi + 1;
+            }
+        }
+        Stmt::RegionBlock(_, _, _, _, _, srb, _) => {
+            out.push(srb);
+        }
+        Stmt::Sandbox(ssb, _) => {
+            out.push(ssb);
+        }
+        Stmt::Unsafe(sun, _) => {
+            out.push(sun);
+        }
+        Stmt::Txn(stx, _) => {
+            out.push(stx);
+        }
+        Stmt::GradBlock(_, sgb, _) => {
+            out.push(sgb);
+        }
+        Stmt::Query(_, sqb, _) => {
+            out.push(sqb);
+        }
+        Stmt::Select(scases, sdef, _) => {
+            var ci: i64 = 0;
+            while ci < scases.len() {
+                out.push(scases.get(ci).body);
+                ci = ci + 1;
+            }
+            out.push(ag_opt_stmts(sdef));
+        }
+        Stmt::Parallel(sbrs, _) => {
+            var bi: i64 = 0;
+            while bi < sbrs.len() {
+                out.push(sbrs.get(bi));
+                bi = bi + 1;
+            }
+        }
+        Stmt::SpawnScope(ssp, _) => {
+            out.push(ssp);
+        }
+        _ => {
+        }
+    }
+    return out;
+}
+
+fn ag_is_grad_zero(s: Stmt) -> bool {
+    match s {
+        Stmt::Expr(e, _) => {
+            match e {
+                Expr::Call(cn, _) => {
+                    return cn == "p_grad_zero";
+                }
+                _ => {
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// Whether running `stmts` may run a grad block or clear the gradients.
+fn ag_resets(stmts: Vec<Stmt>) -> bool {
+    var i: i64 = 0;
+    while i < stmts.len() {
+        val s: Stmt = stmts.get(i);
+        match s {
+            Stmt::GradBlock(_, _, _) => {
+                return true;
+            }
+            _ => {
+            }
+        }
+        if ag_is_grad_zero(s) {
+            return true;
+        }
+        val subs: Vec<Vec<Stmt>> = ag_sub_lists(s);
+        var k: i64 = 0;
+        while k < subs.len() {
+            if ag_resets(subs.get(k)) {
+                return true;
+            }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn ag_has_block(stmts: Vec<Stmt>) -> bool {
+    var i: i64 = 0;
+    while i < stmts.len() {
+        val s: Stmt = stmts.get(i);
+        match s {
+            Stmt::GradBlock(_, _, _) => {
+                return true;
+            }
+            _ => {
+            }
+        }
+        val subs: Vec<Vec<Stmt>> = ag_sub_lists(s);
+        var k: i64 = 0;
+        while k < subs.len() {
+            if ag_has_block(subs.get(k)) {
+                return true;
+            }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn ag_has_return(stmts: Vec<Stmt>) -> bool {
+    var i: i64 = 0;
+    while i < stmts.len() {
+        val s: Stmt = stmts.get(i);
+        match s {
+            Stmt::Return(_, _) => {
+                return true;
+            }
+            _ => {
+            }
+        }
+        val subs: Vec<Vec<Stmt>> = ag_sub_lists(s);
+        var k: i64 = 0;
+        while k < subs.len() {
+            if ag_has_return(subs.get(k)) {
+                return true;
+            }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// The names `stmts` declare or assign.
+fn ag_targets(stmts: Vec<Stmt>, out: &mut Vec<str>) {
+    var i: i64 = 0;
+    while i < stmts.len() {
+        val s: Stmt = stmts.get(i);
+        match s {
+            Stmt::Let(ln, _, _, _, _, _, _) => {
+                out.push(ln);
+            }
+            Stmt::LetTuple(lns, _, _, _) => {
+                var ti: i64 = 0;
+                while ti < lns.len() {
+                    out.push(lns.get(ti));
+                    ti = ti + 1;
+                }
+            }
+            Stmt::LetUninit(un, _, _, _) => {
+                out.push(un);
+            }
+            Stmt::Assign(an, _, _, _) => {
+                out.push(an);
+            }
+            Stmt::IndexAssign(xn, _, _, _, _) => {
+                out.push(xn);
+            }
+            Stmt::For(fv, _, _, _) => {
+                out.push(fv);
+            }
+            _ => {
+            }
+        }
+        val subs: Vec<Vec<Stmt>> = ag_sub_lists(s);
+        var k: i64 = 0;
+        while k < subs.len() {
+            ag_targets(subs.get(k), out);
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+}
+
+fn ag_stmt_name(s: Stmt) -> str {
+    match s {
+        Stmt::While(_, _, _) => {
+            return "while";
+        }
+        Stmt::For(_, _, _, _) => {
+            return "for";
+        }
+        Stmt::Loop(_, _) => {
+            return "loop";
+        }
+        Stmt::Match(_, _, _) => {
+            return "match";
+        }
+        Stmt::Defer(_, _) => {
+            return "defer (no_grad)";
+        }
+        Stmt::GradBlock(_, _, _) => {
+            return "a grad block";
+        }
+        Stmt::Backward(_, _) => {
+            return "a second or nested backward";
+        }
+        Stmt::Break(_, _) => {
+            return "break";
+        }
+        Stmt::Continue(_) => {
+            return "continue";
+        }
+        Stmt::IndexAssign(_, _, _, _, _) => {
+            return "an indexed assignment";
+        }
+        Stmt::FieldAssign(_, _, _, _, _) => {
+            return "an assignment to a field";
+        }
+        Stmt::LetTuple(_, _, _, _) => {
+            return "a tuple declaration";
+        }
+        _ => {
+        }
+    }
+    return "a statement other than val, var, assignment, if and a call";
+}
+
+// --- names and kinds --------------------------------------------------------
+
+fn ag_var_find(c: &mut Ag, name: str) -> i64 {
+    var i: i64 = c.sc_names.len();
+    while i > 0 {
+        i = i - 1;
+        if c.sc_names.get(i) == name {
+            return c.sc_vars.get(i);
+        }
+    }
+    var j: i64 = 0;
+    while j < c.out_names.len() {
+        if c.out_names.get(j) == name {
+            return c.out_vars.get(j);
+        }
+        j = j + 1;
+    }
+    return 0 - 1;
+}
+
+fn ag_env_find(c: &mut Ag, name: str) -> i64 {
+    var i: i64 = c.env_names.len();
+    while i > 0 {
+        i = i - 1;
+        if c.env_names.get(i) == name {
+            return i;
+        }
+    }
+    return 0 - 1;
+}
+
+fn ag_is_var(c: &mut Ag, name: str) -> bool {
+    return ag_var_find(c, name) >= 0 || ag_env_find(c, name) >= 0;
+}
+
+fn ag_name_kind(c: &mut Ag, name: str) -> i64 {
+    val vi: i64 = ag_var_find(c, name);
+    if vi >= 0 {
+        return c.vars.get(vi).kind;
+    }
+    val ei: i64 = ag_env_find(c, name);
+    if ei >= 0 {
+        return c.env_kinds.get(ei);
+    }
+    return 0;
+}
+
+/// The variable `name` of the region; one declared outside it is entered
+/// on first use. -1: no variable of that name.
+fn ag_var_get(c: &mut Ag, name: str) -> i64 {
+    val vi: i64 = ag_var_find(c, name);
+    if vi >= 0 {
+        return vi;
+    }
+    val ei: i64 = ag_env_find(c, name);
+    if ei < 0 {
+        return 0 - 1;
+    }
+    c.vars.push(AgVar {
+        name: name, kind: c.env_kinds.get(ei), active: false, tainted: false, adj: ""
+    });
+    c.out_names.push(name);
+    c.out_vars.push(c.vars.len() - 1);
+    return c.vars.len() - 1;
+}
+
+fn ag_var_new(c: &mut Ag, name: str, kind: i64, active: bool, tainted: bool) -> i64 {
+    c.vars.push(AgVar {
+        name: name, kind: kind, active: active, tainted: tainted, adj: ""
+    });
+    c.sc_names.push(name);
+    c.sc_vars.push(c.vars.len() - 1);
+    return c.vars.len() - 1;
+}
+
+fn ag_fn_find(c: &mut Ag, name: str) -> i64 {
+    return HashMap_get(c.fn_index, name) - 1;
+}
+
+/// The tensor builtin a function is: `name` itself when it is one, the
+/// builtin a function of the program passes its parameters to, or "".
+fn ag_prim_of(c: &mut Ag, name: str) -> str {
+    if str_starts_with(name, "p_tensor_") {
+        return name;
+    }
+    val fi: i64 = ag_fn_find(c, name);
+    if fi < 0 {
+        return "";
+    }
+    val f: Func = c.funcs.get(fi);
+    if f.body.len() != 1 || f.type_params.len() > 0 {
+        return "";
+    }
+    var call: Expr = Expr::IntLit(0);
+    match f.body.get(0) {
+        Stmt::Expr(be, _) => {
+            call = be;
+        }
+        Stmt::Return(ro, _) => {
+            match ro {
+                OptBoxExpr::Some(rb) => {
+                    call = box_expr_unbox(rb);
+                }
+                OptBoxExpr::None => {
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    match call {
+        Expr::Call(pn, pargs) => {
+            if !str_starts_with(pn, "p_tensor_") || pargs.len() != f.params.len() {
+                return "";
+            }
+            var i: i64 = 0;
+            while i < pargs.len() {
+                var same: bool = false;
+                match pargs.get(i) {
+                    Expr::Ident(an) => {
+                        same = an == f.params.get(i).name;
+                    }
+                    _ => {
+                    }
+                }
+                if !same {
+                    return "";
+                }
+                i = i + 1;
+            }
+            return pn;
+        }
+        _ => {
+        }
+    }
+    return "";
+}
+
+/// The operation of a differentiated builtin (0: not one).
+fn ag_prim_op(p: str) -> i64 {
+    if p == "p_tensor_add" {
+        return 10;
+    }
+    if p == "p_tensor_sub" {
+        return 11;
+    }
+    if p == "p_tensor_mul" {
+        return 12;
+    }
+    if p == "p_tensor_matmul" {
+        return 13;
+    }
+    if p == "p_tensor_scale" {
+        return 14;
+    }
+    if p == "p_tensor_relu" {
+        return 15;
+    }
+    if p == "p_tensor_sigmoid" {
+        return 16;
+    }
+    if p == "p_tensor_transpose" {
+        return 17;
+    }
+    if p == "p_tensor_reshape" {
+        return 18;
+    }
+    if p == "p_tensor_sum" {
+        return 19;
+    }
+    if p == "p_tensor_mean" {
+        return 20;
+    }
+    if p == "p_tensor_dot" {
+        return 21;
+    }
+    if p == "p_tensor_clone" {
+        return 22;
+    }
+    return 0;
+}
+
+fn ag_prim_ret(p: str) -> i64 {
+    if p == "p_tensor_sum" || p == "p_tensor_mean" || p == "p_tensor_dot" || p == "p_tensor_get" || p == "p_tensor_max" || p == "p_tensor_min" || p == "p_tensor_at" {
+        return 2;
+    }
+    if p == "p_tensor_add" || p == "p_tensor_sub" || p == "p_tensor_mul" || p == "p_tensor_matmul" || p == "p_tensor_scale" || p == "p_tensor_relu" || p == "p_tensor_sigmoid" || p == "p_tensor_transpose" || p == "p_tensor_reshape" || p == "p_tensor_clone" || p == "p_tensor_softmax" || p == "p_tensor_zeros" || p == "p_tensor_ones" || p == "p_tensor_filled" || p == "p_tensor_from_vec" {
+        return 1;
+    }
+    if p == "p_tensor_ndim" || p == "p_tensor_size" {
+        return 3;
+    }
+    return 0;
+}
+
+fn ag_arith(op: BinOp) -> i64 {
+    match op {
+        BinOp::Add => {
+            return 1;
+        }
+        BinOp::Sub => {
+            return 2;
+        }
+        BinOp::Mul => {
+            return 3;
+        }
+        BinOp::Div => {
+            return 4;
+        }
+        _ => {
+        }
+    }
+    return 0;
+}
+
+fn ag_op_method(m: str) -> i64 {
+    if m == "matmul" {
+        return 34;
+    }
+    if m == "add" {
+        return 30;
+    }
+    if m == "sub" {
+        return 31;
+    }
+    if m == "mul" {
+        return 32;
+    }
+    if m == "div" {
+        return 33;
+    }
+    return 0;
+}
+
+fn ag_kind(c: &mut Ag, e: Expr) -> i64 {
+    match e {
+        Expr::FloatLit(_) => {
+            return 2;
+        }
+        Expr::IntLit(_) => {
+            return 3;
+        }
+        Expr::BoolLit(_) => {
+            return 3;
+        }
+        Expr::StringLit(_) => {
+            return 3;
+        }
+        Expr::Ident(n) => {
+            return ag_name_kind(c, n);
+        }
+        Expr::Call(cn, _) => {
+            if ag_is_var(c, cn) {
+                return 0;
+            }
+            val p: str = ag_prim_of(c, cn);
+            if p != "" {
+                return ag_prim_ret(p);
+            }
+            val fi: i64 = ag_fn_find(c, cn);
+            if fi >= 0 {
+                return ag_type_kind(c.funcs.get(fi).ret_ty);
+            }
+            return 0;
+        }
+        Expr::Binary(bop, bl, br) => {
+            if ag_arith(bop) == 0 {
+                return 3;
+            }
+            val kl: i64 = ag_kind(c, box_expr_unbox(bl));
+            val kr: i64 = ag_kind(c, box_expr_unbox(br));
+            if (kl == 1 || kl == 2) && (kr == 1 || kr == 2) {
+                if kl == 1 || kr == 1 {
+                    return 1;
+                }
+                return 2;
+            }
+            if kl == 3 && kr == 3 {
+                return 3;
+            }
+            return 0;
+        }
+        Expr::Unary(uop, ux) => {
+            match uop {
+                UnaryOp::Neg => {
+                    return ag_kind(c, box_expr_unbox(ux));
+                }
+                _ => {
+                }
+            }
+            return 3;
+        }
+        Expr::MethodCall(mr, mn, margs) => {
+            if ag_kind(c, box_expr_unbox(mr)) == 1 {
+                if ag_op_method(mn) > 0 && margs.len() == 1 {
+                    return 1;
+                }
+                if mn == "neg" && margs.len() == 0 {
+                    return 1;
+                }
+            }
+            return 0;
+        }
+        Expr::Cast(_, cty) => {
+            return ag_type_kind(cty);
+        }
+        _ => {
+        }
+    }
+    return 0;
+}
+
+// --- what an expression may do ---------------------------------------------
+
+/// Whether running `body` leaves every tensor's values as they were (it
+/// reaches no `p_tensor_set`). `key`: the function's name, or `#m:` and a
+/// method's.
+fn ag_body_pure(c: &mut Ag, key: str, body: Vec<Stmt>) -> bool {
+    val st: i64 = HashMap_get(c.pure_memo, key);
+    if st == 1 || st == 3 {
+        return true;
+    }
+    if st == 2 {
+        return false;
+    }
+    HashMap_insert(c.pure_memo, key, 3);
+    var names: i64 = HashMap_new();
+    reach_collect_expr_names(Expr::Block(body), names);
+    var ok: bool = !HashMap_contains(names, "p_tensor_set");
+    var i: i64 = 0;
+    while ok && i < c.ufuncs.len() {
+        val f: Func = c.ufuncs.get(i);
+        if HashMap_contains(names, f.name) {
+            if !ag_body_pure(c, f.name, f.body) {
+                ok = false;
+            }
+        }
+        i = i + 1;
+    }
+    var j: i64 = 0;
+    while ok && j < c.umeths.len() {
+        val m: Func = c.umeths.get(j);
+        if HashMap_contains(names, "#m:" + m.name) {
+            if !ag_body_pure(c, c.umeth_keys.get(j), m.body) {
+                ok = false;
+            }
+        }
+        j = j + 1;
+    }
+    HashMap_drop(names);
+    if ok {
+        HashMap_insert(c.pure_memo, key, 1);
+    } else {
+        HashMap_insert(c.pure_memo, key, 2);
+    }
+    return ok;
+}
+
+fn ag_call_safe(c: &mut Ag, cn: str) -> bool {
+    if ag_is_var(c, cn) {
+        c.why = "a call of the function value `" + cn + "`";
+        return false;
+    }
+    if cn == "p_ag_tape_len" || cn == "p_ag_pause" || cn == "p_ag_restore" || cn == "p_grad_get" || cn == "p_grad_zero" || cn == "p_checkpoint_begin" || cn == "p_checkpoint_end" {
+        c.why = "`" + cn + "` (the run-time tape's own state; no_grad is one)";
+        return false;
+    }
+    if cn == "p_tensor_set" {
+        c.why = "a tensor is written in place (p_tensor_set)";
+        return false;
+    }
+    if str_starts_with(cn, "p_tensor_") {
+        return true;
+    }
+    val fi: i64 = ag_fn_find(c, cn);
+    if fi >= 0 && HashMap_get(c.trusted, cn) == 0 {
+        if !ag_body_pure(c, cn, c.funcs.get(fi).body) {
+            c.why = "`" + cn + "` may write a tensor in place";
+            return false;
+        }
+    }
+    return true;
+}
+
+fn ag_method_safe(c: &mut Ag, m: str) -> bool {
+    var j: i64 = 0;
+    while j < c.umeths.len() {
+        val f: Func = c.umeths.get(j);
+        if f.name == m {
+            if !ag_body_pure(c, c.umeth_keys.get(j), f.body) {
+                c.why = "the method `" + m + "` may write a tensor in place";
+                return false;
+            }
+        }
+        j = j + 1;
+    }
+    return true;
+}
+
+fn ag_safe_exprs(c: &mut Ag, es: Vec<Expr>) -> bool {
+    var i: i64 = 0;
+    while i < es.len() {
+        if !ag_safe_expr(c, es.get(i)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+/// Whether `e` can stay in the forward pass as written: it writes no
+/// tensor in place and touches no tape state. On false, c.why says what.
+fn ag_safe_expr(c: &mut Ag, e: Expr) -> bool {
+    match e {
+        Expr::IntLit(_) => {
+            return true;
+        }
+        Expr::FloatLit(_) => {
+            return true;
+        }
+        Expr::StringLit(_) => {
+            return true;
+        }
+        Expr::BoolLit(_) => {
+            return true;
+        }
+        Expr::Ident(_) => {
+            return true;
+        }
+        Expr::Binary(_, bl, br) => {
+            return ag_safe_expr(c, box_expr_unbox(bl)) && ag_safe_expr(c, box_expr_unbox(br));
+        }
+        Expr::Unary(_, ux) => {
+            return ag_safe_expr(c, box_expr_unbox(ux));
+        }
+        Expr::Call(cn, cargs) => {
+            return ag_call_safe(c, cn) && ag_safe_exprs(c, cargs);
+        }
+        Expr::MethodCall(mr, mn, margs) => {
+            return ag_safe_expr(c, box_expr_unbox(mr)) && ag_safe_exprs(c, margs) && ag_method_safe(c, mn);
+        }
+        Expr::FieldAccess(fx, _) => {
+            return ag_safe_expr(c, box_expr_unbox(fx));
+        }
+        Expr::Index(ia, ii) => {
+            return ag_safe_expr(c, box_expr_unbox(ia)) && ag_safe_expr(c, box_expr_unbox(ii));
+        }
+        Expr::Cast(cx, _) => {
+            return ag_safe_expr(c, box_expr_unbox(cx));
+        }
+        Expr::StrConcat(sl, sr) => {
+            return ag_safe_expr(c, box_expr_unbox(sl)) && ag_safe_expr(c, box_expr_unbox(sr));
+        }
+        Expr::Ref(rx, _) => {
+            return ag_safe_expr(c, box_expr_unbox(rx));
+        }
+        Expr::FString(parts) => {
+            var pi: i64 = 0;
+            while pi < parts.len() {
+                match parts.get(pi) {
+                    FStringPart::Literal(_) => {
+                    }
+                    FStringPart::Expr(pe) => {
+                        if !ag_safe_expr(c, pe) {
+                            return false;
+                        }
+                    }
+                }
+                pi = pi + 1;
+            }
+            return true;
+        }
+        Expr::ArrayLit(_, aes) => {
+            return ag_safe_exprs(c, aes);
+        }
+        Expr::TupleLit(tes) => {
+            return ag_safe_exprs(c, tes);
+        }
+        Expr::EnumLit(_, _, ees) => {
+            return ag_safe_exprs(c, ees);
+        }
+        Expr::NamedArg(_, nx) => {
+            return ag_safe_expr(c, box_expr_unbox(nx));
+        }
+        Expr::Range(ra, rb, _) => {
+            return ag_safe_expr(c, box_expr_unbox(ra)) && ag_safe_expr(c, box_expr_unbox(rb));
+        }
+        _ => {
+        }
+    }
+    c.why = "an expression the transform does not read (a closure, block, match, if, struct literal, `?` or await)";
+    return false;
+}
+
+/// Whether `e` names a value the loss may depend on.
+fn ag_mentions_active(c: &mut Ag, e: Expr) -> bool {
+    var names: i64 = HashMap_new();
+    reach_collect_expr_names(e, names);
+    var hit: bool = false;
+    var i: i64 = 0;
+    while !hit && i < c.vars.len() {
+        val v: AgVar = c.vars.get(i);
+        if (v.active || v.tainted) && HashMap_contains(names, v.name) {
+            hit = true;
+        }
+        i = i + 1;
+    }
+    HashMap_drop(names);
+    return hit;
+}
+
+/// Whether reading `e` later gives the value it has now.
+fn ag_stable(c: &mut Ag, e: Expr) -> bool {
+    match e {
+        Expr::IntLit(_) => {
+            return true;
+        }
+        Expr::FloatLit(_) => {
+            return true;
+        }
+        Expr::BoolLit(_) => {
+            return true;
+        }
+        Expr::StringLit(_) => {
+            return true;
+        }
+        Expr::Ident(n) => {
+            return HashMap_get(c.unstable, n) == 0;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+// --- the forward pass: an expression as operations -------------------------
+
+fn ag_placeholder(c: &mut Ag, kind: i64) -> Expr {
+    if kind == 1 {
+        if c.ph == "" {
+            c.fail = "no tensor is in scope to start a temporary with";
+            return Expr::Ident("__ag_none");
+        }
+        return Expr::Ident(c.ph);
+    }
+    if kind == 4 {
+        return Expr::BoolLit(false);
+    }
+    return Expr::FloatLit(0.0);
+}
+
+/// A name for the value of `init`, readable from the reverse sweep: a
+/// `val` here at the top level of the region, and inside an `if` a `var`
+/// declared at the region's start and assigned here.
+fn ag_slot(c: &mut Ag, kind: i64, init: Expr, pre: &mut Vec<Stmt>) -> Expr {
+    val nm: str = ag_fresh(c, "s");
+    if c.depth == 0 {
+        pre.push(ag_let(nm, ag_kind_ty(kind), init, false, c.line));
+    } else {
+        c.hoist.push(ag_let(nm, ag_kind_ty(kind), ag_placeholder(c, kind), true, c.line));
+        pre.push(ag_set(nm, init, c.line));
+    }
+    return Expr::Ident(nm);
+}
+
+fn ag_node(c: &mut Ag, op: i64, kind: i64, active: bool, prim: Expr, a: i64, b: i64) -> i64 {
+    c.nodes.push(AgNode {
+        op: op, kind: kind, active: active, prim: prim, a: a, b: b, v: 0 - 1, twin: "", args: Vec::new(), argx: Vec::new(), single: false, sname: ""
+    });
+    return c.nodes.len() - 1;
+}
+
+fn ag_act(c: &mut Ag, ni: i64) -> bool {
+    if ni < 0 {
+        return false;
+    }
+    return c.nodes.get(ni).active;
+}
+
+fn ag_p(c: &mut Ag, ni: i64) -> Expr {
+    return c.nodes.get(ni).prim;
+}
+
+fn ag_soft(c: &mut Ag, why: str) -> i64 {
+    c.soft = true;
+    if why != "" {
+        c.why = why;
+    }
+    return 0 - 1;
+}
+
+/// An argument that is not differentiated: evaluated once, in order.
+fn ag_nondiff(c: &mut Ag, e: Expr, pre: &mut Vec<Stmt>) -> Expr {
+    if ag_mentions_active(c, e) {
+        c.soft = true;
+        c.why = "an argument that is not a tensor or f64 depends on a differentiated value";
+        return e;
+    }
+    if !ag_safe_expr(c, e) {
+        c.soft = true;
+        return e;
+    }
+    if ag_stable(c, e) {
+        return e;
+    }
+    if c.depth > 0 {
+        c.soft = true;
+        c.why = "an argument computed inside an `if` that is not a tensor or f64";
+        return e;
+    }
+    val nm: str = ag_fresh(c, "s");
+    pre.push(Stmt::Let(nm, OptType::None, e, false, false, Vec::new(), c.line));
+    return Expr::Ident(nm);
+}
+
+/// A leaf the loss does not depend on.
+fn ag_const(c: &mut Ag, e: Expr, want: i64, pre: &mut Vec<Stmt>) -> i64 {
+    match e {
+        Expr::FloatLit(_) => {
+            if want == 2 {
+                return ag_node(c, 2, 2, false, e, 0 - 1, 0 - 1);
+            }
+        }
+        _ => {
+        }
+    }
+    if ag_kind(c, e) != want {
+        return ag_soft(c, "an operand whose type is not known to be a tensor or f64");
+    }
+    if ag_mentions_active(c, e) {
+        return ag_soft(c, "an operation the transform has no rule for");
+    }
+    if !ag_safe_expr(c, e) {
+        return ag_soft(c, "");
+    }
+    if ag_stable(c, e) {
+        return ag_node(c, 2, want, false, e, 0 - 1, 0 - 1);
+    }
+    val sl: Expr = ag_slot(c, want, e, pre);
+    return ag_node(c, 2, want, false, sl, 0 - 1, 0 - 1);
+}
+
+fn ag_flat_call(c: &mut Ag, e: Expr, cn: str, cargs: Vec<Expr>, want: i64, pre: &mut Vec<Stmt>) -> i64 {
+    if ag_is_var(c, cn) {
+        return ag_soft(c, "a call of the function value `" + cn + "`");
+    }
+    val p: str = ag_prim_of(c, cn);
+    if p != "" {
+        val op: i64 = ag_prim_op(p);
+        if op == 0 {
+            return ag_const(c, e, want, pre);
+        }
+        if ag_prim_ret(p) != want {
+            return ag_soft(c, "`" + cn + "` where another type is expected");
+        }
+        var two: bool = op == 10 || op == 11 || op == 12 || op == 13 || op == 14 || op == 18 || op == 21;
+        if (two && cargs.len() != 2) || (!two && cargs.len() != 1) {
+            return ag_soft(c, "`" + cn + "` with an unexpected number of arguments");
+        }
+        val a: i64 = ag_flat(c, cargs.get(0), 1, pre);
+        if c.soft {
+            return 0 - 1;
+        }
+        var fargs: Vec<Expr> = Vec::new();
+        fargs.push(ag_p(c, a));
+        var b: i64 = 0 - 1;
+        if two {
+            if op == 18 {
+                val shp: Expr = ag_nondiff(c, cargs.get(1), pre);
+                if c.soft {
+                    return 0 - 1;
+                }
+                fargs.push(shp);
+            } else {
+                var bk: i64 = 1;
+                if op == 14 {
+                    bk = 2;
+                }
+                b = ag_flat(c, cargs.get(1), bk, pre);
+                if c.soft {
+                    return 0 - 1;
+                }
+                fargs.push(ag_p(c, b));
+            }
+        }
+        val act: bool = ag_act(c, a) || ag_act(c, b);
+        val sl: Expr = ag_slot(c, want, Expr::Call(cn, fargs), pre);
+        return ag_node(c, op, want, act, sl, a, b);
+    }
+    val fi: i64 = ag_fn_find(c, cn);
+    if fi < 0 || HashMap_get(c.trusted, cn) != 0 {
+        return ag_const(c, e, want, pre);
+    }
+    val f: Func = c.funcs.get(fi);
+    if ag_type_kind(f.ret_ty) != want {
+        return ag_soft(c, "`" + cn + "` where another type is expected");
+    }
+    if cargs.len() != f.params.len() {
+        return ag_soft(c, "`" + cn + "` is not called with one argument per parameter");
+    }
+    var args: Vec<i64> = Vec::new();
+    var argx: Vec<Expr> = Vec::new();
+    var mask: str = "";
+    var nact: i64 = 0;
+    var i: i64 = 0;
+    while i < cargs.len() {
+        val pk: i64 = ag_type_kind(f.params.get(i).ty);
+        if pk == 1 || pk == 2 {
+            val ai: i64 = ag_flat(c, cargs.get(i), pk, pre);
+            if c.soft {
+                return 0 - 1;
+            }
+            args.push(ai);
+            argx.push(ag_p(c, ai));
+            if ag_act(c, ai) {
+                mask = mask + "1";
+                nact = nact + 1;
+            } else {
+                mask = mask + "0";
+            }
+        } else {
+            val nx: Expr = ag_nondiff(c, cargs.get(i), pre);
+            if c.soft {
+                return 0 - 1;
+            }
+            args.push(0 - 1);
+            argx.push(nx);
+            mask = mask + "0";
+        }
+        i = i + 1;
+    }
+    if nact == 0 {
+        if !ag_body_pure(c, cn, f.body) {
+            return ag_soft(c, "`" + cn + "` may write a tensor in place");
+        }
+        val csl: Expr = ag_slot(c, want, Expr::Call(cn, argx), pre);
+        return ag_node(c, 2, want, false, csl, 0 - 1, 0 - 1);
+    }
+    val twin: str = ag_twin(c, cn, mask);
+    if twin == "" {
+        return ag_soft(c, "`" + cn + "` has no backward twin (FID_AUTOGRAD_DUMP=1 says why)");
+    }
+    val tsl: Expr = ag_slot(c, want, Expr::Call(cn, argx), pre);
+    c.nodes.push(AgNode {
+        op: 60, kind: want, active: true, prim: tsl, a: 0 - 1, b: 0 - 1, v: 0 - 1, twin: twin, args: args, argx: argx, single: nact == 1, sname: "__ag_r_" + cn + "_" + mask
+    });
+    return c.nodes.len() - 1;
+}
+
+/// `e`, of kind `want`, as operations: the statements that compute it go
+/// to `pre`, and the node of its value is returned. c.soft: `e` is not
+/// something the transform differentiates (c.why says what).
+fn ag_flat(c: &mut Ag, e: Expr, want: i64, pre: &mut Vec<Stmt>) -> i64 {
+    match e {
+        Expr::Ident(n) => {
+            val vi: i64 = ag_var_get(c, n);
+            if vi < 0 {
+                return ag_const(c, e, want, pre);
+            }
+            val v: AgVar = c.vars.get(vi);
+            if v.kind != want {
+                return ag_soft(c, "`" + n + "` is not known to be a tensor or f64");
+            }
+            if v.tainted {
+                return ag_soft(c, "`" + n + "` depends on a differentiated value through an operation the transform has no rule for");
+            }
+            var pr: Expr = e;
+            if !ag_stable(c, e) {
+                pr = ag_slot(c, want, e, pre);
+            }
+            c.nodes.push(AgNode {
+                op: 1, kind: want, active: v.active, prim: pr, a: 0 - 1, b: 0 - 1, v: vi, twin: "", args: Vec::new(), argx: Vec::new(), single: false, sname: ""
+            });
+            return c.nodes.len() - 1;
+        }
+        Expr::Call(cn, cargs) => {
+            return ag_flat_call(c, e, cn, cargs, want, pre);
+        }
+        Expr::Binary(bop, bl, br) => {
+            val code: i64 = ag_arith(bop);
+            if code == 0 {
+                return ag_const(c, e, want, pre);
+            }
+            val l: Expr = box_expr_unbox(bl);
+            val r: Expr = box_expr_unbox(br);
+            val kl: i64 = ag_kind(c, l);
+            val kr: i64 = ag_kind(c, r);
+            if (kl != 1 && kl != 2) || (kr != 1 && kr != 2) {
+                return ag_const(c, e, want, pre);
+            }
+            var rk: i64 = 2;
+            if kl == 1 || kr == 1 {
+                rk = 1;
+            }
+            if rk != want {
+                return ag_soft(c, "an arithmetic result where another type is expected");
+            }
+            val ba: i64 = ag_flat(c, l, kl, pre);
+            if c.soft {
+                return 0 - 1;
+            }
+            val bb: i64 = ag_flat(c, r, kr, pre);
+            if c.soft {
+                return 0 - 1;
+            }
+            var bopc: i64 = 49 + code;
+            if kl == 1 && kr == 1 {
+                bopc = 29 + code;
+            } else if kl == 1 {
+                bopc = 39 + code;
+            } else if kr == 1 {
+                bopc = 43 + code;
+            }
+            val bact: bool = ag_act(c, ba) || ag_act(c, bb);
+            val bsl: Expr = ag_slot(c, rk, ag_bin(bop, ag_p(c, ba), ag_p(c, bb)), pre);
+            return ag_node(c, bopc, rk, bact, bsl, ba, bb);
+        }
+        Expr::Unary(uop, ux) => {
+            var isneg: bool = false;
+            match uop {
+                UnaryOp::Neg => {
+                    isneg = true;
+                }
+                _ => {
+                }
+            }
+            val x: Expr = box_expr_unbox(ux);
+            val kx: i64 = ag_kind(c, x);
+            if !isneg || (kx != 1 && kx != 2) {
+                return ag_const(c, e, want, pre);
+            }
+            if kx != want {
+                return ag_soft(c, "a negation where another type is expected");
+            }
+            val ua: i64 = ag_flat(c, x, kx, pre);
+            if c.soft {
+                return 0 - 1;
+            }
+            var uopc: i64 = 54;
+            if kx == 1 {
+                uopc = 35;
+            }
+            val usl: Expr = ag_slot(c, kx, Expr::Unary(UnaryOp::Neg, box_expr_new(ag_p(c, ua))), pre);
+            return ag_node(c, uopc, kx, ag_act(c, ua), usl, ua, 0 - 1);
+        }
+        Expr::MethodCall(mr, mn, margs) => {
+            val recv: Expr = box_expr_unbox(mr);
+            if ag_kind(c, recv) != 1 || want != 1 {
+                return ag_const(c, e, want, pre);
+            }
+            if mn == "neg" && margs.len() == 0 {
+                val na: i64 = ag_flat(c, recv, 1, pre);
+                if c.soft {
+                    return 0 - 1;
+                }
+                var nargs: Vec<Expr> = Vec::new();
+                val nsl: Expr = ag_slot(c, 1, Expr::MethodCall(box_expr_new(ag_p(c, na)), mn, nargs), pre);
+                return ag_node(c, 35, 1, ag_act(c, na), nsl, na, 0 - 1);
+            }
+            val mop: i64 = ag_op_method(mn);
+            if mop == 0 || margs.len() != 1 {
+                return ag_const(c, e, want, pre);
+            }
+            if ag_kind(c, margs.get(0)) != 1 {
+                return ag_const(c, e, want, pre);
+            }
+            val ma: i64 = ag_flat(c, recv, 1, pre);
+            if c.soft {
+                return 0 - 1;
+            }
+            val mb: i64 = ag_flat(c, margs.get(0), 1, pre);
+            if c.soft {
+                return 0 - 1;
+            }
+            var mfa: Vec<Expr> = Vec::new();
+            mfa.push(ag_p(c, mb));
+            val mact: bool = ag_act(c, ma) || ag_act(c, mb);
+            val msl: Expr = ag_slot(c, 1, Expr::MethodCall(box_expr_new(ag_p(c, ma)), mn, mfa), pre);
+            return ag_node(c, mop, 1, mact, msl, ma, mb);
+        }
+        _ => {
+        }
+    }
+    return ag_const(c, e, want, pre);
+}
+
+// --- the reverse sweep ------------------------------------------------------
+
+fn ag_adj(c: &mut Ag, vi: i64) -> str {
+    var v: AgVar = c.vars.get(vi);
+    if v.adj != "" {
+        return v.adj;
+    }
+    val nm: str = ag_fresh(c, "a");
+    if v.kind == 1 {
+        c.adjdecl.push(ag_let(nm, ag_kind_ty(1), ag_placeholder(c, 1), true, c.line));
+        c.adjdecl.push(ag_let(nm + "s", Type::Bool, Expr::BoolLit(false), true, c.line));
+    } else {
+        c.adjdecl.push(ag_let(nm, Type::F64, Expr::FloatLit(0.0), true, c.line));
+    }
+    v.adj = nm;
+    c.vars.set(vi, v);
+    return nm;
+}
+
+/// adjoint(var) += g
+fn ag_accum(c: &mut Ag, vi: i64, g: Expr, out: &mut Vec<Stmt>) {
+    val adj: str = ag_adj(c, vi);
+    if c.vars.get(vi).kind == 1 {
+        var th: Vec<Stmt> = Vec::new();
+        th.push(ag_set(adj, ag_c2("__ag_add", Expr::Ident(adj), g), c.line));
+        var el: Vec<Stmt> = Vec::new();
+        el.push(ag_set(adj, g, c.line));
+        el.push(ag_set(adj + "s", Expr::BoolLit(true), c.line));
+        out.push(Stmt::If(Expr::Ident(adj + "s"), th, OptStmts::Some(el), c.line));
+    } else {
+        out.push(ag_set(adj, ag_bin(BinOp::Add, Expr::Ident(adj), g), c.line));
+    }
+}
+
+/// The adjoint `e` reaches operand `child`.
+fn ag_push(c: &mut Ag, child: i64, e: Expr, out: &mut Vec<Stmt>) {
+    if !ag_act(c, child) {
+        return;
+    }
+    val nm: str = ag_fresh(c, "t");
+    out.push(ag_let(nm, ag_kind_ty(c.nodes.get(child).kind), e, false, c.line));
+    ag_rev(c, child, Expr::Ident(nm), out);
+}
+
+/// The reverse of node `ni`, whose adjoint is `g` (a name).
+fn ag_rev(c: &mut Ag, ni: i64, g: Expr, out: &mut Vec<Stmt>) {
+    val n: AgNode = c.nodes.get(ni);
+    if !n.active {
+        return;
+    }
+    val op: i64 = n.op;
+    if op == 1 {
+        ag_accum(c, n.v, g, out);
+        return;
+    }
+    if op == 60 {
+        var targs: Vec<Expr> = Vec::new();
+        var ti: i64 = 0;
+        while ti < n.argx.len() {
+            targs.push(n.argx.get(ti));
+            ti = ti + 1;
+        }
+        targs.push(g);
+        val r: str = ag_fresh(c, "r");
+        out.push(Stmt::Let(r, OptType::None, Expr::Call(n.twin, targs), false, false, Vec::new(), c.line));
+        var ai: i64 = 0;
+        while ai < n.args.len() {
+            if ag_act(c, n.args.get(ai)) {
+                if n.single {
+                    ag_push(c, n.args.get(ai), Expr::Ident(r), out);
+                } else {
+                    ag_push(c, n.args.get(ai), Expr::FieldAccess(box_expr_new(Expr::Ident(r)), "g" + int_to_str(ai)), out);
+                }
+            }
+            ai = ai + 1;
+        }
+        return;
+    }
+    var pa: Expr = Expr::IntLit(0);
+    var pb: Expr = Expr::IntLit(0);
+    if n.a >= 0 {
+        pa = ag_p(c, n.a);
+    }
+    if n.b >= 0 {
+        pb = ag_p(c, n.b);
+    }
+    val py: Expr = n.prim;
+    if op == 10 || op == 50 {
+        ag_push(c, n.a, g, out);
+        ag_push(c, n.b, g, out);
+    } else if op == 11 {
+        ag_push(c, n.a, g, out);
+        ag_push(c, n.b, ag_c1("__ag_neg", g), out);
+    } else if op == 12 {
+        ag_push(c, n.a, ag_c2("__ag_mul", g, pb), out);
+        ag_push(c, n.b, ag_c2("__ag_mul", g, pa), out);
+    } else if op == 13 || op == 34 {
+        ag_push(c, n.a, ag_c3("__ag_mm_a", g, pa, pb), out);
+        ag_push(c, n.b, ag_c3("__ag_mm_b", g, pa, pb), out);
+    } else if op == 14 || op == 42 {
+        ag_push(c, n.a, ag_c2("__ag_scale", g, pb), out);
+        ag_push(c, n.b, ag_c2("__ag_dot_all", g, pa), out);
+    } else if op == 15 {
+        ag_push(c, n.a, ag_c2("__ag_relu_b", g, pa), out);
+    } else if op == 16 {
+        ag_push(c, n.a, ag_c2("__ag_sigmoid_b", g, py), out);
+    } else if op == 17 {
+        ag_push(c, n.a, ag_c1("__ag_transpose", g), out);
+    } else if op == 18 {
+        ag_push(c, n.a, ag_c2("__ag_reshape_like", g, pa), out);
+    } else if op == 19 {
+        ag_push(c, n.a, ag_c2("__ag_fill_like", pa, g), out);
+    } else if op == 20 {
+        ag_push(c, n.a, ag_c2("__ag_mean_b", pa, g), out);
+    } else if op == 21 {
+        ag_push(c, n.a, ag_c2("__ag_scale", pb, g), out);
+        ag_push(c, n.b, ag_c2("__ag_scale", pa, g), out);
+    } else if op == 22 {
+        ag_push(c, n.a, g, out);
+    } else if op == 30 {
+        ag_push(c, n.a, ag_c2("__ag_unb", g, pa), out);
+        ag_push(c, n.b, ag_c2("__ag_unb", g, pb), out);
+    } else if op == 31 {
+        ag_push(c, n.a, ag_c2("__ag_unb", g, pa), out);
+        ag_push(c, n.b, ag_c2("__ag_unb_neg", g, pb), out);
+    } else if op == 32 {
+        ag_push(c, n.a, ag_c3("__ag_bmul", g, pb, pa), out);
+        ag_push(c, n.b, ag_c3("__ag_bmul", g, pa, pb), out);
+    } else if op == 33 {
+        ag_push(c, n.a, ag_c3("__ag_bdiv_a", g, pb, pa), out);
+        ag_push(c, n.b, ag_c3("__ag_bdiv_b", g, py, pb), out);
+    } else if op == 35 {
+        ag_push(c, n.a, ag_c1("__ag_neg", g), out);
+    } else if op == 40 {
+        ag_push(c, n.a, g, out);
+        ag_push(c, n.b, ag_c1("__ag_sum", g), out);
+    } else if op == 41 {
+        ag_push(c, n.a, g, out);
+        ag_push(c, n.b, ag_c1("__ag_nsum", g), out);
+    } else if op == 43 {
+        ag_push(c, n.a, ag_c2("__ag_div_s", g, pb), out);
+        ag_push(c, n.b, ag_c3("__ag_tdiv_k", g, py, pb), out);
+    } else if op == 44 {
+        ag_push(c, n.a, ag_c1("__ag_sum", g), out);
+        ag_push(c, n.b, g, out);
+    } else if op == 45 {
+        ag_push(c, n.a, ag_c1("__ag_sum", g), out);
+        ag_push(c, n.b, ag_c1("__ag_neg", g), out);
+    } else if op == 46 {
+        ag_push(c, n.a, ag_c2("__ag_dot_all", g, pb), out);
+        ag_push(c, n.b, ag_c2("__ag_scale", g, pa), out);
+    } else if op == 47 {
+        ag_push(c, n.a, ag_c2("__ag_kdiv_k", g, pb), out);
+        ag_push(c, n.b, ag_c3("__ag_kdiv_a", g, py, pb), out);
+    } else if op == 51 {
+        ag_push(c, n.a, g, out);
+        ag_push(c, n.b, ag_neg_f(g), out);
+    } else if op == 52 {
+        ag_push(c, n.a, ag_bin(BinOp::Mul, g, pb), out);
+        ag_push(c, n.b, ag_bin(BinOp::Mul, g, pa), out);
+    } else if op == 53 {
+        ag_push(c, n.a, ag_bin(BinOp::Div, g, pb), out);
+        ag_push(c, n.b, ag_neg_f(ag_bin(BinOp::Div, ag_bin(BinOp::Mul, g, py), pb)), out);
+    } else if op == 54 {
+        ag_push(c, n.a, ag_neg_f(g), out);
+    }
+}
+
+/// The reverse of `var = <node ni>`: the variable's adjoint moves to the
+/// expression's operands (the value the variable had before is another).
+fn ag_rev_def(c: &mut Ag, vi: i64, ni: i64, rev: &mut Vec<Stmt>) {
+    val adj: str = ag_adj(c, vi);
+    val g: str = ag_fresh(c, "g");
+    if c.vars.get(vi).kind == 1 {
+        var inner: Vec<Stmt> = Vec::new();
+        inner.push(ag_let(g, ag_kind_ty(1), Expr::Ident(adj), false, c.line));
+        inner.push(ag_set(adj + "s", Expr::BoolLit(false), c.line));
+        ag_rev(c, ni, Expr::Ident(g), &mut inner);
+        rev.push(Stmt::If(Expr::Ident(adj + "s"), inner, OptStmts::None, c.line));
+    } else {
+        rev.push(ag_let(g, Type::F64, Expr::Ident(adj), false, c.line));
+        rev.push(ag_set(adj, Expr::FloatLit(0.0), c.line));
+        ag_rev(c, ni, Expr::Ident(g), rev);
+    }
+}
+
+/// The reverse of `var = <something the loss does not depend on>`.
+fn ag_rev_kill(c: &mut Ag, vi: i64, rev: &mut Vec<Stmt>) {
+    val adj: str = ag_adj(c, vi);
+    if c.vars.get(vi).kind == 1 {
+        rev.push(ag_set(adj + "s", Expr::BoolLit(false), c.line));
+    } else {
+        rev.push(ag_set(adj, Expr::FloatLit(0.0), c.line));
+    }
+}
+
+// --- statements -------------------------------------------------------------
+
+fn ag_stmts(c: &mut Ag, stmts: Vec<Stmt>) -> AgPair {
+    var fwd: Vec<Stmt> = Vec::new();
+    var revs: Vec<Vec<Stmt>> = Vec::new();
+    val mark: i64 = c.sc_names.len();
+    var i: i64 = 0;
+    while i < stmts.len() && c.fail == "" {
+        var r: Vec<Stmt> = Vec::new();
+        ag_stmt(c, stmts.get(i), &mut fwd, &mut r);
+        revs.push(r);
+        i = i + 1;
+    }
+    while c.sc_names.len() > mark {
+        c.sc_names.pop();
+        c.sc_vars.pop();
+    }
+    var rev: Vec<Stmt> = Vec::new();
+    var k: i64 = revs.len();
+    while k > 0 {
+        k = k - 1;
+        ag_append(&mut rev, revs.get(k));
+    }
+    return AgPair {
+        fwd: fwd, rev: rev
+    };
+}
+
+fn ag_stmt(c: &mut Ag, s: Stmt, fwd: &mut Vec<Stmt>, rev: &mut Vec<Stmt>) {
+    match s {
+        Stmt::Let(ln, lty, linit, lmut, lpers, lanns, lline) => {
+            c.line = lline;
+            var lk: i64 = 0;
+            match lty {
+                OptType::Some(lt) => {
+                    lk = ag_type_kind(lt);
+                }
+                OptType::None => {
+                    lk = ag_kind(c, linit);
+                }
+            }
+            if lk == 1 || lk == 2 {
+                c.soft = false;
+                var lpre: Vec<Stmt> = Vec::new();
+                val lni: i64 = ag_flat(c, linit, lk, &mut lpre);
+                if c.fail != "" {
+                    return;
+                }
+                if !c.soft && ag_act(c, lni) {
+                    ag_append(fwd, lpre);
+                    fwd.push(Stmt::Let(ln, lty, ag_p(c, lni), lmut, lpers, lanns, lline));
+                    val lvi: i64 = ag_var_new(c, ln, lk, true, false);
+                    ag_rev_def(c, lvi, lni, rev);
+                    return;
+                }
+            }
+            if !ag_safe_expr(c, linit) {
+                c.fail = c.why;
+                return;
+            }
+            val ltaint: bool = ag_mentions_active(c, linit);
+            fwd.push(s);
+            val lvi2: i64 = ag_var_new(c, ln, lk, false, ltaint);
+        }
+        Stmt::Assign(an, aop, aexpr, aline) => {
+            c.line = aline;
+            val avi: i64 = ag_var_get(c, an);
+            var rhs: Expr = aexpr;
+            var plain: bool = true;
+            match aop {
+                AssignOp::Assign => {
+                }
+                AssignOp::AddAssign => {
+                    rhs = ag_bin(BinOp::Add, Expr::Ident(an), aexpr);
+                }
+                AssignOp::SubAssign => {
+                    rhs = ag_bin(BinOp::Sub, Expr::Ident(an), aexpr);
+                }
+                AssignOp::MulAssign => {
+                    rhs = ag_bin(BinOp::Mul, Expr::Ident(an), aexpr);
+                }
+                AssignOp::DivAssign => {
+                    rhs = ag_bin(BinOp::Div, Expr::Ident(an), aexpr);
+                }
+                _ => {
+                    plain = false;
+                }
+            }
+            var ak: i64 = 0;
+            if avi >= 0 {
+                ak = c.vars.get(avi).kind;
+            }
+            if (ak == 1 || ak == 2) && plain {
+                c.soft = false;
+                var apre: Vec<Stmt> = Vec::new();
+                val ani: i64 = ag_flat(c, rhs, ak, &mut apre);
+                if c.fail != "" {
+                    return;
+                }
+                if !c.soft && ag_act(c, ani) {
+                    ag_append(fwd, apre);
+                    fwd.push(ag_set(an, ag_p(c, ani), aline));
+                    var av: AgVar = c.vars.get(avi);
+                    av.active = true;
+                    c.vars.set(avi, av);
+                    ag_rev_def(c, avi, ani, rev);
+                    return;
+                }
+            }
+            if !ag_safe_expr(c, aexpr) {
+                c.fail = c.why;
+                return;
+            }
+            val ataint: bool = ag_mentions_active(c, rhs);
+            if ak == 1 || ak == 2 {
+                if ataint {
+                    c.fail = "`" + an + "` is assigned a value the transform cannot differentiate: " + c.why;
+                    return;
+                }
+                fwd.push(s);
+                ag_rev_kill(c, avi, rev);
+                return;
+            }
+            fwd.push(s);
+            if avi >= 0 && ataint {
+                var tv: AgVar = c.vars.get(avi);
+                tv.tainted = true;
+                c.vars.set(avi, tv);
+            }
+        }
+        Stmt::Expr(xe, xline) => {
+            c.line = xline;
+            if !ag_safe_expr(c, xe) {
+                c.fail = c.why;
+                return;
+            }
+            // (a twin runs the function a second time: what it prints is
+            // printed once, by the call of the function itself)
+            if !c.in_twin {
+                fwd.push(s);
+            }
+        }
+        Stmt::If(icond, ithen, ielse, iline) => {
+            c.line = iline;
+            if !ag_safe_expr(c, icond) {
+                c.fail = c.why;
+                return;
+            }
+            val cs: Expr = ag_slot(c, 4, icond, fwd);
+            c.depth = c.depth + 1;
+            val tp: AgPair = ag_stmts(c, ithen);
+            var ef: Vec<Stmt> = Vec::new();
+            var er: Vec<Stmt> = Vec::new();
+            var has_else: bool = false;
+            match ielse {
+                OptStmts::Some(eb) => {
+                    val ep: AgPair = ag_stmts(c, eb);
+                    ef = ep.fwd;
+                    er = ep.rev;
+                    has_else = true;
+                }
+                OptStmts::None => {
+                }
+            }
+            c.depth = c.depth - 1;
+            if has_else {
+                fwd.push(Stmt::If(cs, tp.fwd, OptStmts::Some(ef), iline));
+            } else {
+                fwd.push(Stmt::If(cs, tp.fwd, OptStmts::None, iline));
+            }
+            if tp.rev.len() > 0 || er.len() > 0 {
+                rev.push(Stmt::If(cs, tp.rev, OptStmts::Some(er), iline));
+            }
+        }
+        Stmt::Return(ropt, rline) => {
+            c.line = rline;
+            if !c.in_twin {
+                c.fail = "a return inside the block";
+                return;
+            }
+            match ropt {
+                OptBoxExpr::Some(rb) => {
+                    val re: Expr = box_expr_unbox(rb);
+                    c.soft = false;
+                    var rpre: Vec<Stmt> = Vec::new();
+                    val rni: i64 = ag_flat(c, re, c.ret_kind, &mut rpre);
+                    if c.fail != "" {
+                        return;
+                    }
+                    if c.soft {
+                        if ag_mentions_active(c, re) {
+                            c.fail = "its result is computed by " + c.why;
+                            return;
+                        }
+                        if !ag_safe_expr(c, re) {
+                            c.fail = c.why;
+                            return;
+                        }
+                    } else if ag_act(c, rni) {
+                        ag_append(fwd, rpre);
+                        ag_rev(c, rni, Expr::Ident("__ag_seed"), rev);
+                    }
+                }
+                OptBoxExpr::None => {
+                }
+            }
+        }
+        Stmt::Backward(le, bline) => {
+            c.line = bline;
+            if c.in_twin || c.depth > 0 {
+                c.fail = "a backward that is not a statement of the block itself";
+                return;
+            }
+            c.soft = false;
+            var bpre: Vec<Stmt> = Vec::new();
+            val bni: i64 = ag_flat(c, le, 2, &mut bpre);
+            if c.fail != "" {
+                return;
+            }
+            if c.soft {
+                c.fail = "the loss is not an f64 the transform can follow: " + c.why;
+                return;
+            }
+            ag_append(fwd, bpre);
+            if ag_act(c, bni) {
+                val seed: str = ag_fresh(c, "t");
+                rev.push(ag_let(seed, Type::F64, Expr::FloatLit(1.0), false, bline));
+                ag_rev(c, bni, Expr::Ident(seed), rev);
+            }
+        }
+        _ => {
+            c.fail = "the transform does not cover " + ag_stmt_name(s);
+        }
+    }
+}
+
+// --- the backward twin of a function ----------------------------------------
+
+fn ag_terminates(stmts: Vec<Stmt>) -> bool {
+    if stmts.len() == 0 {
+        return false;
+    }
+    match stmts.get(stmts.len() - 1) {
+        Stmt::Return(_, _) => {
+            return true;
+        }
+        Stmt::If(_, tt, te, _) => {
+            match te {
+                OptStmts::Some(eb) => {
+                    return ag_terminates(tt) && ag_terminates(eb);
+                }
+                OptStmts::None => {
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// `stmts` with every return the last thing its path does: the statements
+/// after an `if` that returns on one side move to its other side.
+fn ag_tail(c: &mut Ag, stmts: Vec<Stmt>) -> Vec<Stmt> {
+    var out: Vec<Stmt> = Vec::new();
+    var stop: bool = false;
+    var i: i64 = 0;
+    while i < stmts.len() && !stop {
+        val s: Stmt = stmts.get(i);
+        var handled: bool = false;
+        match s {
+            Stmt::Return(_, _) => {
+                out.push(s);
+                stop = true;
+                handled = true;
+            }
+            Stmt::If(tc, tt, te, tl) => {
+                val eb: Vec<Stmt> = ag_opt_stmts(te);
+                if ag_has_return(tt) || ag_has_return(eb) {
+                    var rest: Vec<Stmt> = Vec::new();
+                    var k: i64 = i + 1;
+                    while k < stmts.len() {
+                        rest.push(stmts.get(k));
+                        k = k + 1;
+                    }
+                    val tterm: bool = ag_terminates(tt);
+                    val eterm: bool = ag_terminates(eb);
+                    var nt: Vec<Stmt> = tt;
+                    var ne: Vec<Stmt> = eb;
+                    if rest.len() > 0 && !(tterm && eterm) {
+                        if tterm {
+                            var ne2: Vec<Stmt> = Vec::new();
+                            ag_append(&mut ne2, eb);
+                            ag_append(&mut ne2, rest);
+                            ne = ne2;
+                        } else if eterm {
+                            var nt2: Vec<Stmt> = Vec::new();
+                            ag_append(&mut nt2, tt);
+                            ag_append(&mut nt2, rest);
+                            nt = nt2;
+                        } else {
+                            c.fail = "a return inside an `if` whose other paths go on";
+                        }
+                    }
+                    val nt3: Vec<Stmt> = ag_tail(c, nt);
+                    val ne3: Vec<Stmt> = ag_tail(c, ne);
+                    out.push(Stmt::If(tc, nt3, OptStmts::Some(ne3), tl));
+                    stop = true;
+                    handled = true;
+                }
+            }
+            _ => {
+            }
+        }
+        if !handled {
+            var one: Vec<Stmt> = Vec::new();
+            one.push(s);
+            if ag_has_return(one) {
+                c.fail = "a return inside a loop or a match";
+            }
+            out.push(s);
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn ag_has_ann(f: Func, name: str) -> bool {
+    var i: i64 = 0;
+    while i < f.annotations.len() {
+        if f.annotations.get(i).name == name {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// The backward twin of `fname` for the parameters marked in `mask`: its
+/// name, or "" when the function's body is not covered.
+fn ag_twin(c: &mut Ag, fname: str, mask: str) -> str {
+    val key: str = fname + "#" + mask;
+    val tname: str = "__ag_bwd_" + fname + "_" + mask;
+    val st: i64 = HashMap_get(c.twin_memo, key);
+    if st == 1 {
+        return tname;
+    }
+    if st == 2 {
+        return "";
+    }
+    // (a function that calls itself finds this mark: no twin)
+    HashMap_insert(c.twin_memo, key, 2);
+    val fi: i64 = ag_fn_find(c, fname);
+    if fi < 0 {
+        return "";
+    }
+    val f: Func = c.funcs.get(fi);
+    val rk: i64 = ag_type_kind(f.ret_ty);
+    var early: str = "";
+    if f.type_params.len() > 0 || f.const_params.len() > 0 {
+        early = "it is generic";
+    } else if f.is_async || f.is_comptime {
+        early = "it is async or comptime";
+    } else if ag_has_ann(f, "no_grad") {
+        early = "it is @no_grad";
+    } else if rk != 1 && rk != 2 {
+        early = "its result is not a tensor or f64";
+    } else if f.body.len() == 0 {
+        early = "it has no body";
+    }
+    var pi: i64 = 0;
+    while pi < f.params.len() {
+        if f.params.get(pi).has_default || f.params.get(pi).is_variadic {
+            early = "a parameter has a default or is variadic";
+        }
+        pi = pi + 1;
+    }
+    if early != "" {
+        ag_note(c, "no twin of " + fname + ": " + early);
+        return "";
+    }
+    // the caller's region is put aside
+    val s_vars: Vec<AgVar> = c.vars;
+    val s_sc_names: Vec<str> = c.sc_names;
+    val s_sc_vars: Vec<i64> = c.sc_vars;
+    val s_out_names: Vec<str> = c.out_names;
+    val s_out_vars: Vec<i64> = c.out_vars;
+    val s_hoist: Vec<Stmt> = c.hoist;
+    val s_adjdecl: Vec<Stmt> = c.adjdecl;
+    val s_depth: i64 = c.depth;
+    val s_unstable: i64 = c.unstable;
+    val s_prefix: str = c.prefix;
+    val s_ph: str = c.ph;
+    val s_in_twin: bool = c.in_twin;
+    val s_ret_kind: i64 = c.ret_kind;
+    val s_fail: str = c.fail;
+    val s_soft: bool = c.soft;
+    val s_why: str = c.why;
+    val s_line: i64 = c.line;
+    val s_env_names: Vec<str> = c.env_names;
+    val s_env_kinds: Vec<i64> = c.env_kinds;
+    ag_region_reset(c);
+    var en: Vec<str> = Vec::new();
+    c.env_names = en;
+    var ek: Vec<i64> = Vec::new();
+    c.env_kinds = ek;
+    c.uid = c.uid + 1;
+    c.prefix = "__agt" + int_to_str(c.uid) + "_";
+    c.in_twin = true;
+    c.ret_kind = rk;
+    c.line = f.line;
+
+    var body: Vec<Stmt> = Vec::new();
+    ag_append(&mut body, f.body);
+    // a body that ends in an expression gives it
+    match body.get(body.len() - 1) {
+        Stmt::Expr(le, ll) => {
+            body.set(body.len() - 1, Stmt::Return(OptBoxExpr::Some(box_expr_new(le)), ll));
+        }
+        _ => {
+        }
+    }
+    body = ag_tail(c, body);
+    var tg: Vec<str> = Vec::new();
+    ag_targets(body, &mut tg);
+    var ti: i64 = 0;
+    while ti < tg.len() {
+        HashMap_insert(c.unstable, tg.get(ti), 1);
+        ti = ti + 1;
+    }
+    var params: Vec<Param> = Vec::new();
+    var nact: i64 = 0;
+    var ph_act: str = "";
+    var ph_any: str = "";
+    var qi: i64 = 0;
+    while qi < f.params.len() {
+        val p: Param = f.params.get(qi);
+        params.push(p);
+        val pk: i64 = ag_type_kind(p.ty);
+        val on: bool = str_slice(mask, qi, qi + 1) == "1";
+        c.vars.push(AgVar {
+            name: p.name, kind: pk, active: on, tainted: false, adj: ""
+        });
+        c.out_names.push(p.name);
+        c.out_vars.push(c.vars.len() - 1);
+        if on {
+            nact = nact + 1;
+            if HashMap_get(c.unstable, p.name) != 0 {
+                c.fail = "it assigns its parameter `" + p.name + "`";
+            }
+        }
+        if pk == 1 && HashMap_get(c.unstable, p.name) == 0 {
+            if on && ph_act == "" {
+                ph_act = p.name;
+            }
+            if ph_any == "" {
+                ph_any = p.name;
+            }
+        }
+        qi = qi + 1;
+    }
+    c.ph = ph_act;
+    if c.ph == "" {
+        c.ph = ph_any;
+    }
+    var seed_ty: Type = Type::F64;
+    if rk == 1 {
+        seed_ty = Type::Named("Tensor");
+    }
+    params.push(Param_new("__ag_seed", seed_ty, false));
+
+    var pair: AgPair = AgPair {
+        fwd: Vec::new(), rev: Vec::new()
+    };
+    if c.fail == "" {
+        pair = ag_stmts(c, body);
+    }
+    var tbody: Vec<Stmt> = Vec::new();
+    var ret_ty: Type = Type::F64;
+    val sname: str = "__ag_r_" + fname + "_" + mask;
+    if c.fail == "" {
+        // the result: the adjoint of each marked parameter
+        var fin: Vec<Stmt> = Vec::new();
+        var fields: Vec<FieldInit> = Vec::new();
+        var sdef: StructDef = StructDef_new(sname, true);
+        var one: Expr = Expr::FloatLit(0.0);
+        var ri: i64 = 0;
+        while ri < f.params.len() {
+            if str_slice(mask, ri, ri + 1) == "1" {
+                val pv: AgVar = c.vars.get(c.out_vars.get(ri));
+                var ge: Expr = Expr::FloatLit(0.0);
+                if pv.kind == 1 {
+                    if pv.adj == "" {
+                        ge = ag_c1("__ag_zeros_like", Expr::Ident(pv.name));
+                    } else {
+                        var zs: Vec<Stmt> = Vec::new();
+                        zs.push(ag_set(pv.adj, ag_c1("__ag_zeros_like", Expr::Ident(pv.name)), f.line));
+                        fin.push(Stmt::If(Expr::Unary(UnaryOp::Not, box_expr_new(Expr::Ident(pv.adj + "s"))), zs, OptStmts::None, f.line));
+                        ge = Expr::Ident(pv.adj);
+                    }
+                } else if pv.adj != "" {
+                    ge = Expr::Ident(pv.adj);
+                }
+                one = ge;
+                ret_ty = ag_kind_ty(pv.kind);
+                fields.push(FieldInit {
+                    name: "g" + int_to_str(ri), value: ge
+                });
+                sdef.fields.push(Param_new("g" + int_to_str(ri), ag_kind_ty(pv.kind), true));
+            }
+            ri = ri + 1;
+        }
+        ag_append(&mut tbody, c.hoist);
+        ag_append(&mut tbody, pair.fwd);
+        ag_append(&mut tbody, c.adjdecl);
+        ag_append(&mut tbody, pair.rev);
+        ag_append(&mut tbody, fin);
+        if nact == 1 {
+            tbody.push(Stmt::Return(OptBoxExpr::Some(box_expr_new(one)), f.line));
+        } else {
+            ret_ty = Type::Named(sname);
+            tbody.push(Stmt::Return(OptBoxExpr::Some(box_expr_new(Expr::StructLit(sname, fields, OptBoxExpr::None))), f.line));
+            c.out_structs.push(sdef);
+        }
+    }
+    val failed: str = c.fail;
+    HashMap_drop(c.unstable);
+    c.vars = s_vars;
+    c.sc_names = s_sc_names;
+    c.sc_vars = s_sc_vars;
+    c.out_names = s_out_names;
+    c.out_vars = s_out_vars;
+    c.hoist = s_hoist;
+    c.adjdecl = s_adjdecl;
+    c.depth = s_depth;
+    c.unstable = s_unstable;
+    c.prefix = s_prefix;
+    c.ph = s_ph;
+    c.in_twin = s_in_twin;
+    c.ret_kind = s_ret_kind;
+    c.fail = s_fail;
+    c.soft = s_soft;
+    c.why = s_why;
+    c.line = s_line;
+    c.env_names = s_env_names;
+    c.env_kinds = s_env_kinds;
+    if failed != "" {
+        ag_note(c, "no twin of " + fname + ": " + failed);
+        return "";
+    }
+    var tf: Func = Func_new_full(tname, params, ret_ty, tbody, true);
+    tf.line = f.line;
+    c.out_funcs.push(tf);
+    HashMap_insert(c.twin_memo, key, 1);
+    ag_note(c, "twin " + tname + " of " + fname);
+    return tname;
+}
+
+fn ag_region_reset(c: &mut Ag) {
+    var v1: Vec<AgVar> = Vec::new();
+    c.vars = v1;
+    var v2: Vec<str> = Vec::new();
+    c.sc_names = v2;
+    var v3: Vec<i64> = Vec::new();
+    c.sc_vars = v3;
+    var v4: Vec<str> = Vec::new();
+    c.out_names = v4;
+    var v5: Vec<i64> = Vec::new();
+    c.out_vars = v5;
+    var v6: Vec<Stmt> = Vec::new();
+    c.hoist = v6;
+    var v7: Vec<Stmt> = Vec::new();
+    c.adjdecl = v7;
+    c.depth = 0;
+    c.unstable = HashMap_new();
+    c.ph = "";
+    c.in_twin = false;
+    c.ret_kind = 0;
+    c.fail = "";
+    c.soft = false;
+    c.why = "";
+}
+
+// --- a grad block -----------------------------------------------------------
+
+fn ag_gname(idx: i64, name: str) -> str {
+    return "__ag" + int_to_str(idx) + "_g_" + name;
+}
+
+/// Block `idx` transformed: `decls` are the gradient variables (in the
+/// enclosing scope), `inner` the forward pass, the reverse sweep and the
+/// stores. False: c.fail says why the block keeps the tape.
+fn ag_block(c: &mut Ag, idx: i64, pre: Vec<Stmt>, loss: Expr, line: i64, decls: &mut Vec<Stmt>, inner: &mut Vec<Stmt>) -> bool {
+    ag_region_reset(c);
+    c.prefix = "__ag" + int_to_str(idx) + "_";
+    c.line = line;
+    var tg: Vec<str> = Vec::new();
+    ag_targets(pre, &mut tg);
+    var ti: i64 = 0;
+    while ti < tg.len() {
+        HashMap_insert(c.unstable, tg.get(ti), 1);
+        ti = ti + 1;
+    }
+    var wanted: Vec<str> = Vec::new();
+    var wi: i64 = 0;
+    while wi < c.want_blk.len() {
+        if c.want_blk.get(wi) == idx {
+            wanted.push(c.want_name.get(wi));
+        }
+        wi = wi + 1;
+    }
+    var k: i64 = 0;
+    while k < wanted.len() && c.fail == "" {
+        val w: str = wanted.get(k);
+        val ei: i64 = ag_env_find(c, w);
+        if ei < 0 || c.env_kinds.get(ei) != 1 {
+            c.fail = "p_grad_get(" + w + "): `" + w + "` is not a tensor variable declared before the block";
+        } else if HashMap_get(c.unstable, w) != 0 {
+            c.fail = "the block assigns or declares `" + w + "`, whose gradient is read after it";
+        } else {
+            val vi: i64 = ag_var_get(c, w);
+            var v: AgVar = c.vars.get(vi);
+            v.active = true;
+            c.vars.set(vi, v);
+            if c.ph == "" {
+                c.ph = w;
+            }
+        }
+        k = k + 1;
+    }
+    var pair: AgPair = AgPair {
+        fwd: Vec::new(), rev: Vec::new()
+    };
+    if c.fail == "" {
+        var all: Vec<Stmt> = Vec::new();
+        ag_append(&mut all, pre);
+        all.push(Stmt::Backward(loss, line));
+        pair = ag_stmts(c, all);
+    }
+    val ok: bool = c.fail == "";
+    if ok {
+        ag_append(inner, c.hoist);
+        ag_append(inner, pair.fwd);
+        ag_append(inner, c.adjdecl);
+        ag_append(inner, pair.rev);
+        var j: i64 = 0;
+        while j < wanted.len() {
+            val wn: str = wanted.get(j);
+            val gn: str = ag_gname(idx, wn);
+            decls.push(ag_let(gn, ag_kind_ty(1), Expr::Ident(wn), true, line));
+            val wv: AgVar = c.vars.get(ag_var_find(c, wn));
+            if wv.adj == "" {
+                inner.push(ag_set(gn, ag_c1("__ag_zeros_like", Expr::Ident(wn)), line));
+            } else {
+                var th: Vec<Stmt> = Vec::new();
+                th.push(ag_set(gn, Expr::Ident(wv.adj), line));
+                var el: Vec<Stmt> = Vec::new();
+                el.push(ag_set(gn, ag_c1("__ag_zeros_like", Expr::Ident(wn)), line));
+                inner.push(Stmt::If(Expr::Ident(wv.adj + "s"), th, OptStmts::Some(el), line));
+            }
+            j = j + 1;
+        }
+    }
+    HashMap_drop(c.unstable);
+    c.unstable = 0;
+    val why: str = c.fail;
+    ag_region_reset(c);
+    HashMap_drop(c.unstable);
+    c.unstable = 0;
+    c.fail = why;
+    return ok;
+}
+
+// --- the walk over the program ----------------------------------------------
+
+fn ag_bind(c: &mut Ag, name: str, kind: i64) {
+    c.env_names.push(name);
+    c.env_kinds.push(kind);
+}
+
+fn ag_unbind(c: &mut Ag, mark: i64) {
+    while c.env_names.len() > mark {
+        c.env_names.pop();
+        c.env_kinds.pop();
+    }
+}
+
+fn ag_veto(c: &mut Ag, idx: i64, why: str) {
+    if c.veto.get(idx) == "" {
+        c.veto.set(idx, why);
+    }
+}
+
+/// A `p_grad_get(args)` at this point of the walk.
+fn ag_read(c: &mut Ag, e: Expr, args: Vec<Expr>) -> Expr {
+    var name: str = "";
+    if args.len() == 1 {
+        match args.get(0) {
+            Expr::Ident(n) => {
+                name = n;
+            }
+            _ => {
+            }
+        }
+    }
+    if c.mode == 0 {
+        if c.cur == 0 - 1 {
+            c.wild = "a p_grad_get in `" + c.fname + "` reads a gradient that no grad block before it in that function made";
+        } else if c.cur == 0 - 3 {
+            c.reg_veto = true;
+        } else if c.cur >= 0 {
+            if name == "" {
+                ag_veto(c, c.cur, "a p_grad_get after it is not of a variable");
+            } else if !c.cur_zero {
+                var si: i64 = 0;
+                while si < c.since.len() {
+                    if c.since.get(si) == name {
+                        ag_veto(c, c.cur, "`" + name + "` is assigned or declared between the block and a p_grad_get(" + name + ")");
+                    }
+                    si = si + 1;
+                }
+                var seen: bool = false;
+                var wi: i64 = 0;
+                while wi < c.want_blk.len() {
+                    if c.want_blk.get(wi) == c.cur && c.want_name.get(wi) == name {
+                        seen = true;
+                    }
+                    wi = wi + 1;
+                }
+                if !seen {
+                    c.want_blk.push(c.cur);
+                    c.want_name.push(name);
+                }
+            }
+        }
+        return e;
+    }
+    if c.cur >= 0 && name != "" {
+        if c.cur_zero {
+            return ag_c1("__ag_zeros_like", Expr::Ident(name));
+        }
+        return Expr::Ident(ag_gname(c.cur, name));
+    }
+    return e;
+}
+
+fn ag_w_box(c: &mut Ag, b: Box<Expr>) -> Box<Expr> {
+    return box_expr_new(ag_w_expr(c, box_expr_unbox(b)));
+}
+
+fn ag_w_optbox(c: &mut Ag, o: OptBoxExpr) -> OptBoxExpr {
+    match o {
+        OptBoxExpr::Some(b) => {
+            return OptBoxExpr::Some(ag_w_box(c, b));
+        }
+        OptBoxExpr::None => {
+        }
+    }
+    return OptBoxExpr::None;
+}
+
+fn ag_w_exprs(c: &mut Ag, es: Vec<Expr>) -> Vec<Expr> {
+    var out: Vec<Expr> = Vec::new();
+    var i: i64 = 0;
+    while i < es.len() {
+        out.push(ag_w_expr(c, es.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// A list that may run or not, or several times (`is_loop`): what a read
+/// after it is bound to is the caller's to settle.
+fn ag_w_branch(c: &mut Ag, body: Vec<Stmt>, is_loop: bool) -> Vec<Stmt> {
+    val s_cur: i64 = c.cur;
+    val s_zero: bool = c.cur_zero;
+    if is_loop {
+        if ag_resets(body) {
+            c.cur = 0 - 3;
+        }
+        var tg: Vec<str> = Vec::new();
+        ag_targets(body, &mut tg);
+        var ti: i64 = 0;
+        while ti < tg.len() {
+            c.since.push(tg.get(ti));
+            ti = ti + 1;
+        }
+    }
+    val r: Vec<Stmt> = ag_w_list(c, body);
+    c.cur = s_cur;
+    c.cur_zero = s_zero;
+    return r;
+}
+
+fn ag_w_opt(c: &mut Ag, o: OptStmts) -> OptStmts {
+    match o {
+        OptStmts::Some(b) => {
+            return OptStmts::Some(ag_w_branch(c, b, false));
+        }
+        OptStmts::None => {
+        }
+    }
+    return OptStmts::None;
+}
+
+fn ag_w_arms(c: &mut Ag, arms: Vec<MatchArm>) -> Vec<MatchArm> {
+    var out: Vec<MatchArm> = Vec::new();
+    var i: i64 = 0;
+    while i < arms.len() {
+        var arm: MatchArm = arms.get(i);
+        arm.guard = ag_w_optbox(c, arm.guard);
+        arm.body = ag_w_branch(c, arm.body, false);
+        out.push(arm);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn ag_arms_reset(arms: Vec<MatchArm>) -> bool {
+    var i: i64 = 0;
+    while i < arms.len() {
+        if ag_resets(arms.get(i).body) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// A function or closure body: reads in it are bound to its own blocks.
+fn ag_w_region(c: &mut Ag, params: Vec<Param>, body: Vec<Stmt>) -> Vec<Stmt> {
+    val s_cur: i64 = c.cur;
+    val s_zero: bool = c.cur_zero;
+    val s_since: Vec<str> = c.since;
+    val s_start: i64 = c.reg_start;
+    val s_veto: bool = c.reg_veto;
+    c.cur = 0 - 1;
+    c.cur_zero = false;
+    var ns: Vec<str> = Vec::new();
+    c.since = ns;
+    c.reg_start = c.nblocks;
+    c.reg_veto = false;
+    val mark: i64 = c.env_names.len();
+    var i: i64 = 0;
+    while i < params.len() {
+        ag_bind(c, params.get(i).name, ag_type_kind(params.get(i).ty));
+        i = i + 1;
+    }
+    val r: Vec<Stmt> = ag_w_list(c, body);
+    ag_unbind(c, mark);
+    if c.mode == 0 && c.reg_veto {
+        var k: i64 = c.reg_start;
+        while k < c.nblocks {
+            ag_veto(c, k, "a p_grad_get of its function may read the gradient of more than one block");
+            k = k + 1;
+        }
+    }
+    c.cur = s_cur;
+    c.cur_zero = s_zero;
+    c.since = s_since;
+    c.reg_start = s_start;
+    c.reg_veto = s_veto;
+    return r;
+}
+
+fn ag_w_expr(c: &mut Ag, e: Expr) -> Expr {
+    match e {
+        Expr::Call(cn, cargs) => {
+            val a2: Vec<Expr> = ag_w_exprs(c, cargs);
+            if cn == "p_grad_get" {
+                return ag_read(c, Expr::Call(cn, a2), a2);
+            }
+            if cn == "p_grad_zero" {
+                // (as a statement of its own it is ag_w_stmt's; anywhere
+                // else what a later read finds is not known)
+                c.cur = 0 - 3;
+            }
+            return Expr::Call(cn, a2);
+        }
+        Expr::Cast(cx, cty) => {
+            val inner: Expr = box_expr_unbox(cx);
+            var is_read: bool = false;
+            match inner {
+                Expr::Call(icn, _) => {
+                    is_read = icn == "p_grad_get";
+                }
+                _ => {
+                }
+            }
+            val in2: Expr = ag_w_expr(c, inner);
+            if is_read && c.mode == 1 && c.cur >= 0 && ag_type_kind(cty) == 1 {
+                // (the tape's builtin gives a word the program casts; the
+                // gradient variable is a Tensor already)
+                match in2 {
+                    Expr::Call(icn2, _) => {
+                        if icn2 != "p_grad_get" {
+                            return in2;
+                        }
+                    }
+                    _ => {
+                        return in2;
+                    }
+                }
+            }
+            return Expr::Cast(box_expr_new(in2), cty);
+        }
+        Expr::Closure(cparams, cbody, cret) => {
+            return Expr::Closure(cparams, ag_w_region(c, cparams, cbody), cret);
+        }
+        Expr::Binary(bop, bl, br) => {
+            val bl2: Box<Expr> = ag_w_box(c, bl);
+            return Expr::Binary(bop, bl2, ag_w_box(c, br));
+        }
+        Expr::Unary(uop, ux) => {
+            return Expr::Unary(uop, ag_w_box(c, ux));
+        }
+        Expr::MethodCall(mr, mn, margs) => {
+            val mr2: Box<Expr> = ag_w_box(c, mr);
+            return Expr::MethodCall(mr2, mn, ag_w_exprs(c, margs));
+        }
+        Expr::FieldAccess(fx, ff) => {
+            return Expr::FieldAccess(ag_w_box(c, fx), ff);
+        }
+        Expr::OptionalFieldAccess(ox, ofld) => {
+            return Expr::OptionalFieldAccess(ag_w_box(c, ox), ofld);
+        }
+        Expr::Index(ia, ii) => {
+            val ia2: Box<Expr> = ag_w_box(c, ia);
+            return Expr::Index(ia2, ag_w_box(c, ii));
+        }
+        Expr::StructLit(sn, sfields, sbase) => {
+            var nf: Vec<FieldInit> = Vec::new();
+            var fi: i64 = 0;
+            while fi < sfields.len() {
+                var fld: FieldInit = sfields.get(fi);
+                fld.value = ag_w_expr(c, fld.value);
+                nf.push(fld);
+                fi = fi + 1;
+            }
+            return Expr::StructLit(sn, nf, ag_w_optbox(c, sbase));
+        }
+        Expr::If(xc, xt, xe) => {
+            val xc2: Box<Expr> = ag_w_box(c, xc);
+            val xt2: Vec<Stmt> = ag_w_branch(c, xt, false);
+            val xe2: OptStmts = ag_w_opt(c, xe);
+            if ag_resets(xt) || ag_resets(ag_opt_stmts(xe)) {
+                c.cur = 0 - 3;
+            }
+            return Expr::If(xc2, xt2, xe2);
+        }
+        Expr::Block(bs) => {
+            return Expr::Block(ag_w_list(c, bs));
+        }
+        Expr::TryBlock(ts) => {
+            val ts2: Vec<Stmt> = ag_w_branch(c, ts, false);
+            if ag_resets(ts) {
+                c.cur = 0 - 3;
+            }
+            return Expr::TryBlock(ts2);
+        }
+        Expr::Range(ra, rb, rincl) => {
+            val ra2: Box<Expr> = ag_w_box(c, ra);
+            return Expr::Range(ra2, ag_w_box(c, rb), rincl);
+        }
+        Expr::ArrayLit(aty, aes) => {
+            return Expr::ArrayLit(aty, ag_w_exprs(c, aes));
+        }
+        Expr::TupleLit(tes) => {
+            return Expr::TupleLit(ag_w_exprs(c, tes));
+        }
+        Expr::EnumLit(en, ev, eargs) => {
+            return Expr::EnumLit(en, ev, ag_w_exprs(c, eargs));
+        }
+        Expr::FString(parts) => {
+            var np: Vec<FStringPart> = Vec::new();
+            var pi: i64 = 0;
+            while pi < parts.len() {
+                match parts.get(pi) {
+                    FStringPart::Literal(ls) => {
+                        np.push(FStringPart::Literal(ls));
+                    }
+                    FStringPart::Expr(pe) => {
+                        np.push(FStringPart::Expr(ag_w_expr(c, pe)));
+                    }
+                }
+                pi = pi + 1;
+            }
+            return Expr::FString(np);
+        }
+        Expr::Match(ms, marms) => {
+            val ms2: Box<Expr> = ag_w_box(c, ms);
+            val marms2: Vec<MatchArm> = ag_w_arms(c, marms);
+            if ag_arms_reset(marms) {
+                c.cur = 0 - 3;
+            }
+            return Expr::Match(ms2, marms2);
+        }
+        Expr::Ref(rx, rmut) => {
+            return Expr::Ref(ag_w_box(c, rx), rmut);
+        }
+        Expr::Deref(dx) => {
+            return Expr::Deref(ag_w_box(c, dx));
+        }
+        Expr::StrConcat(sl, sr) => {
+            val sl2: Box<Expr> = ag_w_box(c, sl);
+            return Expr::StrConcat(sl2, ag_w_box(c, sr));
+        }
+        Expr::Try(tx) => {
+            return Expr::Try(ag_w_box(c, tx));
+        }
+        Expr::Coalesce(ql, qr) => {
+            val ql2: Box<Expr> = ag_w_box(c, ql);
+            return Expr::Coalesce(ql2, ag_w_box(c, qr));
+        }
+        Expr::IsCheck(kx, kn) => {
+            return Expr::IsCheck(ag_w_box(c, kx), kn);
+        }
+        Expr::QuantCast(qx, qty) => {
+            return Expr::QuantCast(ag_w_box(c, qx), qty);
+        }
+        Expr::PipeForward(pl, pr) => {
+            val pl2: Box<Expr> = ag_w_box(c, pl);
+            return Expr::PipeForward(pl2, ag_w_box(c, pr));
+        }
+        Expr::Await(wx) => {
+            return Expr::Await(ag_w_box(c, wx));
+        }
+        Expr::Spawn(px) => {
+            return Expr::Spawn(ag_w_box(c, px));
+        }
+        Expr::Yield(yx) => {
+            return Expr::Yield(ag_w_box(c, yx));
+        }
+        Expr::NamedArg(nn, nx) => {
+            return Expr::NamedArg(nn, ag_w_box(c, nx));
+        }
+        _ => {
+        }
+    }
+    return e;
+}
+
+fn ag_w_list(c: &mut Ag, stmts: Vec<Stmt>) -> Vec<Stmt> {
+    var out: Vec<Stmt> = Vec::new();
+    val mark: i64 = c.env_names.len();
+    var i: i64 = 0;
+    while i < stmts.len() {
+        ag_w_stmt(c, stmts.get(i), &mut out);
+        i = i + 1;
+    }
+    ag_unbind(c, mark);
+    return out;
+}
+
+/// The variables a block's own statements declare, for what follows its
+/// backward.
+fn ag_prebind(c: &mut Ag, pre: Vec<Stmt>) {
+    var i: i64 = 0;
+    while i < pre.len() {
+        match pre.get(i) {
+            Stmt::Let(ln, lty, linit, _, _, _, _) => {
+                var lk: i64 = 0;
+                match lty {
+                    OptType::Some(lt) => {
+                        lk = ag_type_kind(lt);
+                    }
+                    OptType::None => {
+                        lk = ag_kind(c, linit);
+                    }
+                }
+                ag_bind(c, ln, lk);
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+}
+
+fn ag_w_block(c: &mut Ag, gv: str, gbody: Vec<Stmt>, gline: i64, out: &mut Vec<Stmt>) {
+    val idx: i64 = c.nblocks;
+    c.nblocks = c.nblocks + 1;
+    var bi: i64 = 0 - 1;
+    var nb: i64 = 0;
+    var loss: Expr = Expr::FloatLit(0.0);
+    var i: i64 = 0;
+    while i < gbody.len() {
+        match gbody.get(i) {
+            Stmt::Backward(le, _) => {
+                if nb == 0 {
+                    bi = i;
+                    loss = le;
+                }
+                nb = nb + 1;
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    var pre: Vec<Stmt> = Vec::new();
+    var post: Vec<Stmt> = Vec::new();
+    i = 0;
+    while i < gbody.len() {
+        if bi < 0 || i < bi {
+            pre.push(gbody.get(i));
+        } else if i > bi {
+            post.push(gbody.get(i));
+        }
+        i = i + 1;
+    }
+    val mark: i64 = c.env_names.len();
+    if c.mode == 0 {
+        c.veto.push("");
+        if nb != 1 {
+            ag_veto(c, idx, "it has no backward(..), or more than one, among its own statements");
+        }
+        var names: i64 = HashMap_new();
+        reach_collect_expr_names(Expr::Block(pre), names);
+        reach_collect_expr_names(loss, names);
+        if HashMap_contains(names, "p_grad_get") {
+            c.wild = "a p_grad_get inside a grad block of `" + c.fname + "`, before its backward";
+        }
+        HashMap_drop(names);
+        c.cur = idx;
+        c.cur_zero = false;
+        var ns: Vec<str> = Vec::new();
+        c.since = ns;
+        ag_prebind(c, pre);
+        val p0: Vec<Stmt> = ag_w_list(c, post);
+        ag_unbind(c, mark);
+        out.push(Stmt::GradBlock(gv, gbody, gline));
+        return;
+    }
+    var done: bool = false;
+    var why: str = c.veto.get(idx);
+    var ns2: Vec<str> = Vec::new();
+    c.since = ns2;
+    c.cur_zero = false;
+    if why == "" {
+        var decls: Vec<Stmt> = Vec::new();
+        var inner: Vec<Stmt> = Vec::new();
+        done = ag_block(c, idx, pre, loss, gline, &mut decls, &mut inner);
+        if done {
+            c.cur = idx;
+            ag_prebind(c, pre);
+            val p1: Vec<Stmt> = ag_w_list(c, post);
+            ag_unbind(c, mark);
+            ag_append(&mut inner, p1);
+            ag_append(out, decls);
+            out.push(Stmt::If(Expr::BoolLit(true), inner, OptStmts::None, gline));
+            c.changed = true;
+            ag_note(c, c.fname + ":" + int_to_str(gline) + ": grad block transformed, no tape");
+            return;
+        }
+        why = c.fail;
+    }
+    ag_note(c, c.fname + ":" + int_to_str(gline) + ": grad block kept on the tape: " + why);
+    c.cur = 0 - 2;
+    if bi < 0 {
+        out.push(Stmt::GradBlock(gv, gbody, gline));
+        return;
+    }
+    ag_prebind(c, pre);
+    val p2: Vec<Stmt> = ag_w_list(c, post);
+    ag_unbind(c, mark);
+    var nbody: Vec<Stmt> = Vec::new();
+    ag_append(&mut nbody, pre);
+    nbody.push(Stmt::Backward(loss, gline));
+    ag_append(&mut nbody, p2);
+    out.push(Stmt::GradBlock(gv, nbody, gline));
+}
+
+fn ag_w_stmt(c: &mut Ag, s: Stmt, out: &mut Vec<Stmt>) {
+    match s {
+        Stmt::GradBlock(gv, gbody, gline) => {
+            ag_w_block(c, gv, gbody, gline, out);
+        }
+        Stmt::Let(ln, lty, linit, lmut, lpers, lanns, lline) => {
+            val li2: Expr = ag_w_expr(c, linit);
+            var lk: i64 = 0;
+            match lty {
+                OptType::Some(lt) => {
+                    lk = ag_type_kind(lt);
+                }
+                OptType::None => {
+                    lk = ag_kind(c, linit);
+                }
+            }
+            ag_bind(c, ln, lk);
+            c.since.push(ln);
+            out.push(Stmt::Let(ln, lty, li2, lmut, lpers, lanns, lline));
+        }
+        Stmt::LetTuple(tns, te, tline, tmut) => {
+            val te2: Expr = ag_w_expr(c, te);
+            var ti: i64 = 0;
+            while ti < tns.len() {
+                ag_bind(c, tns.get(ti), 0);
+                c.since.push(tns.get(ti));
+                ti = ti + 1;
+            }
+            out.push(Stmt::LetTuple(tns, te2, tline, tmut));
+        }
+        Stmt::LetUninit(un, uty, _, _) => {
+            ag_bind(c, un, ag_type_kind(uty));
+            c.since.push(un);
+            out.push(s);
+        }
+        Stmt::Assign(an, aop, ae, aline) => {
+            val ae2: Expr = ag_w_expr(c, ae);
+            c.since.push(an);
+            out.push(Stmt::Assign(an, aop, ae2, aline));
+        }
+        Stmt::IndexAssign(xn, xi, xop, xe, xline) => {
+            val xi2: Expr = ag_w_expr(c, xi);
+            val xe2: Expr = ag_w_expr(c, xe);
+            c.since.push(xn);
+            out.push(Stmt::IndexAssign(xn, xi2, xop, xe2, xline));
+        }
+        Stmt::DerefAssign(dp, dop, de, dline) => {
+            val dp2: Expr = ag_w_expr(c, dp);
+            out.push(Stmt::DerefAssign(dp2, dop, ag_w_expr(c, de), dline));
+        }
+        Stmt::FieldAssign(fo, ff, fop, fe, fline) => {
+            val fo2: Expr = ag_w_expr(c, fo);
+            out.push(Stmt::FieldAssign(fo2, ff, fop, ag_w_expr(c, fe), fline));
+        }
+        Stmt::Expr(ee, eline) => {
+            if ag_is_grad_zero(s) {
+                // the gradients are cleared: a read after it finds zeros
+                if c.cur >= 0 {
+                    c.cur_zero = true;
+                }
+                out.push(s);
+            } else {
+                out.push(Stmt::Expr(ag_w_expr(c, ee), eline));
+            }
+        }
+        Stmt::Return(ro, rline) => {
+            out.push(Stmt::Return(ag_w_optbox(c, ro), rline));
+        }
+        Stmt::Break(bo, bline) => {
+            out.push(Stmt::Break(ag_w_optbox(c, bo), bline));
+        }
+        Stmt::If(ic, it, ie, iline) => {
+            val ic2: Expr = ag_w_expr(c, ic);
+            val it2: Vec<Stmt> = ag_w_branch(c, it, false);
+            val ie2: OptStmts = ag_w_opt(c, ie);
+            if ag_resets(it) || ag_resets(ag_opt_stmts(ie)) {
+                c.cur = 0 - 3;
+            }
+            out.push(Stmt::If(ic2, it2, ie2, iline));
+        }
+        Stmt::While(wc, wb, wline) => {
+            val wres: bool = ag_resets(wb);
+            if wres {
+                c.cur = 0 - 3;
+            }
+            val wc2: Expr = ag_w_expr(c, wc);
+            val wb2: Vec<Stmt> = ag_w_branch(c, wb, true);
+            if wres {
+                c.cur = 0 - 3;
+            }
+            out.push(Stmt::While(wc2, wb2, wline));
+        }
+        Stmt::For(fv, fit, fb, forline) => {
+            val fit2: Expr = ag_w_expr(c, fit);
+            val fres: bool = ag_resets(fb);
+            val fmark: i64 = c.env_names.len();
+            ag_bind(c, fv, 0);
+            val fb2: Vec<Stmt> = ag_w_branch(c, fb, true);
+            ag_unbind(c, fmark);
+            if fres {
+                c.cur = 0 - 3;
+            }
+            out.push(Stmt::For(fv, fit2, fb2, forline));
+        }
+        Stmt::Loop(lb, lline2) => {
+            val lres: bool = ag_resets(lb);
+            val lb2: Vec<Stmt> = ag_w_branch(c, lb, true);
+            if lres {
+                c.cur = 0 - 3;
+            }
+            out.push(Stmt::Loop(lb2, lline2));
+        }
+        Stmt::Defer(db, dline2) => {
+            // runs when the function ends: after any block of it
+            val d_cur: i64 = c.cur;
+            if ag_has_block_since(c) {
+                c.cur = 0 - 3;
+            }
+            val db2: Vec<Stmt> = ag_w_branch(c, db, true);
+            c.cur = d_cur;
+            if ag_resets(db) {
+                c.cur = 0 - 3;
+            }
+            out.push(Stmt::Defer(db2, dline2));
+        }
+        Stmt::Match(ms, marms, mline) => {
+            val ms2: Expr = ag_w_expr(c, ms);
+            val marms2: Vec<MatchArm> = ag_w_arms(c, marms);
+            if ag_arms_reset(marms) {
+                c.cur = 0 - 3;
+            }
+            out.push(Stmt::Match(ms2, marms2, mline));
+        }
+        Stmt::Sandbox(sb, sline) => {
+            out.push(Stmt::Sandbox(ag_w_list(c, sb), sline));
+        }
+        Stmt::Unsafe(ub, uline) => {
+            out.push(Stmt::Unsafe(ag_w_list(c, ub), uline));
+        }
+        Stmt::Txn(tb, tline2) => {
+            val tb2: Vec<Stmt> = ag_w_branch(c, tb, false);
+            if ag_resets(tb) {
+                c.cur = 0 - 3;
+            }
+            out.push(Stmt::Txn(tb2, tline2));
+        }
+        Stmt::SpawnScope(pb, pline) => {
+            val pb2: Vec<Stmt> = ag_w_branch(c, pb, false);
+            if ag_resets(pb) {
+                c.cur = 0 - 3;
+            }
+            out.push(Stmt::SpawnScope(pb2, pline));
+        }
+        Stmt::RegionBlock(rn, ra, rb, rc, rd, rbody, rline2) => {
+            out.push(Stmt::RegionBlock(rn, ra, rb, rc, rd, ag_w_list(c, rbody), rline2));
+        }
+        Stmt::Parallel(brs, parline) => {
+            var nbr: Vec<Vec<Stmt>> = Vec::new();
+            var any: bool = false;
+            var bi: i64 = 0;
+            while bi < brs.len() {
+                if ag_resets(brs.get(bi)) {
+                    any = true;
+                }
+                nbr.push(ag_w_branch(c, brs.get(bi), true));
+                bi = bi + 1;
+            }
+            if any {
+                c.cur = 0 - 3;
+            }
+            out.push(Stmt::Parallel(nbr, parline));
+        }
+        _ => {
+            // (handle, select, do, resume, query, comptime gen: left as
+            // written; a p_grad_get or a block in one is not bound)
+            var one: Vec<Stmt> = Vec::new();
+            one.push(s);
+            var names: i64 = HashMap_new();
+            reach_collect_expr_names(Expr::Block(one), names);
+            if HashMap_contains(names, "p_grad_get") {
+                if c.cur >= 0 {
+                    if c.mode == 0 {
+                        ag_veto(c, c.cur, "a p_grad_get after it is inside a handle, select, do or query");
+                    }
+                } else if c.cur != 0 - 2 && c.mode == 0 {
+                    c.wild = "a p_grad_get in `" + c.fname + "` inside a handle, select, do or query";
+                }
+            }
+            HashMap_drop(names);
+            if ag_resets(one) {
+                if c.mode == 0 {
+                    c.wild = "a grad block in `" + c.fname + "` inside a handle, select or query";
+                }
+                c.cur = 0 - 3;
+            }
+            out.push(s);
+        }
+    }
+}
+
+/// Whether the function being walked has had a block so far.
+fn ag_has_block_since(c: &mut Ag) -> bool {
+    return c.nblocks > c.reg_start;
+}
+
+// --- the helpers the generated code calls -----------------------------------
+
+fn ag_prelude_src() -> str {
+    var s: str = "";
+    s = s + "pub fn __ag_shape(agq_t: Tensor) -> Vec<i64> {\n    p_tensor_shape(agq_t)\n}\n";
+    s = s + "pub fn __ag_size(agq_t: Tensor) -> i64 {\n    p_tensor_size(agq_t)\n}\n";
+    s = s + "pub fn __ag_get(agq_t: Tensor, agq_at: Vec<i64>) -> f64 {\n    p_tensor_get(agq_t, agq_at)\n}\n";
+    s = s + "pub fn __ag_put(agq_t: Tensor, agq_at: Vec<i64>, agq_v: f64) -> void {\n    p_tensor_set(agq_t, agq_at, agq_v)\n}\n";
+    s = s + "pub fn __ag_zeros(agq_s: Vec<i64>) -> Tensor {\n    p_tensor_zeros(agq_s)\n}\n";
+    s = s + "pub fn __ag_ones(agq_s: Vec<i64>) -> Tensor {\n    p_tensor_ones(agq_s)\n}\n";
+    s = s + "pub fn __ag_filled(agq_s: Vec<i64>, agq_v: f64) -> Tensor {\n    p_tensor_filled(agq_s, agq_v)\n}\n";
+    s = s + "pub fn __ag_reshape(agq_t: Tensor, agq_s: Vec<i64>) -> Tensor {\n    p_tensor_reshape(agq_t, agq_s)\n}\n";
+    s = s + "pub fn __ag_transpose(agq_t: Tensor) -> Tensor {\n    p_tensor_transpose(agq_t)\n}\n";
+    s = s + "pub fn __ag_add(agq_a: Tensor, agq_b: Tensor) -> Tensor {\n    p_tensor_add(agq_a, agq_b)\n}\n";
+    s = s + "pub fn __ag_sub(agq_a: Tensor, agq_b: Tensor) -> Tensor {\n    p_tensor_sub(agq_a, agq_b)\n}\n";
+    s = s + "pub fn __ag_mul(agq_a: Tensor, agq_b: Tensor) -> Tensor {\n    p_tensor_mul(agq_a, agq_b)\n}\n";
+    s = s + "pub fn __ag_matmul(agq_a: Tensor, agq_b: Tensor) -> Tensor {\n    p_tensor_matmul(agq_a, agq_b)\n}\n";
+    s = s + "pub fn __ag_scale(agq_t: Tensor, agq_k: f64) -> Tensor {\n    p_tensor_scale(agq_t, agq_k)\n}\n";
+    s = s + "pub fn __ag_relu(agq_t: Tensor) -> Tensor {\n    p_tensor_relu(agq_t)\n}\n";
+    s = s + "pub fn __ag_sum(agq_t: Tensor) -> f64 {\n    p_tensor_sum(agq_t)\n}\n";
+    s = s + "pub fn __ag_zeros_like(agq_t: Tensor) -> Tensor {\n    return __ag_zeros(__ag_shape(agq_t));\n}\n";
+    s = s + "pub fn __ag_neg(agq_g: Tensor) -> Tensor {\n    return __ag_scale(agq_g, -1.0);\n}\n";
+    s = s + "pub fn __ag_fill_like(agq_a: Tensor, agq_g: f64) -> Tensor {\n    return __ag_filled(__ag_shape(agq_a), agq_g);\n}\n";
+    s = s + "pub fn __ag_mean_b(agq_a: Tensor, agq_g: f64) -> Tensor {\n    return __ag_filled(__ag_shape(agq_a), agq_g / (__ag_size(agq_a) as f64));\n}\n";
+    s = s + "pub fn __ag_dot_all(agq_g: Tensor, agq_a: Tensor) -> f64 {\n    return __ag_sum(__ag_mul(agq_g, agq_a));\n}\n";
+    s = s + "pub fn __ag_nsum(agq_g: Tensor) -> f64 {\n    return 0.0 - __ag_sum(agq_g);\n}\n";
+    // relu: g where x > 0. The mask is built from whole-tensor operations:
+    // relu(x) twice times 1e300 is at least 1 for every positive double
+    // (the smallest, 4.9e-324, becomes 4.9e276), so 1 - relu(1 - that) is
+    // exactly 1 where x > 0 and exactly 0 elsewhere.
+    s = s + "pub fn __ag_big() -> f64 {\n    var agq_b: f64 = 1.0;\n    var agq_i: i64 = 0;\n    while agq_i < 30 {\n        agq_b = agq_b * 10000000000.0;\n        agq_i = agq_i + 1;\n    }\n    return agq_b;\n}\n";
+    s = s + "pub fn __ag_relu_b(agq_g: Tensor, agq_x: Tensor) -> Tensor {\n    val agq_one: Tensor = __ag_ones(__ag_shape(agq_x));\n    val agq_k: f64 = __ag_big();\n    val agq_up: Tensor = __ag_scale(__ag_scale(__ag_relu(agq_x), agq_k), agq_k);\n    val agq_mask: Tensor = __ag_sub(agq_one, __ag_relu(__ag_sub(agq_one, agq_up)));\n    return __ag_mul(agq_g, agq_mask);\n}\n";
+    s = s + "pub fn __ag_sigmoid_b(agq_g: Tensor, agq_y: Tensor) -> Tensor {\n    return __ag_mul(__ag_mul(agq_g, agq_y), __ag_sub(__ag_ones(__ag_shape(agq_y)), agq_y));\n}\n";
+    s = s + "pub fn __ag_reshape_like(agq_g: Tensor, agq_a: Tensor) -> Tensor {\n    return __ag_reshape(agq_g, __ag_shape(agq_a));\n}\n";
+    s = s + "pub fn __ag_div_s(agq_g: Tensor, agq_k: f64) -> Tensor {\n    return __ag_scale(agq_g, 1.0 / agq_k);\n}\n";
+    s = s + "pub fn __ag_tdiv_k(agq_g: Tensor, agq_y: Tensor, agq_k: f64) -> f64 {\n    return (0.0 - __ag_sum(__ag_mul(agq_g, agq_y))) / agq_k;\n}\n";
+    s = s + "pub fn __ag_two(agq_r: i64, agq_c: i64) -> Vec<i64> {\n    var agq_v: Vec<i64> = Vec::new();\n    agq_v.push(agq_r);\n    agq_v.push(agq_c);\n    return agq_v;\n}\n";
+    s = s + "pub fn __ag_one(agq_n: i64) -> Vec<i64> {\n    var agq_v: Vec<i64> = Vec::new();\n    agq_v.push(agq_n);\n    return agq_v;\n}\n";
+    s = s + "pub fn __ag_rows(agq_s: Vec<i64>) -> i64 {\n    var agq_r: i64 = 1;\n    var agq_i: i64 = 0;\n    while agq_i < agq_s.len() - 1 {\n        agq_r = agq_r * agq_s.get(agq_i);\n        agq_i = agq_i + 1;\n    }\n    return agq_r;\n}\n";
+    // C = A.B: dA = G.B^T, dB = A^T.G; `[.., M, K] @ [K, N]` runs on the
+    // left operand's rows, as tensor.fd's operator does
+    s = s + "pub fn __ag_mm_a(agq_g: Tensor, agq_a: Tensor, agq_b: Tensor) -> Tensor {\n    val agq_sa: Vec<i64> = __ag_shape(agq_a);\n    val agq_sb: Vec<i64> = __ag_shape(agq_b);\n    if agq_sa.len() > 2 && agq_sb.len() == 2 {\n        val agq_g2: Tensor = __ag_reshape(agq_g, __ag_two(__ag_rows(agq_sa), agq_sb.get(1)));\n        return __ag_reshape(__ag_matmul(agq_g2, __ag_transpose(agq_b)), agq_sa);\n    }\n    return __ag_matmul(agq_g, __ag_transpose(agq_b));\n}\n";
+    s = s + "pub fn __ag_mm_b(agq_g: Tensor, agq_a: Tensor, agq_b: Tensor) -> Tensor {\n    val agq_sa: Vec<i64> = __ag_shape(agq_a);\n    val agq_sb: Vec<i64> = __ag_shape(agq_b);\n    if agq_sa.len() > 2 && agq_sb.len() == 2 {\n        val agq_rows: i64 = __ag_rows(agq_sa);\n        val agq_a2: Tensor = __ag_reshape(agq_a, __ag_two(agq_rows, agq_sa.get(agq_sa.len() - 1)));\n        val agq_g2: Tensor = __ag_reshape(agq_g, __ag_two(agq_rows, agq_sb.get(1)));\n        return __ag_matmul(__ag_transpose(agq_a2), agq_g2);\n    }\n    return __ag_matmul(__ag_transpose(agq_a), agq_g);\n}\n";
+    // broadcasting, as stdlib/tensor.fd's operators
+    s = s + "pub fn __ag_same(agq_a: Tensor, agq_b: Tensor) -> bool {\n    val agq_sa: Vec<i64> = __ag_shape(agq_a);\n    val agq_sb: Vec<i64> = __ag_shape(agq_b);\n    if agq_sa.len() != agq_sb.len() {\n        return false;\n    }\n    var agq_i: i64 = 0;\n    while agq_i < agq_sa.len() {\n        if agq_sa.get(agq_i) != agq_sb.get(agq_i) {\n            return false;\n        }\n        agq_i = agq_i + 1;\n    }\n    return true;\n}\n";
+    s = s + "pub fn __ag_bshape(agq_sa: Vec<i64>, agq_sb: Vec<i64>) -> Vec<i64> {\n    var agq_n: i64 = agq_sa.len();\n    if agq_sb.len() > agq_n {\n        agq_n = agq_sb.len();\n    }\n    var agq_out: Vec<i64> = Vec::new();\n    var agq_i: i64 = 0;\n    while agq_i < agq_n {\n        val agq_ia: i64 = agq_i - (agq_n - agq_sa.len());\n        val agq_ib: i64 = agq_i - (agq_n - agq_sb.len());\n        var agq_da: i64 = 1;\n        if agq_ia >= 0 {\n            agq_da = agq_sa.get(agq_ia);\n        }\n        var agq_db: i64 = 1;\n        if agq_ib >= 0 {\n            agq_db = agq_sb.get(agq_ib);\n        }\n        if agq_da == 1 {\n            agq_out.push(agq_db);\n        } else {\n            agq_out.push(agq_da);\n        }\n        agq_i = agq_i + 1;\n    }\n    return agq_out;\n}\n";
+    s = s + "pub fn __ag_src(agq_s: Vec<i64>, agq_full: Vec<i64>, agq_at: i64) -> i64 {\n    var agq_rem: i64 = agq_at;\n    var agq_pos: i64 = 0;\n    var agq_stride: i64 = 1;\n    var agq_i: i64 = agq_full.len();\n    val agq_off: i64 = agq_full.len() - agq_s.len();\n    while agq_i > 0 {\n        agq_i = agq_i - 1;\n        val agq_idx: i64 = agq_rem % agq_full.get(agq_i);\n        agq_rem = agq_rem / agq_full.get(agq_i);\n        if agq_i >= agq_off {\n            val agq_d: i64 = agq_s.get(agq_i - agq_off);\n            if agq_d != 1 {\n                agq_pos = agq_pos + agq_idx * agq_stride;\n            }\n            agq_stride = agq_stride * agq_d;\n        }\n    }\n    return agq_pos;\n}\n";
+    // kind 0: a / b, 1: a * b
+    s = s + "pub fn __ag_zip(agq_a: Tensor, agq_b: Tensor, agq_kind: i64) -> Tensor {\n    val agq_same: bool = __ag_same(agq_a, agq_b);\n    if agq_same && agq_kind == 1 {\n        return __ag_mul(agq_a, agq_b);\n    }\n    val agq_sa: Vec<i64> = __ag_shape(agq_a);\n    val agq_sb: Vec<i64> = __ag_shape(agq_b);\n    val agq_full: Vec<i64> = __ag_bshape(agq_sa, agq_sb);\n    var agq_n: i64 = 1;\n    var agq_d: i64 = 0;\n    while agq_d < agq_full.len() {\n        agq_n = agq_n * agq_full.get(agq_d);\n        agq_d = agq_d + 1;\n    }\n    val agq_fa: Tensor = __ag_reshape(agq_a, __ag_one(__ag_size(agq_a)));\n    val agq_fb: Tensor = __ag_reshape(agq_b, __ag_one(__ag_size(agq_b)));\n    val agq_out: Tensor = __ag_zeros(__ag_one(agq_n));\n    var agq_at: Vec<i64> = __ag_one(0);\n    var agq_i: i64 = 0;\n    while agq_i < agq_n {\n        var agq_pa: i64 = agq_i;\n        var agq_pb: i64 = agq_i;\n        if !agq_same {\n            agq_pa = __ag_src(agq_sa, agq_full, agq_i);\n            agq_pb = __ag_src(agq_sb, agq_full, agq_i);\n        }\n        agq_at.set(0, agq_pa);\n        val agq_x: f64 = __ag_get(agq_fa, agq_at);\n        agq_at.set(0, agq_pb);\n        val agq_y: f64 = __ag_get(agq_fb, agq_at);\n        var agq_r: f64 = agq_x * agq_y;\n        if agq_kind == 0 {\n            agq_r = agq_x / agq_y;\n        }\n        agq_at.set(0, agq_i);\n        __ag_put(agq_out, agq_at, agq_r);\n        agq_i = agq_i + 1;\n    }\n    return __ag_reshape(agq_out, agq_full);\n}\n";
+    // the adjoint of a broadcast operand: summed over the dimensions it
+    // was repeated along
+    s = s + "pub fn __ag_unb(agq_g: Tensor, agq_like: Tensor) -> Tensor {\n    if __ag_same(agq_g, agq_like) {\n        return agq_g;\n    }\n    val agq_sg: Vec<i64> = __ag_shape(agq_g);\n    val agq_sl: Vec<i64> = __ag_shape(agq_like);\n    val agq_n: i64 = __ag_size(agq_g);\n    val agq_fg: Tensor = __ag_reshape(agq_g, __ag_one(agq_n));\n    val agq_out: Tensor = __ag_zeros(__ag_one(__ag_size(agq_like)));\n    var agq_at: Vec<i64> = __ag_one(0);\n    var agq_i: i64 = 0;\n    while agq_i < agq_n {\n        agq_at.set(0, agq_i);\n        val agq_v: f64 = __ag_get(agq_fg, agq_at);\n        agq_at.set(0, __ag_src(agq_sl, agq_sg, agq_i));\n        __ag_put(agq_out, agq_at, __ag_get(agq_out, agq_at) + agq_v);\n        agq_i = agq_i + 1;\n    }\n    return __ag_reshape(agq_out, agq_sl);\n}\n";
+    s = s + "pub fn __ag_unb_neg(agq_g: Tensor, agq_like: Tensor) -> Tensor {\n    return __ag_unb(__ag_neg(agq_g), agq_like);\n}\n";
+    s = s + "pub fn __ag_bmul(agq_g: Tensor, agq_other: Tensor, agq_like: Tensor) -> Tensor {\n    return __ag_unb(__ag_zip(agq_g, agq_other, 1), agq_like);\n}\n";
+    s = s + "pub fn __ag_bdiv_a(agq_g: Tensor, agq_b: Tensor, agq_a: Tensor) -> Tensor {\n    return __ag_unb(__ag_zip(agq_g, agq_b, 0), agq_a);\n}\n";
+    s = s + "pub fn __ag_bdiv_b(agq_g: Tensor, agq_y: Tensor, agq_b: Tensor) -> Tensor {\n    return __ag_unb(__ag_neg(__ag_zip(agq_g, __ag_zip(agq_y, agq_b, 0), 1)), agq_b);\n}\n";
+    s = s + "pub fn __ag_kdiv_a(agq_g: Tensor, agq_y: Tensor, agq_a: Tensor) -> Tensor {\n    return __ag_neg(__ag_zip(agq_g, __ag_zip(agq_y, agq_a, 0), 1));\n}\n";
+    s = s + "pub fn __ag_kdiv_k(agq_g: Tensor, agq_a: Tensor) -> f64 {\n    return __ag_sum(__ag_zip(agq_g, agq_a, 0));\n}\n";
+    return s;
+}
+
+fn ag_prelude() -> Vec<Func> {
+    var lx: Lexer = Lexer::new(ag_prelude_src());
+    var ps: Parser = Parser_new(lx.tokenize());
+    match ps.parse() {
+        ParseResultProgram::Ok(pp) => {
+            return pp.funcs;
+        }
+        ParseResultProgram::Err(_) => {
+        }
+    }
+    var none: Vec<Func> = Vec::new();
+    return none;
+}
+
+// --- the pass ---------------------------------------------------------------
+
+fn ag_env_is(name: str, value: str) -> bool {
+    var v: str = p_getenv(name);
+    if (v as i64) != 0 && str_len(v) > 0 {
+        return v == value;
+    }
+    return false;
+}
+
+fn ag_walk_program(c: &mut Ag, prog: &mut Program) {
+    c.nblocks = 0;
+    var nf: Vec<Func> = Vec::new();
+    var i: i64 = 0;
+    while i < prog.funcs.len() {
+        var f: Func = prog.funcs.get(i);
+        if HashMap_get(c.trusted, f.name) == 0 && f.body.len() > 0 {
+            c.fname = f.name;
+            f.body = ag_w_region(c, f.params, f.body);
+        }
+        nf.push(f);
+        i = i + 1;
+    }
+    var ni: Vec<ImplDef> = Vec::new();
+    var k: i64 = 0;
+    while k < prog.impls.len() {
+        var imp: ImplDef = prog.impls.get(k);
+        var nm: Vec<Func> = Vec::new();
+        var m: i64 = 0;
+        while m < imp.methods.len() {
+            var mf: Func = imp.methods.get(m);
+            if ag_has_block(mf.body) || c.mode == 0 {
+                c.fname = imp.struct_name + "." + mf.name;
+                mf.body = ag_w_region(c, mf.params, mf.body);
+            }
+            nm.push(mf);
+            m = m + 1;
+        }
+        imp.methods = nm;
+        ni.push(imp);
+        k = k + 1;
+    }
+    if c.mode == 1 {
+        prog.funcs = nf;
+        prog.impls = ni;
+    }
+}
+
+/// AI68: the grad blocks of `program` rewritten to code without a tape,
+/// where the transform covers them. `core`: the library every program is
+/// merged with (its functions are not walked).
+pub fn autograd_transform(program: Program, core: Program) -> Program {
+    if ag_env_is("FID_AUTOGRAD", "tape") {
+        return program;
+    }
+    var any: bool = false;
+    var qi: i64 = 0;
+    while !any && qi < program.funcs.len() {
+        if ag_has_block(program.funcs.get(qi).body) {
+            any = true;
+        }
+        qi = qi + 1;
+    }
+    var qk: i64 = 0;
+    while !any && qk < program.impls.len() {
+        val qimp: ImplDef = program.impls.get(qk);
+        var qm: i64 = 0;
+        while !any && qm < qimp.methods.len() {
+            if ag_has_block(qimp.methods.get(qm).body) {
+                any = true;
+            }
+            qm = qm + 1;
+        }
+        qk = qk + 1;
+    }
+    if !any {
+        return program;
+    }
+    var prog: Program = program;
+    var c: Ag = Ag {
+        funcs: prog.funcs, fn_index: HashMap_new(), trusted: HashMap_new(), ufuncs: Vec::new(), umeths: Vec::new(), umeth_keys: Vec::new(), pure_memo: HashMap_new(), twin_memo: HashMap_new(), out_funcs: Vec::new(), out_structs: Vec::new(), nodes: Vec::new(), uid: 0, dump: ag_env_is("FID_AUTOGRAD_DUMP", "1"), mode: 0, env_names: Vec::new(), env_kinds: Vec::new(), cur: 0 - 1, cur_zero: false, since: Vec::new(), reg_start: 0, reg_veto: false, nblocks: 0, want_blk: Vec::new(), want_name: Vec::new(), veto: Vec::new(), wild: "", fname: "", changed: false, vars: Vec::new(), sc_names: Vec::new(), sc_vars: Vec::new(), out_names: Vec::new(), out_vars: Vec::new(), hoist: Vec::new(), adjdecl: Vec::new(), depth: 0, unstable: 0, prefix: "__ag_", ph: "", in_twin: false, ret_kind: 0, fail: "", soft: false, why: "", line: 0
+    };
+    var ti: i64 = 0;
+    while ti < core.funcs.len() {
+        HashMap_insert(c.trusted, core.funcs.get(ti).name, 1);
+        ti = ti + 1;
+    }
+    var core_impls: i64 = HashMap_new();
+    var tk: i64 = 0;
+    while tk < core.impls.len() {
+        HashMap_insert(core_impls, core.impls.get(tk).struct_name, 1);
+        tk = tk + 1;
+    }
+    var fi: i64 = 0;
+    while fi < prog.funcs.len() {
+        val f: Func = prog.funcs.get(fi);
+        HashMap_insert(c.fn_index, f.name, fi + 1);
+        if HashMap_get(c.trusted, f.name) == 0 {
+            c.ufuncs.push(f);
+        }
+        fi = fi + 1;
+    }
+    var ii: i64 = 0;
+    while ii < prog.impls.len() {
+        val imp: ImplDef = prog.impls.get(ii);
+        if HashMap_get(core_impls, imp.struct_name) == 0 {
+            var mi: i64 = 0;
+            while mi < imp.methods.len() {
+                c.umeths.push(imp.methods.get(mi));
+                c.umeth_keys.push("#m:" + imp.struct_name + ":" + imp.methods.get(mi).name);
+                mi = mi + 1;
+            }
+        }
+        ii = ii + 1;
+    }
+    HashMap_drop(core_impls);
+
+    // what each p_grad_get reads
+    c.mode = 0;
+    ag_walk_program(&mut c, &mut prog);
+    if c.wild == "" {
+        c.mode = 1;
+        ag_walk_program(&mut c, &mut prog);
+    } else {
+        ag_note(&mut c, "every grad block kept on the tape: " + c.wild);
+    }
+    if c.changed {
+        var oi: i64 = 0;
+        while oi < c.out_funcs.len() {
+            prog.funcs.push(c.out_funcs.get(oi));
+            oi = oi + 1;
+        }
+        var si: i64 = 0;
+        while si < c.out_structs.len() {
+            prog.structs.push(c.out_structs.get(si));
+            si = si + 1;
+        }
+        val pre: Vec<Func> = ag_prelude();
+        var pi: i64 = 0;
+        while pi < pre.len() {
+            prog.funcs.push(pre.get(pi));
+            pi = pi + 1;
+        }
+    }
+    HashMap_drop(c.fn_index);
+    HashMap_drop(c.trusted);
+    HashMap_drop(c.pure_memo);
+    HashMap_drop(c.twin_memo);
+    if c.changed {
+        return prog;
+    }
+    return program;
+}

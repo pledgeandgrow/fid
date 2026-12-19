@@ -83,6 +83,8 @@ impl Vec {
         return vec_skip(self, n);
     }
 
+    /// The elements of both Vecs interleaved pairwise (a0, b0, a1, b1, ...),
+    /// up to the length of the shorter one.
     pub fn zip(self: Vec<i64>, other: Vec<i64>) -> Vec<i64> {
         return vec_zip(self, other);
     }
@@ -127,16 +129,16 @@ impl Vec {
 ///   var t = vec_take(v, 2);
 ///   assert_eq(t.len(), 2);
 ///   assert_eq(t.get(1), 20);
-pub fn vec_take(self: Vec<i64>, n: i64) -> Vec<i64> {
-    var result: Vec<i64> = Vec_new();
-    var len: i64 = Vec_len(self);
+pub fn vec_take<T>(v: Vec<T>, n: i64) -> Vec<T> {
+    var result: Vec<T> = Vec::new();
+    var len: i64 = v.len();
     var count: i64 = n;
     if count > len {
         count = len;
     }
     var i: i64 = 0;
     while i < count {
-        Vec_push(result, Vec_get(self, i));
+        result.push(v.get(i));
         i = i + 1;
     }
     return result;
@@ -150,16 +152,16 @@ pub fn vec_take(self: Vec<i64>, n: i64) -> Vec<i64> {
 ///   var t = vec_skip(v, 1);
 ///   assert_eq(t.len(), 2);
 ///   assert_eq(t.get(0), 20);
-pub fn vec_skip(self: Vec<i64>, n: i64) -> Vec<i64> {
-    var result: Vec<i64> = Vec_new();
-    var len: i64 = Vec_len(self);
+pub fn vec_skip<T>(v: Vec<T>, n: i64) -> Vec<T> {
+    var result: Vec<T> = Vec::new();
+    var len: i64 = v.len();
     var start: i64 = n;
     if start < 0 {
         start = 0;
     }
     var i: i64 = start;
     while i < len {
-        Vec_push(result, Vec_get(self, i));
+        result.push(v.get(i));
         i = i + 1;
     }
     return result;
@@ -460,4 +462,446 @@ pub fn vec_last_opt(v: Vec<i64>) -> Option<i64> {
         return Option::None;
     }
     return Option::Some(Vec_get(v, n - 1));
+}
+
+// ─── Merged from iter.fd ────────────────────────────────────────────────
+// Iterator-style adapters over Vec<i64>. Each returns a new Vec (or a
+// scalar) and never mutates its input unless the name says so.
+
+/// Map each element through a function, returning a new Vec of the same
+/// element type. To change element types, collect into a new Vec manually.
+pub fn vec_map<T>(v: Vec<T>, f: fn(T) -> T) -> Vec<T> {
+    var result: Vec<T> = Vec::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        result.push(f(v.get(i)));
+        i = i + 1;
+    }
+    return result;
+}
+
+/// Filter elements that satisfy a predicate, returning a new Vec.
+pub fn vec_filter<T>(v: Vec<T>, pred: fn(T) -> bool) -> Vec<T> {
+    var result: Vec<T> = Vec::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        if pred(v.get(i)) {
+            result.push(v.get(i));
+        }
+        i = i + 1;
+    }
+    return result;
+}
+
+/// Reduce a Vec to a single value using `f`.
+/// vec_reduce([1,2,3], add, 0) = add(add(0, 1), 2), 3) = 6
+pub fn vec_reduce<T>(v: Vec<T>, f: fn(T, T) -> T, initial: T) -> T {
+    var acc: T = initial;
+    var i: i64 = 0;
+    while i < v.len() {
+        acc = f(acc, v.get(i));
+        i = i + 1;
+    }
+    return acc;
+}
+
+/// Concatenate two Vecs.
+pub fn vec_chain<T>(a: Vec<T>, b: Vec<T>) -> Vec<T> {
+    var result: Vec<T> = Vec::new();
+    var i: i64 = 0;
+    while i < a.len() {
+        result.push(a.get(i));
+        i = i + 1;
+    }
+    var j: i64 = 0;
+    while j < b.len() {
+        result.push(b.get(j));
+        j = j + 1;
+    }
+    return result;
+}
+
+/// Generate a range [start, end) as a Vec<i64>.
+pub fn vec_range(start: i64, end: i64) -> Vec<i64> {
+    var result: Vec<i64> = Vec::new();
+    var i: i64 = start;
+    while i < end {
+        result.push(i);
+        i = i + 1;
+    }
+    return result;
+}
+
+/// Generate a range with a step.
+pub fn vec_range_step(start: i64, end: i64, step: i64) -> Vec<i64> {
+    var result: Vec<i64> = Vec::new();
+    if step <= 0 {
+        return result;
+    }
+    var i: i64 = start;
+    while i < end {
+        result.push(i);
+        i = i + step;
+    }
+    return result;
+}
+
+/// Repeat a value n times.
+pub fn vec_repeat<T>(value: T, n: i64) -> Vec<T> {
+    var result: Vec<T> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        result.push(value);
+        i = i + 1;
+    }
+    return result;
+}
+
+/// Partition a Vec into two: [passing, failing].
+pub fn vec_partition<T>(v: Vec<T>, pred: fn(T) -> bool) -> Vec<Vec<T>> {
+    var passing: Vec<T> = Vec::new();
+    var failing: Vec<T> = Vec::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        if pred(v.get(i)) {
+            passing.push(v.get(i));
+        } else {
+            failing.push(v.get(i));
+        }
+        i = i + 1;
+    }
+    var result: Vec<Vec<T>> = Vec::new();
+    result.push(passing);
+    result.push(failing);
+    return result;
+}
+
+/// Remove consecutive duplicates, returning a new Vec.
+pub fn vec_dedup_new<T>(v: Vec<T>) -> Vec<T> {
+    var result: Vec<T> = Vec::new();
+    if v.is_empty() {
+        return result;
+    }
+    result.push(v.get(0));
+    var i: i64 = 1;
+    while i < v.len() {
+        if v.get(i) != v.get(i - 1) {
+            result.push(v.get(i));
+        }
+        i = i + 1;
+    }
+    return result;
+}
+
+/// Chunk a Vec into groups of `size` elements, as a Vec of Vecs.
+pub fn vec_chunk_2d<T>(v: Vec<T>, size: i64) -> Vec<Vec<T>> {
+    if size <= 0 {
+        return Vec::new();
+    }
+    var result: Vec<Vec<T>> = Vec::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        var chunk: Vec<T> = Vec::new();
+        var j: i64 = 0;
+        while j < size && i + j < v.len() {
+            chunk.push(v.get(i + j));
+            j = j + 1;
+        }
+        result.push(chunk);
+        i = i + size;
+    }
+    return result;
+}
+
+/// Pair up two Vecs element-wise into [a_i, b_i] pairs. Stops at the shorter.
+pub fn vec_zip_pairs<T>(a: Vec<T>, b: Vec<T>) -> Vec<Vec<T>> {
+    var result: Vec<Vec<T>> = Vec::new();
+    var n: i64 = a.len();
+    if b.len() < n {
+        n = b.len();
+    }
+    var i: i64 = 0;
+    while i < n {
+        var pair: Vec<T> = Vec::new();
+        pair.push(a.get(i));
+        pair.push(b.get(i));
+        result.push(pair);
+        i = i + 1;
+    }
+    return result;
+}
+
+/// Pair each element with its index: [index, value] pairs.
+pub fn vec_enumerate_pairs<T>(v: Vec<T>) -> Vec<Vec<i64>> {
+    var result: Vec<Vec<i64>> = Vec::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        var pair: Vec<i64> = Vec::new();
+        pair.push(i);
+        pair.push(v.get(i));
+        result.push(pair);
+        i = i + 1;
+    }
+    return result;
+}
+
+/// Sliding windows of `size` elements as a Vec of Vecs.
+pub fn vec_windows<T>(v: Vec<T>, size: i64) -> Vec<Vec<T>> {
+    var result: Vec<Vec<T>> = Vec::new();
+    if size <= 0 || size > v.len() {
+        return result;
+    }
+    var i: i64 = 0;
+    while i + size <= v.len() {
+        var win: Vec<T> = Vec::new();
+        var j: i64 = 0;
+        while j < size {
+            win.push(v.get(i + j));
+            j = j + 1;
+        }
+        result.push(win);
+        i = i + 1;
+    }
+    return result;
+}
+
+/// Take elements while a predicate holds (stops at the first failure).
+pub fn vec_take_while<T>(v: Vec<T>, pred: fn(T) -> bool) -> Vec<T> {
+    var result: Vec<T> = Vec::new();
+    var i: i64 = 0;
+    var done: bool = false;
+    while i < v.len() && !done {
+        if pred(v.get(i)) {
+            result.push(v.get(i));
+        } else {
+            done = true;
+        }
+        i = i + 1;
+    }
+    return result;
+}
+
+/// Skip elements while a predicate holds, return the rest.
+pub fn vec_skip_while<T>(v: Vec<T>, pred: fn(T) -> bool) -> Vec<T> {
+    var result: Vec<T> = Vec::new();
+    var i: i64 = 0;
+    while i < v.len() && pred(v.get(i)) {
+        i = i + 1;
+    }
+    while i < v.len() {
+        result.push(v.get(i));
+        i = i + 1;
+    }
+    return result;
+}
+
+/// The index of the first element matching `pred`, or Option::None.
+pub fn vec_position_pred<T>(v: Vec<T>, pred: fn(T) -> bool) -> Option<i64> {
+    var i: i64 = 0;
+    while i < v.len() {
+        if pred(v.get(i)) {
+            return Option::Some(i);
+        }
+        i = i + 1;
+    }
+    return Option::None;
+}
+
+/// The element at index `n`, or Option::None when out of range.
+pub fn vec_nth<T>(v: Vec<T>, n: i64) -> Option<T> {
+    if n < 0 || n >= v.len() {
+        return Option::None;
+    }
+    return Option::Some(v.get(n));
+}
+
+/// The minimum element by a comparator, or Option::None if empty.
+pub fn vec_min_by<T>(v: Vec<T>, cmp: fn(T, T) -> i64) -> Option<T> {
+    if v.is_empty() {
+        return Option::None;
+    }
+    var m: T = v.get(0);
+    var i: i64 = 1;
+    while i < v.len() {
+        if cmp(v.get(i), m) < 0 {
+            m = v.get(i);
+        }
+        i = i + 1;
+    }
+    return Option::Some(m);
+}
+
+/// The maximum element by a comparator, or Option::None if empty.
+pub fn vec_max_by<T>(v: Vec<T>, cmp: fn(T, T) -> i64) -> Option<T> {
+    if v.is_empty() {
+        return Option::None;
+    }
+    var m: T = v.get(0);
+    var i: i64 = 1;
+    while i < v.len() {
+        if cmp(v.get(i), m) > 0 {
+            m = v.get(i);
+        }
+        i = i + 1;
+    }
+    return Option::Some(m);
+}
+
+/// A reversed copy of a Vec.
+pub fn vec_rev<T>(v: Vec<T>) -> Vec<T> {
+    var result: Vec<T> = Vec::new();
+    var i: i64 = v.len();
+    while i > 0 {
+        i = i - 1;
+        result.push(v.get(i));
+    }
+    return result;
+}
+
+/// Apply a function to each element for its side effect.
+pub fn vec_for_each<T>(v: Vec<T>, f: fn(T) -> void) -> void {
+    var i: i64 = 0;
+    while i < v.len() {
+        f(v.get(i));
+        i = i + 1;
+    }
+}
+
+/// Flatten a Vec of Vecs<T> into a single Vec<T>.
+pub fn vec_flatten<T>(v: Vec<Vec<T>>) -> Vec<T> {
+    var result: Vec<T> = Vec::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        var inner: Vec<T> = v.get(i);
+        var j: i64 = 0;
+        while j < inner.len() {
+            result.push(inner.get(j));
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return result;
+}
+
+/// The index of the first element equal to `value`. Returns -1 if not found.
+pub fn vec_find_index<T>(v: Vec<T>, value: T) -> i64 {
+    var i: i64 = 0;
+    while i < v.len() {
+        if v.get(i) == value {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+/// The index of the first element satisfying `pred`. Returns -1 if not found.
+pub fn vec_find<T>(v: Vec<T>, pred: fn(T) -> bool) -> i64 {
+    var i: i64 = 0;
+    while i < v.len() {
+        if pred(v.get(i)) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+/// Check if any element satisfies a predicate.
+pub fn vec_any<T>(v: Vec<T>, pred: fn(T) -> bool) -> bool {
+    var i: i64 = 0;
+    while i < v.len() {
+        if pred(v.get(i)) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// Check if all elements satisfy a predicate.
+pub fn vec_all<T>(v: Vec<T>, pred: fn(T) -> bool) -> bool {
+    var i: i64 = 0;
+    while i < v.len() {
+        if !pred(v.get(i)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+/// Count elements that satisfy a predicate.
+pub fn vec_count<T>(v: Vec<T>, pred: fn(T) -> bool) -> i64 {
+    var count: i64 = 0;
+    var i: i64 = 0;
+    while i < v.len() {
+        if pred(v.get(i)) {
+            count = count + 1;
+        }
+        i = i + 1;
+    }
+    return count;
+}
+
+/// The minimum element. Returns 0 when empty — prefer vec_min_opt.
+/// Only meaningful for ordered element types (i64, f64, ...).
+pub fn vec_min(v: Vec<i64>) -> i64 {
+    if v.is_empty() {
+        return 0;
+    }
+    var m: i64 = v.get(0);
+    var i: i64 = 1;
+    while i < v.len() {
+        if v.get(i) < m {
+            m = v.get(i);
+        }
+        i = i + 1;
+    }
+    return m;
+}
+
+/// The maximum element. Returns 0 when empty — prefer vec_max_opt.
+/// Only meaningful for ordered element types (i64, f64, ...).
+pub fn vec_max(v: Vec<i64>) -> i64 {
+    if v.is_empty() {
+        return 0;
+    }
+    var m: i64 = v.get(0);
+    var i: i64 = 1;
+    while i < v.len() {
+        if v.get(i) > m {
+            m = v.get(i);
+        }
+        i = i + 1;
+    }
+    return m;
+}
+
+/// The minimum element, or Option::None if empty.
+pub fn vec_min_opt(v: Vec<i64>) -> Option<i64> {
+    if v.is_empty() {
+        return Option::None;
+    }
+    return Option::Some(vec_min(v));
+}
+
+/// The maximum element, or Option::None if empty.
+pub fn vec_max_opt(v: Vec<i64>) -> Option<i64> {
+    if v.is_empty() {
+        return Option::None;
+    }
+    return Option::Some(vec_max(v));
+}
+
+/// The first element equal to `value`, or Option::None.
+pub fn vec_find_opt_value<T>(v: Vec<T>, value: T) -> Option<i64> {
+    var i: i64 = 0;
+    while i < v.len() {
+        if v.get(i) == value {
+            return Option::Some(i);
+        }
+        i = i + 1;
+    }
+    return Option::None;
 }

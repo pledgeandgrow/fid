@@ -360,3 +360,10 @@ comment (`--stdlib` counts the standard library's too).
 - **Reading `--leaks` output of a program that panicked.** Nothing is
   freed after a panic, so everything live at that point is listed. Look
   at leaks of runs that end normally.
+
+## See it run
+
+[`examples/tour/04_game.fd`](../../examples/tour/04_game.fd) is ownership in
+practice: the board is a struct the methods take as `&mut self`, moves copy
+values, and nothing is freed by hand — `fid run examples/tour/04_game.fd`
+prints a fixed demo game.

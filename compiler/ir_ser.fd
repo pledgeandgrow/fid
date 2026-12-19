@@ -140,7 +140,7 @@ pub fn iw_irtype(b: &mut AwBuf, t: IrType) {
         }
     }
 }
-pub fn ir_irtype(r: &mut ArBuf) -> IrType {
+fn ir_irtype_uninterned(r: &mut ArBuf) -> IrType {
     var t: i64 = ar_i64(r);
     if t == 0 {
         return IrType::I8;
@@ -208,6 +208,12 @@ pub fn ir_irtype(r: &mut ArBuf) -> IrType {
     }
     r.ok = false;
     return IrType::Void;
+}
+
+/// Cache replay enters the same canonical table as fresh lowering. Numeric
+/// ids remain process-local; the bytes continue to carry structural content.
+pub fn ir_irtype(r: &mut ArBuf) -> IrType {
+    return ir_type_intern(ir_irtype_uninterned(r));
 }
 
 fn iw_region(b: &mut AwBuf, rg: Region) {
@@ -2927,8 +2933,10 @@ pub fn mec_finish() {
 // A one-line change to a function misses for it and for the functions that
 // name it, transitively; the rest replay. Off (the passes run, nothing is
 // read or written) with FID_IROPT_STATS (its counters count every pass),
-// --validate, inline remarks, a profile (pgo_active: the passes read its
-// counts), paramrange (ranges come from callers), FID_LIBFACTS_IN.
+// --validate, inline remarks, paramrange (ranges come from callers),
+// FID_LIBFACTS_IN. A profile's call counts are folded into the cache key
+// (iropt.fd iro_imc_salt), so a profile change misses and replays, but the
+// cache itself stays on.
 //
 // On by default for `fid emit -o <output>` (CB3, IMC_EMIT_DEFAULT):
 // `<output>.fides-irocache`; FID_IROCACHE=0 (off, no, none, false) or
@@ -2949,9 +2957,22 @@ pub const MEC_IROPT: i64 = 3;
 const IMC_MAGIC: i64 = 0x31434D49;
 const IMC_VERSION: i64 = 2;
 const IMC_MAX_ENTRIES: i64 = 20000;
-const IMC_MAX_BYTES: i64 = 64000000;
+// CS8: 64 -> 256 MiB: compiler-scale optimized IR overflowed the cap, so
+// the write evicted a fixed tail of entries and those functions missed on
+// every build, indistinguishable from key instability.
+const IMC_MAX_BYTES: i64 = 768000000;
 /// A function whose bytes are longer than this is not recorded.
-const IMC_MAX_FN_BYTES: i64 = 4000000;
+/// CS8: 4 -> 32 MiB: the compiler's mega-functions (the typechecker's and
+/// lowering's large matches) crossed the old cap, so they were keyed but
+/// never recordable: a fixed set re-optimized on every build.
+const IMC_MAX_FN_BYTES: i64 = 64000000;
+
+// Total serialized bytes recorded in one build. A byte lives in a Vec<i64>,
+// so it costs 8 bytes of memory: at compiler scale an unbounded memo adds
+// gigabytes on top of the compile itself and the emit dies out of memory.
+// Past the cap functions stay keyed but are not recorded, so they miss on
+// every build, exactly like a function too big for IMC_MAX_FN_BYTES.
+const IMC_MAX_REC_BYTES: i64 = 192000000;
 
 pub struct ImcEntry {
     pub key: i64,
@@ -2987,6 +3008,7 @@ var g_imc_new: Vec<ImcEntry> = Vec::new();
 var g_imc_hits: i64 = 0;
 var g_imc_misses: i64 = 0;
 var g_imc_kept: i64 = 0;
+var g_imc_rec_bytes: i64 = 0;
 var g_imc_nokey: i64 = 0;
 var g_imc_bad: i64 = 0;
 /// CB3: the functions this build ran the passes on (misses and unkeyed
@@ -3173,6 +3195,7 @@ pub fn imc_begin() -> bool {
     g_imc_hits = 0;
     g_imc_misses = 0;
     g_imc_kept = 0;
+    g_imc_rec_bytes = 0;
     g_imc_nokey = 0;
     g_imc_bad = 0;
     g_imc_ran = Vec::new();
@@ -3266,6 +3289,10 @@ pub fn imc_note(key: i64, name: str, pre_h: i64, f: IrFunction, changed: bool) -
     if bytes.len() == 0 || bytes.len() > IMC_MAX_FN_BYTES {
         return post;
     }
+    if g_imc_rec_bytes + bytes.len() > IMC_MAX_REC_BYTES {
+        return post;
+    }
+    g_imc_rec_bytes = g_imc_rec_bytes + bytes.len();
     var chk: i64 = imc_check_of(key, nh, post, 0, bytes.len(), &bytes, 0);
     g_imc_new.push(ImcEntry_new(key, nh, post, 0, 0 - 1, bytes.len(), chk, bytes));
     g_imc_kept = g_imc_kept + 1;
@@ -3362,49 +3389,128 @@ pub fn imc_finish() {
         }
         i = i + 1;
     }
-    var buf: Vec<i64> = g_imc_buf;
-    var b: AwBuf = awbuf_new();
-    aw_i64(&mut b, IMC_MAGIC);
-    aw_i64(&mut b, IMC_VERSION);
-    aw_i64(&mut b, inc_compiler_hash());
-    aw_i64(&mut b, keep.len());
-    i = 0;
-    while i < keep.len() {
-        var e: ImcEntry = keep.get(i);
-        aw_i64(&mut b, e.key);
-        aw_i64(&mut b, e.name_h);
-        aw_i64(&mut b, e.post);
-        aw_i64(&mut b, e.same);
-        aw_i64(&mut b, e.len);
-        var j: i64 = 0;
-        if e.off >= 0 {
-            while j < e.len {
-                aw_u8(&mut b, buf.get(e.off + j));
-                j = j + 1;
-            }
-        } else {
-            while j < e.len {
-                aw_u8(&mut b, e.bytes.get(j));
-                j = j + 1;
-            }
-        }
-        aw_i64(&mut b, e.chk);
-        i = i + 1;
-    }
-    var out: Vec<i64> = awbuf_bytes(&b);
     // written whole under another name first: a reader never sees half a file
     var tmp: str = g_imc_path + "." + int_to_str(p_getpid()) + ".tmp";
-    if p_file_write_vec(tmp, out) >= 0 {
-        if p_rename(tmp, g_imc_path) != 0 {
-            // Windows' rename does not replace a file
-            p_file_delete(g_imc_path);
+    if total < 32000000 {
+        var buf: Vec<i64> = g_imc_buf;
+        var b: AwBuf = awbuf_new();
+        aw_i64(&mut b, IMC_MAGIC);
+        aw_i64(&mut b, IMC_VERSION);
+        aw_i64(&mut b, inc_compiler_hash());
+        aw_i64(&mut b, keep.len());
+        i = 0;
+        while i < keep.len() {
+            var e: ImcEntry = keep.get(i);
+            aw_i64(&mut b, e.key);
+            aw_i64(&mut b, e.name_h);
+            aw_i64(&mut b, e.post);
+            aw_i64(&mut b, e.same);
+            aw_i64(&mut b, e.len);
+            var j: i64 = 0;
+            if e.off >= 0 {
+                while j < e.len {
+                    aw_u8(&mut b, buf.get(e.off + j));
+                    j = j + 1;
+                }
+            } else {
+                while j < e.len {
+                    aw_u8(&mut b, e.bytes.get(j));
+                    j = j + 1;
+                }
+            }
+            aw_i64(&mut b, e.chk);
+            i = i + 1;
+        }
+        var out: Vec<i64> = awbuf_bytes(&b);
+        if p_file_write_vec(tmp, out) >= 0 {
             if p_rename(tmp, g_imc_path) != 0 {
-                p_file_delete(tmp);
+                // Windows' rename does not replace a file
+                p_file_delete(g_imc_path);
+                if p_rename(tmp, g_imc_path) != 0 {
+                    p_file_delete(tmp);
+                }
             }
         }
+        // what was written is the memo now (offsets into these bytes)
+        imc_parse(out);
+        return;
     }
-    // what was written is the memo now (offsets into these bytes)
-    imc_parse(out);
+    // big memo: a Vec<i64> of bytes costs 8 bytes of memory per byte, so the
+    // one-shot buffer above out-of-memory's at compiler scale. Stream instead:
+    // small fixed fields plus small entries through a bounded scratch, big new
+    // entries appended whole. Entries written this way are not re-parsed, so a
+    // process that compiles again only reuses what the file held at the start.
+    var hdr: Vec<i64> = Vec::new();
+    imc_le(&mut hdr, IMC_MAGIC);
+    imc_le(&mut hdr, IMC_VERSION);
+    imc_le(&mut hdr, inc_compiler_hash());
+    imc_le(&mut hdr, keep.len());
+    if p_file_write_vec(tmp, hdr) < 0 {
+        return;
+    }
+    var scratch: Vec<i64> = Vec::new();
+    var buf2: Vec<i64> = g_imc_buf;
+    i = 0;
+    while i < keep.len() {
+        var e2: ImcEntry = keep.get(i);
+        imc_le(&mut scratch, e2.key);
+        imc_le(&mut scratch, e2.name_h);
+        imc_le(&mut scratch, e2.post);
+        imc_le(&mut scratch, e2.same);
+        imc_le(&mut scratch, e2.len);
+        var j2: i64 = 0;
+        if e2.off >= 0 {
+            while j2 < e2.len {
+                scratch.push(buf2.get(e2.off + j2));
+                j2 = j2 + 1;
+                if scratch.len() > 4000000 {
+                    imc_flush(tmp, &mut scratch);
+                }
+            }
+        } else if e2.len >= 1048576 {
+            imc_flush(tmp, &mut scratch);
+            var _big: i64 = p_file_append_vec(tmp, e2.bytes);
+        } else {
+            while j2 < e2.len {
+                scratch.push(e2.bytes.get(j2));
+                j2 = j2 + 1;
+                if scratch.len() > 4000000 {
+                    imc_flush(tmp, &mut scratch);
+                }
+            }
+        }
+        imc_le(&mut scratch, e2.chk);
+        if scratch.len() > 4000000 {
+            imc_flush(tmp, &mut scratch);
+        }
+        i = i + 1;
+    }
+    imc_flush(tmp, &mut scratch);
+    if p_rename(tmp, g_imc_path) != 0 {
+        // Windows' rename does not replace a file
+        p_file_delete(g_imc_path);
+        if p_rename(tmp, g_imc_path) != 0 {
+            p_file_delete(tmp);
+        }
+    }
+}
+
+fn imc_le(v: &mut Vec<i64>, x: i64) {
+    var w: i64 = x;
+    var i: i64 = 0;
+    while i < 8 {
+        v.push(w & 255);
+        w = w >> 8;
+        i = i + 1;
+    }
+}
+
+fn imc_flush(path: str, v: &mut Vec<i64>) {
+    if v.len() == 0 {
+        return;
+    }
+    var _w: i64 = p_file_append_vec(path, v);
+    v.clear();
 }
 
 // --- A whole module, to a file and back (llvm-roadmap RL10) ---

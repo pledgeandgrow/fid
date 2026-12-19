@@ -314,8 +314,8 @@ binary64 third), not by the suite test: two backends break it (§21, M22).
   `@wrapping` and in casts (I1: 3·10^9 squared, divided by 7, the
   remainder; all values fit in i64).
 - **I-wide.** In particular a value outside range(i64) is a value of
-  `i128` (i64::MAX + 1 does not overflow). The compiler breaks this (§21,
-  D20): `tests/verify/bugs/d20_i128_wide.fd`.
+  `i128` (i64::MAX + 1 does not overflow). The compiler broke this until
+  Dec 18 (§21, D20; proposal 0010): `tests/verify/bugs/d20_i128_wide.fd`.
 
 ## 12. Arrays and tuples (§3.2, §8.1)
 
@@ -498,9 +498,9 @@ value whose branch is an `if` (M2), `println` of a u64 ≥ 2^63 (M3),
 A-val), `f32` rounding (M22), an enum copy losing its tag under dead store
 elimination (M23, E-value), saturating float casts (D21), string-key order
 (D22) and `async fn` interleaving on `run` (D23, Y-call). All were fixed on
-Dec 3 (CN18) and pass on run, ccompile, emit and `--nat`. Open: `i128` /
-`u128` (D20, I-wide) have no 128-bit representation below the type checker;
-until proposal 0010 is built the compiler rejects them (E020).
+Dec 3 (CN18) and pass on run, ccompile, emit and `--nat`. `i128` / `u128`
+(D20, I-wide) are two-word values since Dec 18 (proposal 0010); what that
+leaves out is known-bugs 2c.10.
 
 ## 22. What is left
 

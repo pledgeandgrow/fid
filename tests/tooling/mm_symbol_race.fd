@@ -1,0 +1,66 @@
+// MM5: concurrent lexer/symbol canonicalization and exact atomic diagnostics.
+// Run with FID_STR_INTERN_STATS=1. On the C runtime all equal names must also
+// have equal addresses; interpreter/native fallback checks bytes and counters.
+// Expected output:
+// workers: 800
+// requests: 3200
+// static results: checked
+use core;
+use compiler::lexer;
+use compiler::sym;
+use compiler::token;
+
+fn worker() -> i64 {
+    var ok: i64 = 0;
+    var i: i64 = 0;
+    while i < 200 {
+        var text: str = "shared_" + int_to_str(i);
+        var a: str = sym_intern(text);
+        var b: str = sym_intern("shared_" + int_to_str(i));
+        var good: bool = a == b;
+        if sym_runtime_on() {
+            good = good && (a as i64) == (b as i64);
+        }
+        var lx: Lexer = Lexer::new("repeated repeated");
+        var ts: Vec<Token> = lx.tokenize();
+        if ts.len() >= 2 {
+            match ts.get(0).kind {
+                TokenKind::Ident(x) => {
+                    match ts.get(1).kind {
+                        TokenKind::Ident(y) => {
+                            good = good && x == "repeated" && y == x;
+                            if sym_runtime_on() {
+                                good = good && (x as i64) == (y as i64);
+                            }
+                        }
+                        _ => { good = false; }
+                    }
+                }
+                _ => { good = false; }
+            }
+        } else {
+            good = false;
+        }
+        if good { ok = ok + 1; }
+        i = i + 1;
+    }
+    return ok;
+}
+
+fn main() -> i64 {
+    val t0 = spawn worker();
+    val t1 = spawn worker();
+    val t2 = spawn worker();
+    val t3 = spawn worker();
+    var total: i64 = (await t0) + (await t1) + (await t2) + (await t3);
+    println("workers: " + int_to_str(total));
+    println("requests: " + int_to_str(sym_calls()));
+    println("static results: checked");
+    if total != 800 || sym_calls() != 3200 {
+        return 1;
+    }
+    if sym_runtime_on() && sym_static_results() != 3200 {
+        return 1;
+    }
+    return 0;
+}

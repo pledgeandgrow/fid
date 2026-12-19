@@ -1,6 +1,6 @@
 # 0010: 128-bit integers (`i128`, `u128`)
 
-- **Status:** draft. The runtime half is written but not yet run (`stdlib/wide.fd`, `tests/bootstrap/test_d20_wide_lib.fd`); the lowering is not written, so the type checker rejects `i128`/`u128` (E020).
+- **Status:** built in part (Dec 18). The runtime (`stdlib/wide.fd`) and the lowering (`compiler/lower.fd`, "128-bit integers") are written; `i128`/`u128` compute on 128 bits on run, emit, `--nat` and ccompile (`tests/bootstrap/test_i128_basic.fd`, `test_i128_literals.fd`). Not built: literals over 64 bits, float casts, comptime folding, FFI (see "As built"). The suites, the leak gate and the fixpoint were not run with it.
 - **Problem:** reference §3.1 says `i128` and `u128` are 128-bit integers,
   but the compiler computes them on one 64-bit word.
   `compiler/ir.fd` (`Type::I128 => IrType::I64`,
@@ -67,7 +67,42 @@ When the lowering half lands, these functions move into `stdlib/core.fd`
 under the `__i128_*` names the lowering calls, and `wide.fd` keeps the
 public names as thin wrappers.
 
-## The lowering (not written)
+## As built (Dec 18)
+
+The lowering follows the plan below with these differences:
+
+- **Where the code is.** The `__i128_*` / `__u128_*` functions stayed in
+  `stdlib/wide.fd` (not core), on two structs of their own, `__I128` and
+  `__U128`, so the two signednesses are different types. The parser writes
+  `i128`/`u128` as those names and imports `wide` for a program that uses
+  them (as it does `slice`); a program that names neither type gets none of
+  it, and its lowering is unchanged (`g_lw_wide_on`).
+- **Operators** are rewritten at the AST: `a + b` becomes the expression
+  `__i128_add(a, b)` and is lowered as any call (`Lowerer_wide_binop`).
+  Compares are `__i128_lt` and its kin, not one `cmp`.
+- **Literals.** A decimal or `0x` literal past 64 bits is rewritten by the
+  lexer (`wide_number`) to `__i128_lit("digits")`, or `__u128_lit` when it
+  does not fit an i128: wide.fd reads the digits when the expression runs.
+  A narrower integer is widened where a 128-bit one is expected
+  (`Lowerer_wide_value`): a declaration, an assignment, an argument, a
+  result, a field, a tuple element, an enum payload, a `Vec` or map element.
+- **Type rules** (`typechecker.fd:tc_wide_kind`): a narrower integer widens
+  by itself; narrowing, `i128` ↔ `u128` and mixing the two in an operator
+  need `as`. Float casts are `__i128_to_f64` / `__i128_from_f64` (toward
+  zero, saturating).
+- **Printing.** `print`, `println` and an f-string show the decimal text
+  (`Lowerer_wide_text`); a format spec goes to `__i128_fmt`, which lays
+  the digits out through core's `fstr_fmt_digits`.
+- **comptime (step 7)** is the skip the plan names: a `comptime` value
+  declared 128-bit is left to run time (`comptime_eval.fd:ct_wide_decl`).
+- **FFI (step 8).** An `extern "C"` signature with a 128-bit type is a type
+  error with a Fix line.
+- **Errors** name the types `i128` / `u128` (`compiler.fd:enrich_wide_names`).
+- **Not built:** a hash of both words written for the purpose (a 128-bit
+  map key goes through the struct-key path of RT5), and folding of 128-bit
+  constants at compile time.
+
+## The lowering (the plan)
 
 1. **Types.** `compiler/ir.fd`'s two maps send `Type::I128`/`U128` to the
    struct type of `W128`, not to `I64`/`U64`. A struct is laid out by

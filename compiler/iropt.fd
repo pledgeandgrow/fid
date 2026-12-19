@@ -43,7 +43,7 @@ use compiler::ir_ser;
 use compiler::pgo;
 use compiler::irverify;
 /// Largest callee (instructions, its return included) that is inlined.
-const IRO_INLINE_MAX: i64 = 16;
+const IRO_INLINE_MAX: i64 = 32;
 /// SP2: per-pass times of the last iropt_native for the --time table
 /// (compiler.fd time_mark adds them under its "iropt" row).
 pub var g_iro_time_on: bool = false;
@@ -849,14 +849,14 @@ pub fn iropt_native(module: &mut IrModule) {
     if (imc_prm_env as i64) != 0 && imc_prm_env == "0" && peir_prm_wanted() {
         imc_prm_ok = false;
     }
-    var imc_on: bool = !stats && !tv_on() && !g_iro_remarks_on && !pgo_active() && imc_prm_ok && !imc_env_set("FID_LIBFACTS_IN") && imc_begin();
+    var imc_on: bool = !stats && !tv_on() && !g_iro_remarks_on && imc_prm_ok && !imc_env_set("FID_LIBFACTS_IN") && imc_begin();
     var imc_salt: i64 = 0;
     var imc: IroImc = iro_imc_empty();
     if imc_on {
         tm0 = iro_mod_sample_clock(module, "irocache", timing);
         var imc_flags: i64 = iro_imc_bit(on_fold, 0) + iro_imc_bit(on_simplify, 1) + iro_imc_bit(on_branch, 2) + iro_imc_bit(on_facts, 3) + iro_imc_bit(on_sccp, 4) + iro_imc_bit(on_promote, 5) + iro_imc_bit(on_devirt, 6) + iro_imc_bit(on_cdev, 7) + iro_imc_bit(on_dse, 8) + iro_imc_bit(on_quiet, 9) + iro_imc_bit(on_dce, 10) + iro_imc_bit(on_tail, 11) + iro_imc_bit(on_gvn, 12) + iro_imc_bit(on_licm, 13) + iro_imc_bit(on_iv, 14) + iro_imc_bit(on_version, 15) + iro_imc_bit(on_guardcall, 16) + iro_imc_bit(on_nowrite, 17) + iro_imc_bit(has_main, 18) + iro_imc_bit(licm_masks.len() > 0, 19) + iro_imc_bit(quiet_masks.len() > 0, 20) + iro_imc_bit(on_rotate, 21) + iro_imc_bit(on_dalloca, 22) + iro_imc_bit(on_tagcse, 23);
         imc_salt = iro_imc_salt(module, imc_flags);
-        imc = iro_imc_prepare(module, reach, has_main);
+        imc = iro_imc_prepare(module, reach, has_main, imc_salt);
         iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "irocache", timing, tm0, module);
         iro_verify_each(module, "irocache");
     }
@@ -1313,11 +1313,15 @@ pub struct IroImc {
     pub mark: Vec<i64>,
     pub gen: i64,
     pub budget: i64,
+    // CS8: the memo key of the function at each position, computed once by
+    // hash-chaining over the call graph (iro_imc_chain); 0 where the loop
+    // does not run.
+    pub chain: Vec<i64>,
 }
 
 fn iro_imc_empty() -> IroImc {
     return IroImc {
-        pre_h: Vec::new(), refs: Vec::new(), ext: Vec::new(), runs: Vec::new(), mark: Vec::new(), gen: 0, budget: 0
+        pre_h: Vec::new(), refs: Vec::new(), ext: Vec::new(), runs: Vec::new(), mark: Vec::new(), gen: 0, budget: 0, chain: Vec::new()
     };
 }
 
@@ -1397,7 +1401,198 @@ fn iro_imc_refs(module: &IrModule, f: &IrFunction, out: &mut Vec<i64>) -> i64 {
 /// The memo's view of `module` before the loop (`reach`: what the loop
 /// runs on when `has_main`). Hashes every function the loop runs on now,
 /// before it changes any.
-fn iro_imc_prepare(module: &IrModule, reach: i64, has_main: bool) -> IroImc {
+/// CS8: one function's own contribution to its memo key: the content hash
+/// before the passes, its name, the hash of the names it uses the module
+/// does not define, whether the loop runs the passes on it, and its LF10
+/// parameter/return facts. The same ingredients the old per-closure key
+/// mixed per member.
+@wrapping
+fn iro_imc_selfh(imc: &IroImc, module: &IrModule, m2: i64) -> i64 {
+    var ph: i64 = imc.pre_h.get(m2);
+    if ph == 0 {
+        ph = mec_fn_hash(module.functions.get(m2).func);
+    }
+    var h: i64 = mec_mix(51, ph);
+    h = mec_mix(h, imc_hs(module.functions.get(m2).name));
+    h = mec_mix(h, imc.ext.get(m2));
+    h = mec_mix(h, imc.runs.get(m2));
+    val facts: Vec<i64> = peir_prm_facts(module.functions.get(m2).name);
+    var fk: i64 = 0;
+    while fk < facts.len() {
+        h = mec_mix(h, facts.get(fk));
+        fk = fk + 1;
+    }
+    return h;
+}
+
+/// CS8: the memo keys of every function in one pass over the call graph,
+/// replacing the per-function transitive-closure walks (which cost
+/// O(functions x closure size) and so were budget-capped, leaving most of
+/// a compiler-scale module unkeyed). key(F) mixes F's own contribution
+/// with those of the functions it names, transitively, through recursion:
+/// the strongly connected components of the reference graph are computed
+/// (iterative Tarjan), the condensation is a DAG, and Tarjan's completion
+/// order is its reverse topological order, so a component's external
+/// dependencies are always done before it. Inside a component every
+/// member's key folds every member's own contribution plus the component's
+/// external dependencies: a conservative over-approximation (a member's
+/// key may change when another member's dependency does, never the
+/// inverse), exactly what a cache key may be. The pre-pass content hashes
+/// suffice although the passes read partly optimized callees: those
+/// bodies are deterministic functions of the pre-pass content the chain
+/// captures. Total work is O(V + E) instead of quadratic; no budget.
+@wrapping
+fn iro_imc_chain(imc: &mut IroImc, module: &IrModule, salt: i64) {
+    var n: i64 = imc.refs.len();
+    var chain: Vec<i64> = Vec::new();
+    var ci: i64 = 0;
+    while ci < n {
+        chain.push(0);
+        ci = ci + 1;
+    }
+    if n == 0 {
+        imc.chain = chain;
+        return;
+    }
+    // iterative Tarjan. Per node: index, lowlink, onstack, component id.
+    var index: Vec<i64> = Vec::new();
+    var low: Vec<i64> = Vec::new();
+    var onst: Vec<i64> = Vec::new();
+    var comp: Vec<i64> = Vec::new();
+    var vi: i64 = 0;
+    while vi < n {
+        index.push(-1);
+        low.push(0);
+        onst.push(0);
+        comp.push(-1);
+        vi = vi + 1;
+    }
+    var st: Vec<i64> = Vec::new();
+    var ncomp: i64 = 0;
+    var next_index: i64 = 0;
+    // members per component, in completion order
+    var members: Vec<Vec<i64>> = Vec::new();
+    var start: i64 = 0;
+    while start < n {
+        if index.get(start) != -1 {
+            start = start + 1;
+            continue;
+        }
+        // explicit DFS frames: (node, next child position), flattened
+        var fr_node: Vec<i64> = Vec::new();
+        var fr_pos: Vec<i64> = Vec::new();
+        index.set(start, next_index);
+        low.set(start, next_index);
+        next_index = next_index + 1;
+        st.push(start);
+        onst.set(start, 1);
+        fr_node.push(start);
+        fr_pos.push(0);
+        while fr_node.len() > 0 {
+            var v: i64 = fr_node.get(fr_node.len() - 1);
+            var pos: i64 = fr_pos.get(fr_pos.len() - 1);
+            var rs: Vec<i64> = imc.refs.get(v);
+            if pos < rs.len() {
+                fr_pos.set(fr_pos.len() - 1, pos + 1);
+                var w: i64 = rs.get(pos);
+                if w < 0 || w >= n {
+                    continue;
+                }
+                if index.get(w) == -1 {
+                    index.set(w, next_index);
+                    low.set(w, next_index);
+                    next_index = next_index + 1;
+                    st.push(w);
+                    onst.set(w, 1);
+                    fr_node.push(w);
+                    fr_pos.push(0);
+                } else {
+                    if onst.get(w) == 1 && index.get(w) < low.get(v) {
+                        low.set(v, index.get(w));
+                    }
+                }
+            } else {
+                fr_node.pop();
+                fr_pos.pop();
+                if fr_node.len() > 0 {
+                    var u: i64 = fr_node.get(fr_node.len() - 1);
+                    if low.get(v) < low.get(u) {
+                        low.set(u, low.get(v));
+                    }
+                }
+                if low.get(v) == index.get(v) {
+                    // v roots a component: pop the stack to it
+                    var mem: Vec<i64> = Vec::new();
+                    var x: i64 = -1;
+                    while x != v {
+                        x = st.get(st.len() - 1);
+                        st.pop();
+                        onst.set(x, 0);
+                        comp.set(x, ncomp);
+                        mem.push(x);
+                    }
+                    members.push(mem);
+                    ncomp = ncomp + 1;
+                }
+            }
+        }
+        start = start + 1;
+    }
+    // propagate over the condensation. Components complete in reverse
+    // topological order, so walking members in order meets every external
+    // dependency already chained. Dedupe a component's external successors
+    // with the mark/generation pair.
+    var ownh: Vec<i64> = Vec::new();
+    var oi: i64 = 0;
+    while oi < n {
+        ownh.push(0);
+        oi = oi + 1;
+    }
+    var k: i64 = 0;
+    while k < members.len() {
+        var mem2: Vec<i64> = members.get(k);
+        imc.gen = imc.gen + 1;
+        var gen2: i64 = imc.gen;
+        var ext_acc: i64 = 0;
+        var mi2: i64 = 0;
+        while mi2 < mem2.len() {
+            var m3: i64 = mem2.get(mi2);
+            var rs2: Vec<i64> = imc.refs.get(m3);
+            var ri2: i64 = 0;
+            while ri2 < rs2.len() {
+                var c2: i64 = rs2.get(ri2);
+                if c2 >= 0 && c2 < n && comp.get(c2) != k && imc.mark.get(c2) != gen2 {
+                    imc.mark.set(c2, gen2);
+                    ext_acc = ext_acc + chain.get(c2);
+                }
+                ri2 = ri2 + 1;
+            }
+            mi2 = mi2 + 1;
+        }
+        // fold the members' own contributions, commutatively
+        var self_acc: i64 = 0;
+        mi2 = 0;
+        while mi2 < mem2.len() {
+            var m4: i64 = mem2.get(mi2);
+            if ownh.get(m4) == 0 {
+                ownh.set(m4, iro_imc_selfh(imc, module, m4));
+            }
+            self_acc = self_acc + ownh.get(m4);
+            mi2 = mi2 + 1;
+        }
+        var shared: i64 = mec_mix(salt, mec_mix(self_acc, ext_acc));
+        mi2 = 0;
+        while mi2 < mem2.len() {
+            var m5: i64 = mem2.get(mi2);
+            chain.set(m5, mec_key(MEC_IROPT, ownh.get(m5), shared));
+            mi2 = mi2 + 1;
+        }
+        k = k + 1;
+    }
+    imc.chain = chain;
+}
+
+fn iro_imc_prepare(module: &IrModule, reach: i64, has_main: bool, salt: i64) -> IroImc {
     var m: IroImc = iro_imc_empty();
     m.budget = IRO_IMC_BUDGET;
     var j: i64 = 0;
@@ -1417,65 +1612,108 @@ fn iro_imc_prepare(module: &IrModule, reach: i64, has_main: bool) -> IroImc {
         }
         j = j + 1;
     }
+    iro_imc_chain(&mut m, module, salt);
     return m;
 }
 
 /// The run's switches (`flags`, iropt_native) and the module's tables a
 /// per-function pass may consult: the environment the passes read, the
 /// trait tables, externs, C callbacks, globals and struct names.
+// CS7: order-insensitive entry accumulation wraps on purpose.
+@wrapping
+@wrapping
 fn iro_imc_salt(module: &IrModule, flags: i64) -> i64 {
     var h: i64 = mec_mix(MEC_IROPT, flags);
     h = mec_mix(h, imc_env_h("FID_IROPT_OFF"));
     h = mec_mix(h, imc_env_h("FID_IROPT_ON"));
     h = mec_mix(h, imc_env_h("FID_SWITCH"));
+    // D.2: fold the PGO profile into the salt so different profiles get
+    // different cache keys (a hot call site inlines more aggressively).
+    // Off (no profile) contributes nothing; on, each function's call count
+    // is mixed in name order for determinism.
+    if pgo_active() && g_pgo_names.len() > 0 {
+        var pacc: i64 = 0;
+        var pi: i64 = 0;
+        while pi < g_pgo_names.len() {
+            var pn: str = g_pgo_names.get(pi);
+            var pc: i64 = pgo_count(pn);
+            pacc = mec_mix(pacc, imc_hs(pn));
+            pacc = mec_mix(pacc, pc);
+            pi = pi + 1;
+        }
+        h = mec_mix(h, pacc);
+        h = mec_mix(h, 29);
+    }
     var i: i64 = 0;
+    var acc: i64 = 0;
     while i < module.trait_methods.len() {
         var tm: StringVecStr = module.trait_methods.get(i);
-        h = mec_mix(h, imc_hs(tm.name));
+        var eh2: i64 = mec_mix(7, imc_hs(tm.name));
         var j: i64 = 0;
         while j < tm.items.len() {
-            h = mec_mix(h, imc_hs(tm.items.get(j)));
+            eh2 = mec_mix(eh2, imc_hs(tm.items.get(j)));
             j = j + 1;
         }
+        acc = acc + eh2;
         i = i + 1;
     }
+    h = mec_mix(h, acc);
     h = mec_mix(h, 11);
+    // CS7: the module tables are mixed order-insensitively: each entry is
+    // hashed on its own and the entry hashes are summed (wrapping, so
+    // commutative) before one mix. Lowering builds these tables in
+    // discovery order and the lowered-IR cache's replay rebuilds them in
+    // replay order; the vector order carries no meaning for the passes,
+    // but an order-sensitive salt flipped every memo key on the first
+    // cached build (the "unstable keys" of the memory inventory were this,
+    // not nondeterminism).
+    acc = 0;
     i = 0;
     while i < module.trait_impls.len() {
         var ti: StringVecStr = module.trait_impls.get(i);
-        h = mec_mix(h, imc_hs(ti.name));
+        var eh: i64 = mec_mix(11, imc_hs(ti.name));
         var j2: i64 = 0;
         while j2 < ti.items.len() {
-            h = mec_mix(h, imc_hs(ti.items.get(j2)));
+            eh = mec_mix(eh, imc_hs(ti.items.get(j2)));
             j2 = j2 + 1;
         }
+        acc = acc + eh;
         i = i + 1;
     }
+    h = mec_mix(h, acc);
     h = mec_mix(h, 13);
+    acc = 0;
     i = 0;
     while i < module.extern_functions.len() {
         var ex: StringVecIrType = module.extern_functions.get(i);
-        h = mec_mix(mec_mix(h, imc_hs(ex.name)), ex.params.len());
+        acc = acc + mec_mix(mec_mix(13, imc_hs(ex.name)), ex.params.len());
         i = i + 1;
     }
+    h = mec_mix(h, acc);
     h = mec_mix(h, 17);
+    acc = 0;
     i = 0;
     while i < module.c_callbacks.len() {
-        h = mec_mix(h, imc_hs(module.c_callbacks.get(i)));
+        acc = acc + mec_mix(17, imc_hs(module.c_callbacks.get(i)));
         i = i + 1;
     }
+    h = mec_mix(h, acc);
     h = mec_mix(h, 19);
+    acc = 0;
     i = 0;
     while i < module.globals.len() {
-        h = mec_mix(h, imc_hs(module.globals.get(i).name));
+        acc = acc + mec_mix(19, imc_hs(module.globals.get(i).name));
         i = i + 1;
     }
+    h = mec_mix(h, acc);
     h = mec_mix(h, 23);
+    acc = 0;
     i = 0;
     while i < module.struct_layouts.len() {
-        h = mec_mix(h, imc_hs(module.struct_layouts.get(i).name));
+        acc = acc + mec_mix(23, imc_hs(module.struct_layouts.get(i).name));
         i = i + 1;
     }
+    h = mec_mix(h, acc);
     return h;
 }
 
@@ -1487,65 +1725,13 @@ fn iro_imc_salt(module: &IrModule, flags: i64) -> i64 {
 /// is `i` (a member before `i` is seen by the passes after its own passes,
 /// one after it before).
 fn iro_imc_key(imc: &mut IroImc, module: &IrModule, i: i64, salt: i64) -> i64 {
-    if imc.budget <= 0 || i < 0 || i >= imc.pre_h.len() {
+    // CS8: the key is the precomputed chain hash (iro_imc_chain): the same
+    // content the closure walk mixed, propagated over the call graph in
+    // O(V + E) once per build instead of a budget-capped walk per function.
+    if i < 0 || i >= imc.chain.len() {
         return 0;
     }
-    var own: i64 = imc.pre_h.get(i);
-    if own == 0 {
-        return 0;
-    }
-    imc.gen = imc.gen + 1;
-    var gen: i64 = imc.gen;
-    var members: Vec<i64> = Vec::new();
-    members.push(i);
-    imc.mark.set(i, gen);
-    var q: i64 = 0;
-    while q < members.len() {
-        var rs: Vec<i64> = imc.refs.get(members.get(q));
-        var k: i64 = 0;
-        while k < rs.len() {
-            var c: i64 = rs.get(k);
-            if c >= 0 && c < imc.mark.len() && imc.mark.get(c) != gen {
-                imc.mark.set(c, gen);
-                members.push(c);
-            }
-            k = k + 1;
-        }
-        imc.budget = imc.budget - rs.len() - 1;
-        if imc.budget <= 0 {
-            return 0;
-        }
-        q = q + 1;
-    }
-    members.sort();
-    var h: i64 = mec_mix(salt, members.len());
-    var mi: i64 = 0;
-    while mi < members.len() {
-        var m2: i64 = members.get(mi);
-        var ph: i64 = imc.pre_h.get(m2);
-        if ph == 0 {
-            // the loop does not run on it: its IR now is its IR before
-            ph = mec_fn_hash(module.functions.get(m2).func);
-            imc.pre_h.set(m2, ph);
-        }
-        h = mec_mix(h, ph);
-        h = mec_mix(h, imc_hs(module.functions.get(m2).name));
-        h = mec_mix(h, imc.ext.get(m2));
-        h = mec_mix(h, imc.runs.get(m2));
-        // FC113: the ranges LF10 gives its parameters (from every call of
-        // it, callers outside this closure included) and its return
-        val facts: Vec<i64> = peir_prm_facts(module.functions.get(m2).name);
-        var fk: i64 = 0;
-        while fk < facts.len() {
-            h = mec_mix(h, facts.get(fk));
-            fk = fk + 1;
-        }
-        if m2 == i {
-            h = mec_mix(h, 7);
-        }
-        mi = mi + 1;
-    }
-    return mec_key(MEC_IROPT, own, h);
+    return imc.chain.get(i);
 }
 
 /// Run pass `name` on `f`, adding its time to the table when `stats`.
@@ -1962,6 +2148,38 @@ pub fn iro_inl_note(f: &IrFunction, callee: str, call_line: i64, body: Vec<str>,
         j = j + 1;
     }
     g_iro_inl_sites.push(f.name + "\t" + callee + "\t" + int_to_str(call_line) + "\t" + str_join(body, ",") + "\t" + str_join(after, ","));
+    // D.3: record the inlining decision for the summary
+    iro_inl_summary_note(f.name, callee, true, body.len());
+}
+
+/// D.3: caller -> list of "callee\tinlined\tbody_size", one line per call site
+/// seen during inlining. Serialized by iro_inl_summary_write, read by
+/// iro_inl_summary_read. Used by iro_inline_limit to bias decisions on
+/// incremental builds (ThinLTO-style: a callee inlined before is inlined
+/// again, one never inlined is skipped).
+var g_iro_inl_summary: i64 = 0;
+
+/// D.3: note that `caller` inlined (or did not inline) `callee` with `body_size`
+/// instructions. Called from iro_inl_note (inlined) and from iro_inline_function
+/// (not inlined, when the limit blocked it).
+pub fn iro_inl_summary_note(caller: str, callee: str, inlined: bool, body_size: i64) {
+    if g_iro_inl_summary == 0 {
+        g_iro_inl_summary = HashMap_new();
+    }
+    var key: i64 = imc_hs(caller + "\t" + callee);
+    var val: i64 = if inlined { body_size } else { 0 - body_size };
+    HashMap_insert(g_iro_inl_summary, key, val);
+}
+
+/// D.3: look up the recorded inlining decision for `caller` -> `callee`.
+/// Returns body_size if inlined, 0 - body_size if not inlined due to size,
+/// or 0 if no record exists.
+pub fn iro_inl_summary_lookup(caller: str, callee: str) -> i64 {
+    if g_iro_inl_summary == 0 {
+        return 0;
+    }
+    var key: i64 = imc_hs(caller + "\t" + callee);
+    return HashMap_get(g_iro_inl_summary, key);
 }
 
 /// A new instruction in `f` that is in no block yet.
@@ -2130,6 +2348,9 @@ fn iro_remap(inst: Inst, map: Vec<i64>) -> Inst {
 
 /// OP30: a callee the profiled run called at least this often is hot.
 const IRO_HOT_CALLS: i64 = 1000;
+/// OP30: a callee the profiled run called at least this often is very hot
+/// (deserves an even larger inline limit).
+const IRO_VERYHOT_CALLS: i64 = 10000;
 /// OP30: with a profile, a callee the run never called is inlined only up
 /// to this size (its call cost nothing in the run; its copy costs code).
 const IRO_INLINE_COLD_MAX: i64 = 8;
@@ -2138,18 +2359,36 @@ const IRO_INLINE_COLD_MAX: i64 = 8;
 /// FID_IROPT_OFF=inlinepgo), IRO_INLINE_MAX. With one (`--profile-use`,
 /// pgo.fd: a real run's call counts, loaded when it counts main), a
 /// callee the run never called IRO_INLINE_COLD_MAX, one it called
-/// IRO_HOT_CALLS times or more twice IRO_INLINE_MAX. When the profile
-/// counts blocks (pgo.fd pgo_site_calls), the calls weighed are those of
-/// the call site: the times the run entered block `site` (a block id, -1:
-/// unknown) of `caller`, so a call in a block the run never entered stays
-/// a call though the callee is hot elsewhere.
+/// IRO_HOT_CALLS times or more twice IRO_INLINE_MAX, one it called
+/// IRO_VERYHOT_CALLS times or more three times IRO_INLINE_MAX. When the
+/// profile counts blocks (pgo.fd pgo_site_calls), the calls weighed are
+/// those of the call site: the times the run entered block `site` (a block
+/// id, -1: unknown) of `caller`, so a call in a block the run never entered
+/// stays a call though the callee is hot elsewhere.
+///
+/// D.3: a previous build's summary (iro_inl_summary_lookup) overrides the
+/// profile: a callee inlined before keeps its full limit, one rejected for
+/// size keeps its cold limit.
 fn iro_inline_limit(callee: str, caller: str, site: i64) -> i64 {
+    var summary: i64 = iro_inl_summary_lookup(caller, callee);
+    if summary > 0 {
+        // inlined before: keep the full limit
+        return IRO_INLINE_MAX;
+    }
+    if summary < 0 {
+        // not inlined before due to size: keep it cold
+        return IRO_INLINE_COLD_MAX;
+    }
+    // no summary: fall through to PGO
     if pgo_count("main") <= 0 || iro_named_off(p_getenv("FID_IROPT_OFF"), "inlinepgo") {
         return IRO_INLINE_MAX;
     }
     var calls: i64 = pgo_site_calls(caller, site, callee);
     if calls == 0 {
         return IRO_INLINE_COLD_MAX;
+    }
+    if calls >= IRO_VERYHOT_CALLS {
+        return 3 * IRO_INLINE_MAX;
     }
     if calls >= IRO_HOT_CALLS {
         return 2 * IRO_INLINE_MAX;
@@ -2599,6 +2838,16 @@ fn iro_inline_function(module: &IrModule, f: &mut IrFunction) -> bool {
                                     OptIrFunction::Some(callee) => {
                                         // OP30: the call's block weighs it (a block profile)
                                         var body: IroBody = iro_body(&callee, f, blk.id);
+                                        // D.3: record the inlining decision for the summary
+                                        if body.ret < 0 {
+                                            var callee_size: i64 = 0;
+                                            var ci2: i64 = 0;
+                                            while ci2 < callee.blocks.len() {
+                                                callee_size = callee_size + callee.blocks.get(ci2).instructions.len();
+                                                ci2 = ci2 + 1;
+                                            }
+                                            iro_inl_summary_note(f.name, name, false, callee_size);
+                                        }
                                         if g_iro_remarks_on && body.ret < 0 {
                                             iro_remark_inline(f, &callee, iro_not_inlined_why(&callee, f, blk.id));
                                         }

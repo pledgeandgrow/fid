@@ -1,0 +1,69 @@
+// XT9 (docs/roadmap/target-roadmap.md): C functions of macOS system
+// libraries and frameworks, bound by name through dyld with no .tbd file
+// and no linker. The library a function comes from is the extern block's
+// `link`: none (or "c", "System") is libSystem, "Name.framework" (or
+// "framework:Name") is /System/Library/Frameworks/Name.framework/Name
+// (compiler/nat_obj.fd nat_macho_dylib_path). `fid emit --target
+// aarch64-macos|x86_64-macos` writes one LC_LOAD_DYLIB per library and one
+// bind per function into a pointer of __DATA (nat_macho_img), and each call
+// goes through that pointer with the platform's C convention.
+// One function of each: getpid (libSystem), CFAbsoluteTimeGetCurrent
+// (CoreFoundation: an f64 result), SecRandomCopyBytes (Security: a null
+// SecRandomRef is kSecRandomDefault; 0 is errSecSuccess).
+// Check: bash tests/nattools/xt9_frameworks_check.sh (the image's load
+// commands and binds on any host; the run itself on a Mac).
+// Expected output on macOS:
+// pid ok
+// time ok
+// random ok
+
+extern "C" {
+    fn getpid() -> i32;
+}
+
+extern "C" link "CoreFoundation.framework" {
+    fn CFAbsoluteTimeGetCurrent() -> f64;
+}
+
+extern "C" link "Security.framework" {
+    fn SecRandomCopyBytes(rnd: i64, count: i64, bytes: i64) -> i32;
+}
+
+@unsafe
+fn main() {
+    if getpid() > 0 {
+        println("pid ok");
+    } else {
+        println("pid BAD");
+    }
+    // seconds since Jan 1 2001: 2020 is past 599,000,000
+    val now: f64 = CFAbsoluteTimeGetCurrent();
+    if now > 599000000.0 {
+        println("time ok");
+    } else {
+        println("time BAD");
+    }
+    // 32 random bytes into a zeroed buffer: errSecSuccess, and not all zero
+    val buf: i64 = p_malloc(32);
+    var i: i64 = 0;
+    while i < 32 {
+        val z: *mut u8 = buf + i;
+        *z = 0;
+        i = i + 1;
+    }
+    val rc: i32 = SecRandomCopyBytes(0, 32, buf);
+    var any: i64 = 0;
+    i = 0;
+    while i < 32 {
+        val r: *mut u8 = buf + i;
+        val c: i64 = *r;
+        any = any | c;
+        i = i + 1;
+    }
+    p_free(buf);
+    if rc == 0 && any != 0 {
+        println("random ok");
+    } else {
+        println("random BAD");
+    }
+}

@@ -1,0 +1,84 @@
+// MM11-MM20: structural IR type identity and canonical cache replay.
+use core;
+use compiler::ast;
+use compiler::ir;
+use compiler::ir_ser;
+
+fn one_arg(name: str) -> Vec<Type> {
+    var args: Vec<Type> = Vec::new();
+    args.push(Type::Named(name));
+    return args;
+}
+
+fn main() -> i64 {
+    var a: IrType = lower_type(Type::Generic("Vec", one_arg("Item")));
+    var b: IrType = lower_type(Type::Generic("Vec", one_arg("Item")));
+    if !ir_type_eq(a, b) || ir_type_key(a) != ir_type_key(b) {
+        println("equal structures differ");
+        return 1;
+    }
+    if ir_type_interned_count() > 0 && ir_type_id(a) != ir_type_id(b) {
+        println("canonical id failed");
+        return 1;
+    }
+    var c: IrType = lower_type(Type::Generic("Vec", one_arg("Other")));
+    if ir_type_key(a) == ir_type_key(c) || (ir_type_interned_count() > 0 && ir_type_id(a) == ir_type_id(c)) {
+        println("different structures merged");
+        return 1;
+    }
+    var nested: IrType = ir_type_intern(IrType::Array(Box::new(IrType::Ptr(Box::new(a))), 7));
+    var w: AwBuf = AwBuf { bytes: Vec::new() };
+    iw_irtype(&mut w, nested);
+    var r: ArBuf = ArBuf { v: w.bytes, pos: 0, ok: true };
+    var decoded: IrType = ir_irtype(&mut r);
+    if !r.ok || ir_type_key(decoded) != ir_type_key(nested) || (ir_type_interned_count() > 0 && ir_type_id(decoded) != ir_type_id(nested)) {
+        println("cache replay changed identity");
+        return 1;
+    }
+    var variants: Vec<IrType> = Vec::new();
+    variants.push(IrType::I8);
+    variants.push(IrType::I16);
+    variants.push(IrType::I32);
+    variants.push(IrType::I64);
+    variants.push(IrType::U8);
+    variants.push(IrType::U16);
+    variants.push(IrType::U32);
+    variants.push(IrType::U64);
+    variants.push(IrType::F32);
+    variants.push(IrType::F64);
+    variants.push(IrType::Bool);
+    variants.push(IrType::Ptr(Box::new(IrType::I8)));
+    variants.push(IrType::Struct("S"));
+    variants.push(IrType::Array(Box::new(IrType::I8), 2));
+    variants.push(IrType::Void);
+    variants.push(IrType::Never);
+    variants.push(IrType::Opaque("O"));
+    var gargs: Vec<IrType> = Vec::new();
+    gargs.push(IrType::I8);
+    variants.push(IrType::Generic("G", gargs));
+    var keys: Vec<str> = Vec::new();
+    var vi: i64 = 0;
+    while vi < variants.len() {
+        var key: str = ir_type_key(variants.get(vi));
+        if str_len(key) == 0 || key != ir_type_key(variants.get(vi)) {
+            println("IR variant key not repeatable");
+            return 1;
+        }
+        var ki: i64 = 0;
+        while ki < keys.len() {
+            if keys.get(ki) == key {
+                println("different IR variants merged");
+                return 1;
+            }
+            ki = ki + 1;
+        }
+        keys.push(key);
+        vi = vi + 1;
+    }
+    println("all IR variants: unique and repeatable");
+    println("structural keys: stable");
+    println("cache replay: canonical");
+    println("types: " + int_to_str(ir_type_interned_count()) + " unique, " + int_to_str(ir_type_interned_hits()) + " hits");
+    ir_type_intern_close();
+    return 0;
+}

@@ -1522,7 +1522,11 @@ fn pe_dbg_site(fp0: i64, which: i64) -> i64 {
     var steps: i64 = 0;
     while fp != 0 && (fp & 7) == 0 && steps < 64 {
         var name: i64 = pe_fn_name_at(nat_frame_ret(fp) - 4);
-        fp = nat_frame_next(fp);
+        if pe_lib_edge(nat_frame_ret(fp) - 4) {
+            fp = 0;
+        } else {
+            fp = nat_frame_next(fp);
+        }
         steps = steps + 1;
         if name != 0 && !pe_is_rt_name(name) {
             if seen == which {
@@ -2607,6 +2611,56 @@ pub fn pe_rt_init() {
     pe_mp_env();
 }
 
+// XT69: a shared library (`fid build --shared`). The process is the
+// host's (a C program, a Java VM): the dynamic linker calls pe_lib_init
+// when the library is loaded (.init_array, before the globals'
+// initializers: nat_ir.fd ng_shared_roots), and pe_rt_init never runs.
+// [pe_lib_lo, pe_lib_hi) is the library's code; both 0 in an executable.
+var pe_lib_lo: i64 = 0;
+var pe_lib_hi: i64 = 0;
+
+/// XT69: the part of pe_rt_init's state a library has: the buffer the
+/// panic and crash messages, their numbers and the traces are written
+/// through (pe_sigbuf: without it a number in a message is written through
+/// address 0), the table of registered signals (p_signal), and the bounds
+/// of the library's code for the frame walks (pe_lib_edge). The heap and
+/// the thread block (a word of the library's data, not the thread
+/// pointer) are made by the first allocation, as in an executable. What is
+/// the host's stays as the host set it: no signal handler and no alternate
+/// signal stack are installed, the stack limit is not raised, and the
+/// limits and the profiler of the environment (FID_MEM_LIMIT, FID_PROF)
+/// are not started.
+pub fn pe_lib_init() {
+    if pe_sigbuf != 0 {
+        return;
+    }
+    pe_sigbuf = pert_malloc(32);
+    pe_sig_flags = pert_malloc(1024);
+    pe_zero(pe_sig_flags, 1024);
+    var tab: i64 = nat_fn_names();
+    var m: i64 = 0;
+    while pe_ld(tab + m * 16 + 8) != 0 {
+        m = m + 1;
+    }
+    if m == 0 {
+        // no table: every frame is past the edge
+        pe_lib_lo = 0;
+        pe_lib_hi = 1;
+    } else {
+        pe_lib_lo = pe_ld(tab);
+        pe_lib_hi = pe_ld(tab + m * 16);
+    }
+}
+
+/// XT69: in a library, is the return address `pc` outside its code? Then
+/// the frame above is the host's, which may keep no frame pointer: a walk
+/// of the stack ends there (the entry adapter of an exported function
+/// keeps a frame record, nat_ir.fd ng_cbx_adapter_x64, so every frame up
+/// to it is the library's own).
+fn pe_lib_edge(pc: i64) -> bool {
+    return pe_lib_hi != 0 && (pc < pe_lib_lo || pc >= pe_lib_hi);
+}
+
 fn pe_eprint_int(v: i64) {
     pe_fd_int(2, v);
 }
@@ -2928,6 +2982,9 @@ fn pe_ln_walk(fp0: i64, pass: i64) -> bool {
     while fp != 0 && (fp & 7) == 0 && k < 100000 {
         var pc: i64 = nat_frame_ret(fp) - 1;
         fp = nat_frame_next(fp);
+        if pe_lib_edge(pc) {
+            fp = 0;
+        }
         k = k + 1;
         if pc >= lo_code && pc < end_code {
             var lo: i64 = 0;
@@ -3020,6 +3077,9 @@ fn pe_trace_to(fd: i64, fp0: i64, head: bool) {
     while fp != 0 && (fp & 7) == 0 && k < 256 {
         var pc: i64 = nat_frame_ret(fp) - 4;
         fp = nat_frame_next(fp);
+        if pe_lib_edge(pc) {
+            fp = 0;
+        }
         k = k + 1;
         if pc >= lo_code && pc < end_code {
             var lo: i64 = 0;
@@ -3505,6 +3565,9 @@ pub fn pe_dbg_frame_print(fp0: i64) {
         var pc: i64 = nat_frame_ret(fp) - 4;
         // the frame of the function pc is in
         fp = nat_frame_next(fp);
+        if pe_lib_edge(pc) {
+            fp = 0;
+        }
         k = k + 1;
         if fp != 0 && pc >= lo_code && pc < end_code {
             var lo: i64 = 0;

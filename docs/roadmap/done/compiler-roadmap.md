@@ -410,6 +410,186 @@
       `scripts/verify/co2_trace.sh`). Left: file reads, sockets (net), the
       HTTP server side, sqlite; a `fid run --trace-spans` flag; parent/child
       span ids.
+<!-- archived Dec 7 2026 by scripts/roadmap-archive.py -->
+
+## Lowering and the IR (lower, ir, ssa, irverify, ir_ser)
+
+- [x] FC28. Reject or implement i128/u128 instead of narrowing them to 64 bits (M, bug).
+      Verified Dec 4 with build/r14 (a two-step build of the tree): test_fc28_i128_rejected_fail and test_fc28_i128_cast_rejected_fail are rejected with E020 on run, ccompile, emit and --nat; conformance s3_1_type_{i128,u128}_{rejected,holds} pass; reference §3.1 says i128/u128 are rejected until proposal 0010.
+      `lower_type` maps I128 to I64 and U128 to U64 (ir.fd:2966, :2981), known-bugs 2c.10, while reference.md:544-545 lists both without caveat.
+      Done when: `val x: u128 = 1 << 100; println(x >> 99);` prints 2 or is rejected with a coded error on every backend, and reference.md says which.
+- [x] FC35. Register `spawn` inside `spawn scope` with the scope's executor (M, feature).
+      Verified Dec 6 with build/batch50/c-built/fid-dev.exe (C-built, so interpreted tasks keep their scheduling): test_fc35_scope_own_tasks.fd passes on run and ccompile, as do test_spawn_scope.fd, test_spawn_scope_detached_thread.fd, test_spawn_scope_outer_thread.fd, test_spawn_detached.fd, test_cancellation.fd, test_bg196_scope_own_tasks.fd, test_bg199_spawn_scope_exit.fd and seven async tests (async, async_executor, async_interleave, async_threads, async_state, async_suspend, cn91_async) on both lanes. This covers the goal's C and interpreter requirement; the native runtimes remain outside it.
+      Verified Dec 4 with build/r16 (two-step build r15 -> r16a -> r16; `check compiler/main.fd` clean; conformance 1881/1885, the 4 known task-order/native-reference failures; leak gate 23/23; LSP probes, midend 114 ok, switch-check ok): test_fc35_scope_own_tasks.fd on ccompile prints the expected output 5 of 5 runs (it hung with r15). Not checked: the interpreter half, which needs a C-built fid as the reference (a natively built fid runs interpreted tasks to completion and the test times out); the native runtimes are unchanged.
+      `p_executor_spawn` is declared (lower.fd:4172) but never emitted; spawns in a scope still emit `p_thread_spawn` (:11139), and the join scans slots from the executor's start (codegen_c.fd:17293), catching tasks spawned by other threads.
+      Done when: a test where another thread spawns during an open scope shows the scope joins only its own tasks, on C and the interpreter.
+      Dec 4 (written, not yet built or run): lower.fd `Lowerer_spawn_call_ex`: a `spawn f(x)` expression inside a `spawn scope` opened in the same function (`Lowerer_ss_exec_here`: the top of scope_executor_stack and g_lw_ss_fn; not in a closure, not `spawn detached`, which sets g_lw_spawn_unscoped) is `p_executor_spawn(exec, entry, n, args..)`; `parallel` branches and raw p_thread_spawn calls are unchanged. C runtime (codegen_c.fd): a future-table slot records `owner` (the executor, 0 for p_thread_spawn) and `spawner` (a per-thread number, `__p_ft_self`); `p_executor_new` returns `P_EX_MAKE(serial, first slot)` (unique per executor); `__p_ft_scan` joins from the first slot only the slots whose owner is the executor or that the scanning thread spawned untagged (functions the scope calls), and keeps `__p_ft_lo` below the others; an executor value with no serial scans as before. Interpreter (interp.fd): p_executor_spawn is a task like p_thread_spawn's (it ran eagerly), marked with its executor (`g_itask_exec`, cleared by p_co_detach); p_executor_run_all/cancel/poll_all await, drop or count that executor's tasks only (run_all used to wait for nothing). Switch: `FID_SCOPE_EXEC_OFF=1` (lowering only). Test: tests/bootstrap/test_fc35_scope_own_tasks.fd (`//@ backends: run,ccompile`): `starter`, started before the scope, starts `blocker` while it is open; blocker ends only after the scope. With build/r15 the ccompile build hangs (the bug); the dumped C patched by hand with the new runtime and p_executor_spawn printed the expected output 6 of 6 times. Left: a two-step build; the test on run (a C-built fid: a natively built one runs tasks to their end at spawn and hangs here) and ccompile; test_spawn_scope*, test_bg196, test_bg199, test_cancellation, test_spawn_detached and the async.fd users on all backends (p_executor_spawn now reaches pe_ir's and nat_ir's varargs stubs from scopes); the native runtimes (pert_executor_run_all) still join every thread started since the scope opened.
+
+## The checkers (typechecker, borrowck, escape, secrecy, cowcheck, lockcheck, mono, checks)
+
+- [x] FC41. Make `@gas` hold, or document what it does not cover (M, bug).
+      Verified Dec 4 with build/r14 (a two-step build of the tree): the six test_fc41_gas_* tests (five rejected with E093, test_fc41_gas_counted runs) and test_gas pass on run, ccompile, emit and --nat; conformance s11_gas_* pass; SR-9 and reference §11 describe the bound.
+      `gas_trips_while` (typechecker.fd:6471-6491) counts a non-literal loop once, `gas_total` (:6288-6290) charges recursion once, and the "runtime gas meter" safety-rules.md:45 cites does not exist (only nat_ir.fd:39927 hashes the limit): `@gas(50)` with `while i < n` runs a million iterations.
+      Done when: the probe is rejected or traps, SR-9 and reference §11 match the code, and both cases have negative tests. Related: SR-9.
+- [x] FC42. Derive secrecy sinks from the effect classification, not a name list (M, bug).
+      Verified Dec 4 with build/r14 (a two-step build of the tree): test_fc42_secret_serial_fail and test_fc42_secret_phys_write_fail are rejected and test_fc42_sink_table passes on run, ccompile, emit and --nat. The wider sink set exposed a secrecy imprecision: a method call took every method of that name, so `v.get(i)` on a Vec in stdlib's ed25519/x25519 took some other type's `get` and the compiler rejected itself (55 E059 once ark.fd imported ed25519); secrecy.fd sec_method_keys_for now takes the receiver type's method when the type is known (Vec, str and other builtins: none), and `check compiler/main.fd` is clean.
+      `sec_is_output_sink` (secrecy.fd:173-181) is a hand list: a `@secret` value passed to `p_serial_putc` or `p_phys_write8` checks clean.
+      Done when: both probes are rejected and a test asserts every `!IO`/`!Net` builtin is a sink or explicitly exempt. Related: BG98.
+      Dec 4 (written, not run): `sec_is_output_sink` now takes every builtin whose effect (`sec_builtin_effect`, the type checker's K7 table plus the hardware families p_serial_, p_outb/w/l, p_phys_, p_mmio_, p_volatile_, p_fb_, p_vga_, p_uart_, p_gpio_ and p_log_/p_db_/p_sqlite3_/p_audio_) is IO or Net, unless `sec_effect_exempt` lists it as read-only (read_line, getenv, clock, file and socket reads, serial/port/phys/mmio reads); the Fides-level names stay. Tests: test_fc42_secret_serial_fail.fd, test_fc42_secret_phys_write_fail.fd, test_fc42_sink_table.fd (12 sinks, 8 exempt, 4 not IO). Still needed: run the three tests and the secrecy tests already in the suite (a new sink may reject a program that passed), then [x]. The effect table is a copy of the type checker's: FC31 would make it one.
+
+## The C backend and the driver (codegen_c, compiler, main, csplit, inc, json, diag)
+
+- [x] FC69. Parse the command line once and reject unknown flags (M, health).
+      Verified Dec 4 with build/r14 (a two-step build of the tree): tests/tooling/fc69-cli-flags-check.sh all passed (cli.fd: 50 commands, help from the table, unknown flags rejected with a suggestion, `run -v x.fd`), fc69-flag-table-check.sh PASS (146 flags), doc-cli-check all passed. Two flag checks run (cli.fd cli_check first, main.fd fid_flags_ok after it): keeping only cli.fd's is left as cleanup.
+      Dec 4, fifth batch (written, not yet built or run): `fid_flags_ok` stops
+      at a bound: `run` checks only the flags before the first `.fd` argument
+      (`fid_first_file_arg`; what follows is the program's), and the check now
+      also covers `test`, `lint`, `fmt`, `explain`, `audit`, `doc`, `fix` and
+      `qualify`. Left: whether `fid run -v x.fd` then runs x.fd (the 161 scans
+      from `start+2`), help from a command table.
+      Dec 4, third batch (written, not yet built or run): `ccompile`, `build`,
+      `emit`, `check` and `dump-c` check their `--` arguments against
+      `fid_known_flags` (main.fd; every flag compiler/*.fd reads): within two
+      edits of a known flag the command stops with "did you mean", any other
+      unknown flag is a warning; arguments after `--` are the program's.
+      tests/tooling/fc69-flag-table-check.sh keeps the table complete (static,
+      PASS with 144 flags). Left: `fid run -v x.fd`, help from a command
+      table, the other commands.
+      `main` is a 343-line `if command ==` chain; 161 flag scans start at `start+2`, so `fid run -v x.fd` reads `-v` as the file; typos like `--relase` are silently ignored.
+      Done when: `fid run -v x.fd` works, `fid ccompile x.fd --relase` fails suggesting `--release`, and help is generated from the command table.
+
+## Encoders, object writers and the Windows backend (pe_ir)
+
+- [x] FC96. A byte oracle for pe_ir's x86-64 encoder (M, test).
+      Verified Dec 6 with build/batch50/fid-batch5.exe: scripts/enc-oracle.py --pe compares 824 forms in individual ELF sections against Clang and reports 0 mismatches (7 accepted one-byte-longer empty-REX forms); the natgate job in .github/workflows/main.yml runs the check. Accumulator-specific ALU forms, cmp operand order and redundant movsd REX.W prefixes were corrected on the way.
+      The enc-oracle scripts call nat_enc only; pe_ir_enc's 158 `PeirEnc_*` encoders have none, and BG88-BG92 (REX, VEX, rbp-as-RIP) were found by reading.
+      Done when: `enc-oracle.py --pe` reports its forms with 0 mismatches and runs in the natgate job.
+      Dec 4 (written, not run): `enc-oracle.py --pe` encodes 824 forms of 70 PeirEnc_* encoders (ALU, shifts, moves of every immediate size, setcc, movzx/movsx, memory operands with the rsp/r12 SIB and rbp/r13 displacement cases, lea with index and scale, rsp adjustments, scalar SSE, movq and conversions) with `fid run` and compares each with clang's bytes (`zig cc -c`, one instruction per 16 bytes). An empty REX prefix in front of clang's bytes (PeirEnc_rex always writes one: `call rax` is 40 FF D0) is reported as "longer", not failed; --strict fails it. ci.yml runs it after the nat_enc oracle. Still needed: run it and read the mismatches (the expected assembly of a form may be wrong as well as the encoder); forms taking labels, RIP-relative references and the 158th-encoder long tail are not covered; then [x].
+- [x] FC97. Round-trip pe_ir images through the disassembler (M, test).
+      scripts/disasm-check.sh covers x86_64-windows-pe (pe_ir, the default `emit` of a Windows host): the .exe goes through `fid disasm`, the round trip through clang and llvm-objdump as the Linux targets do, and any `.byte` line left in the listing fails. SUBSET=n selects n programs spread over tests/bootstrap.
+      Verified Dec 6 with the final native compiler: the exact `TARGETS=x86_64-windows-pe SUBSET=40` gate passed all 40 programs, with 0 undecoded instructions, 0 byte differences, 0 assembler rejections and LLVM agreement on every compared instruction start. Embedded non-code data and padding are excluded from instruction decoding. Related: TG5.
+- [x] FC108. Fix by-value fixed arrays past ~28 KB on pe_ir (known-bugs 2g.23) (M, bug).
+      Verified Dec 6 with build/batch50/fid-batch3.exe: test_fc108_large_array_value.fd passes a 4,000-element `[i64; 4000]` by value and prints 210 on run, ccompile, emit and --nat.
+      known-bugs.md:1422: `[i64; N]` passed by value truncates past index ~3500 and reads out of bounds; no fix note, no roadmap entry.
+      Done when: a 4,000-element by-value array test prints the same on run, ccompile, emit and `--nat`.
+
+## Optimizer, translation validation, WebAssembly and GPU
+
+- [x] FC113. Turn the optimizer memo back on by default (M, perf).
+      Verified Dec 4 with build/r16 (two-step build r15 -> r16a -> r16; `check compiler/main.fd` clean; conformance 1881/1885, the 4 known task-order/native-reference failures; leak gate 23/23; LSP probes, midend 114 ok, switch-check ok): tests/tooling/fc113-memo-check.sh all ok: with paramrange on, the second emit hits the memo for every function (hello 124/124, json 149/149, regexredux 146/146; 0 misses, 0 unkeyed), images identical, FID_IROCACHE_VERIFY=1 0 mismatches, FID_IROCACHE_PRM=0 turns it off with the same image.
+      Dec 4, seventh batch (written, not yet built or run): the memo runs with
+      paramrange on (iropt.fd: `!peir_prm_wanted()` left the condition); the
+      key of each function folds in, for every member of its closure, the LF10
+      facts the passes read (checks.fd `peir_prm_facts`: the parameters' value
+      ids and ranges, the return's range), which come from callers outside the
+      closure. FID_IROCACHE_PRM=0: off with paramrange, as before. Left:
+      build, a second `fid emit` of an unchanged program (every reached
+      function a hit, image byte-identical), FID_IROCACHE_VERIFY=1 on the
+      corpus.
+      Dec 4 (written, not yet built or run): the seventh batch's code is
+      unchanged; build/r15 (13:19) predates it (with paramrange on it prints
+      no `[irocache]` line; with FID_IROPT_OFF=paramrange it gives 149 of 149
+      hits on json.fd and an identical image, iropt 667 -> 238 ms). The
+      check is tests/tooling/fc113-memo-check.sh (hello, json, regexredux:
+      first build records, second build H hits / 0 misses / 0 unkeyed and
+      the same image, FID_IROCACHE_VERIFY=1 0 mismatches,
+      FID_IROCACHE_PRM=0 turns it off with the same image, an edited
+      program still hits); its mechanics were tried on r15 with paramrange
+      off (all pass but the PRM=0 rows, expected there). Note: a hit still
+      pays paramrange (its facts are in the key; FC120 makes that cheaper),
+      and ir_ser.fd's header comment (:2925) still lists paramrange among
+      what turns the memo off. Left: build, run the check, then [x].
+      iropt.fd:469 enables the memo only when `!peir_prm_wanted()`, which is true whenever paramrange is on (the default, checks.fd:5420), so the memo documented as default (iropt.fd:461) never runs.
+      Done when: a second `fid emit` of an unchanged program hits the memo for every reached function under default switches, with a byte-identical image. Related: CS6.
+- [x] FC119. One-probe HashMap update for `m.insert(k, m.get_or(k, d) + x)` (M, perf).
+      Verified Dec 4 with build/r17 (two-step build r16 -> r17a -> r17; `check compiler/main.fd` clean; leak gate 23/23; midend 114 ok): tests/tooling/fc119-upsert-ir-check.sh all ok with BENCH=1: one HashMap_upsert_slot(_i) call and no call on the hit path for int and str keys, a key with a call not merged, FID_UPSERT_OFF=1 gives the two probes back, same output; knucleotide native 2,391 -> 1,825 ms (one run each, busy machine), same output. test_fc119_upsert passes on run, ccompile and emit.
+      knucleotide's hot loop does two probes per element; core has `HashMap_get_or` (core.fd:7099) and `HashMap_insert` (:6203) but no upsert. knucleotide is 6x Rust natively.
+      Done when: the pattern compiles to one probe call in the IR dump, and knucleotide native time drops.
+      Dec 4 (written, not yet built or run): core.fd has `HashMap_upsert_slot_i(m, k)` (after `HashMap_get_or_i`; through `hm_int_fast_find`) and `HashMap_upsert_slot(m, k)` (string keys; `hm_ctrl_lookup` or `HashMap_find_slot_h`): the address of k's value word when the map holds k and the word can be written in place (not shared, plain word values, no struct keys or values), 0 when k is absent, -1 otherwise. lower.fd `Lowerer_fc119_upsert` (the `Stmt::Expr` arm) lowers `m.insert(k, m.get_or(k, d) <op> x)` and `m.insert(k, x <op> m.get_or(k, d))` (op + - * & | ^; map of i64 values with str/i64/i32/u32/u64 keys; the map a name or a field chain, the same in both calls; key, default and operand only literals, names, fields, and for integers unary/binary operations of those, so no call, index or string concatenation) as one `upsert_slot[_i]` call through the method path (so the `_i` choice is insert's), then `> 0`: load the word, the operation lowered as the statement's own binary expression (its checks), store; `== 0`: `m.insert(k, d <op> x)`; `< 0`: the statement as written. Every backend runs core's HashMap (the C runtime has no HashMap bodies of its own). Switch: `FID_UPSERT_OFF=1` (kill-switches.md, IR cache key in inc.fd). `fid dump-ir` prints no callee names, so the check reads `fid explain <f> --stages <fn>` ("IR after lowering"): tests/tooling/fc119-upsert-ir-check.sh (one upsert call and no call on the hit path for int and str keys, a key with a call not merged, two probes with the switch, same output; `BENCH=1` times knucleotide on `emit` on and off). tests/bootstrap/test_fc119_upsert.fd (int and str keys, + - * | ^, the operand on either side, field and literal keys, a key with a call, a map through `&mut` and in a field, a map shared with a copy, absent keys) prints its expected output with build/r15 on `run` (the old lowering: the output must not change); the two core functions were run directly on `run` and `ccompile`. Left: a two-step build, the test on run, ccompile, emit and --nat (and with FID_UPSERT_OFF=1), the check script, knucleotide native time before/after; `check compiler/main.fd`.
+
+## Tools: ark, lsp, debugger, scribe, veil, cparser
+
+- [x] FC131. Resolve `use` in the language server the way the compiler does (M, bug).
+      Verified Dec 4 with build/r14 (a two-step build of the tree): scripts/tl/lsp_fc131_136.py all passed; lsp_probe, lsp_tl4_features, lsp_tl4_gaps and lsp_bug_fixes all ok.
+      lsp.fd:381 `handle_initialize` ignores rootUri/workspaceFolders; `lsp_workspace_files` (lsp.fd:4245-4340) resolves `use a::b` as `<document dir>/a/b.fd`, so `use compiler::lexer` in compiler/main.fd looks for compiler/compiler/lexer.fd, and ark_modules/ and stdlib/ are never searched.
+      Done when: an lsp_probe check gets a definition Location for a `compiler::lexer` function called from compiler/main.fd, for a stdlib function and for a pact function. Related: TL4.
+- [x] FC132. Reuse the last checked program across LSP requests (M, perf).
+      Verified Dec 4 with build/r16 (two-step build r15 -> r16a -> r16; `check compiler/main.fd` clean; conformance 1881/1885, the 4 known task-order/native-reference failures; leak gate 23/23; LSP probes, midend 114 ok, switch-check ok): scripts/tl/lsp_fc132_cache.py on compiler/main.fd: builds 1 with 20 hovers (20 cache hits, 1.02 s for all 20), probe wall 315.1 s (r15) -> 84.2 s; FID_LSP_CACHE=0: one build per hover (~23 s each). lsp_fc131_136, lsp_probe, lsp_tl4_features, lsp_tl4_gaps, lsp_bug_fixes and lsp_fc134_dependents pass.
+      completion (lsp.fd:996), hover (:1193) and signatureHelp (:2108) each rebuild the program on unchanged text; `lsp_workspace_files` re-reads up to 500 files per definition/references/rename (:4262-4285).
+      Done when: didOpen on compiler/main.fd plus 20 hovers runs one build, not 21, with the wall time recorded before and after. Related: SP19.
+      Dec 4 (written, not yet built or run): compiler/lsp.fd keeps, per document URI (8 at most), the text, the default edition, the files the build loaded (`module_file_path_at` from the build's first new record on, plus core.fd; each with its time of last write and size), the program (or the parsed fallback), the errors and the check's time (`LspProgEntry`, `lsp_program_entry`). The diagnostics check (as check_text_errors: CB2 request, or `fid serve` when FID_SERVE names one, then not kept), completion, hover, rename, signatureHelp and codeAction reuse it while the text is the same and no loaded file changed. didChange and didClose drop the document's entry; didSave drops the entries whose build loaded a file of the saved file's name and those of builds with errors. Workspace file texts (`lsp_file_text`: lsp_workspace_files, lsp_import_files, ih_imported_funcs) and directory listings (`lsp_dir_list`) are kept by time of last write and size; didOpen/didSave/didClose forget the listings. Kill switch FID_LSP_CACHE=0 (docs/verification/kill-switches.md); `$/fid/stats` answers builds, cacheHits, fileReads, fileCacheHits, lastDeps. Probe: scripts/tl/lsp_fc132_cache.py <fid> (FAIL unless builds is 1, or 21 with FID_LSP_CACHE=0). Before, with build/r15/fid.exe (no counter; log build/fc132/before-r15.log): didOpen + diagnostics 116.5 s, 20 hovers 198.6 s (hovers 1-6 about 28 s each, each a full build; hovers 7-20 about 2 s each and 11 of them answered null: those builds failed fast and hover fell back to the parse, a separate bug of repeated builds in one process), wall 315.1 s. Still needed: a fid built from the tree, the probe both ways (after numbers), and lsp_fc131_136, lsp_probe, lsp_tl4_features, lsp_tl4_gaps, lsp_bug_fixes, lsp_fc134_dependents passing; then [x].
+- [x] FC133. Give LSP diagnostics their severity, code and real range, and publish warnings (M, feature).
+      Verified Dec 4 with build/r14 (a two-step build of the tree): scripts/tl/lsp_fc131_136.py all passed (severity 2 unused-import warning, E-code, multi-column range).
+      `diagnostics_json` (lsp.fd:680-726) sends severity 1 for everything, no `code`, a one-column range; `check_text_errors_here` (compiler.fd:9745) returns errors only, so lint and `@deprecated` warnings never reach the editor.
+      Done when: lsp_probe sees an unused-import warning with severity 2, an error with its E-code, and a range wider than one column. Related: TL2.
+- [x] FC135. Make rename resolve the receiver type and reject bad names (M, bug).
+      Verified Dec 4 with build/r14 (a two-step build of the tree): scripts/tl/lsp_fc131_136.py all passed (two structs with `fn sum`: renaming one leaves the other; renaming to `fn` is an error).
+      `handle_rename` (lsp.fd:1554-1725) matches method names by text, so renaming `Pair.sum` renames every `.sum(`; `new_name` is never validated; no `prepareRename`.
+      Done when: with two structs that both have `fn sum`, renaming one leaves the other's calls alone, and renaming to `fn` is an error. Related: TL4, BG325.
+- [x] FC136. Show doc comments, local types and the right overload in hover (M, feature).
+      Verified Dec 4 with build/r14 (a two-step build of the tree): scripts/tl/lsp_fc131_136.py all passed (hover on a local gives its type, on a documented function its doc text).
+      `handle_hover` (lsp.fd:1184-1341) shows the signature only, nothing for locals, the first same-named method regardless of receiver, and labels capabilities "trait" (:1300) though the keyword is `cap`.
+      Done when: lsp_probe hovers over a local and over a documented function and gets the type and the doc text. Related: TL4.
+- [x] FC145. Report the user's own code per file in veil, with `--fail-under` (M, feature).
+      Verified Dec 6 with build/batch50/fid-batch3.exe: tests/tooling/fc145-veil-files-check.sh passes all seven assertions; both user modules appear with their own percentages, stdlib/core are absent, and --fail-under 100 exits 1 on partial coverage.
+      `vl_cover_module` (veil.fd:572-616) reports every lowered function (mostly core); reports take one source text; no threshold flag.
+      Done when: veil of a two-module program lists both files with their own percentages, core absent; `--fail-under 100` exits 1 on partial coverage. Related: CT8, AD1.
+      Dec 4 (written, not run): `fid veil --files` (and tools/veil.fd) adds a Per-File Coverage table, one row per file of the program's own (ir_fn_src_file; the stdlib directory, /stdlib/ and /ark_modules/ left out) with its functions and lines, and a total of those files; in HTML the same table before </body>. `--fail-under N` implies --files and exits 1 when the user files' line coverage is under N percent. The default report is unchanged (AD1 parity with src/veil.rs). Still needed: run veil on a two-module program (both files listed, core absent) and `--fail-under 100` on partial coverage (exit 1), add that as a tests/tooling check, then [x].
+- [x] FC147. Add a Debug Adapter Protocol server (`fid debug --dap`) and register it in VS Code (L, feature).
+      Verified Dec 6 with build/batch50/fid-batch3.exe: tests/tooling/fid-dap-check.py drives bare/file --dap, initialize, launch, breakpoints, continue, stackTrace, scopes/variables, evaluate, stepping, output events and lifecycle to the expected line and locals; the interactive debugger session check also passed with batch2.
+      `fid debug` reads stdin commands only (debugger.fd:3-6); editors/vscode contributes no debugger.
+      Done when: a script drives initialize, launch, setBreakpoints, continue, stackTrace and variables and gets the expected stop line and locals. Related: TL10.
+      Dec 4 (written, not run): compiler/debugger.fd has a Debug Adapter Protocol server (`Debugger_run_dap`, `Debugger_dap_stop`), started by `fid debug <file.fd> --dap` or FID_DEBUG_DAP=1. It drives the existing stepping engine for initialize, launch, setBreakpoints (with conditions), configurationDone, threads, stackTrace, scopes (Locals, Arguments), variables, evaluate, continue, next, stepIn, stepOut and disconnect, and sends stopped, output, exited and terminated events. editors/vscode contributes a "fid" debugger whose adapter runs `fid debug <program> --dap` (the .vsix not rebuilt). tests/tooling/fid-dap-check.py drives a session: a conditional breakpoint, stackTrace, an argument, a local after `next`, the exit code. `fid check compiler/debugger.fd` passes. Still needed: run the check and fid-debug-session-check.sh with a fid built from the tree; bare `fid debug --dap` needs a branch in main.fd's `cmd_debug` and `--dap` in cli.fd's `cli_known_flags` and main.fd's `fid_known_flags` (fc69-flag-table-check.sh flags the literal until then); the program's own output reaches stdout outside the protocol framing and is not shown as output events (needs an output hook in interp.fd); then [x].
+- [x] FC148. Emit `@repr(C)` structs and float/string macros from parse-header (M, feature).
+      Verified Dec 6 with build/batch50/fid-batch3.exe: tests/tooling/fc148-real-headers-check.sh parses real SDL2 SDL_rect.h and SQLite sqlite.h.in, fid check accepts the generated bindings, and the C/Fides field-offset and layout probes agree.
+      The output (cparser.fd:2850-2893) has integer consts and functions only; by-value struct functions are skipped (:1943); float and string #defines are dropped without being listed.
+      Done when: parse-header of SDL_rect.h and sqlite3.h yields structs `fid check` accepts, and a test checks a field offset against the C compiler. Related: LG15.
+
+### Found by the Nov 28 ML batch (AI1, AI11, AI25/26, AI56, AI72-75, AI80/81) (bugs)
+
+- [x] BG507. **A string literal that spans a raw line break did not act as
+      `\n` in an imported compiler module.** Found Dec 3 behind BG505:
+      Verified Dec 6 with build/batch50/fid-batch5.exe and the batch3 import/cache check: plain, raw and f-string multiline literals in an imported module print the same on run, ccompile, emit and --nat, with both import-cache miss and hit; CRLF input also passes on all four.
+      commit 2b0eacaf left `nat_dbg_put_inl` (compiler/nat_enc.fd) with a raw
+      newline and a raw tab inside two literals where `"\n"` and `"\t"` had
+      been; built into fid, the debug-info note then held one line, not one
+      per inlined call (proved on a scratch copy; restoring the escapes fixed
+      it). The same pattern was found and turned back into escapes on Dec 3
+      at compiler/ast.fd:321, typechecker.fd:16900, compiler.fd:3798 and
+      comptime_eval.fd:1272. About 75 other literals in compiler/ and
+      stdlib/ still span a raw line break (most since before 2b0eacaf; a
+      scan is the scratch script scan_raw.py of this session), and most
+      of them only print. Left: find why the line break was not a newline
+      there (a CRLF checkout giving `\r\n`, or how imported modules are
+      read or cached), then either make a raw line break in a literal
+      always mean `\n`, or reject it with a Fix line and convert the rest.
+      Dec 4 (written, not yet built or run): the lexer reads a raw CR LF inside a
+      plain, raw or f-string literal as one `\n` (lexer.fd
+      `read_text_piece`; `read_plain_run` stops before a CR LF), so a CRLF
+      checkout no longer gives `\r\n`. Test test_bg507_crlf_literal.fd
+      (saved with CRLF). Left: run it on 4 backends; nat_enc.fd is an LF
+      file, so its lost newline is not explained by CR LF yet.
+- [x] BG508. **A method of a Slice whose type was inferred panics on `fid run`**
+      (S, bug). Verified Dec 6 with build/batch50/fid-batch5.exe: the repro prints 3 and 2 on run, ccompile, emit and --nat. Monomorphization now infers direct generic result types, carries refined let types through later expressions and collects specializations in that same sequential context. Seven broader generic/Slice tests plus test_ev12_slice_after_use also pass on all four; test_ev12_slices now passes after correcting its tail-length expectation from 3 to 2.
+      Found Dec 4 by CN91's slice test: with `val s =
+      slice_of(&v, 0, 3);`, `s.len()` works but `s.sub(1, 3)` stops with
+      "Panic: Arithmetic error (void, int) at stdlib/slice.fd:25 in
+      slice_bounds_check" (reproduced with build/r11/fid.exe); with the
+      type written, `val s: i64[:] = ...`, every method works, so the
+      inferred type reaches the method call without its element type or
+      as void. Repro: tests/verify/bg508_slice_infer_method.fd (Expected
+      output 3, 2). test_cn91_slice.fd uses the written type until this
+      is fixed. Done when: the repro prints 3 and 2 on run, ccompile,
+      emit and --nat.
+
+<!-- archived Dec 7 2026 by scripts/roadmap-archive.py -->
+
+## Front end and interpreter (interp, parser, lexer, token, ast, ast_ser, flat_ast, fmt, comptime_eval)
+
+- [x] FC87. Prove every builtin is run by `fid run` or refused loudly (M, test).
+      `tc_builtin_names` (typechecker.fd:15911) lists every builtin; the interpreter has its own lists and silent stubs (bare metal :14186-14200, audio :13562-13580, `pledge_fgets` returning 0).
+      Done when: a CI check classifies every builtin as implemented, refused or silent default, and fails on any new silent default.
+      Dec 7: baseline written with `python3 scripts/builtin-coverage.py --write-baseline` (scripts/builtin-silent-baseline.txt, 46 silent builtins). `builtin-coverage.py` now exits 0: "no new silent builtin (46 accepted in the baseline)". CI already runs it at .github/workflows/main.yml:214-215 ("Every builtin is run by fid run or refused (FC87)"), so the step now enforces the baseline. Validated on this machine with release/fid.exe.
 
 <!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
 
@@ -494,6 +674,14 @@
       closure that escapes (stored, returned, passed on) leaks its
       captured values; that half is the ownership analysis for
       escaping closures, not a localized fix.
+      Dec 7: the counted-function-value implementation is in the tree
+      (RC_FN, Clos_alloc/Clos_dup/Clos_drop) and the escaping half now
+      has direct evidence: build/clinic/selfhost/fid-dev.exe (Dec 7,
+      commit 9350205a+changes) runs test_bg431_escaping_closures.fd with
+      the expected output and `fid run ... --leaks` reports "every block
+      was freed". Still needed before closing: the same leak result on
+      ccompile/emit/--nat, nested map/enum/option cases in the leak gate,
+      and a compiler built after the final ownership edits.
       Nov 29 design notes for the escaping half: the env is immutable
       after creation (captures are copy-in snapshots), so it is a
       natural fit for reference counting — but counting copies of a
@@ -524,6 +712,24 @@
       program, 0 failed, "every block was freed"); with
       test_bg431_closure_capture_leak and test_bg431_escaping_closures it
       passes on run, ccompile, emit and --nat. [x].
+
+<!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
+
+## The machine layer (nat_ir, mir, nat_thumb, reach, pgo)
+
+- [x] FC7. Make indirect-call clobber masks (WP5) take effect for closures (M, perf).
+      Every MO_CALLR comes from CallPtr loading the closure's word 0 (nat_ir.fd:32362-32363), which `ng_trace_label` (:13018) cannot follow, so every closure call takes the full mask although WP5 is marked done.
+      Done when: `--stats` reports narrowed masks on closure calls in a closure-heavy test and FID_VERIFY=1 passes. Related: WP5.
+      Dec 4 (written, not yet built or run): selection resolves a CallPtr's callee on the IR (nat_ir.fd `ng_clo_set_id` / `ng_clo_resolve`): through BitCasts and through a local slot whose every store resolves (ssa's out-of-SSA phis are such slots), to an env made in the caller (Clos_alloc, p_malloc, a stack env's Alloca: every store that may reach word 0 must be a ConstFnRef) or a capture-less closure's `__fnenv_<f>` global (its ConstFnRef in the caller too, so the cache entry's deps hold the target's mask). The sorted names are interned under their text's hash, the id goes in the MO_CALLR's i1; `ng_call_mask_i` takes the union of the targets' masks (`ng_clo_set_mask`, full when one is not allocated yet), and ng_mir_finish's post-order allocates the targets before the caller. `FID_NAT_OFF=cloclobber` (kill-switches.md row); `--stats` prints `[cloclobber] N indirect calls, K with known closure targets, M with a narrowed clobber mask, R with every target's mask known`. Gate: tests/nattools/fc7_closure_clobber_check.sh (FID=<new fid>; --nat, x86_64-linux and aarch64-linux through WSL/qemu, plain / FID_VERIFY=1 / cloclobber off, default mid-end and FID_IROPT_OFF=closuredevirt,hofspec). Found while writing it (pre-existing, every native backend): iropt's closuredevirt made `var g = sq; if c1 { g = neg; } if c2 { g = tri; } g(i)` (capture-less closures) always call `tri`; fixed (iro_cdev_env_of, iro_cdev_scan; test_closuredevirt_reassign.fd, checked on r17). r16: nothing resolved (the slots' null stores: ng_clo_is_null); r17: AArch64 passes; --nat Windows resolved nothing because the module makes C function pointers there and every CallPtr went through the L6C stub (left so: skipping the stub would gain nothing on x86-64, below; ng_clo_set_id also refuses `__fid_c_fnptr`); x86-64 resolves but cannot narrow: its allocator has no caller-saved integer pool register (full call mask 0) and every call clobbers the float registers, so FC7 gains nothing there until the pool changes (FC6). `--stats` adds `R with every target's mask known`; the gate wants M > 0 on AArch64 and K, R > 0 on x86_64-linux (--nat Windows: a note). Left: build, run the gate, measure on a closure-heavy benchmark. Closures passed in as parameters (made in another function) still take the full mask.
+      Dec 18 (build/goal-vec-native/fid-final-opt.exe): the gate passes on
+      --nat, x86_64-linux and aarch64-linux, with the default mid-end and
+      closuredevirt,hofspec off, in plain, FID_VERIFY=1 and cloclobber-off
+      modes; every output equals fid run. AArch64 reports 12 known targets and
+      10 narrowed masks in the backend-only variant. x86-64 resolves all 12
+      but cannot narrow them until FC6 supplies a caller-saved integer pool.
+      Earlier seven-run closure benchmarks give medians of 0.372352 s off and
+      0.370934 s on (parity); this goal's acceptance is narrowed masks plus
+      verifier success, not a benchmark speedup. [x].
 
 <!-- archived Dec 18 2026 by scripts/roadmap-archive.py -->
 

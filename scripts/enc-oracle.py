@@ -88,6 +88,12 @@ def a64_forms():
         f.append(('a64_fmov_xd(&mut e, %d, %d)' % (n, d), 'fmov x%d, d%d' % (n, d)))
         f.append(('a64_fmov_sw(&mut e, %d, %d)' % (d, n), 'fmov s%d, w%d' % (d, n)))
         f.append(('a64_fmov_ws(&mut e, %d, %d)' % (n, d), 'fmov w%d, s%d' % (n, d)))
+    # B.4: SIMD/vector forms for the vector register class (NG_RC_VEC):
+    # AArch64 NEON 128-bit vectors (v0..v31), two f64 lanes per register.
+    for d, n, m in [(0, 1, 2), (4, 5, 6), (16, 17, 18)]:
+        for op, asm in [('fadd', 'fadd'), ('fsub', 'fsub'), ('fmul', 'fmul')]:
+            f.append(('a64_v_%s(&mut e, %d, %d, %d)' % (op, d, n, m), '%s v%d.2d, v%d.2d, v%d.2d' % (asm, d, n, m)))
+        f.append(('a64_v_fnmul(&mut e, %d, %d, %d)' % (d, n, m), 'fnmul v%d.2d, v%d.2d, v%d.2d' % (d, n, m)))
         f.append(('a64_scvtf(&mut e, %d, %d)' % (d, n), 'scvtf d%d, x%d' % (d, n)))
         f.append(('a64_fcvtzs(&mut e, %d, %d)' % (n, d), 'fcvtzs x%d, d%d' % (n, d)))
     f += [('a64_ret(&mut e)', 'ret'), ('a64_svc0(&mut e)', 'svc #0'), ('a64_brk(&mut e)', 'brk #0'),
@@ -263,6 +269,14 @@ def x64_forms():
         else:
             asm = 'bt %s, %d; setb %s' % (R[r], bit, R8[r])
         f.append((call, asm))
+    # B.4: x86-64 AVX vector forms (256-bit ymm registers, 4 f64 lanes).
+    for x, a, b in [(0, 1, 2), (3, 4, 5)]:
+        for op, asm in [('addpd', 'vaddpd'), ('subpd', 'vsubpd'), ('mulpd', 'vmulpd')]:
+            f.append(('x64_v_%s(&mut e, %d, %d, %d)' % (op, x, a, b), '%s ymm%d, ymm%d, ymm%d' % (asm, x, a, b)))
+        f.append(('x64_v_haddpd(&mut e, %d, %d, %d)' % (x, a, b), 'vhaddpd ymm%d, ymm%d, ymm%d' % (x, a, b)))
+    for x in [0, 4]:
+        f.append(('x64_v_load(&mut e, %d, %d)' % (x, x * 32), 'vmovapd ymm%d, [rsp + %d]' % (x, x * 32)))
+        f.append(('x64_v_store(&mut e, %d, %d)' % (x, x * 32), 'vmovapd [rsp + %d], ymm%d' % (x * 32, x)))
     return f
 
 

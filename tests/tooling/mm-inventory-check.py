@@ -2,8 +2,8 @@
 """Consistency check for docs/reference/memory-maturity-inventory.md.
 
 Static and cheap: verifies that the source anchors cited by the
-MM81/MM51/MM61 inventory still exist. Not a performance or correctness gate
-for the mechanisms themselves.
+MM1/MM11/MM21/MM31/MM51/MM61/MM71/MM81 inventory still exist. Not a
+performance or correctness gate for the mechanisms themselves.
 """
 import os
 import re
@@ -29,6 +29,9 @@ def main():
     irser = read("compiler/ir_ser.fd")
     inc = read("compiler/inc.fd")
     nat = read("compiler/nat_ir.fd")
+    lower = read("compiler/lower.fd")
+    pe_stubs = read("compiler/pe_ir_stubs.fd")
+    native_sys = read("stdlib/linux_runtime/sys.fd")
     doc = read("docs/reference/memory-maturity-inventory.md")
     bench = read("bench/compile-mem-baseline.txt")
 
@@ -62,8 +65,27 @@ def main():
     for needle in ["fn nc_key_of", "fn nc_replay", "FID_FNCACHE", "nc_cfg_salt"]:
         need(nat, needle, "compiler/nat_ir.fd", errors)
 
+    sym = read("compiler/sym.fd")
+    for needle in [
+        "pub fn sym_intern",
+        "pub fn sym_intern_literal",
+        "p_shared_alloc(32)",
+        "FID_STR_INTERN",
+        "FID_STR_INTERN_STATS",
+        "sym_has_nul",
+    ]:
+        need(sym, needle, "compiler/sym.fd", errors)
+    lexer = read("compiler/lexer.fd")
+    for needle in ["sym_intern(", "sym_intern_literal("]:
+        need(lexer, needle, "compiler/lexer.fd", errors)
+
     ir = read("compiler/ir.fd")
     for needle in [
+        "pub fn ir_type_key",
+        "pub fn ir_type_intern",
+        "pub fn ir_type_id",
+        "pub fn ir_type_intern_close",
+        "g_ir_type_lock",
         "pub inst_at: Vec<i64>",
         "pub fn_index: i64",
         "pub str_index: i64",
@@ -78,14 +100,45 @@ def main():
         need(iropt, needle, "compiler/iropt.fd", errors)
 
     mono = read("compiler/mono.fd")
-    for needle in ["pub fn mangle", "mono_share_setup", "FID_MONO_SHARE_OFF", "FID_MONO_STATS"]:
+    for needle in [
+        "pub fn mangle",
+        "pub fn mono_type_key",
+        "pub fn mono_function_key",
+        "pub fn mono_method_key",
+        "pub seen_ids: Vec<i64>",
+        "g_mono_key_lock",
+        "pub fn mono_instance_key_close",
+        "mono_share_setup",
+        "FID_MONO_SHARE_OFF",
+        "FID_MONO_STATS",
+    ]:
         need(mono, needle, "compiler/mono.fd", errors)
+
+    for needle in [
+        "pub fn fn_arena_begin",
+        "pub fn fn_arena_end",
+        "pub fn fn_arena_keep_words",
+        "pub fn fn_arena_keep_str",
+        "pub fn fn_arena_close",
+        "FID_FN_ARENA",
+    ]:
+        need(inc, needle, "compiler/inc.fd", errors)
+    for needle in ["fn_arena_begin()", "fn_arena_keep_words", "ng_mir_alloc_body"]:
+        need(nat, needle, "compiler/nat_ir.fd", errors)
+    # The lowering arena wrapper was measured and rejected; only the original
+    # analysis remains. Its removed body wrapper is deliberately not an anchor.
+    need(lower, "fn lw_rc_use_counts(f: &IrFunction)", "compiler/lower.fd", errors)
+    need(pe_stubs, 'names.push("p_intern_str")', "compiler/pe_ir_stubs.fd", errors)
+    need(native_sys, "pub fn pert_intern_str", "stdlib/linux_runtime/sys.fd", errors)
 
     om200 = read("tests/tooling/om200-instance-coalesce-audit.py")
     for needle in ["def audit", "def normalized"]:
         need(om200, needle, "tests/tooling/om200-instance-coalesce-audit.py", errors)
 
     for needle in [
+        "MM1 — interned strings and symbols inventory",
+        "MM11 — interned types and monomorphization keys inventory",
+        "MM21 — arena allocation inventory",
         "MM31 — compact numeric IR IDs inventory",
         "MM71 — duplicate-instance coalescing inventory",
         "MM81 — generated-C reduction inventory",
@@ -95,7 +148,6 @@ def main():
     ]:
         need(doc, needle, "docs/reference/memory-maturity-inventory.md", errors)
 
-    lower = read("compiler/lower.fd")
     # MM41 (the mid-end's copies: update-in-place passes) and MM91
     # (reachability and ownership-copy reduction), both Dec 18.
     iropt_me = read("compiler/iropt_me.fd")

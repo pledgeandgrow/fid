@@ -356,11 +356,24 @@ fn iv_call(module: &IrModule, f: &IrFunction, uid: i64, name: str, nargs: i64, s
 // The complete ownership proof needs type facts the present IR does not yet
 // carry: `str` and `&str` share a lowered type, and a Load does not say
 // whether it borrows or moves. This checker therefore verifies the shape of
-// the ownership protocol lowering emits, not the whole final contract yet:
-// direct drops have the right form; a dropped SSA owner is not used again
-// where the drop definitely happened; one SSA owner is not dropped twice
-// where the first drop must happen first; a slot-owner drop is followed by
-// the slot clear; and a duplicated owner is not produced and ignored.
+// the scalar-handle ownership protocol lowering emits, not the whole final
+// contract yet: direct drops have the right arity; a literal or null owner
+// is never dropped; a dropped SSA owner is not used again where the drop
+// definitely happened; and one SSA owner is not dropped twice on a path
+// where both drops must execute.
+//
+// Deliberately not checked yet:
+// - `__own_drop_<i>` beyond arity: it is a memory operation on a struct or
+//   enum slot. The slot pointer stays valid and is zeroed after, so it is
+//   not the consumption of an SSA owner; verifying it needs memory-state
+//   tracking (allocas, aggregate copies, branches and joins).
+// - slot-clear pairing: reassignment correctly drops the old value and
+//   then stores the new one without a zeroing store, and manual runtime
+//   drops never clear, so a missing clear cannot be told apart from those.
+// - unused dup results: Str_dup/Clos_dup/Rc_dup/Arc_dup/Box_dup_t return
+//   the input word itself and lowering intentionally keeps using the
+//   original SSA value; the dup's count increment is the effect that
+//   matters, so an "unused result" is not a leak for them.
 //
 // Opt in with FID_OWN_VERIFY=1 while the suite is measured against it.
 // Runtime implementation functions are skipped because core manually
@@ -404,18 +417,28 @@ fn ov_skip_function(name: str) -> bool {
     return str_starts_with(name, "Clos_") || str_starts_with(name, "Rc_") || str_starts_with(name, "Arc_") || str_starts_with(name, "Box_");
 }
 
-fn ov_drop_name(name: str) -> bool {
-    if name == "Str_drop" || name == "Vec_drop" || name == "HashMap_drop" || name == "Clos_drop" || name == "Rc_drop_t" || name == "Arc_drop_t" || name == "Box_drop_t" {
-        return true;
+/// 0: not a drop; 1: a scalar-handle drop whose second argument is the
+/// owner consumed (Str/Vec in all five forms/HashMap/closure/Rc/Arc/Box);
+/// 2: an aggregate
+/// memory drop (__own_drop_<i>), whose argument is the slot pointer, which
+/// stays valid memory and is not tracked as an SSA owner.
+fn ov_drop_kind(name: str) -> i64 {
+    if name == "Str_drop" || name == "Vec_drop" || name == "Vec_drop_inplace" || name == "Vec_drop_strs" || name == "Vec_drop_vecs" || name == "Vec_drop_stackbuf" || name == "HashMap_drop" || name == "Clos_drop" || name == "Rc_drop_t" || name == "Arc_drop_t" || name == "Box_drop_t" {
+        return 1;
     }
-    return str_starts_with(name, "__own_drop_");
+    if str_starts_with(name, "__own_drop_") {
+        return 2;
+    }
+    return 0;
 }
 
-fn ov_dup_name(name: str) -> bool {
-    if name == "Str_dup" || name == "Vec_share" || name == "HashMap_share" || name == "Clos_dup" || name == "Rc_dup" || name == "Arc_dup" || name == "Box_dup_t" {
-        return true;
+/// The IR argument count a correct call to drop `name` carries, env word
+/// included: Box's helper also carries the inner type id.
+fn ov_drop_arity(name: str) -> i64 {
+    if name == "Box_drop_t" {
+        return 3;
     }
-    return str_starts_with(name, "__own_dup_");
+    return 2;
 }
 
 fn ov_is_empty_const(f: &IrFunction, v: i64) -> bool {
@@ -441,84 +464,6 @@ fn ov_is_empty_const(f: &IrFunction, v: i64) -> bool {
     return false;
 }
 
-fn ov_load_ptr(f: &IrFunction, v: i64) -> i64 {
-    match IrFunction_get_inst(f, v) {
-        OptInst::Some(inst) => {
-            match inst {
-                Inst::Load(ptr, _) => {
-                    return ptr;
-                }
-                _ => {
-                }
-            }
-        }
-        OptInst::None => {
-        }
-    }
-    return -1;
-}
-
-fn ov_zero_const(f: &IrFunction, v: i64) -> bool {
-    match IrFunction_get_inst(f, v) {
-        OptInst::Some(inst) => {
-            match inst {
-                Inst::ConstNull(_) => {
-                    return true;
-                }
-                Inst::ConstInt(iv, _) => {
-                    return iv == 0;
-                }
-                _ => {
-                }
-            }
-        }
-        OptInst::None => {
-        }
-    }
-    return false;
-}
-
-fn ov_is_alloca(f: &IrFunction, v: i64) -> bool {
-    match IrFunction_get_inst(f, v) {
-        OptInst::Some(inst) => {
-            match inst {
-                Inst::Alloca(_, _) => {
-                    return true;
-                }
-                _ => {
-                }
-            }
-        }
-        OptInst::None => {
-        }
-    }
-    return false;
-}
-
-fn ov_slot_cleared_after(f: &IrFunction, blk: &BasicBlock, at: i64, slot: i64) -> bool {
-    var j: i64 = at + 1;
-    while j < blk.instructions.len() {
-        var id: i64 = blk.instructions.get(j);
-        match IrFunction_get_inst(f, id) {
-            OptInst::Some(inst) => {
-                match inst {
-                    Inst::Store(sp, sv, _) => {
-                        if sp == slot && ov_zero_const(f, sv) {
-                            return true;
-                        }
-                    }
-                    _ => {
-                    }
-                }
-            }
-            OptInst::None => {
-            }
-        }
-        j = j + 1;
-    }
-    return false;
-}
-
 fn ov_function(f: &IrFunction, stage: str, errs: &mut Vec<str>) {
     var n: i64 = f.next_value;
     var i: i64 = 0;
@@ -537,45 +482,18 @@ fn ov_function(f: &IrFunction, stage: str, errs: &mut Vec<str>) {
     }
     var drop_block: Vec<i64> = Vec::new();
     var drop_pos: Vec<i64> = Vec::new();
-    var use_count: Vec<i64> = Vec::new();
     i = 0;
     while i < n {
         drop_block.push(-1);
         drop_pos.push(-1);
-        use_count.push(0);
         i = i + 1;
     }
-
-    var ops: Vec<i64> = Vec::new();
-    var b: i64 = 0;
-    while b < f.blocks.len() {
-        var blk0: BasicBlock = f.blocks.get(b);
-        var k0: i64 = 0;
-        while k0 < blk0.instructions.len() {
-            var id0: i64 = blk0.instructions.get(k0);
-            match IrFunction_get_inst(f, id0) {
-                OptInst::Some(inst0) => {
-                    ops.clear();
-                    peir_inst_operands(inst0, &mut ops);
-                    var oi: i64 = 0;
-                    while oi < ops.len() {
-                        var ov: i64 = ops.get(oi);
-                        if ov >= 0 && ov < n {
-                            use_count.set(ov, use_count.get(ov) + 1);
-                        }
-                        oi = oi + 1;
-                    }
-                }
-                OptInst::None => {
-                }
-            }
-            k0 = k0 + 1;
-        }
-        b = b + 1;
-    }
-
     var cfg: IroCfg = iro_cfg(f);
-    b = 0;
+
+    // First pass: the scalar-handle drop sites, wherever they sit in layout
+    // order. Two drops of one owner error when either block dominates the
+    // other (a path through the dominated one runs both) or share a block.
+    var b: i64 = 0;
     while b < f.blocks.len() && errs.len() < IV_MAX_ERRORS {
         var blk: BasicBlock = f.blocks.get(b);
         var k: i64 = 0;
@@ -583,37 +501,60 @@ fn ov_function(f: &IrFunction, stage: str, errs: &mut Vec<str>) {
             var uid: i64 = blk.instructions.get(k);
             match IrFunction_get_inst(f, uid) {
                 OptInst::Some(inst) => {
-                    var is_drop: bool = false;
                     match inst {
                         Inst::Call(cname, cargs, _, _) => {
-                            if ov_drop_name(cname) {
-                                is_drop = true;
-                                if cargs.len() != 2 {
-                                    ov_err(errs, f, stage, "%" + int_to_str(uid) + " calls " + cname + " with " + int_to_str(cargs.len()) + " arguments; the ownership protocol takes env plus one owner");
-                                } else {
+                            var dk: i64 = ov_drop_kind(cname);
+                            if dk > 0 {
+                                var want: i64 = ov_drop_arity(cname);
+                                if cargs.len() != want {
+                                    ov_err(errs, f, stage, "%" + int_to_str(uid) + " calls " + cname + " with " + int_to_str(cargs.len()) + " arguments; the ownership protocol takes " + int_to_str(want));
+                                } else if dk == 1 {
                                     var dropped: i64 = cargs.get(1);
                                     if ov_is_empty_const(f, dropped) {
                                         ov_err(errs, f, stage, "%" + int_to_str(uid) + " drops a literal or null owner through " + cname);
                                     }
                                     if dropped >= 0 && dropped < n {
                                         var oldb: i64 = drop_block.get(dropped);
-                                        if oldb >= 0 && (oldb == b || iro_dominates(&cfg, oldb, b)) {
-                                            ov_err(errs, f, stage, "%" + int_to_str(uid) + " drops %" + int_to_str(dropped) + " after an earlier drop that must happen first");
+                                        if oldb >= 0 && (oldb == b || iro_dominates(&cfg, oldb, b) || iro_dominates(&cfg, b, oldb)) {
+                                            ov_err(errs, f, stage, "%" + int_to_str(uid) + " drops %" + int_to_str(dropped) + " but a path runs an earlier drop of it first");
                                         }
                                         if oldb < 0 {
                                             drop_block.set(dropped, b);
                                             drop_pos.set(dropped, k);
                                         }
-                                        var slot: i64 = ov_load_ptr(f, dropped);
-                                        if slot >= 0 && ov_is_alloca(f, slot) && !ov_slot_cleared_after(f, &blk, k, slot) {
-                                            ov_err(errs, f, stage, "%" + int_to_str(uid) + " drops the owner loaded from slot %" + int_to_str(slot) + " without the following slot clear");
-                                        }
                                     }
                                 }
-                            } else if ov_dup_name(cname) {
-                                if uid >= 0 && uid < n && use_count.get(uid) == 0 {
-                                    ov_err(errs, f, stage, "%" + int_to_str(uid) + " creates another owner with " + cname + " and is never used, dropped, stored or returned");
-                                }
+                            }
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptInst::None => {
+                }
+            }
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+
+    // Second pass: no operand of a non-drop instruction is an owner whose
+    // drop must already have run (earlier in this block, or in a block that
+    // dominates this one).
+    var ops: Vec<i64> = Vec::new();
+    b = 0;
+    while b < f.blocks.len() && errs.len() < IV_MAX_ERRORS {
+        var blk2: BasicBlock = f.blocks.get(b);
+        var k2: i64 = 0;
+        while k2 < blk2.instructions.len() && errs.len() < IV_MAX_ERRORS {
+            var uid2: i64 = blk2.instructions.get(k2);
+            match IrFunction_get_inst(f, uid2) {
+                OptInst::Some(inst2) => {
+                    var is_drop: bool = false;
+                    match inst2 {
+                        Inst::Call(cn2, _, _, _) => {
+                            if ov_drop_kind(cn2) > 0 {
+                                is_drop = true;
                             }
                         }
                         _ => {
@@ -621,14 +562,14 @@ fn ov_function(f: &IrFunction, stage: str, errs: &mut Vec<str>) {
                     }
                     if !is_drop {
                         ops.clear();
-                        peir_inst_operands(inst, &mut ops);
+                        peir_inst_operands(inst2, &mut ops);
                         var ui: i64 = 0;
                         while ui < ops.len() {
                             var used: i64 = ops.get(ui);
                             if used >= 0 && used < n {
                                 var db: i64 = drop_block.get(used);
-                                if db >= 0 && ((db == b && drop_pos.get(used) < k) || (db != b && iro_dominates(&cfg, db, b))) {
-                                    ov_err(errs, f, stage, "%" + int_to_str(uid) + " uses %" + int_to_str(used) + " after its owner was dropped");
+                                if db >= 0 && ((db == b && drop_pos.get(used) < k2) || (db != b && iro_dominates(&cfg, db, b))) {
+                                    ov_err(errs, f, stage, "%" + int_to_str(uid2) + " uses %" + int_to_str(used) + " after its owner was dropped");
                                     // One bad instruction is one diagnostic, even
                                     // when it reads the dropped owner twice.
                                     break;
@@ -641,7 +582,7 @@ fn ov_function(f: &IrFunction, stage: str, errs: &mut Vec<str>) {
                 OptInst::None => {
                 }
             }
-            k = k + 1;
+            k2 = k2 + 1;
         }
         b = b + 1;
     }

@@ -113,8 +113,10 @@ and `clobber` (in `asm!`), and `self` as a parameter name.
   an integer suffix on a float (`s1_5_suffix_u8.fd`,
   `s1_6_literal_suffix_too_big_rejected.fd`).
 - A decimal literal above `i64::MAX` keeps its 64 bits (`lex_parse_int`), so
-  `18446744073709551615` is valid for a `u64` (`test_int_width.fd`); one of
-  2^64 or more is an error (`check_int_fits`).
+  `18446744073709551615` is valid for a `u64` (`test_int_width.fd`). A
+  decimal or `0x` literal of 2^64 or more is a 128-bit integer (§3.1): an
+  `i128` when it is at most 2^127 − 1, else a `u128`; past 2^128 − 1 it is
+  an error, and so is a `0b` or `0o` literal past 64 bits (`check_int_fits`).
 
 A minus sign is never part of a literal; `-1` is negation applied to `1`.
 
@@ -612,11 +614,31 @@ prim = i8 | i16 | i32 | i64 | i128 | u8 | u16 | u32 | u64 | u128
 | `void` | no value |
 | `!` | never returns |
 
-`i128` and `u128` are reserved words and parse as type names, but they are
-not implemented: a program that writes either as a type (an annotation, a
-cast, a field, a type argument) is rejected with E020 ("the type `u128` is
-not supported yet", `parser.fd:parse_wide_int_err`). `stdlib/wide.fd`
-provides 128-bit arithmetic on a two-word struct (`W128`).
+`i128` and `u128` are the 128-bit signed and unsigned integers (proposal
+0010). A value is two words, and each operator is a call into
+`stdlib/wide.fd`, which a program that names either type imports by itself;
+every backend runs that same code. The rules of §3.4 and §3.5 hold at 128
+bits: overflow, division by zero and an out-of-range shift panic, and
+`@wrapping` wraps. Three things differ from the narrower integers:
+
+- A literal past 64 bits (decimal or `0x`) is an `i128` when it fits one,
+  else a `u128`; the suffix `u128` / `i128` on a decimal literal, or `as`,
+  says otherwise (`5u128`, `0xFF as u128`). i128's minimum is written
+  `-170141183460469231731687303715884105727 - 1`: the minus is an operator.
+  Such a literal is read from its digits each time it is evaluated.
+  `str_to_i128(s)` and `str_to_u128(s)` read text; `i128_str(x)` and
+  `u128_str(x)` give it back.
+- A narrower integer widens by itself where a 128-bit one is expected (a
+  declaration, an argument, a field, an operand). The other way, between
+  `i128` and `u128`, and to a narrower integer, `as` is written. `as` also
+  converts to and from `f64` and `f32`, as for the narrower integers
+  (§4.6: toward zero, saturating, NaN is 0); past 2^53 the float nearest a
+  128-bit value may be off by its last bit.
+- An f-string spec (`{x:#x}`, `{x:>40}`, `{x:+}`) applies as to a 64-bit
+  integer. `extern "C"` signatures do not take them, and a `comptime` value
+  declared `i128` / `u128` is computed when the program runs.
+- `i128` and `u128` do not mix in one operator, and neither mixes with a
+  float. A shift has its left operand's type, and its amount is an `i64`.
 
 `usize` and `isize` are the target's pointer-width integers: `u64` and `i64`
 on 64-bit targets, `u32` and `i32` on wasm32 and 32-bit ARM
@@ -670,8 +692,75 @@ struct or enum of one of these names keeps the name. Slices: `T[:]` (§3.2).
   `Vec<i64>` is a `Vec<i64>`), after which the variable has that type; in
   `-> _` it is inferred from the returns (§2.1); in a parameter's type it is
   an error (`typechecker.fd:tc_fill_infer`).
-- `Tensor<f64, [2, 3]>` is a shaped tensor type; dimensions are integers or
-  names.
+- `Tensor<f64, [2, 3]>` is a shaped tensor type. A dimension is an integer,
+  the name of an integer constant, or a name that stands for one size
+  throughout a function's signature (`fn lin(x: Tensor<f64, [B, D]>, w:
+  Tensor<f64, [D, F]>) -> Tensor<f64, [B, F]>`). Shapes are checked when the
+  program is compiled (`shapecheck.fd:shape_check`, proposal 0013):
+  - a call binds each name to the size of the first argument that fixes it,
+    and every later use must agree (`s3_2_shape_symbolic_call_holds.fd`,
+    `s3_2_shape_call_arg_rejected.fd`);
+  - `a @ b` of `[.., M, K]` by `[K, N]` is `[.., M, N]`; the function
+    `matmul` takes two dimensions on each side
+    (`s3_2_shape_batched_matmul_holds.fd`, `s3_2_shape_matmul_rejected.fd`);
+  - the operators `+ - * /` and the ordering comparisons broadcast; the
+    functions `add`, `sub` and `mul` take one shape
+    (`s3_2_shape_broadcast_holds.fd`, `s3_2_shape_broadcast_rejected.fd`,
+    `s3_2_shape_add_function_rejected.fd`);
+  - `transpose` reverses the dimensions; `-a` and an operator with a number
+    keep them (`s3_2_shape_transpose_holds.fd`,
+    `s3_2_shape_scalar_keeps_holds.fd`);
+  - a declared shape, an assignment and a function's result must have the
+    value's shape (`s3_2_shape_let_rejected.fd`,
+    `s3_2_shape_assign_rejected.fd`, `s3_2_shape_return_rejected.fd`);
+  - inside a function two different names are two different sizes
+    (`s3_2_shape_symbolic_body_holds.fd`,
+    `s3_2_shape_symbolic_body_rejected.fd`);
+  - `a @ b` with more than two dimensions on the right is one product per
+    leading index: `[.., M, K]` by `[.., K, N]` is `[.., M, N]`, both sides
+    with the same number of dimensions and equal leading ones
+    (`shapecheck.fd:shck_matmul_both`; at run time
+    `tensor.fd:tensor_op_matmul_both`; `s3_2_shape_matmul_both_holds.fd`,
+    `s3_2_shape_matmul_both_rejected.fd`);
+  - `transpose_last(a)` (and `a.transpose_last()`) exchanges the last two
+    dimensions, `[.., M, N]` to `[.., N, M]`, and `swap_axes(a, i, j)`
+    dimensions `i` and `j` when both are integers or names of integer
+    constants; with any other `i` or `j` the result's shape is not known
+    (`shapecheck.fd:shck_transpose_last`, `shck_swap_axes`;
+    `s3_2_shape_transpose_last_holds.fd`,
+    `s3_2_shape_transpose_last_rejected.fd`,
+    `s3_2_shape_swap_axes_holds.fd`, `s3_2_shape_swap_axes_rejected.fd`);
+  - `reshape2(a, r, c)`, `reshape3` and `reshape4` give the dimensions
+    written: an integer or the name of an integer constant is that size, any
+    other expression a size nothing is known about (it fits any). When every
+    size on both sides is a number, the two shapes must hold the same number
+    of elements. `reshape(a, dims)`, whose dimensions are a `Vec`, stays
+    dynamic (`shapecheck.fd:shck_reshape`; `s3_2_shape_reshape_holds.fd`,
+    `s3_2_shape_reshape_rejected.fd`, `s3_2_shape_reshape_use_rejected.fd`).
+  A plain `Tensor` has a shape known only at run time: it is given where a
+  shaped tensor is declared and the other way round, and nothing is checked
+  against it before run time (`s3_2_shape_dynamic_holds.fd`). An error names
+  both shapes and the dimension that differs.
+- `@shape(N, E)` gives a shape to a value that is not a `Tensor`: a buffer
+  such as a `Vec<f32>`, or a view of one, that holds its elements row by
+  row. It is written on a parameter (`@shape(N, E) x: &Vec<f32>`), on a
+  function (the shape of its result), on a `val`/`var` and on a struct field
+  (`pub @shape(E, F) gate: LlmTensorRef`); each argument is a dimension as
+  in a shaped tensor type. The value's type and its code are unchanged; the
+  shape is checked by the rules above for calls, declarations, assignments
+  and results (`shapecheck.fd:shck_ann_shape`, `shck_param_shape`,
+  `shck_ret_shape`; `s3_2_shape_buffer_holds.fd`,
+  `s3_2_shape_buffer_rejected.fd`, `s3_2_shape_buffer_local_rejected.fd`). A
+  field's shape is read through a variable or field whose declared type
+  names the struct (`val z: LlmLayer = ..; z.gate`), and a name in it is the
+  size of that name in the function that reads the field: every value of the
+  struct type has the fields' shapes under the same names
+  (`shapecheck.fd:shck_field_shape`;
+  `s3_2_shape_buffer_field_rejected.fd`). Nothing relates the shape to the
+  buffer's length: the function that fills the buffer does. stdlib/llm.fd
+  states its decoder's shapes this way, so a program that hands a buffer to
+  the wrong stage, or a stage the wrong weight, does not compile
+  (`tests/ml/test_llm_shapes.fd`, `s3_2_shape_llm_decoder_rejected.fd`).
 
 ### 3.3 Type compatibility
 
@@ -782,7 +871,7 @@ Levels 4 to 13 are one precedence-climbing loop, `pd_binary`, which
 | 10 | `==` `!=` | `pd_binary` |
 | 11 | `<` `>` `<=` `>=`, `is` | `pd_binary` |
 | 12 | `+` `-` | `pd_binary` |
-| 13 | `*` `/` `%` | `pd_binary` |
+| 13 | `*` `/` `%` `@` | `pd_binary` |
 | 14 | prefix `-` `!` `~` `&` `&mut` `*` `comptime` | `parse_unary` |
 | 15 | postfix `.f` `.m(…)` `?.f` `[i]` `?` `as T` `~> T` | `parse_postfix` |
 
@@ -809,6 +898,9 @@ Consequences:
   starts a new statement.
 - `await e`, `spawn e` and `yield e` take a prefix-level operand:
   `await a + await b` is `(await a) + (await b)`.
+- `a @ b` is the matrix product, `a.matmul(b)` (§4.2). The `@` stands on the
+  line of its left operand: an `@` that starts a line opens an annotation
+  (`s4_2_tensor_matmul_operator.fd`).
 - Assignment is a statement (§5.3), not an operator.
 
 ### 4.2 Operator typing
@@ -854,6 +946,35 @@ Consequences:
 - On `vec2`/`vec3`/`vec4` values, `+`/`-` work between vectors of one size,
   `*` and `/` with a float, and swizzles (`.xy`, `.rgb`) give a vector of the
   swizzle's length.
+- A struct, and the builtin `Tensor`, take an operator from a method of the
+  type (proposal 0013; `typechecker.fd:TypeChecker_check_struct_operator`,
+  `lower.fd:Lowerer_binop_plan`; `s4_2_struct_neg_compare_methods.fd`):
+  - `a + b`, `a - b`, `a * b`, `a / b`, `a % b` call `a.add(b)`, `sub`,
+    `mul`, `div`, `rem`, and have the method's type;
+  - with a number on the right and a method that takes the type itself,
+    `a + k` calls `a.add_scalar(k)` (`sub_scalar`, `mul_scalar`,
+    `div_scalar`; `s4_2_struct_neg_compare_methods.fd`);
+  - with a left operand that is no struct, `k + a` calls `a.radd(k)`
+    (`rsub`, `rmul`, `rdiv`, `rrem`);
+  - `-a` calls `a.neg()`;
+  - `a < b`, `a <= b`, `a > b`, `a >= b` call `a.lt(b)`, `le`, `gt`, `ge`
+    and have that method's type, which need not be `bool`;
+  - `a @ b` calls `a.matmul(b)`;
+  - `a += b` (and `-=`, `*=`, `/=`, `%=`) is `a = a + b`.
+  `==` and `!=` are not taken from a method: they compare the two values
+  (`s4_2_struct_neg_compare_methods.fd`).
+- `stdlib/tensor.fd` (`use tensor;`) gives `Tensor` these methods. `+ - * /`
+  and the ordering comparisons work element by element and broadcast: the
+  shapes are aligned from the right, and each pair of dimensions is equal
+  or one of them is 1. A comparison gives a tensor of 1.0 and 0.0. `a @ b`
+  multiplies `[.., M, K]` by `[K, N]`. Tensor elements are `f64`: these
+  operators follow float arithmetic and do not trap
+  (`s4_2_tensor_operators.fd`, `s4_2_tensor_compare.fd`,
+  `s4_2_tensor_broadcast.fd`). A tensor with text, `a @ k` with a number
+  and a tensor compared with a number are type errors
+  (`s4_2_tensor_plus_str_rejected.fd`,
+  `s4_2_tensor_matmul_number_rejected.fd`,
+  `s4_2_tensor_compare_number_rejected.fd`).
 
 ### 4.3 Primary expressions
 
@@ -1198,6 +1319,7 @@ an error, since it could never run (`lower.fd:Lowerer_emit_defers_mode`;
 | `handle { } with { … }`, `do E.op(args)`, `resume(cont, v)` | effect handlers (§9.4) |
 | `select { }`, `parallel { }`, `spawn scope { }`, `cancel scope;` | §10 |
 | `grad(x) { }`, `backward(loss)` | automatic differentiation; `backward` needs an `f64` or tensor |
+| `grad_of(f)`, `grad_of(f, k)` | the gradient of `f` with respect to its parameter `k` (0 when left out), which must be a `Tensor`: a function of f's parameters that returns a `Tensor`, to store, pass and call (`grad_of(loss)(x)`). `f` is a function of the same file, or a closure bound by `val` in the same function (`parser.fd:pd_grad_of`, proposal 0013; `s5_6_grad_of.fd`, `test_grad_of.fd`) |
 | `no_grad { }` | (a contextual keyword followed by `{`) autograd recording is off inside: tensor operations add nothing to the tape, and recording comes back after the block, after an early `return` or `?` out of it, and when blocks nest. A `break` or `continue` that leaves the block keeps recording off until the function returns. `p_ag_tape_len()` counts the tape's entries (`parser.fd:pd_no_grad_body`; `test_ai70_no_grad.fd`) |
 | `query (A, B) { }` | §2.11 |
 
@@ -1357,16 +1479,31 @@ program prints `Panic: <message>` and a stack trace on stderr and exits with
 status 1 (`safety/test_oob_vec_get.fd`, `test_unwrap_none.fd`,
 `test_empty_vec_first.fd`).
 
-**The panic rule** (the same on `fid run`, C and native builds):
+**The panic rule** (CN74, proposal 0012; `fid run` implements it in
+full. The compiled backends land the same rule leg by leg — until then
+a task's panic still ends the program there, as it did everywhere
+before):
 
-- A panic ends the program. It is never caught and never confined to the
-  task or thread that raised it: a panic in a spawned task ends the whole
-  program as one in `main` does (`test_task_panic_fail.fd`). Code that can
-  fail and must go on returns `Result` or `Option` instead; `@no-panic` and
+- A panic is confined to the task or thread that raised it. It prints
+  `Panic: <message>` and the stack trace on stderr at the moment it
+  happens, the task ends, and the program goes on. A panic in `main`
+  still ends the program with status 1 — as does one that reaches
+  `main` through the propagation below (`test_task_panic_fail.fd`,
+  `test_task_panic_contained.fd`, `test_task_panic_detached.fd`).
+- `await` of a panicked task panics in the awaiting task with the same
+  panic: the failure travels the task chain one hop at a time
+  (`test_task_panic_two_hops.fd`). Silence is impossible by accident —
+  the only way not to receive a task's panic is to read it first:
+  `task_panicked(t)` observes it without propagating (the supervisor's
+  interface), and `task_result` / `p_co_result` stay raw word reads. A
+  panicked task's result word is meaningless. Code that can fail and
+  must go on returns `Result` or `Option` instead; `@no-panic` and
   `@crashfree` prove a function cannot panic (§12).
+- A panic of the runtime itself — the deadlock detector, the scheduler,
+  the allocator — is not confined: it ends the program.
 - It prints `Panic: <message>` and the stack trace on stderr, flushes
-  stdout (what the program printed before is not lost), and exits with
-  status 1.
+  stdout (what the program printed before is not lost), and a panic
+  that ends the program exits with status 1.
 - The message ends with the panic's place, ` at <file>:<line> in
   <function>`: the innermost frame of the program outside core, so a panic
   inside `Vec`'s code, `unwrap` or `panic(...)` names the line that called
@@ -1394,6 +1531,10 @@ status 1 (`safety/test_oob_vec_get.fd`, `test_unwrap_none.fd`,
   Test: tests/tooling/cn73-panic-place-check.sh.
 - Nothing unwinds: no drop or cleanup code runs after a panic. Memory, files
   and sockets are given back by the operating system when the process ends.
+  What a dead task owned therefore stays allocated (the owner counts are
+  atomic: it is a leak, not a corruption) and a mutex it held stays locked —
+  a service that restarts tasks bounds the leak, and per-task arenas
+  (proposal 0005) are the structural answer.
 - A stack overflow is a panic: `Panic: Stack overflow` (an OS guard page
   catches it; status 1). `fid run` stops at its recursion limit first, a
   panic that names the flag (CN80):
@@ -2209,6 +2350,7 @@ Every annotation name is checked: a name not in the table below is an error
 | `@public` | param | The parameter is not secret for `@constant_time` | `typechecker.fd:ct_secret_dependence` |
 | `@realtime` | fn | No `IO`/`Net`/`Spawn` effect, no `while`, no recursion, no allocating, blocking or dynamic-dispatch call | `typechecker.fd:TypeChecker_verify_realtime` |
 | `@differentiable` | fn | Restricts effects for automatic differentiation | `typechecker.fd:TypeChecker_verify_differentiable` |
+| `@jni("pkg.Class")`, `@jni("pkg.Class", "method")`, `@jni("pkg.Class", "method", "<signature>")` | fn | In a shared library (`fid build --shared`), exports the function as `Java_<pkg>_<cls>_<method>` with the JNI name mangling. A third argument is the JVM argument signature of an overloaded method (what stands between the parentheses of its descriptor: `"II"`, `"[ILjava/lang/String;"`, `""` for no argument) and gives the long name `Java_<pkg>_<cls>_<method>__<mangled signature>`; two `@jni` functions with one short name and no signature do not build. The function's first two parameters are the `JNIEnv*` and the object or class: one with fewer is a type error (E079, `test_jni_params_fail.fd`). In any other build the function is an ordinary one (`s11_jni_annotation.fd`) | `nat_obj.fd:nat_jni_symbol`, `nat_jni_symbol_long` |
 | `@quantized` | fn | Restricts effects; must not reach `dequantize_q8` | `typechecker.fd:TypeChecker_verify_quantized` |
 | `@checkpoint` | fn | Requires `@differentiable` and `@deterministic` | `typechecker.fd:TypeChecker_verify_checkpoint` |
 | `@dp(epsilon=E)` | fn | Requires the `Noise` effect, a positive epsilon, and callees whose total epsilon is at most `E` | `typechecker.fd:TypeChecker_verify_dp` |
@@ -2219,6 +2361,7 @@ Every annotation name is checked: a name not in the table below is an error
 | `@secret`, `@sensitive` | fn, param, local | The value may not reach an output, log, file, network, global, spawn or call through a function value; a `@secret` function's result is secret | `secrecy.fd:sec_analyze_func` |
 | `@declassify` | fn | An audited release: inside the marked function secret or sensitive values may reach outputs directly or through helpers, and the function may return them or write them through reference parameters; its result is not secret. Output whose branch or loop condition depends on a secret remains checked | `secrecy.fd:sec_analyze_func`, `sec_ret` |
 | `@zeroize` | local | The variable (and the bytes of a `str` or `Vec` it holds) is overwritten with zeros at function exit | `lower.fd:Lowerer_lower_let_stmt`, `Lowerer_emit_zeroize` |
+| `@shape(N, E)` | fn, struct field, param, local | The shape of a buffer that is not a `Tensor`, checked at compile time like a shaped tensor type (§3.2); on a function, the shape of its result | `shapecheck.fd:shck_ann_shape` |
 | `@wrapping` | fn | Integer arithmetic wraps instead of panicking on overflow | `lower.fd:Lowerer_lower_func` |
 | `@must_use` | fn | A statement that drops the function's value is a warning; so is one that drops any returned `Result`, marked or not. Only the program's own code is reported, on every build, run and check; `val _ = f();` drops it on purpose and says nothing (`test_ev1_must_use.fd`, `tests/tooling/ev1-must-use-check.sh`) | `typechecker.fd:TypeChecker_check_must_use` |
 | `@no_grad` | fn | Autograd recording is off in the function's body, at every exit (`?` included) given back as it was; as `no_grad { }` (§5.6) | `parser.fd:pd_no_grad_body` |

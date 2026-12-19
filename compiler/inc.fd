@@ -24,6 +24,16 @@ use string;
 use http_client;
 use compiler::ir;
 use compiler::build_info;
+
+// The function-arena hold block lives outside the arena allocator. These are
+// the C library's matching allocation pair; native backends route them to
+// pert_c_malloc / pert_c_free. Calls are confined to the unsafe hold-block
+// code below, and no hold block is allocated on runtimes without arena marks.
+extern "C" include "<stdlib.h>" {
+    fn malloc as fna_c_malloc(size: i64) -> i64;
+    fn free as fna_c_free(p: *mut u8) -> void;
+}
+
 // --- FNV-1a 64-bit hash --------------------------------------------------
 
 /// Compute a hash of the source content (FNV-1a 64-bit).
@@ -569,6 +579,9 @@ pub fn inc_build_env_names() -> Vec<str> {
     v.push("FID_REGION_ARENA");
     v.push("FID_REGION_DEBUG");
     v.push("FID_OWN_MOVE_OFF");
+    v.push("FID_OWN_PAYLOAD");
+    v.push("FID_DROP_EARLY");
+    v.push("FID_MATCH_TAG_ONCE");
     // FC119: one-probe map updates (lower.fd Lowerer_fc119_upsert)
     v.push("FID_UPSERT_OFF");
     // FC35: `spawn` in a scope through its executor (lower.fd)
@@ -586,6 +599,7 @@ pub fn inc_build_env_names() -> Vec<str> {
     v.push("FID_LOCKCHECK");
     v.push("FID_CT_FALLBACK");
     v.push("FID_CT_FUEL");
+    v.push("FID_AUTOGRAD");
     // the C generator
     v.push("FID_C_CT_OFF");
     v.push("FID_C_LT_OFF");
@@ -594,6 +608,8 @@ pub fn inc_build_env_names() -> Vec<str> {
     v.push("FID_C_LINE_MARKS");
     // OM42/OM78/OM171: the C generator's shape switches (codegen_c.fd cg_c_off_read)
     v.push("FID_C_OFF");
+    // OM64: the C generator's opt-in switches (codegen_c.fd cg_c_on_read)
+    v.push("FID_C_ON");
     // OM108: private globals' unobservable initializers dropped (lower.fd)
     v.push("FID_INIT_PRUNE");
     // OM21: the IR optimizer on the C path (compiler.fd c_iropt_on)
@@ -619,6 +635,8 @@ pub fn inc_build_env_names() -> Vec<str> {
     v.push("FID_C_DEF_DROP");
     // FC15: every annotated function a reach root (reach.fd)
     v.push("FID_REACH_ANN_ALL");
+    // OM13: only the core functions the compiler names are roots (reach.fd)
+    v.push("FID_REACH_CORE");
     // pe_ir's switches (compiler/pe_ir.fd): passes off, the J7 check, the
     // COFF symbols, a debug build's line tables, pruning (FC104: its ELF
     // path, FID_ELF_PEIR, is gone)
@@ -1729,15 +1747,17 @@ pub fn inc_cache_evict(dir: str) {
 //             fn_arena_end(m);
 //             res = fn_arena_take_words();
 //         }
-// What is kept is copied into the hold block: a block of at least 2 MB,
-// which the C runtime takes from calloc, outside every arena chunk, so a
-// restore never gives it back (it grows the same way inside a window).
-// The C runtime's p_arena_restore empties its free lists, blocks freed
-// before the window included: those are not reused afterwards.
+// What is kept is copied into the hold block, allocated by C malloc outside
+// every arena chunk, so a restore never gives it back (it grows the same way
+// inside a window). Small results start at 8 KB and grow geometrically; a
+// result over 2 MB reserves exactly its size rather than doubling it.
+// The C runtime's p_arena_restore keeps reusable blocks from before the mark,
+// removes later blocks and frees chunks that the window added.
 // tests/tooling/fn_arena_unit.fd and fn-arena-check.sh check the rule's
 // results on the C path.
 
-const FNA_HOLD_MIN: i64 = 262144;  // words (2 MB): over the 1 MB of pooled blocks
+const FNA_HOLD_MIN: i64 = 1024;  // words (8 KB): small results pay no 2 MB reserve
+const FNA_HOLD_EXACT: i64 = 262144;  // words (2 MB): reserve large results exactly
 const FNA_CHUNK: i64 = 4194304;  // the C runtime's arena chunk (__P_ARENA_CHUNK_SIZE)
 var g_fna_state: i64 = 0 - 1;  // FID_FN_ARENA: -1 not read yet, 0 off, 1 on
 var g_fna_hold: i64 = 0;  // the hold block (0: none yet)
@@ -1749,13 +1769,21 @@ var g_fna_windows: i64 = 0;  // windows ended
 var g_fna_bytes: i64 = 0;  // bytes their ends gave back (about)
 var g_fna_missed: i64 = 0;  // ends that did not get back to their mark
 
+/// Current position without retaining a mark. The immediate restore balances
+/// the runtime's mark count even for 0, the fallback runtimes' no-op mark.
+fn fna_position() -> i64 {
+    var mark: i64 = p_arena_save();
+    p_arena_restore(mark);
+    return mark;
+}
+
 /// Per-function arenas are on: FID_FN_ARENA set (not "0") and the runtime
 /// has allocator marks.
 pub fn fn_arena_on() -> bool {
     if g_fna_state < 0 {
         g_fna_state = 0;
         var v: str = env_or_empty("FID_FN_ARENA");
-        if str_len(v) > 0 && v != "0" && p_arena_save() != 0 {
+        if str_len(v) > 0 && v != "0" && fna_position() != 0 {
             g_fna_state = 1;
         }
     }
@@ -1763,16 +1791,14 @@ pub fn fn_arena_on() -> bool {
 }
 
 /// Open a window: its mark, or 0 when none opens (arenas off, a window or
-/// a region already open). Empties the hold block.
+/// a region already open). Empties the hold block. The block itself is lazy:
+/// analyses whose result already lives outside the window allocate no hold.
 pub fn fn_arena_begin() -> i64 {
     if g_fna_open != 0 || !fn_arena_on() {
         return 0;
     }
     if p_region_word(0, 0) != 0 {
         return 0;
-    }
-    if g_fna_hold == 0 {
-        fna_hold_grow(FNA_HOLD_MIN);
     }
     g_fna_len = 0;
     g_fna_pos = 0;
@@ -1788,12 +1814,12 @@ pub fn fn_arena_end(mark: i64) {
     if mark == 0 || mark != g_fna_open {
         return;
     }
-    var now: i64 = p_arena_save();
+    var now: i64 = fna_position();
     g_fna_bytes = g_fna_bytes + fna_distance(mark, now);
     p_arena_restore(mark);
     g_fna_open = 0;
     g_fna_windows = g_fna_windows + 1;
-    if p_arena_save() != mark {
+    if fna_position() != mark {
         g_fna_missed = g_fna_missed + 1;
     }
 }
@@ -1809,13 +1835,17 @@ fn fna_distance(a: i64, b: i64) -> i64 {
     return d;
 }
 
-/// Room for `need` words in the hold block. A new block is over 1 MB, so
-/// the C runtime takes it from calloc (never from an arena chunk), inside
-/// a window or not.
+/// Room for `need` words in the hold block. Raw C malloc keeps it outside
+/// the arena's chunks and its block lists, inside a window or not.
 fn fna_hold_grow(need: i64) {
     var cap: i64 = g_fna_cap * 2;
     if cap < FNA_HOLD_MIN {
         cap = FNA_HOLD_MIN;
+    }
+    // Large keep_* calls reserve their complete result. Do not double an
+    // already-large block: the copy would otherwise hold old + 2x at once.
+    if need > FNA_HOLD_EXACT {
+        cap = need;
     }
     while cap < need {
         cap = cap * 2;
@@ -1824,11 +1854,13 @@ fn fna_hold_grow(need: i64) {
     // SAFETY: a new block of cap >= need > g_fna_len words; the old block
     // holds g_fna_len words written by fna_put and is freed once, here,
     // after its words are copied (g_fna_hold is replaced right after).
+    // malloc/free are the matching C pair, so this block never enters the
+    // arena allocator's ownership accounting.
     unsafe {
-        nb = p_malloc(cap * 8);
+        nb = fna_c_malloc(cap * 8);
         if g_fna_hold != 0 {
             p_mem_copy(nb, g_fna_hold, g_fna_len * 8);
-            p_free(g_fna_hold);
+            fna_c_free(g_fna_hold as *mut u8);
         }
     }
     g_fna_hold = nb;
@@ -1924,16 +1956,18 @@ pub fn fn_arena_take_str() -> str {
         return "";
     }
     var r: i64 = p_str_buf(n);
-    var out: str = "";
     // SAFETY: r is a new counted string of n bytes no one else owns; the
     // n bytes come from the nw words fn_arena_keep_str wrote, which lie
     // before g_fna_len (checked above).
     unsafe {
         p_mem_copy(r, g_fna_hold + g_fna_pos * 8, n);
-        out = r as str;
     }
     g_fna_pos = g_fna_pos + nw;
-    return out;
+    // Transfer the new string's original owner. A raw `r as str` assignment
+    // would add a second owner in lowering and leak it on return.
+    unsafe {
+        return p_str_adopt(r);
+    }
 }
 
 /// Windows ended so far, bytes their ends gave back, and ends that did
@@ -1961,10 +1995,10 @@ pub fn fn_arena_report() -> str {
 /// Give the hold block back (at exit, for --leaks builds of the compiler).
 pub fn fn_arena_close() {
     if g_fna_hold != 0 && g_fna_open == 0 {
-        // SAFETY: the hold block fna_hold_grow made; it is freed once, and
-        // the global is cleared right after.
+        // SAFETY: the hold block fna_hold_grow made with C malloc; it is
+        // freed once with its matching C free, then the global is cleared.
         unsafe {
-            p_free(g_fna_hold);
+            fna_c_free(g_fna_hold as *mut u8);
         }
         g_fna_hold = 0;
         g_fna_cap = 0;

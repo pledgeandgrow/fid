@@ -1,0 +1,72 @@
+// Conformance: docs/reference/reference.md §3.2.
+// stdlib/llm.fd's decoder states its shapes with `@shape`. This is its
+// prefill written again (as tests/ml/test_llm_shapes.fd does) with one
+// weight wrong: the attention's output, `[Ntok, Qdim]`, is multiplied by the
+// query projection `z.q`, `[Emb, Qdim]`, where the output projection `z.o`,
+// `[Qdim, Emb]`, belongs. When heads * head_dim is the hidden size (the
+// usual case, and this checkpoint's) the two hold the same number of
+// weights, so nothing fails at run time. The shapes do not meet, and the
+// error names both: "argument 3 is [Emb, Qdim] where parameter `wt` is
+// [Ins, Outs]: dimension 0 differs: Ins is Qdim from argument 1, but Emb
+// here."
+//! error: shape mismatch
+use blas;
+use llm;
+
+/// The decoder's prefill, written again with llm.fd's stages: every buffer
+/// and every weight has the shape its stage states.
+@shape(Ntok, Vocab)
+fn forward_copy(m: &LlmModel, @shape(Ntok) tokens: Vec<i64>) -> Vec<f32> {
+    val n: i64 = tokens.len();
+    val e: i64 = m.cfg.hidden_size;
+    val h: i64 = m.cfg.num_attention_heads;
+    val hk: i64 = m.cfg.num_key_value_heads;
+    val d: i64 = m.cfg.head_dim;
+    val inter: i64 = m.cfg.intermediate_size;
+    var nobias: LlmTensorRef = llm_tensor_empty();
+    @shape(Ntok, Emb) var x: Vec<f32> = llm_embed_all(m, &tokens);
+    var li: i64 = 0;
+    while li < m.layers.len() {
+        val z: LlmLayer = m.layers.get(li);
+        val nx: Vec<f32> = llm_rms_all(&x, n, e, &m.weights, &z.input_ln, m.cfg.rms_norm_eps);
+        var qall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.q, &z.q_bias, n, e, h * d,
+            blas_fides_sgemm_packed_range);
+        var kall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.k, &z.k_bias, n, e, hk * d,
+            blas_fides_sgemm_packed_range);
+        val vall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.v, &z.v_bias, n, e, hk * d,
+            blas_fides_sgemm_packed_range);
+        llm_rope_all(&mut qall, n, h, d, m.cfg.rope_theta, m.rope_pairs);
+        llm_rope_all(&mut kall, n, hk, d, m.cfg.rope_theta, m.rope_pairs);
+        val ctxall: Vec<f32> = llm_attn_all(m, &qall, &kall, &vall, n);
+        // wrong: the attention's output `[Ntok, Qdim]` goes through `z.o`,
+        // `[Qdim, Emb]`; `z.q` is `[Emb, Qdim]`
+        val ao: Vec<f32> = llm_linear_all(&ctxall, &m.weights, &z.q, &nobias, n, h * d, e,
+            blas_fides_sgemm_packed_range);
+        llm_add_into(&mut x, &ao);
+        val nx2: Vec<f32> = llm_rms_all(&x, n, e, &m.weights, &z.post_ln, m.cfg.rms_norm_eps);
+        val gate: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.gate, &nobias, n, e, inter,
+            blas_fides_sgemm_packed_range);
+        val up: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.up, &nobias, n, e, inter,
+            blas_fides_sgemm_packed_range);
+        val act: Vec<f32> = llm_swiglu_all(&gate, &up);
+        val ff: Vec<f32> = llm_linear_all(&act, &m.weights, &z.down, &nobias, n, inter, e,
+            blas_fides_sgemm_packed_range);
+        llm_add_into(&mut x, &ff);
+        li = li + 1;
+    }
+    val nx3: Vec<f32> = llm_rms_all(&x, n, e, &m.weights, &m.final_ln, m.cfg.rms_norm_eps);
+    return llm_linear_all(&nx3, &m.weights, &m.lm_head, &nobias, n, e, m.cfg.vocab_size,
+        blas_fides_sgemm_packed_range);
+}
+
+fn main() -> i64 {
+    val dir: str = "tests/ml/data/llm/toy2";
+    val cfg: LlmConfig = llm_load_config(dir + "/config.json");
+    val model: LlmModel = llm_load_safetensors(cfg, dir + "/model.safetensors");
+    var tokens: Vec<i64> = Vec::new();
+    tokens.push(3);
+    tokens.push(5);
+    val logits: Vec<f32> = forward_copy(&model, tokens);
+    println(logits.len());
+    return 0;
+}

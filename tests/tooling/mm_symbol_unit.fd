@@ -1,0 +1,59 @@
+// MM1-MM10: canonical compiler strings preserve bytes and share immutable keys.
+use core;
+use compiler::lexer;
+use compiler::sym;
+use compiler::token;
+
+fn main() -> i64 {
+    var lx: Lexer = Lexer::new("fn repeated repeated { println(\"same\"); println(\"same\"); }");
+    var ts: Vec<Token> = lx.tokenize();
+    var names: Vec<str> = Vec::new();
+    var lits: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < ts.len() {
+        match ts.get(i).kind {
+            TokenKind::Ident(s) => {
+                if s == "repeated" {
+                    names.push(s);
+                }
+            }
+            TokenKind::StringLit(s) => {
+                lits.push(s);
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    if names.len() != 2 || lits.len() != 2 {
+        println("token census failed");
+        return 1;
+    }
+    if names.get(0) != "repeated" || lits.get(0) != "same" {
+        println("token bytes changed");
+        return 1;
+    }
+    var dynamic: str = "temporary" + "_" + "name";
+    var kept: str = sym_intern(dynamic);
+    if kept != "temporary_name" {
+        println("interned bytes changed");
+        return 1;
+    }
+    var nul: str = sym_intern_literal("a\0b");
+    if str_len(nul) != 3 || str_byte_at(nul, 1) != 0 {
+        println("NUL literal changed");
+        return 1;
+    }
+    if sym_runtime_on() && sym_static_results() > 0 {
+        if (names.get(0) as i64) != (names.get(1) as i64) || (lits.get(0) as i64) != (lits.get(1) as i64) {
+            println("duplicate tokens are not canonical");
+            return 1;
+        }
+        println("canonical pointers: yes");
+    } else {
+        println("canonical pointers: runtime fallback or disabled");
+    }
+    println("bytes and NUL: preserved");
+    println("requests: " + int_to_str(sym_calls()));
+    return 0;
+}

@@ -1,46 +1,94 @@
-// Negative unit test for the first IR ownership-shape verifier: an SSA
-// owner passed to Str_drop must not be used again. The malformed module is
-// constructed directly because valid Fides source must never produce it.
+// Negative and positive-control unit tests for the first IR ownership-shape
+// verifier. Malformed modules are constructed directly because valid Fides
+// source must never produce them; the correct-shape modules must produce no
+// diagnostic at all.
 //
 // Expected output:
-// errors: 1
-// use-after-drop: yes
+// use-after-drop errors: 1
+// use-after-drop found: yes
+// double-drop errors: 1
+// double-drop found: yes
+// correct-shape errors: 0
 use core;
 use vec;
 use string;
 use compiler::ir;
 use compiler::irverify;
 
-fn main() -> i64 {
+// env + owner parameters, so the owner is a live SSA value rather than a
+// literal (dropping a literal is a different diagnostic).
+fn shell() -> IrFunction {
     var f: IrFunction = IrFunction_new("probe", IrType::I64);
     var env: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::I64));
     f.params.push(ValueIdType_new(env, IrType::I64));
     var owner: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::I64));
     f.params.push(ValueIdType_new(owner, IrType::I64));
+    return f;
+}
 
+fn drop_call(f: &mut IrFunction, owner: i64) {
     var args: Vec<i64> = Vec::new();
-    args.push(env);
+    args.push(f.params.get(0).id);
     args.push(owner);
-    IrFunction_emit(&mut f, Inst::Call("Str_drop", args, IrType::Void, EffectSet_new()));
-    var again: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Add, owner, owner, IrType::I64));
-    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(again)));
+    IrFunction_emit(f, Inst::Call("Str_drop", args, IrType::Void, EffectSet_new()));
+}
 
+fn verify_one(f: IrFunction) -> Vec<str> {
     var m: IrModule = IrModule_new();
     IrModule_add_function(&mut m, f);
-    var errs: Vec<str> = own_verify(&m, "unit test");
-    println("errors: " + int_to_str(errs.len()));
-    var found: bool = false;
+    return own_verify(&m, "unit test");
+}
+
+fn count_with(errs: Vec<str>, needle: str) -> i64 {
+    var n: i64 = 0;
     var i: i64 = 0;
     while i < errs.len() {
-        if str_contains(errs.get(i), "after its owner was dropped") {
-            found = true;
+        if str_contains(errs.get(i), needle) {
+            n = n + 1;
         }
         i = i + 1;
     }
-    if found {
-        println("use-after-drop: yes");
+    return n;
+}
+
+fn main() -> i64 {
+    // 1. use, drop, use again: one use-after-drop diagnostic.
+    var f1: IrFunction = shell();
+    var owner1: i64 = f1.params.get(1).id;
+    drop_call(&mut f1, owner1);
+    var again: i64 = IrFunction_emit(&mut f1, Inst::BinOp(BinOp::Add, owner1, owner1, IrType::I64));
+    IrFunction_emit(&mut f1, Inst::Return(OptValueId::Some(again)));
+    var e1: Vec<str> = verify_one(f1);
+    println("use-after-drop errors: " + int_to_str(e1.len()));
+    if count_with(e1, "after its owner was dropped") > 0 {
+        println("use-after-drop found: yes");
     } else {
-        println("use-after-drop: no");
+        println("use-after-drop found: no");
     }
+
+    // 2. drop, drop again in the same block: one double-drop diagnostic.
+    var f2: IrFunction = shell();
+    var owner2: i64 = f2.params.get(1).id;
+    drop_call(&mut f2, owner2);
+    drop_call(&mut f2, owner2);
+    var zero2: i64 = IrFunction_emit(&mut f2, Inst::ConstInt(0, IrType::I64));
+    IrFunction_emit(&mut f2, Inst::Return(OptValueId::Some(zero2)));
+    var e2: Vec<str> = verify_one(f2);
+    println("double-drop errors: " + int_to_str(e2.len()));
+    if count_with(e2, "earlier drop") > 0 {
+        println("double-drop found: yes");
+    } else {
+        println("double-drop found: no");
+    }
+
+    // 3. correct shape: use the owner, drop it once, touch nothing after.
+    //    (The Return reads `again`, defined before the drop.)
+    var f3: IrFunction = shell();
+    var owner3: i64 = f3.params.get(1).id;
+    var before: i64 = IrFunction_emit(&mut f3, Inst::BinOp(BinOp::Add, owner3, owner3, IrType::I64));
+    drop_call(&mut f3, owner3);
+    IrFunction_emit(&mut f3, Inst::Return(OptValueId::Some(before)));
+    var e3: Vec<str> = verify_one(f3);
+    println("correct-shape errors: " + int_to_str(e3.len()));
     return 0;
 }

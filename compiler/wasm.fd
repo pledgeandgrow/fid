@@ -79,6 +79,7 @@ use compiler::ast;
 use compiler::checks;
 use compiler::mir;
 use compiler::nat_ir;
+use compiler::build_info;
 // FC66: pe_persist_key / pe_persist_word are in checks (FC9)
 // WASM value types
 const WT_I32: i64 = 0x7F;
@@ -260,11 +261,25 @@ pub struct WasmGen {
     pub wv_vb: i64,
     // XT28: the module makes C function pointers (`addr as fn(..)`)
     pub cfp: bool,
+    // XT40 (see "Debug info"): -g; the function being compiled: its file
+    // (-1: none known), its rows [offset in b, line, file], the last row's
+    // line and file; the module's rows [offset in the code, line, 2 * file
+    // + end], and per function its name, code range and first row
+    pub dbg: bool,
+    pub dbg_fn_file: i64,
+    pub dbg_cur: Vec<i64>,
+    pub dbg_line: i64,
+    pub dbg_file: i64,
+    pub dbg_rows: Vec<i64>,
+    pub dbg_names: Vec<str>,
+    pub dbg_lo: Vec<i64>,
+    pub dbg_hi: Vec<i64>,
+    pub dbg_from: Vec<i64>,
 }
 
 fn WasmGen_new() -> WasmGen {
     return WasmGen {
-        all_fns: HashMap_new(), fn_index: HashMap_new(), queue: Vec::new(), def_types: Vec::new(), n_imports: 0, imp_names: Vec::new(), imp_sigs: Vec::new(), imp_index: HashMap_new(), type_keys: Vec::new(), type_index: HashMap_new(), table: Vec::new(), table_index: HashMap_new(), data: Vec::new(), str_addr: HashMap_new(), glob_addr: HashMap_new(), globs: Vec::new(), named_fns: Vec::new(), named_seen: HashMap_new(), dyn_types: Vec::new(), c_names: HashMap_new(), c_list: Vec::new(), unresolved: Vec::new(), unresolved_seen: HashMap_new(), b: Vec::new(), cur_name: "", cur_wrapping: false, unchecked: Vec::new(), local_of: Vec::new(), alloca_off: Vec::new(), frame: 0, va_off: 0 - 1, t0: 0, t1: 0, t2: 0, t3: 0, fp: 0, cur: 0, block_index: HashMap_new(), nblocks: 0, k: 0, extra: 0, cur_inst_line: 0, as_set: HashMap_new(), as_ind: false, as_fn: false, as_here: false, main_rec: 0, mir_mode: false, mir_recs: Vec::new(), mir_rec_index: HashMap_new(), mir_label_kind: Vec::new(), mir_label_name: Vec::new(), mir_label_text: Vec::new(), mir_label_aux: Vec::new(), mir_nvreg: 0, t4: 0, t5: 0, mir_bad: Vec::new(), cf_switch_only: false, cf_struct: 0, cf_task: 0, cf_irred: 0, cf_forced: 0, bias: WG_BIAS, tr_on: true, tr_names: Vec::new(), tr_off: 0 - 1, wv_on: true, wv_jids: Vec::new(), wv_plans: Vec::new(), wv_count: 0, wv_where: Vec::new(), wv_ni: 0, wv_vb: 0, cfp: false,
+        all_fns: HashMap_new(), fn_index: HashMap_new(), queue: Vec::new(), def_types: Vec::new(), n_imports: 0, imp_names: Vec::new(), imp_sigs: Vec::new(), imp_index: HashMap_new(), type_keys: Vec::new(), type_index: HashMap_new(), table: Vec::new(), table_index: HashMap_new(), data: Vec::new(), str_addr: HashMap_new(), glob_addr: HashMap_new(), globs: Vec::new(), named_fns: Vec::new(), named_seen: HashMap_new(), dyn_types: Vec::new(), c_names: HashMap_new(), c_list: Vec::new(), unresolved: Vec::new(), unresolved_seen: HashMap_new(), b: Vec::new(), cur_name: "", cur_wrapping: false, unchecked: Vec::new(), local_of: Vec::new(), alloca_off: Vec::new(), frame: 0, va_off: 0 - 1, t0: 0, t1: 0, t2: 0, t3: 0, fp: 0, cur: 0, block_index: HashMap_new(), nblocks: 0, k: 0, extra: 0, cur_inst_line: 0, as_set: HashMap_new(), as_ind: false, as_fn: false, as_here: false, main_rec: 0, mir_mode: false, mir_recs: Vec::new(), mir_rec_index: HashMap_new(), mir_label_kind: Vec::new(), mir_label_name: Vec::new(), mir_label_text: Vec::new(), mir_label_aux: Vec::new(), mir_nvreg: 0, t4: 0, t5: 0, mir_bad: Vec::new(), cf_switch_only: false, cf_struct: 0, cf_task: 0, cf_irred: 0, cf_forced: 0, bias: WG_BIAS, tr_on: true, tr_names: Vec::new(), tr_off: 0 - 1, wv_on: true, wv_jids: Vec::new(), wv_plans: Vec::new(), wv_count: 0, wv_where: Vec::new(), wv_ni: 0, wv_vb: 0, cfp: false, dbg: false, dbg_fn_file: 0 - 1, dbg_cur: Vec::new(), dbg_line: 0, dbg_file: 0, dbg_rows: Vec::new(), dbg_names: Vec::new(), dbg_lo: Vec::new(), dbg_hi: Vec::new(), dbg_from: Vec::new(),
     };
 }
 
@@ -1378,7 +1393,10 @@ fn wg_as_analyze(g: &mut WasmGen, module: &IrModule) {
     fi = 0;
     while fi < nf {
         var rnm: str = module.functions.get(fi).name;
-        if rnm == "_start" || rnm == "main" {
+        // main, and what the emitter itself calls without an IR call:
+        // _start's pe_rt_init (wg_gen_start), the WASI layer under the
+        // syscall primitives (wg_gen_primitive), f64 `%` (pert_c_fmod)
+        if rnm == "_start" || rnm == "main" || rnm == "pe_rt_init" || rnm == "pe_wasi_syscall" || rnm == "pe_wasi_start_sp" || rnm == "pert_c_fmod" {
             reach.set(fi, 1);
             nroots = nroots + 1;
         }
@@ -4565,6 +4583,9 @@ fn wg_promote_note(pw: &mut Vec<i64>, p: i64, wd: i64) {
 }
 
 fn wg_gen_inst(g: &mut WasmGen, id: i64, inst: Inst, last: bool, func: &IrFunction, module: &IrModule) {
+    if g.dbg {
+        wg_dbg_row(g, func, id);
+    }
     match inst {
         Inst::ConstInt(value, _) => {
             wi64(g, value);
@@ -6247,6 +6268,7 @@ fn wg_gen_function(g: &mut WasmGen, name: str, func: &IrFunction, module: &IrMod
         g.cf_forced = g.cf_forced + 1;
     } else {
         var st_mark: i64 = g.b.len();
+        var st_dbg: i64 = g.dbg_cur.len();
         var cfg: WgCfg = wg_cfg_build(func);
         if cfg.ok {
             wg_st_tree(g, &mut cfg, 0, func, module);
@@ -6260,6 +6282,8 @@ fn wg_gen_function(g: &mut WasmGen, name: str, func: &IrFunction, module: &IrMod
             return;
         }
         g.b.truncate(st_mark);
+        g.dbg_cur.truncate(st_dbg);
+        g.dbg_line = 0;
         g.extra = 0;
         g.cf_irred = g.cf_irred + 1;
     }
@@ -7107,6 +7131,468 @@ fn wb_name_section(out: &mut Vec<i64>, names: &Vec<str>) {
     wb_section(out, 0, &contents);
 }
 
+// ─── Debug info (XT40) ─────────────────────────────────────────────────
+// `fid wasm -g`: DWARF 4 in custom sections, as LLVM writes it for
+// WebAssembly and Chrome DevTools (its C/C++ DWARF support), wasmtime and
+// llvm-dwarfdump read it: .debug_abbrev, .debug_info (the compile unit and
+// a DW_TAG_subprogram per function), .debug_line (a sequence per function
+// of a known file) and .debug_str. An address is a byte offset in the
+// contents of the Code section (from its function count on), 4 bytes; a
+// function's range is its body, from its locals to its `end`. A row is
+// written where the line or the file of the instructions changes
+// (wg_dbg_row: ValueMeta.source_line, and the file of inlined code,
+// ir.fd ir_value_file); the first row of a function starts at its body.
+// The file table is nat_obj.fd's (g_nat_line_files: file 1 the input
+// file), the paths as nat_dwarf.fd's nat_dbg_written_path writes them
+// (-g: as the build names them, relative to where `fid` ran), a function's
+// declaration nat_dbg_decl_of's. nat_dwarf.fd's own line program
+// (nat_debug_line_at) is not used: its addresses are 8 bytes. The compile
+// unit has DW_AT_producer ("fid <version> (Fides)") and DW_AT_comp_dir, the
+// directory `fid` ran in with `/` separators (wg_dbg_comp_dir), which a
+// debugger puts before the relative names of the file table.
+
+/// The input file of a `-g` build ("": no debug info)
+var g_wasm_debug_file: str = "";
+
+/// `fid wasm -g`: write debug info for the build of `file` ("": none)
+pub fn wasm_set_debug(file: str) {
+    g_wasm_debug_file = file;
+}
+
+/// XT40: is `dir` + "/" + the input file the input file (an absolute input
+/// path says nothing: true)?
+fn wg_dbg_dir_holds(dir: str) -> bool {
+    var f: str = str_replace(g_wasm_debug_file, "\\", "/");
+    if str_starts_with(f, "/") || (str_len(f) > 2 && str_byte_at(f, 1) == 58) {
+        return true;
+    }
+    match read_file(dir + "/" + f) {
+        Option::Some(text) => {
+            return true;
+        }
+        Option::None => {
+        }
+    }
+    return false;
+}
+
+/// XT40: DW_AT_comp_dir: the directory `fid` ran in, with `/` separators
+/// ("": not known, and the attribute is left out). There is no getcwd
+/// builtin: the shell's PWD when the input file is found through it (a
+/// parent that changed directory without the shell leaves PWD stale), else
+/// what the system's shell prints (`cd` on Windows, `pwd` elsewhere).
+/// FID_DEBUG_PREFIX_MAP=<old>=<new> replaces a leading <old>, as in
+/// nat_dwarf.fd nat_dbg_written_path.
+fn wg_dbg_comp_dir() -> str {
+    var dir: str = "";
+    match env_var("PWD") {
+        Option::Some(v) => {
+            dir = str_replace(v, "\\", "/");
+        }
+        Option::None => {
+        }
+    }
+    if str_len(dir) == 0 || !wg_dbg_dir_holds(dir) {
+        dir = "";
+        var win: bool = false;
+        match env_var("OS") {
+            Option::Some(v) => {
+                win = v == "Windows_NT";
+            }
+            Option::None => {
+            }
+        }
+        var tmp: str = "";
+        var tv: str = "TMPDIR";
+        if win {
+            tv = "TEMP";
+        }
+        match env_var(tv) {
+            Option::Some(v) => {
+                tmp = str_replace(v, "\\", "/");
+            }
+            Option::None => {
+            }
+        }
+        if str_len(tmp) == 0 && !win {
+            tmp = "/tmp";
+        }
+        if str_len(tmp) > 0 && !str_contains(tmp, "\"") && !str_contains(tmp, "'") {
+            tmp = tmp + "/fid-comp-dir." + int_to_str(p_getpid()) + "." + int_to_str(p_clock_now_us() & 0xFFFFFF) + ".tmp";
+            var cmd: str = "pwd > '" + tmp + "' 2> /dev/null";
+            if win {
+                cmd = "cd > \"" + str_replace(tmp, "/", "\\") + "\" 2> nul";
+            }
+            if p_system(cmd) == 0 {
+                match read_file(tmp) {
+                    Option::Some(t) => {
+                        dir = str_replace(str_trim(t), "\\", "/");
+                    }
+                    Option::None => {
+                    }
+                }
+            }
+            p_file_delete(tmp);
+        }
+        if str_len(dir) > 0 && !wg_dbg_dir_holds(dir) {
+            dir = "";
+        }
+    }
+    while str_len(dir) > 1 && str_ends_with(dir, "/") && !str_ends_with(dir, ":/") {
+        dir = str_slice(dir, 0, str_len(dir) - 1);
+    }
+    var pm: str = "";
+    match env_var("FID_DEBUG_PREFIX_MAP") {
+        Option::Some(v) => {
+            pm = v;
+        }
+        Option::None => {
+        }
+    }
+    var eq: i64 = str_find(pm, "=");
+    if eq > 0 && str_len(dir) > 0 {
+        var old: str = str_replace(str_slice(pm, 0, eq), "\\", "/");
+        if str_starts_with(dir, old) {
+            dir = str_slice(pm, eq + 1, str_len(pm)) + str_slice(dir, str_len(old), str_len(dir));
+        }
+    }
+    return dir;
+}
+
+/// A function's code begins: no rows yet, its own file
+fn wg_dbg_begin(g: &mut WasmGen, name: str) {
+    g.dbg_cur = Vec::new();
+    g.dbg_line = 0;
+    g.dbg_file = 0;
+    g.dbg_fn_file = 0 - 1;
+    var p: str = ir_fn_src_file(name);
+    if str_len(p) > 0 {
+        g.dbg_fn_file = nat_line_file_index(p);
+    }
+}
+
+/// A row at the end of the code written so far, when (line, file) is new
+fn wg_dbg_put(g: &mut WasmGen, line: i64, file: i64) {
+    if line <= 0 || (line == g.dbg_line && file == g.dbg_file) {
+        return;
+    }
+    g.dbg_line = line;
+    g.dbg_file = file;
+    var n: i64 = g.dbg_cur.len();
+    if n >= 3 && g.dbg_cur.get(n - 3) == g.b.len() {
+        // no code since the last row: this one replaces it
+        g.dbg_cur.set(n - 2, line);
+        g.dbg_cur.set(n - 1, file);
+        return;
+    }
+    g.dbg_cur.push(g.b.len());
+    g.dbg_cur.push(line);
+    g.dbg_cur.push(file);
+}
+
+/// The row of instruction `id`, whose code comes next
+fn wg_dbg_row(g: &mut WasmGen, func: &IrFunction, id: i64) {
+    var line: i64 = wg_meta_line(func, id);
+    if line <= 0 {
+        return;
+    }
+    var file: i64 = g.dbg_fn_file;
+    var p: str = ir_value_file_rec(func.name, id);
+    if str_len(p) > 0 {
+        file = nat_line_file_index(p);
+    }
+    if file < 0 {
+        return;
+    }
+    wg_dbg_put(g, line, file);
+}
+
+/// The function whose code is g.b is written at `at` of the code: its
+/// range, and its rows (the first from `at`), then the end of the sequence
+fn wg_dbg_fn(g: &mut WasmGen, name: str, at: i64) {
+    g.dbg_names.push(name);
+    g.dbg_lo.push(at);
+    g.dbg_hi.push(at + g.b.len());
+    g.dbg_from.push(g.dbg_rows.len());
+    var i: i64 = 0;
+    while i + 2 < g.dbg_cur.len() {
+        if i == 0 {
+            g.dbg_rows.push(at);
+        } else {
+            g.dbg_rows.push(at + g.dbg_cur.get(i));
+        }
+        g.dbg_rows.push(g.dbg_cur.get(i + 1));
+        g.dbg_rows.push(2 * g.dbg_cur.get(i + 2));
+        i = i + 3;
+    }
+    if g.dbg_cur.len() > 0 {
+        g.dbg_rows.push(at + g.b.len());
+        g.dbg_rows.push(0);
+        g.dbg_rows.push(1);
+    }
+    g.dbg_cur = Vec::new();
+}
+
+/// `by` bytes are put in the code at `at`: the functions after it move
+fn wg_dbg_shift(g: &mut WasmGen, at: i64, by: i64) {
+    var fi: i64 = 0;
+    while fi < g.dbg_names.len() {
+        // a body starts after its size: past `at` when it follows
+        if g.dbg_lo.get(fi) > at {
+            g.dbg_lo.set(fi, g.dbg_lo.get(fi) + by);
+            g.dbg_hi.set(fi, g.dbg_hi.get(fi) + by);
+            var r: i64 = g.dbg_from.get(fi);
+            var r_end: i64 = g.dbg_rows.len();
+            if fi + 1 < g.dbg_from.len() {
+                r_end = g.dbg_from.get(fi + 1);
+            }
+            while r < r_end {
+                g.dbg_rows.set(r, g.dbg_rows.get(r) + by);
+                r = r + 3;
+            }
+        }
+        fi = fi + 1;
+    }
+}
+
+/// The offset of `s` in .debug_str (`strs`), added when new
+fn wg_dbg_str(strs: &mut Vec<i64>, seen: i64, s: str) -> i64 {
+    if HashMap_contains(seen, s) {
+        return HashMap_get(seen, s) - 1;
+    }
+    var at: i64 = strs.len();
+    nat_put_str(strs, s);
+    HashMap_insert(seen, s, at + 1);
+    return at;
+}
+
+/// .debug_line (DWARF 4, 4-byte addresses) of g.dbg_rows, `base` added to
+/// each offset: a sequence per function, as nat_dwarf.fd nat_debug_line_at
+fn wg_dbg_line(g: &WasmGen, base: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    nat_put_u32(&mut out, 0);
+    nat_put_u16(&mut out, 4);
+    nat_put_u32(&mut out, 0);
+    var hstart: i64 = out.len();
+    // minimum instruction length 1, maximum operations 1, default is_stmt
+    // 1, line_base -5, line_range 14, opcode_base 13 and the standard
+    // opcodes' operand counts
+    out.push(1);
+    out.push(1);
+    out.push(1);
+    out.push(0xFB);
+    out.push(14);
+    out.push(13);
+    out.push(0);
+    out.push(1);
+    out.push(1);
+    out.push(1);
+    out.push(1);
+    out.push(0);
+    out.push(0);
+    out.push(0);
+    out.push(1);
+    out.push(0);
+    out.push(0);
+    out.push(1);
+    // no include directories
+    out.push(0);
+    var fi: i64 = 0;
+    while fi < g_nat_line_files.len() {
+        nat_put_str(&mut out, nat_dbg_written_path(g_nat_line_files.get(fi)));
+        // directory, time, size
+        out.push(0);
+        out.push(0);
+        out.push(0);
+        fi = fi + 1;
+    }
+    out.push(0);
+    nat_set_u32(&mut out, 6, out.len() - hstart);
+    var open: bool = false;
+    var addr: i64 = 0;
+    var line: i64 = 1;
+    var cur_file: i64 = 1;
+    var i: i64 = 0;
+    while i + 2 < g.dbg_rows.len() {
+        var at: i64 = base + g.dbg_rows.get(i);
+        var l: i64 = g.dbg_rows.get(i + 1);
+        var rflag: i64 = g.dbg_rows.get(i + 2);
+        var rfile: i64 = (rflag >> 1) + 1;
+        if (rflag & 1) == 1 {
+            if open {
+                // advance_pc, end_sequence
+                out.push(0x02);
+                wb_uleb(&mut out, at - addr);
+                out.push(0);
+                out.push(1);
+                out.push(1);
+                open = false;
+                line = 1;
+                cur_file = 1;
+            }
+        } else {
+            if !open {
+                // set_address
+                out.push(0);
+                out.push(5);
+                out.push(2);
+                nat_put_u32(&mut out, at);
+                addr = at;
+                open = true;
+            } else if at != addr {
+                out.push(0x02);
+                wb_uleb(&mut out, at - addr);
+                addr = at;
+            }
+            if rfile != cur_file {
+                out.push(0x04);
+                wb_uleb(&mut out, rfile);
+                cur_file = rfile;
+            }
+            if l != line {
+                out.push(0x03);
+                wb_sleb(&mut out, l - line);
+                line = l;
+            }
+            // copy
+            out.push(0x01);
+        }
+        i = i + 3;
+    }
+    nat_set_u32(&mut out, 0, out.len() - 4);
+    return out;
+}
+
+/// A custom section `name` of `bytes`
+fn wg_dbg_section(m: &mut Vec<i64>, name: str, bytes: &Vec<i64>) {
+    var contents: Vec<i64> = Vec::new();
+    wb_name(&mut contents, name);
+    wb_append(&mut contents, bytes);
+    wb_section(m, 0, &contents);
+}
+
+/// The DWARF sections of the module, appended to `m`: `base` is where the
+/// function bodies start in the Code section's contents (the length of its
+/// count), `code_len` their length
+fn wg_dwarf_sections(g: &mut WasmGen, m: &mut Vec<i64>, base: i64, code_len: i64) {
+    // .debug_abbrev: 1 the compile unit, 2 a function with a declaration,
+    // 3 one without
+    var comp_dir: str = wg_dbg_comp_dir();
+    var abbrev: Vec<i64> = Vec::new();
+    abbrev.push(1);
+    abbrev.push(0x11);
+    abbrev.push(1);
+    // producer, strp
+    abbrev.push(0x25);
+    abbrev.push(0x0E);
+    // language, data2
+    abbrev.push(0x13);
+    abbrev.push(0x05);
+    // name, strp
+    abbrev.push(0x03);
+    abbrev.push(0x0E);
+    // stmt_list, sec_offset
+    abbrev.push(0x10);
+    abbrev.push(0x17);
+    if str_len(comp_dir) > 0 {
+        // comp_dir, strp
+        abbrev.push(0x1B);
+        abbrev.push(0x0E);
+    }
+    // low_pc, addr
+    abbrev.push(0x11);
+    abbrev.push(0x01);
+    // high_pc, data4 (a length)
+    abbrev.push(0x12);
+    abbrev.push(0x06);
+    abbrev.push(0);
+    abbrev.push(0);
+    var ab: i64 = 2;
+    while ab <= 3 {
+        abbrev.push(ab);
+        abbrev.push(0x2E);
+        abbrev.push(0);
+        abbrev.push(0x03);
+        abbrev.push(0x0E);
+        abbrev.push(0x11);
+        abbrev.push(0x01);
+        abbrev.push(0x12);
+        abbrev.push(0x06);
+        if ab == 2 {
+            // decl_file, data2; decl_line, data4
+            abbrev.push(0x3A);
+            abbrev.push(0x05);
+            abbrev.push(0x3B);
+            abbrev.push(0x06);
+        }
+        // external, flag_present
+        abbrev.push(0x3F);
+        abbrev.push(0x19);
+        abbrev.push(0);
+        abbrev.push(0);
+        ab = ab + 1;
+    }
+    abbrev.push(0);
+    var strs: Vec<i64> = Vec::new();
+    var seen: i64 = HashMap_new();
+    // .debug_info: the unit header (DWARF 4, 4-byte addresses)
+    var info: Vec<i64> = Vec::new();
+    nat_put_u32(&mut info, 0);
+    nat_put_u16(&mut info, 4);
+    nat_put_u32(&mut info, 0);
+    info.push(4);
+    info.push(1);
+    nat_put_u32(&mut info, wg_dbg_str(&mut strs, seen, "fid " + fid_version() + " (Fides)"));
+    // DW_LANG_C99: what debuggers expect (as nat_dwarf.fd)
+    nat_put_u16(&mut info, 0x0C);
+    nat_put_u32(&mut info, wg_dbg_str(&mut strs, seen, nat_dbg_written_path(g_wasm_debug_file)));
+    nat_put_u32(&mut info, 0);
+    if str_len(comp_dir) > 0 {
+        nat_put_u32(&mut info, wg_dbg_str(&mut strs, seen, comp_dir));
+    }
+    nat_put_u32(&mut info, base);
+    nat_put_u32(&mut info, code_len);
+    var src: NatDeclSrc = NatDeclSrc_new();
+    var fi: i64 = 0;
+    while fi < g.dbg_names.len() {
+        var name: str = g.dbg_names.get(fi);
+        var r0: i64 = g.dbg_from.get(fi);
+        var r_end: i64 = g.dbg_rows.len();
+        if fi + 1 < g.dbg_from.len() {
+            r_end = g.dbg_from.get(fi + 1);
+        }
+        var dfile: i64 = 0;
+        var dline: i64 = 0;
+        if r_end > r0 {
+            var decl: Vec<i64> = nat_dbg_decl_of(&mut src, g_wasm_debug_file, &g.dbg_rows, r0, g.dbg_hi.get(fi), name, "");
+            if decl.len() >= 2 {
+                dfile = decl.get(0);
+                dline = decl.get(1);
+            }
+        }
+        if dfile > 0 && dline > 0 {
+            info.push(2);
+        } else {
+            info.push(3);
+        }
+        nat_put_u32(&mut info, wg_dbg_str(&mut strs, seen, name));
+        nat_put_u32(&mut info, base + g.dbg_lo.get(fi));
+        nat_put_u32(&mut info, g.dbg_hi.get(fi) - g.dbg_lo.get(fi));
+        if dfile > 0 && dline > 0 {
+            nat_put_u16(&mut info, dfile);
+            nat_put_u32(&mut info, dline);
+        }
+        fi = fi + 1;
+    }
+    info.push(0);
+    nat_set_u32(&mut info, 0, info.len() - 4);
+    var line: Vec<i64> = wg_dbg_line(g, base);
+    wg_dbg_section(m, ".debug_abbrev", &abbrev);
+    wg_dbg_section(m, ".debug_info", &info);
+    wg_dbg_section(m, ".debug_line", &line);
+    wg_dbg_section(m, ".debug_str", &strs);
+}
+
 // ─── MIR target (TG16) ------------------------------------------------------
 
 const WM_ARGS: i64 = 11;
@@ -7555,6 +8041,9 @@ fn wm_emit_inst(g: &mut WasmGen, rec: &NatFnRec, m: MInst, module: &IrModule) {
     }
     if op == MO_LINE {
         g.cur_inst_line = m.i0;
+        if g.dbg && g.dbg_fn_file >= 0 {
+            wg_dbg_put(g, m.i0, g.dbg_fn_file);
+        }
         return;
     }
     if op == MO_PROLOGUE {
@@ -8454,6 +8943,7 @@ fn wm_gen_function(g: &mut WasmGen, name: str, module: &IrModule) {
     }
     if !g.as_fn && !g.cf_switch_only {
         var st_mark: i64 = g.b.len();
+        var st_dbg: i64 = g.dbg_cur.len();
         var cfg: WgCfg = wm_cfg_build(&rec);
         if mi_has_jtab(&rec.mir) {
             cfg.ok = false;
@@ -8468,6 +8958,8 @@ fn wm_gen_function(g: &mut WasmGen, name: str, module: &IrModule) {
             return;
         }
         g.b.truncate(st_mark);
+        g.dbg_cur.truncate(st_dbg);
+        g.dbg_line = 0;
         g.extra = 0;
         g.cf_irred = g.cf_irred + 1;
     }
@@ -8572,6 +9064,7 @@ pub fn wasm_generate(module: IrModule) -> ResultBytes {
     }
     g.tr_on = !wg_off("wtrace");
     g.wv_on = !wg_off("wsimd") && !wm_mir_on();
+    g.dbg = str_len(g_wasm_debug_file) > 0;
     var fi: i64 = 0;
     while fi < module.functions.len() {
         var fe: IrFunctionEntry = module.functions.get(fi);
@@ -8616,6 +9109,11 @@ pub fn wasm_generate(module: IrModule) -> ResultBytes {
         var sel: NatGen = nat_select_mir(&module);
         wm_init(&mut g, &sel);
     }
+    // XT40: the line table's files, the input file first (after the MIR
+    // selection, which starts a file table of its own)
+    if g.dbg {
+        nat_line_files_reset(g_wasm_debug_file);
+    }
     wg_data_align(&mut g);
     g.main_rec = WG_DATA_BASE + g.data.len();
     var mr: i64 = 0;
@@ -8638,6 +9136,9 @@ pub fn wasm_generate(module: IrModule) -> ResultBytes {
     var nbodies: i64 = 0;
     wg_gen_start(&mut g, HashMap_get(g.imp_index, "wasi_proc_exit") - 1);
     wb_uleb(&mut code, g.b.len());
+    if g.dbg {
+        wg_dbg_fn(&mut g, "_start", code.len());
+    }
     wb_append(&mut code, &g.b);
     nbodies = nbodies + 1;
     // Named thread/task entries join the worklist only after _start: the
@@ -8662,6 +9163,9 @@ pub fn wasm_generate(module: IrModule) -> ResultBytes {
             nbodies = nbodies + 1;
             qi = qi + 1;
             continue;
+        }
+        if g.dbg {
+            wg_dbg_begin(&mut g, name);
         }
         if wg_has_fn(&g, name) && wg_wasi_noop(name) {
             // XT39: runtime work WASI cannot do (wg_wasi_noop): returns 0
@@ -8689,6 +9193,9 @@ pub fn wasm_generate(module: IrModule) -> ResultBytes {
             wg_gen_primitive(&mut g, name);
         }
         wb_uleb(&mut code, g.b.len());
+        if g.dbg {
+            wg_dbg_fn(&mut g, name, code.len());
+        }
         wb_append(&mut code, &g.b);
         nbodies = nbodies + 1;
         qi = qi + 1;
@@ -8702,6 +9209,12 @@ pub fn wasm_generate(module: IrModule) -> ResultBytes {
             ci = ci + 1;
         }
         wb_uleb(&mut spliced, g.b.len());
+        if g.dbg {
+            // the functions after it move up by its size
+            wg_dbg_shift(&mut g, clone_at, spliced.len() - clone_at + g.b.len());
+            g.dbg_cur = Vec::new();
+            wg_dbg_fn(&mut g, "nat_clone_thread", spliced.len());
+        }
         wb_append(&mut spliced, &g.b);
         while ci < code.len() {
             spliced.push(code.get(ci));
@@ -8835,7 +9348,7 @@ pub fn wasm_generate(module: IrModule) -> ResultBytes {
     wb_section(&mut m, SEC_DATA, &sec);
     // The "name" custom section (DB10): every function's name, for
     // wasm-objdump, wasm-tools, Node's traces; FID_NAT_OFF=debug leaves it out
-    if wg_debug_on() {
+    if wg_debug_on() || g.dbg {
         var fnames: Vec<str> = Vec::new();
         ii = 0;
         while ii < g.n_imports {
@@ -8849,6 +9362,12 @@ pub fn wasm_generate(module: IrModule) -> ResultBytes {
             qi = qi + 1;
         }
         wb_name_section(&mut m, &fnames);
+    }
+    // XT40: -g, the DWARF sections ("Debug info")
+    if g.dbg {
+        var cnt: Vec<i64> = Vec::new();
+        wb_uleb(&mut cnt, nbodies);
+        wg_dwarf_sections(&mut g, &mut m, cnt.len(), code.len());
     }
     p_eprint_str("[wasm] " + int_to_str(nbodies) + " functions, " + int_to_str(g.data.len()) + " bytes of data, " + int_to_str(m.len()) + " bytes\n");
     if g.wv_count > 0 {

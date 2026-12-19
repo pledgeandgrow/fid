@@ -33,7 +33,7 @@ a limit named in the row; ❌ not implemented.
 | GPU (`fid gpu --target spirv\|ptx`) | ⚠️ | Generates code; not part of the suite |
 | `build-x86` (old stack-machine backend) | ⚠️ | Objects are well-formed; the executable is untested |
 | Self-hosting | ✅ | `RELEASE=1 scripts/bootstrap.sh`: 3 stages, stage 2 == stage 3; `NATIVE=1` does the same through `fid emit` ([selfhost.md](selfhost.md)) |
-| Incremental builds | ✅ | Output stamps, `.fidcache/` artifact and function caches, the core check stamp ([incremental.md](incremental.md), [tool.md](tool.md#builds-and-caches)) |
+| Incremental builds | ⚠️ | Output stamps, `.fidcache/` artifact and function caches, the core check stamp; `fid serve` memory-cache byte stability is still open ([incremental.md](incremental.md), [tool.md](tool.md#builds-and-caches)) |
 | IR optimizer, machine-layer passes | ✅ | Each pass has an off switch ([optimization.md](optimization.md), docs/verification/kill-switches.md) |
 | Diagnostics | ✅ | Error codes with a Fix line ([error-codes.md](error-codes.md), `fid explain-error`) |
 
@@ -142,7 +142,8 @@ a limit named in the row; ❌ not implemented.
 
 All built into `fid` ([tool.md](tool.md)): test runner and fuzzer
 (`fid test`, `fid fuzz`), formatter, linter, fixer, language server,
-debugger with record and replay, profiler, documentation (`fid doc`),
+debugger with record and replay plus a Debug Adapter Protocol server,
+profiler, documentation (`fid doc`),
 coverage (`fid veil`), package manager (`fid ark`). `ark`, `scribe` and
 `veil` also ship as separate executables built from `tools/*.fd`.
 

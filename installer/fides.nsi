@@ -2,6 +2,11 @@
 ; Fides: fid.exe). Up to 0.8.0 the product was named Fides; this installer
 ; removes such an install first (.onInit) so only one is on PATH.
 ;
+; Platforms: this installer is Windows x64 only ($PROGRAMFILES64). Windows
+; ARM64 is supported through the C route (`fid ccompile --target
+; aarch64-windows`, docs/reference/platforms.md); no ARM64 PE writer exists
+; yet (XT14), so no ARM64 installer is built.
+;
 ; Build:
 ;   makensis installer/fides.nsi
 ;

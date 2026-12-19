@@ -17,6 +17,7 @@ use core;
 use vec;
 use string;
 use compiler::ast;
+use compiler::sym;
 // --- Re-declared Opt enums (Fides doesn't import enums from other modules) -
 
 pub enum OptType {
@@ -330,6 +331,237 @@ pub fn GenericMethodCallEntry_new(struct_name: str, method_name: str, arg_types:
     };
 }
 
+// --- Compact monomorphization identities (MM11-MM20) ----------------------
+// The serialized/portable identity is the full structural key below. Within
+// one process, MonoCtx stores a zero-based table id in a sorted numeric vector
+// instead of another string hash entry. The output name remains unchanged.
+// A name collision deliberately maps to the first id: old monomorphization
+// deduplicated by mangled name, and compact keys must not change that rule.
+
+var g_mono_key_lock: i64 = p_mutex_init();
+var g_mono_key_state: i64 = 0 - 1; // guarded by g_mono_key_lock
+var g_mono_key_index: i64 = HashMap_new(); // structural key -> id + 1
+var g_mono_name_index: i64 = HashMap_new(); // output name -> first id + 1
+var g_mono_key_names: Vec<str> = Vec::new();
+var g_mono_key_requests: i64 = 0;
+var g_mono_key_hits: i64 = 0;
+
+fn mono_key_name(tag: str, text: str) -> str {
+    return tag + int_to_str(str_len(text)) + ":" + text + ";";
+}
+
+/// Full AST type identity, including fields that the display/mangling form
+/// intentionally abbreviates. Every variable-length item is length-prefixed.
+pub fn mono_type_key(ty: Type) -> str {
+    match ty {
+        Type::I8 => { return "00;"; }
+        Type::I16 => { return "01;"; }
+        Type::I32 => { return "02;"; }
+        Type::I64 => { return "03;"; }
+        Type::I128 => { return "04;"; }
+        Type::U8 => { return "05;"; }
+        Type::U16 => { return "06;"; }
+        Type::U32 => { return "07;"; }
+        Type::U64 => { return "08;"; }
+        Type::U128 => { return "09;"; }
+        Type::F32 => { return "0a;"; }
+        Type::F64 => { return "0b;"; }
+        Type::Bool => { return "0c;"; }
+        Type::Str => { return "0d;"; }
+        Type::Void => { return "0e;"; }
+        Type::Never => { return "0f;"; }
+        Type::Infer => { return "10;"; }
+        Type::Named(name) => { return mono_key_name("11;", name); }
+        Type::Array(elem, size) => {
+            var ek: str = mono_type_key(box_type_deref(elem));
+            return "12;" + int_to_str(str_len(ek)) + ":" + ek + int_to_str(size) + ";";
+        }
+        Type::ArrayConst(elem, size_param) => {
+            var ek: str = mono_type_key(box_type_deref(elem));
+            return "13;" + int_to_str(str_len(ek)) + ":" + ek + mono_key_name("n", size_param);
+        }
+        Type::Ref(inner, is_mut) => {
+            var prefix: str = "14c;";
+            if is_mut { prefix = "14m;"; }
+            var ik: str = mono_type_key(box_type_deref(inner));
+            return prefix + int_to_str(str_len(ik)) + ":" + ik;
+        }
+        Type::RawPtr(inner, is_mut) => {
+            var prefix: str = "15c;";
+            if is_mut { prefix = "15m;"; }
+            var ik: str = mono_type_key(box_type_deref(inner));
+            return prefix + int_to_str(str_len(ik)) + ":" + ik;
+        }
+        Type::Generic(name, args) => {
+            var out: str = mono_key_name("16;", name) + int_to_str(args.len()) + "[";
+            var i: i64 = 0;
+            while i < args.len() {
+                var ak: str = mono_type_key(args.get(i));
+                out = out + int_to_str(str_len(ak)) + ":" + ak;
+                i = i + 1;
+            }
+            return out + "];";
+        }
+        Type::Tuple(types) => {
+            var out: str = "17;" + int_to_str(types.len()) + "[";
+            var i: i64 = 0;
+            while i < types.len() {
+                var tk: str = mono_type_key(types.get(i));
+                out = out + int_to_str(str_len(tk)) + ":" + tk;
+                i = i + 1;
+            }
+            return out + "];";
+        }
+        Type::Func(params, ret) => {
+            var out: str = "18;" + int_to_str(params.len()) + "[";
+            var i: i64 = 0;
+            while i < params.len() {
+                var pk: str = mono_type_key(params.get(i));
+                out = out + int_to_str(str_len(pk)) + ":" + pk;
+                i = i + 1;
+            }
+            var rk: str = mono_type_key(box_type_deref(ret));
+            return out + "]" + int_to_str(str_len(rk)) + ":" + rk + ";";
+        }
+        Type::Assoc(tp, trait_name, name, args) => {
+            var out: str = mono_key_name("19;", tp) + mono_key_name("t", trait_name) + mono_key_name("a", name) + int_to_str(args.len()) + "[";
+            var i: i64 = 0;
+            while i < args.len() {
+                var ak: str = mono_type_key(args.get(i));
+                out = out + int_to_str(str_len(ak)) + ":" + ak;
+                i = i + 1;
+            }
+            return out + "];";
+        }
+        Type::Dyn(name) => { return mono_key_name("1a;", name); }
+        Type::ShapedTensor(elem, shape) => {
+            var ek: str = mono_type_key(box_type_deref(elem));
+            var out: str = "1b;" + int_to_str(str_len(ek)) + ":" + ek + int_to_str(shape.len()) + "[";
+            var i: i64 = 0;
+            while i < shape.len() {
+                match shape.get(i) {
+                    ShapeDim::Known(n) => { out = out + "k" + int_to_str(n) + ";"; }
+                    ShapeDim::Symbolic(s) => { out = out + mono_key_name("s", s); }
+                }
+                i = i + 1;
+            }
+            return out + "];";
+        }
+    }
+    return "";
+}
+
+fn mono_subst_key(kind: str, first: str, second: str, subst: Vec<SubstEntry>, type_params: Vec<str>) -> str {
+    var out: str = kind + mono_key_name("f", first) + mono_key_name("m", second) + int_to_str(type_params.len()) + "[";
+    var i: i64 = 0;
+    while i < type_params.len() {
+        var tp: str = type_params.get(i);
+        var ty: Type = Type::Named(tp);
+        match subst_get(subst, tp) {
+            OptType::Some(found) => { ty = found; }
+            OptType::None => { }
+        }
+        var tk: str = mono_type_key(ty);
+        out = out + mono_key_name("p", tp) + int_to_str(str_len(tk)) + ":" + tk;
+        i = i + 1;
+    }
+    return out + "];";
+}
+
+pub fn mono_function_key(name: str, subst: Vec<SubstEntry>, type_params: Vec<str>) -> str {
+    return mono_subst_key("fn;", name, "", subst, type_params);
+}
+
+pub fn mono_method_key(struct_name: str, method_name: str, subst: Vec<SubstEntry>, type_params: Vec<str>) -> str {
+    return mono_subst_key("method;", struct_name, method_name, subst, type_params);
+}
+
+fn mono_register_instance(key: str, name: str) {
+    p_mutex_lock(g_mono_key_lock);
+    // SAFETY: all state, maps, names and counters below are guarded by
+    // g_mono_key_lock. Canonical strings live for the process; the table owns
+    // its entries and no table value escapes without ordinary ownership.
+    unsafe {
+        if g_mono_key_state < 0 {
+            g_mono_key_state = 1;
+            match env_var("FID_TYPE_INTERN") {
+                Option::Some(v) => { if v == "0" { g_mono_key_state = 0; } }
+                Option::None => { }
+            }
+        }
+        if g_mono_key_state != 0 {
+            if g_mono_key_index == 0 {
+                g_mono_key_index = HashMap_new();
+                g_mono_name_index = HashMap_new();
+            }
+            g_mono_key_requests = g_mono_key_requests + 1;
+            var cname: str = sym_intern(name);
+            var at: i64 = HashMap_get(g_mono_name_index, cname);
+            if at == 0 {
+                var ckey: str = sym_intern(key);
+                g_mono_key_names.push(cname);
+                at = g_mono_key_names.len();
+                HashMap_insert(g_mono_name_index, cname, at);
+                HashMap_insert(g_mono_key_index, ckey, at);
+            } else {
+                g_mono_key_hits = g_mono_key_hits + 1;
+                if HashMap_get(g_mono_key_index, key) == 0 {
+                    // Preserve name-based deduplication even if two structural
+                    // keys reach the same legacy mangled name.
+                    HashMap_insert(g_mono_key_index, sym_intern(key), at);
+                }
+            }
+        }
+    }
+    p_mutex_unlock(g_mono_key_lock);
+}
+
+fn mono_name_id(name: str) -> i64 {
+    p_mutex_lock(g_mono_key_lock);
+    var at: i64 = 0;
+    // SAFETY: the name-map read is serialized by g_mono_key_lock.
+    unsafe { at = HashMap_get(g_mono_name_index, name); }
+    p_mutex_unlock(g_mono_key_lock);
+    return at - 1;
+}
+
+pub fn mono_instance_key_count() -> i64 {
+    p_mutex_lock(g_mono_key_lock);
+    var n: i64 = 0;
+    // SAFETY: the name-vector read is serialized by g_mono_key_lock.
+    unsafe { n = g_mono_key_names.len(); }
+    p_mutex_unlock(g_mono_key_lock);
+    return n;
+}
+
+pub fn mono_instance_key_hits() -> i64 {
+    p_mutex_lock(g_mono_key_lock);
+    var n: i64 = 0;
+    // SAFETY: the counter read is serialized by g_mono_key_lock.
+    unsafe { n = g_mono_key_hits; }
+    p_mutex_unlock(g_mono_key_lock);
+    return n;
+}
+
+/// Drop process-table owners at compiler shutdown. Existing canonical names
+/// remain valid; numeric ids held by dormant MonoCtx values must not be used
+/// with instances registered after this reset.
+pub fn mono_instance_key_close() {
+    p_mutex_lock(g_mono_key_lock);
+    // SAFETY: shutdown is single-threaded and the lock excludes table users.
+    unsafe {
+        HashMap_drop(g_mono_key_index);
+        HashMap_drop(g_mono_name_index);
+        g_mono_key_index = 0;
+        g_mono_name_index = 0;
+        g_mono_key_names = Vec::new();
+        g_mono_key_requests = 0;
+        g_mono_key_hits = 0;
+        g_mono_key_state = 0 - 1;
+    }
+    p_mutex_unlock(g_mono_key_lock);
+}
+
 // --- Mangled name for a monomorphized function: name__T1_T2 --------------
 
 pub fn mangle(name: str, subst: Vec<SubstEntry>, type_params: Vec<str>) -> str {
@@ -349,7 +581,9 @@ pub fn mangle(name: str, subst: Vec<SubstEntry>, type_params: Vec<str>) -> str {
         type_strs.push(mangle_type(ty));
         i = i + 1;
     }
-    return name + "__" + str_join(type_strs, "_");
+    var out: str = name + "__" + str_join(type_strs, "_");
+    mono_register_instance(mono_function_key(name, subst, type_params), out);
+    return sym_intern(out);
 }
 
 /// Mangled name for a monomorphized generic method: StructName__methodName__T1_T2
@@ -369,7 +603,9 @@ pub fn mangle_method(struct_name: str, method_name: str, subst: Vec<SubstEntry>,
         type_strs.push(mangle_type(ty));
         i = i + 1;
     }
-    return struct_name + "__" + method_name + "__" + str_join(type_strs, "_");
+    var out: str = struct_name + "__" + method_name + "__" + str_join(type_strs, "_");
+    mono_register_instance(mono_method_key(struct_name, method_name, subst, type_params), out);
+    return sym_intern(out);
 }
 
 // --- str_join helper (joins Vec<str> with separator) ---------------------
@@ -1872,18 +2108,41 @@ pub struct MonoCtx {
     pub generic_methods: GenericMethodMap,
     pub instantiated: Vec<Func>,
     pub seen: Vec<str>,
-    // SP10: the same names as `seen`, for O(1) membership
+    // MM11-MM20: sorted process-local ids for registered instances. The old
+    // string index remains for pre-existing functions and unregistered names.
+    pub seen_ids: Vec<i64>,
+    // SP10: the same names as `seen`, for O(1) membership of the fallback
     pub seen_index: i64,
     pub trait_assoc_bindings: Vec<TraitAssocEntry>,
 }
 
 pub fn MonoCtx_new() -> MonoCtx {
     return MonoCtx {
-        generics: GenericFuncMap_new(), generic_methods: GenericMethodMap_new(), instantiated: Vec::new(), seen: Vec::new(), seen_index: HashMap_new(), trait_assoc_bindings: Vec::new(),
+        generics: GenericFuncMap_new(), generic_methods: GenericMethodMap_new(), instantiated: Vec::new(), seen: Vec::new(), seen_ids: Vec::new(), seen_index: HashMap_new(), trait_assoc_bindings: Vec::new(),
     };
 }
 
 pub fn MonoCtx_seen_insert(ctx: &mut MonoCtx, name: str) -> bool {
+    var id: i64 = mono_name_id(name);
+    if id >= 0 {
+        var lo: i64 = 0;
+        var hi: i64 = ctx.seen_ids.len();
+        while lo < hi {
+            var mid: i64 = lo + (hi - lo) / 2;
+            var at: i64 = ctx.seen_ids.get(mid);
+            if at < id {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if lo < ctx.seen_ids.len() && ctx.seen_ids.get(lo) == id {
+            return false;
+        }
+        ctx.seen_ids.insert(lo, id);
+        ctx.seen.push(name);
+        return true;
+    }
     if HashMap_get(ctx.seen_index, name) != 0 {
         return false;
     }

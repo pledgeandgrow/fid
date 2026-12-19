@@ -1,0 +1,77 @@
+// Conformance: docs/reference/reference.md §3.2.
+// `@shape` gives a shape to a buffer that is not a `Tensor`: on a
+// parameter, on a function (its result), on a `val`/`var` and on a struct
+// field. A call binds the names as for a shaped tensor type, and a name in
+// a field's shape is that name's size in the function that reads the field.
+
+struct Mlp {
+    @shape(A, B) up: Vec<f32>,
+    @shape(B) up_bias: Vec<f32>,
+    @shape(B, A) down: Vec<f32>,
+    @shape(A) down_bias: Vec<f32>,
+}
+
+/// Rows of `x` times `w`, plus `bias`.
+@shape(N, O)
+fn linear(@shape(N, I) x: &Vec<f32>, @shape(I, O) w: &Vec<f32>, @shape(O) bias: &Vec<f32>, n: i64,
+        inn: i64, outn: i64) -> Vec<f32> {
+    var out: Vec<f32> = Vec::filled(n * outn, 0.0 as f32);
+    var r: i64 = 0;
+    while r < n {
+        var c: i64 = 0;
+        while c < outn {
+            var acc: f32 = bias.get(c);
+            var k: i64 = 0;
+            while k < inn {
+                acc = acc + x.get(r * inn + k) * w.get(k * outn + c);
+                k = k + 1;
+            }
+            out.set(r * outn + c, acc);
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    return out;
+}
+
+/// x = x + y, element by element.
+fn add_into(@shape(N, W) x: &mut Vec<f32>, @shape(N, W) y: &Vec<f32>) {
+    var i: i64 = 0;
+    while i < y.len() {
+        x.set(i, x.get(i) + y.get(i));
+        i = i + 1;
+    }
+}
+
+fn total(v: &Vec<f32>) -> f64 {
+    var s: f64 = 0.0;
+    var i: i64 = 0;
+    while i < v.len() {
+        s = s + (v.get(i) as f64);
+        i = i + 1;
+    }
+    return s;
+}
+
+@shape(R, A)
+fn block(@shape(R, A) x: &Vec<f32>, m: &Mlp, n: i64, a: i64, b: i64) -> Vec<f32> {
+    @shape(R, B) val wide: Vec<f32> = linear(x, &m.up, &m.up_bias, n, a, b);
+    val back: Vec<f32> = linear(&wide, &m.down, &m.down_bias, n, b, a);
+    @shape(R, A) var y: Vec<f32> = x.clone();
+    add_into(&mut y, &back);
+    return y;
+}
+
+fn main() -> i64 {
+    val m: Mlp = Mlp {
+        up: Vec::filled(2 * 3, 1.0 as f32), up_bias: Vec::filled(3, 0.5 as f32),
+        down: Vec::filled(3 * 2, 2.0 as f32), down_bias: Vec::filled(2, 0.0 as f32)
+    };
+    @shape(4, 2) val x: Vec<f32> = Vec::filled(4 * 2, 1.0 as f32);
+    @shape(4, 2) val y: Vec<f32> = block(&x, &m, 4, 2, 3);
+    println(y.len());
+    println(total(&y));
+    return 0;
+}
+//> 8
+//> 128

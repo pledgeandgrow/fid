@@ -831,6 +831,8 @@ fn pe_runtime_stub_names() -> Vec<str> {
     v.push("p_arena_save");
     v.push("p_arena_restore");
     v.push("p_region_free");
+    // No process interner here; the sym module checks p_arena_save first.
+    v.push("p_intern_str");
     // RT8: p_malloc without the zeroing (core's and the runtimes' buffers
     // they fill; PeirGen_gen_malloc_uninit). Not named p_malloc_uninit:
     // that is core's function (stdlib/core.fd), whose calls
@@ -1154,10 +1156,19 @@ pub fn PeirGen_generate(self: &mut PeirGen, module: &IrModule) -> Vec {
 
     // 3. Pre-allocate labels for all functions (sorted for deterministic layout)
     fi = 0;
+    // CS6 test hook: FID_PE_HIDE=<name> emits no label for <name> on the
+    // first generation of the process, exercising the unplaced-label error
+    // and the prune retry end to end (the retry's rebuild does not hide).
+    val hide_name: str = peir_env_or_empty("FID_PE_HIDE");
     while fi < func_names.len() {
         var flabel: i64 = PeirEnc_alloc_label(&mut self.enc);
-        HashMap_insert(self.func_labels, func_names.get(fi), flabel);
+        if !(str_len(hide_name) > 0 && !g_pe_hide_done && func_names.get(fi) == hide_name) {
+            HashMap_insert(self.func_labels, func_names.get(fi), flabel);
+        }
         fi = fi + 1;
+    }
+    if str_len(hide_name) > 0 {
+        g_pe_hide_done = true;
     }
     // Pre-allocate labels for runtime stubs
     var stub_names: Vec<str> = pe_runtime_stub_names();
@@ -1831,6 +1842,11 @@ fn peir_test_unplaced() -> bool {
 /// FC94: the build's references to labels never placed (an internal error
 /// each: the jump or call would land on its own next instruction)
 pub var g_pe_label_errors: Vec<str> = Vec::new();
+
+// CS6: FID_PE_HIDE test hook state (pe_ir_stubs the machine-called-label
+// loud failure): once a generation hid a name, later generations in the
+// process do not, so the prune retry rebuild can succeed.
+var g_pe_hide_done: bool = false;
 
 /// FC94: an error (g_pe_label_errors) for each reference to a label that
 /// was never placed, naming the label (a function's, or "a local label")
@@ -7350,36 +7366,22 @@ fn PeirGen_load_operand(self: &mut PeirGen, reg: i64, value: i64, frame: &PeStac
     }
 }
 
-/// The element-code word of a Vec of bytes (u8 or bool): core's
-/// vec_code_word(1), P_VEC_TAG + 1 + 8 (release D14).
-const PEIR_VEC_BYTES: i64 = 0x4649445645430009;
-/// Is `v` typed as a Vec of u8 or bool (its code is most likely bytes)?
-fn peir_vec_bytes_typed(func: &IrFunction, v: i64) -> bool {
-    match IrFunction_get_meta(func, v) {
-        OptValueMeta::Some(m) => {
-            match m.ty {
-                IrType::Generic(n, args) => {
-                    if n == "Vec" && args.len() == 1 {
-                        match args.get(0) {
-                            IrType::U8 => {
-                                return true;
-                            }
-                            IrType::Bool => {
-                                return true;
-                            }
-                            _ => {
-                            }
-                        }
-                    }
-                }
-                _ => {
-                }
-            }
-        }
-        OptValueMeta::None => {
-        }
+/// Value v's scalar Vec element layout, shared with C and nat_ir. The
+/// operand helper also covers parameters, which have no instruction.
+fn peir_vec_elem_typed(func: &IrFunction, v: i64) -> IrVecElemInfo {
+    return ir_vec_elem_info(peir_operand_ty(func, v));
+}
+
+/// Jump to `cold` unless the Vec at rax has the static element code.
+fn PeirGen_vec_kind_check(self: &mut PeirGen, code: i64, cold: i64) {
+    if code == 0 {
+        PeirEnc_cmp_mem_imm8(&mut self.enc, PEIR_RAX, 24, 0);
+    } else {
+        PeirEnc_mov_imm64(&mut self.enc, PEIR_R9, ir_vec_elem_code_word(code));
+        PeirEnc_cmp_r_mem(&mut self.enc, PEIR_R9, PEIR_RAX, 24);
     }
-    return false;
+    PeirEnc_jcc_label(&mut self.enc, 0x5, cold);
+    // jne / jnz
 }
 
 /// A cold path: its kind (1 get, 2 set, 3 push), entry and return labels,
@@ -7398,15 +7400,61 @@ fn peir_cold_add(frame: &mut PeStackFrame, kind: i64, entry: i64, back: i64, byt
     frame.cold.push(g_peir_rt_fx);
 }
 
-/// rdx = element rcx of the Vec at rax, of one word or one byte
-fn PeirGen_vec_load_word(self: &mut PeirGen) {
-    PeirEnc_mov_reg_ptr(&mut self.enc, PEIR_RDX, PEIR_RAX);
-    PeirEnc_mov_r_idx8(&mut self.enc, PEIR_RDX, PEIR_RDX, PEIR_RCX);
+fn peir_vec_elem_shift(size: i64) -> i64 {
+    if size == 2 {
+        return 1;
+    }
+    if size == 4 {
+        return 2;
+    }
+    if size == 8 {
+        return 3;
+    }
+    return 0;
 }
 
-fn PeirGen_vec_load_byte(self: &mut PeirGen) {
+/// rdx = element rcx of the Vec at rax, at its scalar storage size. Narrow
+/// signed elements extend exactly as core's vec_ld; unsigned ones zero-extend.
+fn PeirGen_vec_load(self: &mut PeirGen, size: i64, signed: bool) {
     PeirEnc_mov_reg_ptr(&mut self.enc, PEIR_RDX, PEIR_RAX);
-    PeirEnc_movzx_r_byte_idx(&mut self.enc, PEIR_RDX, PEIR_RDX, PEIR_RCX);
+    PeirEnc_lea_base_index(&mut self.enc, PEIR_RDX, PEIR_RDX, PEIR_RCX, peir_vec_elem_shift(size));
+    if size == 8 {
+        PeirEnc_mov_reg_ptr(&mut self.enc, PEIR_RDX, PEIR_RDX);
+    } else if size == 4 {
+        PeirEnc_mov_reg32_ptr(&mut self.enc, PEIR_RDX, PEIR_RDX);
+        if signed {
+            PeirEnc_movsxd_rr(&mut self.enc, PEIR_RDX, PEIR_RDX);
+        }
+    } else if size == 2 {
+        PeirEnc_mov_reg16_ptr(&mut self.enc, PEIR_RDX, PEIR_RDX);
+        if signed {
+            PeirEnc_movsx_r64_r16(&mut self.enc, PEIR_RDX, PEIR_RDX);
+        } else {
+            PeirEnc_movzx_r32_r16(&mut self.enc, PEIR_RDX, PEIR_RDX);
+        }
+    } else {
+        PeirEnc_mov_reg8_ptr(&mut self.enc, PEIR_RDX, PEIR_RDX);
+        if signed {
+            PeirEnc_movsx_r64_r8(&mut self.enc, PEIR_RDX, PEIR_RDX);
+        } else {
+            PeirEnc_movzx_r32_r8(&mut self.enc, PEIR_RDX, PEIR_RDX);
+        }
+    }
+}
+
+/// Store `value` at element `index` of the Vec at rax, through r8.
+fn PeirGen_vec_store(self: &mut PeirGen, size: i64, index: i64, value: i64) {
+    PeirEnc_mov_reg_ptr(&mut self.enc, PEIR_R8, PEIR_RAX);
+    PeirEnc_lea_base_index(&mut self.enc, PEIR_R8, PEIR_R8, index, peir_vec_elem_shift(size));
+    if size == 8 {
+        PeirEnc_mov_ptr_reg(&mut self.enc, PEIR_R8, value);
+    } else if size == 4 {
+        PeirEnc_mov_ptr_reg32(&mut self.enc, PEIR_R8, value);
+    } else if size == 2 {
+        PeirEnc_mov_ptr_reg16(&mut self.enc, PEIR_R8, value);
+    } else {
+        PeirEnc_mov_mem_reg8_ptr(&mut self.enc, PEIR_R8, value);
+    }
 }
 
 /// CN23: whether a call to `name` is the C library's sqrt: an extern
@@ -7446,6 +7494,10 @@ fn PeirGen_inline_vec_call(self: &mut PeirGen, name: str, args: Vec<i64>, dst: i
     }
     if name == "Vec_get" && args.len() >= 2 {
         var gv: i64 = args.get(args.len() - 2);
+        var ginfo: IrVecElemInfo = peir_vec_elem_typed(func, gv);
+        if !ginfo.known {
+            return false;
+        }
         PeirGen_load_operand(self, PEIR_RAX, gv, frame);
         PeirGen_load_operand(self, PEIR_RCX, args.get(args.len() - 1), frame);
         if !self.cur_unchecked {
@@ -7454,32 +7506,25 @@ fn PeirGen_inline_vec_call(self: &mut PeirGen, name: str, args: Vec<i64>, dst: i
             // jae
         }
         if !HashMap_contains(self.func_labels, "Vec_get") {
-            PeirGen_vec_load_word(self);
+            PeirGen_vec_load(self, ginfo.size, ginfo.signed);
             PeirEnc_mov_mem_rbp_reg(&mut self.enc, dst, PEIR_RDX);
             return true;
         }
         var gcold: i64 = PeirEnc_alloc_label(&mut self.enc);
         var gdone: i64 = PeirEnc_alloc_label(&mut self.enc);
-        var gbytes: bool = peir_vec_bytes_typed(func, gv);
-        if gbytes {
-            PeirEnc_mov_imm64(&mut self.enc, PEIR_R9, PEIR_VEC_BYTES);
-            PeirEnc_cmp_r_mem(&mut self.enc, PEIR_R9, PEIR_RAX, 24);
-            PeirEnc_jcc_label(&mut self.enc, 0x5, gcold);
-            // jne
-            PeirGen_vec_load_byte(self);
-        } else {
-            PeirEnc_cmp_mem_imm8(&mut self.enc, PEIR_RAX, 24, 0);
-            PeirEnc_jcc_label(&mut self.enc, 0x5, gcold);
-            // jnz
-            PeirGen_vec_load_word(self);
-        }
+        PeirGen_vec_kind_check(self, ginfo.code, gcold);
+        PeirGen_vec_load(self, ginfo.size, ginfo.signed);
         PeirEnc_place_label(&mut self.enc, gdone);
         PeirEnc_mov_mem_rbp_reg(&mut self.enc, dst, PEIR_RDX);
-        peir_cold_add(frame, 1, gcold, gdone, gbytes);
+        peir_cold_add(frame, 1, gcold, gdone, ginfo.size == 1);
         return true;
     }
     if name == "Vec_set" && args.len() >= 3 {
         var sv: i64 = args.get(args.len() - 3);
+        var sinfo: IrVecElemInfo = peir_vec_elem_typed(func, sv);
+        if !sinfo.known {
+            return false;
+        }
         PeirGen_load_operand(self, PEIR_RAX, sv, frame);
         PeirGen_load_operand(self, PEIR_RCX, args.get(args.len() - 2), frame);
         PeirGen_load_operand(self, PEIR_RDX, args.get(args.len() - 1), frame);
@@ -7489,70 +7534,47 @@ fn PeirGen_inline_vec_call(self: &mut PeirGen, name: str, args: Vec<i64>, dst: i
             // jae
         }
         if !HashMap_contains(self.func_labels, "Vec_set") {
-            PeirEnc_mov_reg_ptr(&mut self.enc, PEIR_R8, PEIR_RAX);
-            PeirEnc_mov_idx8_r(&mut self.enc, PEIR_R8, PEIR_RCX, PEIR_RDX);
+            PeirGen_vec_store(self, sinfo.size, PEIR_RCX, PEIR_RDX);
             return true;
         }
         var scold: i64 = PeirEnc_alloc_label(&mut self.enc);
         var sdone: i64 = PeirEnc_alloc_label(&mut self.enc);
-        var sbytes: bool = peir_vec_bytes_typed(func, sv);
         // Shared data (negative capacity: core's Vec_set copies it first),
-        // elements the Vec owns (type at +32, proposal 0004: core drops the
-        // old one) and the other element size go to the cold path
+        // elements the Vec owns (type at +32: core drops the old one) and a
+        // different runtime element layout go to the cold path.
         PeirEnc_cmp_mem_imm8(&mut self.enc, PEIR_RAX, 16, 0);
         PeirEnc_jcc_label(&mut self.enc, 0xC, scold);
         // jl
-        if sbytes {
-            PeirEnc_mov_imm64(&mut self.enc, PEIR_R9, PEIR_VEC_BYTES);
-            PeirEnc_cmp_r_mem(&mut self.enc, PEIR_R9, PEIR_RAX, 24);
-            PeirEnc_jcc_label(&mut self.enc, 0x5, scold);
-            // jne
-            PeirEnc_cmp_mem_imm8(&mut self.enc, PEIR_RAX, 32, 0);
-            PeirEnc_jcc_label(&mut self.enc, 0x5, scold);
-            // jne
-            PeirEnc_mov_reg_ptr(&mut self.enc, PEIR_R8, PEIR_RAX);
-            PeirEnc_mov_byte_idx_r(&mut self.enc, PEIR_R8, PEIR_RCX, PEIR_RDX);
-        } else {
-            PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_R8, PEIR_RAX, 24);
-            PeirEnc_or_r_mem(&mut self.enc, PEIR_R8, PEIR_RAX, 32);
-            PeirEnc_jcc_label(&mut self.enc, 0x5, scold);
-            // jnz
-            PeirEnc_mov_reg_ptr(&mut self.enc, PEIR_R8, PEIR_RAX);
-            PeirEnc_mov_idx8_r(&mut self.enc, PEIR_R8, PEIR_RCX, PEIR_RDX);
-        }
+        PeirGen_vec_kind_check(self, sinfo.code, scold);
+        PeirEnc_cmp_mem_imm8(&mut self.enc, PEIR_RAX, 32, 0);
+        PeirEnc_jcc_label(&mut self.enc, 0x5, scold);
+        // jne
+        PeirGen_vec_store(self, sinfo.size, PEIR_RCX, PEIR_RDX);
         PeirEnc_place_label(&mut self.enc, sdone);
-        peir_cold_add(frame, 2, scold, sdone, sbytes);
+        peir_cold_add(frame, 2, scold, sdone, sinfo.size == 1);
         return true;
     }
     // Vec_push with room in the buffer; growing stays a call
     if name == "Vec_push" && args.len() == 3 && HashMap_contains(self.func_labels, "Vec_push") {
+        var pinfo: IrVecElemInfo = peir_vec_elem_typed(func, args.get(1));
+        if !pinfo.known {
+            return false;
+        }
         var pcold: i64 = PeirEnc_alloc_label(&mut self.enc);
         var pdone: i64 = PeirEnc_alloc_label(&mut self.enc);
-        var pbytes: bool = peir_vec_bytes_typed(func, args.get(1));
         PeirGen_load_operand(self, PEIR_RAX, args.get(1), frame);
         PeirGen_load_operand(self, PEIR_RCX, args.get(2), frame);
-        if pbytes {
-            PeirEnc_mov_imm64(&mut self.enc, PEIR_R9, PEIR_VEC_BYTES);
-            PeirEnc_cmp_r_mem(&mut self.enc, PEIR_R9, PEIR_RAX, 24);
-            PeirEnc_jcc_label(&mut self.enc, 0x5, pcold);
-            // jne
-        } else {
-            // Elements at their size (D14, element code at +24): the call
-            PeirEnc_cmp_mem_imm8(&mut self.enc, PEIR_RAX, 24, 0);
-            PeirEnc_jcc_label(&mut self.enc, 0x5, pcold);
-            // jnz
-        }
+        PeirGen_vec_kind_check(self, pinfo.code, pcold);
         PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_RDX, PEIR_RAX, 8);
         // signed: a shared Vec's capacity is negative and takes the call
         PeirEnc_cmp_r_mem(&mut self.enc, PEIR_RDX, PEIR_RAX, 16);
         PeirEnc_jcc_label(&mut self.enc, 0xD, pcold);
         // jge
-        PeirEnc_mov_reg_ptr(&mut self.enc, PEIR_R8, PEIR_RAX);
-        if pbytes {
-            PeirEnc_mov_byte_idx_r(&mut self.enc, PEIR_R8, PEIR_RDX, PEIR_RCX);
-        } else {
-            PeirEnc_mov_idx8_r(&mut self.enc, PEIR_R8, PEIR_RDX, PEIR_RCX);
-        }
+        // Tagged elements keep core's ownership and region handling.
+        PeirEnc_cmp_mem_imm8(&mut self.enc, PEIR_RAX, 32, 0);
+        PeirEnc_jcc_label(&mut self.enc, 0x5, pcold);
+        // jne
+        PeirGen_vec_store(self, pinfo.size, PEIR_RDX, PEIR_RCX);
         PeirEnc_inc_r(&mut self.enc, PEIR_RDX);
         PeirEnc_mov_mem_disp_reg(&mut self.enc, PEIR_RAX, 8, PEIR_RDX);
         PeirEnc_place_label(&mut self.enc, pdone);
@@ -7562,36 +7584,22 @@ fn PeirGen_inline_vec_call(self: &mut PeirGen, name: str, args: Vec<i64>, dst: i
     return false;
 }
 
-/// The cold paths of the function's inline Vec calls (inline_vec_call):
-/// the other element size, else the call to core. Registers as the hot
-/// path left them: rax the Vec, rcx the index (push: the value), rdx the
-/// value (get: the result).
+/// The cold paths of the function's inline Vec calls (inline_vec_call).
+/// A different runtime layout, sharing, growth or owned elements call core;
+/// in particular, a narrow vector is never reinterpreted as bytes or words.
+/// Registers as the hot path left them: rax the Vec, rcx the index (push: the
+/// value), rdx the value (get: the result).
 fn PeirGen_emit_cold(self: &mut PeirGen, frame: &mut PeStackFrame) {
     var i: i64 = 0;
     while i + 5 < frame.cold.len() {
         var kind: i64 = frame.cold.get(i);
         var entry: i64 = frame.cold.get(i + 1);
         var back: i64 = frame.cold.get(i + 2);
-        var bytes: bool = frame.cold.get(i + 3) == 1;
         PeirEnc_place_label(&mut self.enc, entry);
         if frame.cold.get(i + 4) > 0 && g_peir_rt_on {
             peir_rt_row(self.enc.code.len() - g_peir_fn_start, frame.cold.get(i + 4), frame.cold.get(i + 5));
         }
-        var slow: i64 = PeirEnc_alloc_label(&mut self.enc);
         if kind == 1 {
-            // the other element size, else core's Vec_get
-            if bytes {
-                PeirEnc_cmp_mem_imm8(&mut self.enc, PEIR_RAX, 24, 0);
-                PeirEnc_jcc_label(&mut self.enc, 0x5, slow);
-                PeirGen_vec_load_word(self);
-            } else {
-                PeirEnc_mov_imm64(&mut self.enc, PEIR_R9, PEIR_VEC_BYTES);
-                PeirEnc_cmp_r_mem(&mut self.enc, PEIR_R9, PEIR_RAX, 24);
-                PeirEnc_jcc_label(&mut self.enc, 0x5, slow);
-                PeirGen_vec_load_byte(self);
-            }
-            PeirEnc_jmp_label(&mut self.enc, back);
-            PeirEnc_place_label(&mut self.enc, slow);
             PeirEnc_mov_rr(&mut self.enc, PEIR_R8, PEIR_RCX);
             PeirEnc_mov_rr(&mut self.enc, PEIR_RDX, PEIR_RAX);
             PeirEnc_xor_self(&mut self.enc, PEIR_RCX);
@@ -7601,25 +7609,6 @@ fn PeirGen_emit_cold(self: &mut PeirGen, frame: &mut PeStackFrame) {
             PeirEnc_mov_rr(&mut self.enc, PEIR_RDX, PEIR_RAX);
             PeirEnc_jmp_label(&mut self.enc, back);
         } else if kind == 2 {
-            // not shared and not owning: the other element size
-            PeirEnc_cmp_mem_imm8(&mut self.enc, PEIR_RAX, 16, 0);
-            PeirEnc_jcc_label(&mut self.enc, 0xC, slow);
-            PeirEnc_cmp_mem_imm8(&mut self.enc, PEIR_RAX, 32, 0);
-            PeirEnc_jcc_label(&mut self.enc, 0x5, slow);
-            if bytes {
-                PeirEnc_cmp_mem_imm8(&mut self.enc, PEIR_RAX, 24, 0);
-                PeirEnc_jcc_label(&mut self.enc, 0x5, slow);
-                PeirEnc_mov_reg_ptr(&mut self.enc, PEIR_R8, PEIR_RAX);
-                PeirEnc_mov_idx8_r(&mut self.enc, PEIR_R8, PEIR_RCX, PEIR_RDX);
-            } else {
-                PeirEnc_mov_imm64(&mut self.enc, PEIR_R9, PEIR_VEC_BYTES);
-                PeirEnc_cmp_r_mem(&mut self.enc, PEIR_R9, PEIR_RAX, 24);
-                PeirEnc_jcc_label(&mut self.enc, 0x5, slow);
-                PeirEnc_mov_reg_ptr(&mut self.enc, PEIR_R8, PEIR_RAX);
-                PeirEnc_mov_byte_idx_r(&mut self.enc, PEIR_R8, PEIR_RCX, PEIR_RDX);
-            }
-            PeirEnc_jmp_label(&mut self.enc, back);
-            PeirEnc_place_label(&mut self.enc, slow);
             PeirEnc_mov_rr(&mut self.enc, PEIR_R9, PEIR_RDX);
             PeirEnc_mov_rr(&mut self.enc, PEIR_R8, PEIR_RCX);
             PeirEnc_mov_rr(&mut self.enc, PEIR_RDX, PEIR_RAX);
@@ -7629,7 +7618,7 @@ fn PeirGen_emit_cold(self: &mut PeirGen, frame: &mut PeStackFrame) {
             PeirEnc_add_rsp_i32(&mut self.enc, 32);
             PeirEnc_jmp_label(&mut self.enc, back);
         } else {
-            // push: grow, share, or another element size
+            // push: grow, share, owned elements, or another element layout
             PeirEnc_mov_rr(&mut self.enc, PEIR_RDX, PEIR_RAX);
             PeirEnc_mov_rr(&mut self.enc, PEIR_R8, PEIR_RCX);
             PeirEnc_xor_self(&mut self.enc, PEIR_RCX);
@@ -9494,10 +9483,10 @@ fn peir_fc_cacheable(func: &IrFunction) -> bool {
 
 @wrapping
 fn peir_fc_hash(v: Vec<i64>, seed: i64) -> i64 {
-    var h: i64 = seed * 1099511628211 + 1469598103934665603;
+    var h: i64 = ((seed & 0x7FFFFFFFFFFFFFFF) ^ (1469598103934665603 & 0x7FFFFFFFFFFFFFFF)) & 0x7FFFFFFFFFFFFFFF;
     var i: i64 = 0;
     while i < v.len() {
-        h = (h ^ v.get(i)) * 1099511628211;
+        h = (h ^ v.get(i) ^ (1099511628211 & 0x7FFFFFFFFFFFFFFF)) & 0x7FFFFFFFFFFFFFFF;
         i = i + 1;
     }
     return h;
@@ -9516,6 +9505,8 @@ fn peir_fc_key(func: IrFunction, salt: i64) -> i64 {
 }
 
 /// B5: what besides its own IR a function's code depends on.
+// CS7: order-insensitive entry accumulation wraps on purpose.
+@wrapping
 fn PeirGen_fc_salt(self: &PeirGen, module: &IrModule) -> i64 {
     var b: AwBuf = awbuf_new();
     // the compiler itself (its executable's hash): another compiler may
@@ -9530,71 +9521,106 @@ fn PeirGen_fc_salt(self: &PeirGen, module: &IrModule) -> i64 {
     if g_pe_leaks {
         aw_i64(&mut b, 12);
     }
+    // CS7: the module tables and the generated-name vectors are folded in
+    // order-insensitively: each entry is serialized on its own, hashed,
+    // and the entry hashes summed (wrapping, so commutative). The lowered-
+    // IR cache's replay rebuilds the module in replay order, not lowering
+    // order; the vector orders carry no meaning for code generation, but
+    // an order-sensitive salt flipped every function-cache key on the
+    // first cached build.
+    var acc: i64 = 0;
     var i: i64 = 0;
     while i < module.struct_layouts.len() {
         var sl: StructLayout = module.struct_layouts.get(i).layout;
-        aw_str(&mut b, sl.name);
-        aw_i64(&mut b, sl.size);
-        aw_i64(&mut b, sl.align);
+        var eb: AwBuf = awbuf_new();
+        aw_str(&mut eb, sl.name);
+        aw_i64(&mut eb, sl.size);
+        aw_i64(&mut eb, sl.align);
         if sl.repr_c {
-            aw_i64(&mut b, 1);
+            aw_i64(&mut eb, 1);
         }
         if sl.packed_layout {
-            aw_i64(&mut b, 2);
+            aw_i64(&mut eb, 2);
         }
         var f: i64 = 0;
         while f < sl.fields.len() {
             var fd: StringIrTypeOffset = sl.fields.get(f);
-            aw_str(&mut b, fd.name);
-            aw_i64(&mut b, fd.offset);
-            iw_irtype(&mut b, fd.ty);
+            aw_str(&mut eb, fd.name);
+            aw_i64(&mut eb, fd.offset);
+            iw_irtype(&mut eb, fd.ty);
             f = f + 1;
         }
+        acc = (((acc & 0x7FFFFFFFFFFFFFFF) ^ (peir_fc_hash(eb.bytes, 31) & 0x7FFFFFFFFFFFFFFF)) & 0x7FFFFFFFFFFFFFFF);
         i = i + 1;
     }
+    aw_i64(&mut b, acc);
+    acc = 0;
     i = 0;
     while i < module.globals.len() {
-        aw_str(&mut b, module.globals.get(i).name);
-        iw_irtype(&mut b, module.globals.get(i).ty);
+        var eb2: AwBuf = awbuf_new();
+        aw_str(&mut eb2, module.globals.get(i).name);
+        iw_irtype(&mut eb2, module.globals.get(i).ty);
+        acc = (((acc & 0x7FFFFFFFFFFFFFFF) ^ (peir_fc_hash(eb2.bytes, 37) & 0x7FFFFFFFFFFFFFFF)) & 0x7FFFFFFFFFFFFFFF);
         i = i + 1;
     }
+    aw_i64(&mut b, acc);
+    acc = 0;
     i = 0;
     while i < module.extern_functions.len() {
         var ef: StringVecIrType = module.extern_functions.get(i);
-        aw_str(&mut b, ef.name);
-        iw_irtype(&mut b, ef.ret);
+        var eb3: AwBuf = awbuf_new();
+        aw_str(&mut eb3, ef.name);
+        iw_irtype(&mut eb3, ef.ret);
         var p: i64 = 0;
         while p < ef.params.len() {
-            iw_irtype(&mut b, ef.params.get(p));
+            iw_irtype(&mut eb3, ef.params.get(p));
             p = p + 1;
         }
+        acc = (((acc & 0x7FFFFFFFFFFFFFFF) ^ (peir_fc_hash(eb3.bytes, 41) & 0x7FFFFFFFFFFFFFFF)) & 0x7FFFFFFFFFFFFFFF);
         i = i + 1;
     }
+    aw_i64(&mut b, acc);
+    acc = 0;
     i = 0;
     while i < module.extern_decls.len() {
-        aw_str(&mut b, module.extern_decls.get(i).pledge_name);
-        aw_str(&mut b, module.extern_decls.get(i).c_name);
+        var eb4: AwBuf = awbuf_new();
+        aw_str(&mut eb4, module.extern_decls.get(i).pledge_name);
+        aw_str(&mut eb4, module.extern_decls.get(i).c_name);
+        acc = (((acc & 0x7FFFFFFFFFFFFFFF) ^ (peir_fc_hash(eb4.bytes, 43) & 0x7FFFFFFFFFFFFFFF)) & 0x7FFFFFFFFFFFFFFF);
         i = i + 1;
     }
+    aw_i64(&mut b, acc);
+    acc = 0;
     var rev: Vec<str> = self.fc_rev;
     i = 0;
     while i < rev.len() {
-        aw_str(&mut b, rev.get(i));
+        var eb6: AwBuf = awbuf_new();
+        aw_str(&mut eb6, rev.get(i));
+        acc = (((acc & 0x7FFFFFFFFFFFFFFF) ^ (peir_fc_hash(eb6.bytes, 47) & 0x7FFFFFFFFFFFFFFF)) & 0x7FFFFFFFFFFFFFFF);
         i = i + 1;
     }
+    aw_i64(&mut b, acc);
+    acc = 0;
     var ovs: Vec<COverride> = self.c_overrides;
     i = 0;
     while i < ovs.len() {
-        aw_str(&mut b, ovs.get(i).name);
-        aw_str(&mut b, ovs.get(i).over);
+        var eb5: AwBuf = awbuf_new();
+        aw_str(&mut eb5, ovs.get(i).name);
+        aw_str(&mut eb5, ovs.get(i).over);
+        acc = (((acc & 0x7FFFFFFFFFFFFFFF) ^ (peir_fc_hash(eb5.bytes, 53) & 0x7FFFFFFFFFFFFFFF)) & 0x7FFFFFFFFFFFFFFF);
         i = i + 1;
     }
+    aw_i64(&mut b, acc);
+    acc = 0;
     var nfs: Vec<str> = self.named_fns;
     i = 0;
     while i < nfs.len() {
-        aw_str(&mut b, nfs.get(i));
+        var eb7: AwBuf = awbuf_new();
+        aw_str(&mut eb7, nfs.get(i));
+        acc = (((acc & 0x7FFFFFFFFFFFFFFF) ^ (peir_fc_hash(eb7.bytes, 59) & 0x7FFFFFFFFFFFFFFF)) & 0x7FFFFFFFFFFFFFFF);
         i = i + 1;
     }
+    aw_i64(&mut b, acc);
     var mfs: Vec<str> = self.module_fns;
     i = 0;
     while i < mfs.len() {

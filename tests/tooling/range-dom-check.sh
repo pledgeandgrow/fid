@@ -19,7 +19,8 @@
 #     set both off — the range set can prove those nested-branch cases by
 #     itself; filled_scale keeps one or more with rangedom alone off), the
 #     two fail variants keep their multiply, and the three programs run as
-#     expected.
+#     expected. Sensitivity runs also disable paramrange: constant arguments
+#     at these call sites would otherwise prove the checks independently.
 set -u
 cd "$(dirname "$0")/../.." || exit 1
 FID="${FID:-release/fid.exe}"
@@ -35,8 +36,8 @@ check() { # check <label> <command...>: PASS when the command succeeds
 removed() { sed -n "s/^fn $2: \([0-9]*\) check(s) removed, \([0-9]*\) kept.*/\1/p" "$1" | head -1; }
 kept() { sed -n "s/^fn $2: \([0-9]*\) check(s) removed, \([0-9]*\) kept.*/\2/p" "$1" | head -1; }
 
-"$FID" explain $T/test_opt_range_dom.fd sieve > "$OUT/on.txt" 2>&1
-FID_IROPT_OFF=rangedom "$FID" explain $T/test_opt_range_dom.fd sieve > "$OUT/off.txt" 2>&1
+FID_IROPT_OFF=paramrange "$FID" explain $T/test_opt_range_dom.fd sieve > "$OUT/on.txt" 2>&1
+FID_IROPT_OFF=rangedom,rangejoin,paramrange "$FID" explain $T/test_opt_range_dom.fd sieve > "$OUT/off.txt" 2>&1
 on_r=$(removed "$OUT/on.txt" sieve); off_r=$(removed "$OUT/off.txt" sieve)
 on_k=$(kept "$OUT/on.txt" sieve)
 check "explain on: two mul checks removed" test "$(grep -c 'removed mul overflow check' "$OUT/on.txt")" -ge 2
@@ -54,14 +55,14 @@ check "explain fail variant: add kept" grep -q "kept add overflow check" "$OUT/f
 # dominated blocks and meet, Vec::filled bounds its length argument, and
 # a multiply whose corner products fit is unchecked
 for fn in inner_sq sq_big filled_scale; do
-  "$FID" explain $T/test_opt_range_facts.fd $fn > "$OUT/facts_$fn.txt" 2>&1
-  FID_IROPT_OFF=rangedom "$FID" explain $T/test_opt_range_facts.fd $fn > "$OUT/facts_off_$fn.txt" 2>&1
+  FID_IROPT_OFF=paramrange "$FID" explain $T/test_opt_range_facts.fd $fn > "$OUT/facts_$fn.txt" 2>&1
+  FID_IROPT_OFF=rangedom,paramrange "$FID" explain $T/test_opt_range_facts.fd $fn > "$OUT/facts_off_$fn.txt" 2>&1
   check "facts: $fn keeps no check" test "$(kept "$OUT/facts_$fn.txt" $fn)" = 0
 done
 # LF8's range set also carries these nested branch refinements, so turning
 # rangedom off alone no longer reintroduces inner_sq/sq_big's checks.
 for fn in inner_sq sq_big; do
-  FID_IROPT_OFF=rangedom,rangeset "$FID" explain $T/test_opt_range_facts.fd $fn > "$OUT/facts_offboth_$fn.txt" 2>&1
+  FID_IROPT_OFF=rangedom,rangeset,paramrange "$FID" explain $T/test_opt_range_facts.fd $fn > "$OUT/facts_offboth_$fn.txt" 2>&1
   check "facts: $fn with rangedom+rangeset off keeps one or more" test "$(kept "$OUT/facts_offboth_$fn.txt" $fn)" -ge 1
 done
 check "facts: filled_scale with rangedom off keeps one or more" test "$(kept "$OUT/facts_off_filled_scale.txt" filled_scale)" -ge 1

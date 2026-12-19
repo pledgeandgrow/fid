@@ -32,12 +32,14 @@ harness. In short:
 RELEASE=1 CC="zig cc" ./scripts/bootstrap.sh   # 3 stages + fixpoint: release/fid(.exe)
 ```
 
-Both start from the pinned self-hosted stage 0 (`release/stage0/`,
-fetched by `scripts/stage0-fetch.sh`). A one-stage build is enough while
-you work; run the 3-stage bootstrap, which checks that the compiler
-reproduces itself byte for byte, before a change to lowering, the C
-generator or the core library lands. Compiler builds take a lot of
-memory: run one at a time. The full command list (back ends, suites, gates)
+Both prefer the pinned self-hosted stage 0 (`release/stage0/`, fetched by
+`scripts/stage0-fetch.sh`). The release bootstrap never falls back to
+`fidesc`; the one-stage development script still has a last-resort `fidesc`
+path for bootstrap work, but that is not the supported normal build. A
+one-stage build is enough while you work; run the 3-stage bootstrap, which
+checks that the compiler reproduces itself byte for byte, before a change
+to lowering, the C generator or the core library lands. Compiler builds take
+a lot of memory: run one at a time. The full command list (back ends, suites, gates)
 is in [AGENTS.md](AGENTS.md#build-and-test).
 
 A change is checked when the programs it affects give the same output on

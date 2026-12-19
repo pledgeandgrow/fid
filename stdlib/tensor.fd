@@ -924,3 +924,509 @@ fn tsp_sci(v: f64, p: i64) -> str {
     }
     return text + "e" + esign + es;
 }
+
+// --- Operators (AI9) ---------------------------------------------------
+// `a + b`, `a - b`, `a * b`, `a / b` work element by element. Two shapes
+// that differ broadcast: they are aligned from the right, and each pair of
+// dimensions must be equal or one of them 1 (`[B, T, D] + [D]`,
+// `[3, 1] * [1, 4]`). With an f64 on either side the number applies to
+// every element. `a @ b` is the matrix product of `[.., M, K]` by `[K, N]`,
+// `-a` negates, and `<`, `<=`, `>`, `>=` give a tensor of 1.0 where the
+// comparison holds and 0.0 where it does not. `a += b` is `a = a + b`.
+// `==` and `!=` are not element-wise.
+// The compiler turns each operator into the method below (reference §4).
+// Elements are f64, so nothing here traps: an overflow is an infinity and
+// 0.0 / 0.0 a NaN, as for f64 arithmetic.
+
+fn tensor_op_same(a: Tensor, b: Tensor) -> bool {
+    val sa: Vec<i64> = shape(a);
+    val sb: Vec<i64> = shape(b);
+    if sa.len() != sb.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < sa.len() {
+        if sa.get(i) != sb.get(i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn tensor_op_shape_text(s: Vec<i64>) -> str {
+    var out: str = "[";
+    var i: i64 = 0;
+    while i < s.len() {
+        if i > 0 {
+            out = out + ", ";
+        }
+        out = out + int_to_str(s.get(i));
+        i = i + 1;
+    }
+    return out + "]";
+}
+
+/// The broadcast of two shapes: aligned from the right, each pair of
+/// dimensions equal or one of them 1. Panics, naming both, when they do
+/// not broadcast.
+pub fn broadcast_shape(sa: Vec<i64>, sb: Vec<i64>) -> Vec<i64> {
+    var n: i64 = sa.len();
+    if sb.len() > n {
+        n = sb.len();
+    }
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        val ia: i64 = i - (n - sa.len());
+        val ib: i64 = i - (n - sb.len());
+        var da: i64 = 1;
+        if ia >= 0 {
+            da = sa.get(ia);
+        }
+        var db: i64 = 1;
+        if ib >= 0 {
+            db = sb.get(ib);
+        }
+        if da == db || db == 1 {
+            out.push(da);
+        } else if da == 1 {
+            out.push(db);
+        } else {
+            panic("tensor operator: the shapes " + tensor_op_shape_text(sa) + " and " + tensor_op_shape_text(sb) + " do not broadcast");
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The flat (row-major) position in a tensor of shape `s` of the element
+/// that position `at` of the broadcast shape `full` reads.
+fn tensor_op_source(s: Vec<i64>, full: Vec<i64>, at: i64) -> i64 {
+    var rem: i64 = at;
+    var pos: i64 = 0;
+    var stride: i64 = 1;
+    var i: i64 = full.len();
+    val off: i64 = full.len() - s.len();
+    while i > 0 {
+        i = i - 1;
+        val idx: i64 = rem % full.get(i);
+        rem = rem / full.get(i);
+        if i >= off {
+            val d: i64 = s.get(i - off);
+            if d != 1 {
+                pos = pos + idx * stride;
+            }
+            stride = stride * d;
+        }
+    }
+    return pos;
+}
+
+/// `kind`: 0 a / b, 1 a < b, 2 a <= b, 3 a > b, 4 a >= b, 5 a + b,
+/// 6 a - b, 7 a * b. The operands broadcast.
+fn tensor_op_zip(a: Tensor, b: Tensor, kind: i64) -> Tensor {
+    val sa: Vec<i64> = shape(a);
+    val sb: Vec<i64> = shape(b);
+    val full: Vec<i64> = broadcast_shape(sa, sb);
+    var n: i64 = 1;
+    var d: i64 = 0;
+    while d < full.len() {
+        n = n * full.get(d);
+        d = d + 1;
+    }
+    val same: bool = tensor_op_same(a, b);
+    var la: Vec<i64> = Vec::new();
+    la.push(size(a));
+    var lb: Vec<i64> = Vec::new();
+    lb.push(size(b));
+    var flat: Vec<i64> = Vec::new();
+    flat.push(n);
+    val fa: Tensor = reshape(a, la);
+    val fb: Tensor = reshape(b, lb);
+    val out: Tensor = zeros(flat);
+    var at: Vec<i64> = Vec::new();
+    at.push(0);
+    var i: i64 = 0;
+    while i < n {
+        var pa: i64 = i;
+        var pb: i64 = i;
+        if !same {
+            pa = tensor_op_source(sa, full, i);
+            pb = tensor_op_source(sb, full, i);
+        }
+        at.set(0, pa);
+        val x: f64 = get(fa, at);
+        at.set(0, pb);
+        val y: f64 = get(fb, at);
+        var r: f64 = 0.0;
+        if kind == 0 {
+            r = x / y;
+        } else if kind == 1 {
+            if x < y {
+                r = 1.0;
+            }
+        } else if kind == 2 {
+            if x <= y {
+                r = 1.0;
+            }
+        } else if kind == 3 {
+            if x > y {
+                r = 1.0;
+            }
+        } else if kind == 4 {
+            if x >= y {
+                r = 1.0;
+            }
+        } else if kind == 5 {
+            r = x + y;
+        } else if kind == 6 {
+            r = x - y;
+        } else {
+            r = x * y;
+        }
+        at.set(0, i);
+        set(out, at, r);
+        i = i + 1;
+    }
+    return reshape(out, full);
+}
+
+fn tensor_op_add(a: Tensor, b: Tensor) -> Tensor {
+    if !tensor_op_same(a, b) {
+        return tensor_op_zip(a, b, 5);
+    }
+    return add(a, b);
+}
+
+fn tensor_op_sub(a: Tensor, b: Tensor) -> Tensor {
+    if !tensor_op_same(a, b) {
+        return tensor_op_zip(a, b, 6);
+    }
+    return sub(a, b);
+}
+
+fn tensor_op_mul(a: Tensor, b: Tensor) -> Tensor {
+    if !tensor_op_same(a, b) {
+        return tensor_op_zip(a, b, 7);
+    }
+    return mul(a, b);
+}
+
+/// `[.., M, K]` by `[.., K, N]`, both with the same leading dimensions:
+/// one product per leading index.
+fn tensor_op_matmul_both(a: Tensor, b: Tensor) -> Tensor {
+    val sa: Vec<i64> = shape(a);
+    val sb: Vec<i64> = shape(b);
+    val n: i64 = sb.len();
+    var fits: bool = sa.len() == n;
+    var batch: i64 = 1;
+    var i: i64 = 0;
+    while fits && i < n - 2 {
+        if sa.get(i) != sb.get(i) {
+            fits = false;
+        }
+        batch = batch * sb.get(i);
+        i = i + 1;
+    }
+    if fits && sa.get(n - 1) != sb.get(n - 2) {
+        fits = false;
+    }
+    if !fits {
+        panic("tensor operator: `@` of " + tensor_op_shape_text(sa) + " by " + tensor_op_shape_text(sb) + ": with more than two dimensions on the right, both sides need the same leading dimensions and [.., M, K] by [.., K, N]");
+    }
+    val m: i64 = sa.get(n - 2);
+    val k: i64 = sa.get(n - 1);
+    val nn: i64 = sb.get(n - 1);
+    var la: Vec<i64> = Vec::new();
+    la.push(size(a));
+    var lb: Vec<i64> = Vec::new();
+    lb.push(size(b));
+    var lo: Vec<i64> = Vec::new();
+    lo.push(batch * m * nn);
+    val fa: Tensor = reshape(a, la);
+    val fb: Tensor = reshape(b, lb);
+    val out: Tensor = zeros(lo);
+    var at: Vec<i64> = Vec::new();
+    at.push(0);
+    var bi: i64 = 0;
+    while bi < batch {
+        var r: i64 = 0;
+        while r < m {
+            var c: i64 = 0;
+            while c < nn {
+                var acc: f64 = 0.0;
+                var j: i64 = 0;
+                while j < k {
+                    at.set(0, (bi * m + r) * k + j);
+                    val x: f64 = get(fa, at);
+                    at.set(0, (bi * k + j) * nn + c);
+                    acc = acc + x * get(fb, at);
+                    j = j + 1;
+                }
+                at.set(0, (bi * m + r) * nn + c);
+                set(out, at, acc);
+                c = c + 1;
+            }
+            r = r + 1;
+        }
+        bi = bi + 1;
+    }
+    var full: Vec<i64> = Vec::new();
+    i = 0;
+    while i < n - 2 {
+        full.push(sa.get(i));
+        i = i + 1;
+    }
+    full.push(m);
+    full.push(nn);
+    return reshape(out, full);
+}
+
+/// `a` with dimensions `i` and `j` exchanged: element `[.., x, .., y, ..]`
+/// of the result is element `[.., y, .., x, ..]` of `a`. The shape checker
+/// follows it when `i` and `j` are integers or constants (reference §3.2).
+pub fn swap_axes(a: Tensor, i: i64, j: i64) -> Tensor {
+    val sa: Vec<i64> = shape(a);
+    val n: i64 = sa.len();
+    if i < 0 || i >= n || j < 0 || j >= n {
+        panic("swap_axes: a tensor of shape " + tensor_op_shape_text(sa) + " has no dimensions " + int_to_str(i) + " and " + int_to_str(j));
+    }
+    var so: Vec<i64> = Vec::new();
+    var d: i64 = 0;
+    while d < n {
+        if d == i {
+            so.push(sa.get(j));
+        } else if d == j {
+            so.push(sa.get(i));
+        } else {
+            so.push(sa.get(d));
+        }
+        d = d + 1;
+    }
+    if i == j {
+        return clone(a);
+    }
+    // the stride of each dimension of `a`
+    var stride: Vec<i64> = Vec::filled(n, 1);
+    d = n - 1;
+    while d > 0 {
+        stride.set(d - 1, stride.get(d) * sa.get(d));
+        d = d - 1;
+    }
+    val total: i64 = size(a);
+    var flat: Vec<i64> = Vec::new();
+    flat.push(total);
+    val fa: Tensor = reshape(a, flat);
+    val out: Tensor = zeros(flat);
+    var at: Vec<i64> = Vec::new();
+    at.push(0);
+    var p: i64 = 0;
+    while p < total {
+        // position p of the result, as indices of the result, read from the
+        // last dimension; index d of the result is index d' of `a`, where d'
+        // is d with i and j exchanged
+        var rem: i64 = p;
+        var src: i64 = 0;
+        d = n;
+        while d > 0 {
+            d = d - 1;
+            val idx: i64 = rem % so.get(d);
+            rem = rem / so.get(d);
+            var sd: i64 = d;
+            if d == i {
+                sd = j;
+            } else if d == j {
+                sd = i;
+            }
+            src = src + idx * stride.get(sd);
+        }
+        at.set(0, src);
+        val v: f64 = get(fa, at);
+        at.set(0, p);
+        set(out, at, v);
+        p = p + 1;
+    }
+    return reshape(out, so);
+}
+
+/// `a` with its last two dimensions exchanged: `[.., M, N]` gives
+/// `[.., N, M]` (the transpose of each matrix; `transpose` reverses every
+/// dimension).
+pub fn transpose_last(a: Tensor) -> Tensor {
+    val n: i64 = ndim(a);
+    if n < 2 {
+        panic("transpose_last: a tensor of shape " + tensor_op_shape_text(shape(a)) + " has fewer than two dimensions");
+    }
+    return swap_axes(a, n - 2, n - 1);
+}
+
+/// `reshape` to two dimensions written out: the shape checker knows the
+/// result's shape when they are integers or constants (reference §3.2).
+pub fn reshape2(t: Tensor, d0: i64, d1: i64) -> Tensor {
+    var s: Vec<i64> = Vec::new();
+    s.push(d0);
+    s.push(d1);
+    return reshape(t, s);
+}
+
+/// `reshape` to three dimensions written out.
+pub fn reshape3(t: Tensor, d0: i64, d1: i64, d2: i64) -> Tensor {
+    var s: Vec<i64> = Vec::new();
+    s.push(d0);
+    s.push(d1);
+    s.push(d2);
+    return reshape(t, s);
+}
+
+/// `reshape` to four dimensions written out.
+pub fn reshape4(t: Tensor, d0: i64, d1: i64, d2: i64, d3: i64) -> Tensor {
+    var s: Vec<i64> = Vec::new();
+    s.push(d0);
+    s.push(d1);
+    s.push(d2);
+    s.push(d3);
+    return reshape(t, s);
+}
+
+/// `[.., M, K]` by `[K, N]`: the leading dimensions of the left operand
+/// are kept (the product runs on its last two). With more than two
+/// dimensions on the right too, `[.., M, K]` by `[.., K, N]`.
+fn tensor_op_matmul(a: Tensor, b: Tensor) -> Tensor {
+    val sa: Vec<i64> = shape(a);
+    val sb: Vec<i64> = shape(b);
+    if sb.len() > 2 {
+        return tensor_op_matmul_both(a, b);
+    }
+    if sa.len() <= 2 || sb.len() != 2 {
+        return matmul(a, b);
+    }
+    val k: i64 = sa.get(sa.len() - 1);
+    var rows: i64 = 1;
+    var i: i64 = 0;
+    while i < sa.len() - 1 {
+        rows = rows * sa.get(i);
+        i = i + 1;
+    }
+    var two: Vec<i64> = Vec::new();
+    two.push(rows);
+    two.push(k);
+    val flat: Tensor = matmul(reshape(a, two), b);
+    var full: Vec<i64> = Vec::new();
+    i = 0;
+    while i < sa.len() - 1 {
+        full.push(sa.get(i));
+        i = i + 1;
+    }
+    full.push(sb.get(1));
+    return reshape(flat, full);
+}
+
+fn tensor_op_transpose_last(a: Tensor) -> Tensor {
+    return transpose_last(a);
+}
+
+fn tensor_op_scale(a: Tensor, k: f64) -> Tensor {
+    return scale(a, k);
+}
+
+fn tensor_op_like(a: Tensor, k: f64) -> Tensor {
+    return filled(shape(a), k);
+}
+
+impl Tensor {
+    /// `a + b`
+    pub fn add(self, other: Tensor) -> Tensor {
+        return tensor_op_add(self, other);
+    }
+
+    /// `a - b`
+    pub fn sub(self, other: Tensor) -> Tensor {
+        return tensor_op_sub(self, other);
+    }
+
+    /// `a * b`, element by element (`a @ b` is the matrix product)
+    pub fn mul(self, other: Tensor) -> Tensor {
+        return tensor_op_mul(self, other);
+    }
+
+    /// `a / b`, element by element
+    pub fn div(self, other: Tensor) -> Tensor {
+        return tensor_op_zip(self, other, 0);
+    }
+
+    /// `a @ b`: (M, K) @ (K, N) is (M, N); leading dimensions are kept
+    pub fn matmul(self, other: Tensor) -> Tensor {
+        return tensor_op_matmul(self, other);
+    }
+
+    /// `a.transpose_last()`: the last two dimensions exchanged
+    pub fn transpose_last(self) -> Tensor {
+        return tensor_op_transpose_last(self);
+    }
+
+    /// `-a`
+    pub fn neg(self) -> Tensor {
+        return tensor_op_scale(self, -1.0);
+    }
+
+    /// `a + k`
+    pub fn add_scalar(self, k: f64) -> Tensor {
+        return tensor_op_add(self, tensor_op_like(self, k));
+    }
+
+    /// `a - k`
+    pub fn sub_scalar(self, k: f64) -> Tensor {
+        return tensor_op_sub(self, tensor_op_like(self, k));
+    }
+
+    /// `a * k`
+    pub fn mul_scalar(self, k: f64) -> Tensor {
+        return tensor_op_scale(self, k);
+    }
+
+    /// `a / k`
+    pub fn div_scalar(self, k: f64) -> Tensor {
+        return tensor_op_zip(self, tensor_op_like(self, k), 0);
+    }
+
+    /// `k + a`
+    pub fn radd(self, k: f64) -> Tensor {
+        return tensor_op_add(tensor_op_like(self, k), self);
+    }
+
+    /// `k - a`
+    pub fn rsub(self, k: f64) -> Tensor {
+        return tensor_op_sub(tensor_op_like(self, k), self);
+    }
+
+    /// `k * a`
+    pub fn rmul(self, k: f64) -> Tensor {
+        return tensor_op_scale(self, k);
+    }
+
+    /// `k / a`
+    pub fn rdiv(self, k: f64) -> Tensor {
+        return tensor_op_zip(tensor_op_like(self, k), self, 0);
+    }
+
+    /// `a < b`: 1.0 where it holds, 0.0 elsewhere
+    pub fn lt(self, other: Tensor) -> Tensor {
+        return tensor_op_zip(self, other, 1);
+    }
+
+    /// `a <= b`
+    pub fn le(self, other: Tensor) -> Tensor {
+        return tensor_op_zip(self, other, 2);
+    }
+
+    /// `a > b`
+    pub fn gt(self, other: Tensor) -> Tensor {
+        return tensor_op_zip(self, other, 3);
+    }
+
+    /// `a >= b`
+    pub fn ge(self, other: Tensor) -> Tensor {
+        return tensor_op_zip(self, other, 4);
+    }
+}

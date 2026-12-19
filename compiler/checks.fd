@@ -7090,6 +7090,163 @@ pub fn explain_allocs(module: IrModule, filt: str) -> Vec<str> {
     return out;
 }
 
+// --- OM133: why a stack slot stays memory --------------------------------------
+//
+// SSA promotion (iropt.fd iro_promote, ssa.fd's round trip, iropt_me.fd's
+// forwarding) takes an i64 slot that is only ever loaded and stored. Every
+// other slot stays memory, and until now nothing said which use kept it
+// there. `FID_EXPLAIN_SLOTS=1 fid explain --alloc` adds, per function, each
+// slot with the first use that blocks it (written Dec 18; opt-in until its
+// output is checked against the passes' own decisions).
+
+/// How `inst` uses the slot `slot`: "" when it is a load of it or a store
+/// to it (what promotion handles), otherwise the blocker.
+fn explain_slot_use(inst: Inst, slot: i64) -> str {
+    match inst {
+        Inst::Load(p, _) => {
+            if p == slot {
+                return "";
+            }
+        }
+        Inst::Store(p, v, _) => {
+            if v == slot {
+                return "its address is stored (it may be read through that copy)";
+            }
+            if p == slot {
+                return "";
+            }
+        }
+        Inst::GetFieldPtr(_, _, _) => {
+            return "a field's address is taken (an aggregate: scalar replacement, `sra`, is what splits it)";
+        }
+        Inst::GetElemPtr(_, _, _) => {
+            return "an element's address is taken (an array)";
+        }
+        Inst::Call(name, _, _, _) => {
+            return "its address is passed to " + name;
+        }
+        Inst::CallPtr(_, _, _, _, _) => {
+            return "its address is passed to an indirect call";
+        }
+        Inst::DynCall(_, m, _, _, _) => {
+            return "its address is passed to the dyn call " + m;
+        }
+        Inst::BitCast(_, _, _) => {
+            return "its address is cast (read as another type, or as a word)";
+        }
+        Inst::Return(_) => {
+            return "its address is returned";
+        }
+        Inst::MakeDyn(_, _, _) => {
+            return "it becomes a trait object";
+        }
+        Inst::Asm(_, _, _, _) => {
+            return "inline assembly reads or writes it";
+        }
+        _ => {
+        }
+    }
+    return "its address is used by another instruction";
+}
+
+/// OM133: for each function `filt` names, every stack slot and whether
+/// promotion can take it; for one it cannot, the first use that blocks it.
+pub fn explain_slots(module: IrModule, filt: str) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var fi: i64 = 0;
+    while fi < module.functions.len() {
+        var ent: IrFunctionEntry = module.functions.get(fi);
+        if str_len(filt) == 0 || str_find(ent.name, filt) >= 0 {
+            var f: IrFunction = ent.func;
+            var n: i64 = f.next_value + 1;
+            // slot id -> 1 a word slot, 2 a slot of another type
+            var slot: Vec<i64> = peir_zeros(n + 1);
+            var why: Vec<str> = Vec::new();
+            var wi: i64 = 0;
+            while wi <= n {
+                why.push("");
+                wi = wi + 1;
+            }
+            var order: Vec<i64> = Vec::new();
+            var i: i64 = 0;
+            while i < f.insts.len() {
+                var ve: ValueIdInst = f.insts.get(i);
+                match ve.inst {
+                    Inst::Alloca(t, _) => {
+                        if ve.id >= 0 && ve.id < n {
+                            order.push(ve.id);
+                            if ir_type_eq(t, IrType::I64) {
+                                slot.set(ve.id, 1);
+                            } else {
+                                slot.set(ve.id, 2);
+                                why.set(ve.id, "it holds a " + ir_type_to_str(t) + " (only i64 slots are promoted)");
+                            }
+                        }
+                    }
+                    _ => {
+                    }
+                }
+                i = i + 1;
+            }
+            // only instructions still in a block count as uses
+            var bi: i64 = 0;
+            while bi < f.blocks.len() {
+                var ids: Vec<i64> = f.blocks.get(bi).instructions;
+                var ii: i64 = 0;
+                while ii < ids.len() {
+                    var inst: Inst = peir_inst_of(&f, ids.get(ii));
+                    var ops: Vec<i64> = Vec::new();
+                    peir_inst_operands(inst, &mut ops);
+                    var o: i64 = 0;
+                    while o < ops.len() {
+                        var v: i64 = ops.get(o);
+                        if v >= 0 && v < n && slot.get(v) == 1 && str_len(why.get(v)) == 0 {
+                            var u: str = explain_slot_use(inst, v);
+                            if str_len(u) > 0 {
+                                why.set(v, u);
+                            }
+                        }
+                        o = o + 1;
+                    }
+                    ii = ii + 1;
+                }
+                bi = bi + 1;
+            }
+            var d: i64 = 0;
+            while d < f.drop_locals.len() {
+                var lid: i64 = f.drop_locals.get(d).id;
+                if lid >= 0 && lid < n && slot.get(lid) == 1 && str_len(why.get(lid)) == 0 {
+                    why.set(lid, "it owns a value dropped at scope end");
+                }
+                d = d + 1;
+            }
+            var kept: i64 = 0;
+            var lines: Vec<str> = Vec::new();
+            var q: i64 = 0;
+            while q < order.len() {
+                var sid: i64 = order.get(q);
+                if str_len(why.get(sid)) > 0 {
+                    kept = kept + 1;
+                    lines.push("    v" + int_to_str(sid) + ": stays memory: " + why.get(sid));
+                } else {
+                    lines.push("    v" + int_to_str(sid) + ": promotable (an i64 slot only loaded and stored)");
+                }
+                q = q + 1;
+            }
+            if lines.len() > 0 {
+                out.push("fn " + ent.name + ": " + int_to_str(order.len()) + " stack slot(s), " + int_to_str(kept) + " kept in memory");
+                var li: i64 = 0;
+                while li < lines.len() {
+                    out.push(lines.get(li));
+                    li = li + 1;
+                }
+            }
+        }
+        fi = fi + 1;
+    }
+    return out;
+}
+
 // --- CP4: why a clone was required --------------------------------------------
 
 // Under proposal 0004 a value has one owner; keeping it somewhere else

@@ -1,0 +1,296 @@
+// tests/ml/bench/bench_qppl.fd — perplexity and speed of a decoder with
+// f32, Q8_0 and Q4_0 weights (aiml-roadmap AI42, stdlib/qinfer.fd).
+//
+//   bench_qppl <model.gguf> [--ctx N] [--stride N] [--tokens N] [--text FILE]
+//              [--llm N] [--rope pairs|half]
+//
+// The model's weights run in every form the file allows:
+//   file     the file's own tensors: Q8_0 and Q4_0 blocks through the
+//            quantized kernels, the rest f32
+//   F32      every matrix as f32 values (a quantized file: dequantized)
+//   Q8_0     an all-f32 file only: quantized here as ggml's reference does
+//   Q4_0     the same
+// and each prints
+//   PPL <form> <perplexity> nll <sum> tokens <scored> windows <n> seconds <s>
+//       tok/s <tokens through the decoder per second> MiB <weight bytes>
+// `--rope` overrides the RoPE pairing qi_load_gguf chose for the file's
+// architecture (to see what the wrong one costs). `--llm N` also times stdlib/llm.fd's f32 forward (llm_forward_pure) on
+// the first N tokens: LLM tok/s.
+//
+// The token stream: the text (--text FILE, else the story below) cut into
+// the file's vocabulary by longest match, after a BOS token. This is not
+// SentencePiece's own segmentation (which scores the pieces), but it is a
+// stream of the model's tokens for the same text on every form, which is
+// what the comparison needs. Windows are --ctx tokens (default: the
+// file's context_length) every --stride tokens (default: --ctx; the
+// usual 2048 with --ctx 2048 --stride 2048).
+
+use core;
+use args;
+use fs;
+use gguf;
+use llm;
+use math;
+use qinfer;
+use time;
+
+fn now_s() -> f64 {
+    return (clock_now_ns() as f64) / 1000000000.0;
+}
+
+fn fmt(v: f64, dec: i64) -> str {
+    if v < 0.0 {
+        return "-" + fmt(0.0 - v, dec);
+    }
+    var p: i64 = 1;
+    var k: i64 = 0;
+    while k < dec {
+        p = p * 10;
+        k = k + 1;
+    }
+    val q: i64 = (v * (p as f64) + 0.5) as i64;
+    var f: str = int_to_str(q % p);
+    while str_len(f) < dec {
+        f = "0" + f;
+    }
+    return int_to_str(q / p) + "." + f;
+}
+
+fn story() -> str {
+    return "Once upon a time, there was a little girl named Lily. She lived in a small house with her mom and her dad. Lily had a big red ball. She loved to play with the ball in the garden. One day, Lily saw a little dog near the tree. The dog was sad because it had lost its toy. Lily wanted to help the dog. She looked under the tree and behind the big rock. Then she saw the toy in the grass. It was a small blue bone. Lily gave the toy to the dog. The dog was very happy and wagged its tail. Lily and the dog played with the ball all day. They ran and jumped and had a lot of fun. When the sun went down, Lily's mom called her to come inside. Lily said goodbye to the dog and went home. She told her mom about her new friend. Her mom smiled and gave her a big hug. The next day, Lily went to the park with her dad. She saw a boy named Tim. Tim had a toy car. He was sad because the car did not work. Lily said, \"Do not be sad. I can help you.\" She looked at the car and saw a small stone in the wheel. She took the stone out. The car could go fast again. Tim was very happy. He said, \"Thank you, Lily. You are a good friend.\" Tim and Lily played with the car and the ball. They shared their toys and laughed. Then it started to rain. Tim and Lily ran to a big tree to stay dry. They saw a little bird in the tree. The bird was wet and cold. Lily took her hat and made a warm bed for the bird. The bird went to sleep. When the rain stopped, the sun came out and the bird flew away. Lily and Tim waved to the bird. Lily's dad said it was time to go home. Lily was tired but she was happy. She had helped a dog, a boy and a bird. That night, her mom read her a story and gave her a kiss. Lily closed her eyes and went to sleep. She dreamed about her friends and the big red ball. The end.";
+}
+
+// The text as tokens of the file's vocabulary: BOS, then the longest piece
+// that matches at each place (a space is U+2581, and one starts the text).
+fn tokenize(g: &GgufFile, text: str) -> Vec<i64> {
+    val pieces: Vec<str> = gguf_get_strs(g, "tokenizer.ggml.tokens");
+    var vocab: HashMap<str, i64> = HashMap::new();
+    var longest: i64 = 1;
+    var i: i64 = 3;
+    while i < pieces.len() {
+        val p: str = pieces.get(i);
+        if !vocab.contains_key(p) {
+            vocab.insert(p, i);
+        }
+        if str_len(p) > longest {
+            longest = str_len(p);
+        }
+        i = i + 1;
+    }
+    var s: str = str_replace(" " + text, "\n", " ");
+    s = str_replace(s, " ", "\u{2581}");
+    val n: i64 = str_len(s);
+    var out: Vec<i64> = Vec::new();
+    out.push(gguf_get_int(g, "tokenizer.ggml.bos_token_id", 1));
+    var at: i64 = 0;
+    var skipped: i64 = 0;
+    while at < n {
+        var len: i64 = longest;
+        if at + len > n {
+            len = n - at;
+        }
+        var id: i64 = -1;
+        while len > 0 && id < 0 {
+            id = vocab.get_or(str_slice(s, at, at + len), -1);
+            if id < 0 {
+                len = len - 1;
+            }
+        }
+        if id < 0 {
+            skipped = skipped + 1;
+            at = at + 1;
+        } else {
+            out.push(id);
+            at = at + len;
+        }
+    }
+    if skipped > 0 {
+        print("NOTE " + int_to_str(skipped)
+            + " bytes of the text have no piece and were skipped\n");
+    }
+    return out;
+}
+
+fn report(form: str, m: &QiModel, tokens: &Vec<i64>, ctx: i64, stride: i64) -> f64 {
+    val t0: f64 = now_s();
+    val p: QiPpl = qi_perplexity(m, tokens, ctx, stride);
+    val dt: f64 = now_s() - t0;
+    // tokens through the decoder: every window's length
+    var through: i64 = 0;
+    var begin: i64 = 0;
+    var w: i64 = 0;
+    while w < p.windows {
+        var end: i64 = begin + ctx;
+        if end > tokens.len() {
+            end = tokens.len();
+        }
+        through = through + (end - begin);
+        begin = begin + stride;
+        w = w + 1;
+    }
+    print("PPL " + form + " " + fmt(p.ppl, 4) + " nll " + fmt(p.nll, 3) + " tokens "
+        + int_to_str(p.count) + " windows " + int_to_str(p.windows) + " seconds " + fmt(dt, 2)
+        + " tok/s " + fmt((through as f64) / dt, 2) + " MiB "
+        + fmt((qi_model_bytes(m) as f64) / 1048576.0, 2) + "\n");
+    return p.ppl;
+}
+
+fn kinds_text(m: &QiModel) -> str {
+    var n8: i64 = 0;
+    var n4: i64 = 0;
+    var nf: i64 = 0;
+    var li: i64 = 0;
+    while li < m.layers.len() {
+        val z: QiLayer = m.layers.get(li);
+        var ls: Vec<QiLin> = Vec::new();
+        ls.push(z.q);
+        ls.push(z.k);
+        ls.push(z.v);
+        ls.push(z.o);
+        ls.push(z.gate);
+        ls.push(z.up);
+        ls.push(z.down);
+        var i: i64 = 0;
+        while i < ls.len() {
+            if ls.get(i).kind == QI_Q8_0 {
+                n8 = n8 + 1;
+            } else if ls.get(i).kind == QI_Q4_0 {
+                n4 = n4 + 1;
+            } else {
+                nf = nf + 1;
+            }
+            i = i + 1;
+        }
+        li = li + 1;
+    }
+    return "layers' matrices: " + int_to_str(nf) + " F32, " + int_to_str(n8) + " Q8_0, "
+        + int_to_str(n4) + " Q4_0; embedding " + qi_kind_name(m.embed.kind) + ", output "
+        + qi_kind_name(m.head.kind);
+}
+
+fn check_values(name: str, m: &QiModel, l: QiLin, want: &Vec<i64>) {
+    val hv: Vec<f32> = qi_values(m, l);
+    var bad: i64 = 0;
+    if hv.len() != want.len() {
+        bad = hv.len() + 1;
+    }
+    var i: i64 = 0;
+    while i < hv.len() && bad == 0 {
+        if f32_bits(hv.get(i)) != want.get(i) {
+            bad = bad + 1;
+        }
+        i = i + 1;
+    }
+    var verdict: str = "equal gguf.fd's dequantized values";
+    if bad > 0 {
+        verdict = "DIFFER from gguf.fd's dequantized values";
+    }
+    print("CHECK " + name + " " + qi_kind_name(l.kind) + ": " + int_to_str(hv.len()) + " values "
+        + verdict + "\n");
+}
+
+fn main() -> i64 {
+    val av: Vec<str> = args_all();
+    val pos: Vec<str> = args_positionals_in(av.clone());
+    if pos.len() < 1 {
+        print(
+            "usage: bench_qppl <model.gguf> [--ctx N] [--stride N] [--tokens N] [--text FILE] [--llm N]\n");
+        return 2;
+    }
+    val path: str = pos.get(0);
+    var g: GgufFile = gguf_open(path);
+    if !g.ok {
+        print("bench_qppl: " + g.err + "\n");
+        return 2;
+    }
+    val arch: str = gguf_get_str(&g, "general.architecture");
+    var ctx: i64 = args_int_in(av.clone(), "", "--ctx",
+        gguf_get_int(&g, arch + ".context_length", 2048));
+    val stride: i64 = args_int_in(av.clone(), "", "--stride", ctx);
+    val limit: i64 = args_int_in(av.clone(), "", "--tokens", 0);
+    val llm_n: i64 = args_int_in(av.clone(), "", "--llm", 0);
+    val text_path: str = args_option_in(av.clone(), "", "--text", "");
+    val rope: str = args_option_in(av.clone(), "", "--rope", "");
+    var text: str = story();
+    if str_len(text_path) > 0 {
+        match read_file(text_path) {
+            Option::Some(t) => {
+                text = t;
+            }
+            Option::None => {
+                print("bench_qppl: cannot read " + text_path + "\n");
+                return 2;
+            }
+        }
+    }
+    var tokens: Vec<i64> = tokenize(&g, text);
+    if limit > 0 && tokens.len() > limit {
+        var cut: Vec<i64> = Vec::new();
+        var i: i64 = 0;
+        while i < limit {
+            cut.push(tokens.get(i));
+            i = i + 1;
+        }
+        tokens = cut;
+    }
+    // the file's own dequantized embedding and output matrices, to check
+    // the block reader
+    val eti: i64 = gguf_find_tensor(&g, "token_embd.weight");
+    val ebits: Vec<i64> = gguf_tensor_f32_bits(&g, eti);
+    val oti: i64 = gguf_find_tensor(&g, "output.weight");
+    var obits: Vec<i64> = Vec::new();
+    if oti >= 0 {
+        obits = gguf_tensor_f32_bits(&g, oti);
+    }
+    gguf_close(&mut g);
+
+    val t0: f64 = now_s();
+    var m: QiModel = qi_load_gguf(path);
+    if str_len(rope) > 0 {
+        m.rope_pairs = rope == "pairs";
+    }
+    print("MODEL " + path + " arch " + arch + " hidden " + int_to_str(m.cfg.hidden_size)
+        + " layers " + int_to_str(m.cfg.num_hidden_layers) + " vocab "
+        + int_to_str(m.cfg.vocab_size) + " load " + fmt(now_s() - t0, 2) + " s\n");
+    print("MODEL " + kinds_text(&m) + "\n");
+    print("STREAM " + int_to_str(tokens.len()) + " tokens, ctx " + int_to_str(ctx) + ", stride "
+        + int_to_str(stride) + "\n");
+    check_values("token_embd.weight", &m, m.embed, &ebits);
+    if obits.len() > 0 {
+        check_values("output.weight", &m, m.head, &obits);
+    }
+    val quantized: bool = m.q.len() > 0;
+    if quantized {
+        val pq: f64 = report("file", &m, &tokens, ctx, stride);
+        val mf: QiModel = qi_dequantized(&m);
+        val pf: f64 = report("F32", &mf, &tokens, ctx, stride);
+        print("REL file against F32 (its own dequantized weights) " + fmt(100.0 * (pq - pf) / pf, 4)
+            + " %\n");
+    } else {
+        val pf: f64 = report("F32", &m, &tokens, ctx, stride);
+        val m8: QiModel = qi_quantized(&m, QI_Q8_0);
+        print("MODEL Q8_0 " + kinds_text(&m8) + "\n");
+        val p8: f64 = report("Q8_0", &m8, &tokens, ctx, stride);
+        val m4: QiModel = qi_quantized(&m, QI_Q4_0);
+        val p4: f64 = report("Q4_0", &m4, &tokens, ctx, stride);
+        print("REL Q8_0 against F32 " + fmt(100.0 * (p8 - pf) / pf, 4) + " %\n");
+        print("REL Q4_0 against F32 " + fmt(100.0 * (p4 - pf) / pf, 4) + " %\n");
+    }
+    if llm_n > 0 {
+        var arch2: str = "";
+        val lm: LlmModel = llm_load_gguf(path, &mut arch2);
+        var first: Vec<i64> = Vec::new();
+        var i: i64 = 0;
+        while i < llm_n && i < tokens.len() {
+            first.push(tokens.get(i));
+            i = i + 1;
+        }
+        val t1: f64 = now_s();
+        val lg: Vec<f32> = llm_forward_pure(&lm, first.clone());
+        val dt: f64 = now_s() - t1;
+        print("LLM llm_forward_pure " + int_to_str(first.len()) + " tokens seconds " + fmt(dt, 2)
+            + " tok/s " + fmt((first.len() as f64) / dt, 2) + " (logits " + int_to_str(lg.len())
+            + ")\n");
+    }
+    return 0;
+}

@@ -1,0 +1,73 @@
+// XT69/XT70: the shared-library writer and the JNI name mangling, run in
+// the interpreter (no compiler build needed):
+//   fid run tests/nattools/xt69_writer_unit.fd <out.so>
+//   python3 tests/nattools/elf_shared_check.py <out.so> unit_a --soname libunit.so --needed libc.so --needed libm.so --note Android
+// compiler/nat_obj.fd nat_elf_shared lays an AArch64 Android library out
+// of a made-up image (code, then data from a 64 KB boundary) with two
+// absolute words, three exports, two imported C functions (libc, libm) and
+// one .init_array function; nat_jni_symbol mangles a class with `_` and a
+// method with non-ASCII letters, `[`, `;` and a character past U+FFFF;
+// img_elf_hash is the System V hash ("printf" is 0x077905a6).
+// Expected output:
+// Java_org_fides_Na_1tive_gr_000f6_000dfe
+// Java_a_b_C_f_3_2x_0d834_0dd1e
+// 125371814
+// 71152
+use core;
+use vec;
+use compiler::nat_enc;
+use compiler::nat_obj;
+use compiler::image_writer;
+
+fn main() {
+    // the image: 0xF000 bytes of "code", then 0x1000 of data (file offset
+    // 0x10000) whose first two words are absolute (link addresses)
+    var image: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < 0x10000 {
+        image.push(0);
+        i = i + 1;
+    }
+    img_set_u64(&mut image, 0xF000, 0x1000 + 16);
+    img_set_u64(&mut image, 0xF008, 0x1000 + 4200);
+    g_nat_elf_data_off = 0xF000;
+    g_nat_soname = "libunit.so";
+    g_nat_elf_os = "android";
+    g_nat_elf_os_ver = 34;
+    var abs: Vec<i64> = Vec::new();
+    abs.push(0xF000);
+    abs.push(0xF008);
+    var en: Vec<str> = Vec::new();
+    var eo: Vec<i64> = Vec::new();
+    en.push("unit_a");
+    eo.push(16);
+    en.push(nat_jni_symbol("org.fides.Na_tive", "größe"));
+    eo.push(32);
+    en.push(nat_jni_symbol("a/b/C", "f[;x𝄞"));
+    eo.push(48);
+    var inn: Vec<str> = Vec::new();
+    var il: Vec<str> = Vec::new();
+    var ig: Vec<i64> = Vec::new();
+    inn.push("strlen");
+    il.push("");
+    ig.push(0xF010);
+    inn.push("cos");
+    il.push("m");
+    ig.push(0xF018);
+    var inits: Vec<i64> = Vec::new();
+    inits.push(64);
+    var out: Vec<i64> = nat_elf_shared(NAT_A64, &image, &abs, &en, &eo, &inn, &il, &ig, &inits);
+    println(en.get(1));
+    println(en.get(2));
+    println(img_elf_hash("printf"));
+    match arg_at(1) {
+        Option::Some(path) => {
+            if str_ends_with(path, ".so") {
+                val _w: i64 = p_file_write_vec(path, out);
+            }
+        }
+        Option::None => {
+        }
+    }
+    println(out.len());
+}

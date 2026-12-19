@@ -2241,6 +2241,10 @@ pub fn Lowerer_insert_var_ast_type(self: &mut Lowerer, name: str, ty: Type) {
 /// BG276: a const's declared type its value is cast to: a number type other
 /// than i64 (the type a bare integer literal lowers to).
 fn lw_const_cast_type(t: Type) -> bool {
+    // Proposal 0010: a 128-bit const is its value widened
+    if lw_wide_kind_ast(t) != 0 {
+        return true;
+    }
     match t {
         Type::I8 => {
             return true;
@@ -4743,6 +4747,15 @@ pub fn Lowerer_lower_program(self: &mut Lowerer, program_in: Program) -> IrModul
         sv_i = sv_i + 1;
     }
     var program: Program = lw_apply_infer_rets(program_in);
+    // Proposal 0010: the 128-bit types are in the program when wide.fd is
+    g_lw_wide_on = false;
+    var wide_si: i64 = 0;
+    while wide_si < program.structs.len() {
+        if program.structs.get(wide_si).name == "__I128" {
+            g_lw_wide_on = true;
+        }
+        wide_si = wide_si + 1;
+    }
     // BG424: defaults that name something are computed in the callee's scope
     program = Lowerer_dflt_helpers(self, program);
     program = lw_cn78_wrap_main(program);
@@ -7189,6 +7202,29 @@ fn Lowerer_lower_func_body(self: &mut Lowerer, func: Func) {
     if has_annotation(func.annotations, "export") && !str_contains(g_ir_exports, "," + func.name + ",") {
         g_ir_exports = g_ir_exports + func.name + ",";
     }
+    // XT70: `@jni("pkg.Class")` (or `@jni("pkg.Class", "method")`, or with
+    // the JVM argument signature of an overloaded method, `@jni("pkg.Class",
+    // "method", "II")`): a shared library exports the function as
+    // Java_<class>_<method>[__<signature>]; the entry is
+    // `f=jni:<class>[:<method>[:<signature>]]` (nat_ir.fd ng_shared_roots)
+    match find_annotation(func.annotations, "jni") {
+        OptAnnotation::Some(jann) => {
+            var jent: str = func.name + "=jni:";
+            var jai: i64 = 0;
+            while jai < jann.args.len() && jai < 3 {
+                if jai > 0 {
+                    jent = jent + ":";
+                }
+                jent = jent + str_replace(jann.args.get(jai), "\"", "");
+                jai = jai + 1;
+            }
+            if !str_contains(g_ir_exports, "," + jent + ",") {
+                g_ir_exports = g_ir_exports + jent + ",";
+            }
+        }
+        OptAnnotation::None => {
+        }
+    }
     // LF20: the function holds a secret (it, a parameter, or a local below
     // is @secret / @sensitive): nat_ir wipes its frame when it returns
     ir_func.has_secret = ir_func.is_constant_time || has_annotation(func.annotations, "secret") || has_annotation(func.annotations, "sensitive");
@@ -7752,7 +7788,9 @@ fn Lowerer_lower_func_body(self: &mut Lowerer, func: Func) {
                 // Struct-returning function: copy struct data to sret, return void
                 match last_expr_val {
                     OptValueId::Some(sret_val) => {
-                        Lowerer_emit_sret_copy(self, sret_val);
+                        // Proposal 0010: a narrower integer as the 128-bit result
+                        var sret_wide: i64 = Lowerer_coerce_return(self, sret_val);
+                        Lowerer_emit_sret_copy(self, sret_wide);
                     }
                     OptValueId::None => {
                     }
@@ -8272,6 +8310,11 @@ fn Lowerer_lower_stmts_in(self: &mut Lowerer, stmts: Vec<Stmt>) {
     // one), so a `do` here captures the rest of the handle block
     val hx_direct: bool = g_lw_hx_direct_next;
     g_lw_hx_direct_next = false;
+    // OM158: the owners this list declares that are dropped after their
+    // last use, and the statement that use is in
+    val ed_on: bool = self.own_on && lw_drop_early_on() && self.effect_handler_stack.len() == 0 && stmts.len() <= LW_ED_MAX_STMTS;
+    var ed_slots: Vec<OwnSlot> = Vec::new();
+    var ed_last: Vec<i64> = Vec::new();
     var i: i64 = 0;
     while i < stmts.len() {
         match stmts.get(i) {
@@ -8313,9 +8356,400 @@ fn Lowerer_lower_stmts_in(self: &mut Lowerer, stmts: Vec<Stmt>) {
         if self.fr_idx.len() > 0 {
             self.fr_idx.set(self.fr_idx.len() - 1, i);
         }
+        val ed_before: i64 = self.own_slots.len();
         Lowerer_lower_stmt(self, stmts.get(i));
+        if ed_on {
+            // a `val` / `var` that made exactly one owner: its variable's
+            match stmts.get(i) {
+                Stmt::Let(ed_name, _, _, _, _, _, _) => {
+                    if self.own_slots.len() == ed_before + 1 {
+                        val ed_os: OwnSlot = self.own_slots.get(ed_before);
+                        val ed_k: i64 = Lowerer_rc_kind(self, ed_os.ty);
+                        var ed_mine: bool = false;
+                        match Lowerer_lookup_alloca(self, ed_name) {
+                            OptValueId::Some(ed_a) => {
+                                ed_mine = ed_a == ed_os.slot;
+                            }
+                            OptValueId::None => {
+                            }
+                        }
+                        if ed_mine && (ed_k == RC_STR || ed_k == RC_VEC || ed_k == RC_MAP) && !str_starts_with(ed_name, "__") && !lw_ed_risky_from(self, stmts, i + 1, ed_name) {
+                            ed_slots.push(ed_os);
+                            ed_last.push(lw_ed_last_use(stmts, i, ed_name));
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+            if !Lowerer_current_block_has_terminator(self) && (!self.rg_on || Lowerer_rg_open(self) == 0) {
+                var ed_i: i64 = 0;
+                while ed_i < ed_slots.len() {
+                    if ed_last.get(ed_i) == i {
+                        // (the slot is emptied: the scope's own drop of it,
+                        // on this path or another, then frees nothing)
+                        Lowerer_rc_drop_slot(self, ed_slots.get(ed_i));
+                    }
+                    ed_i = ed_i + 1;
+                }
+            }
+        }
         i = i + 1;
     }
+}
+
+// --- OM141: one read of an enum's tag per match ---------------------------
+var g_lw_tag_once: i64 = -1;
+
+/// Whether a match reads its enum's tag once (FID_MATCH_TAG_ONCE=0: each
+/// arm reads it, as before).
+fn lw_match_tag_once() -> bool {
+    if g_lw_tag_once < 0 {
+        g_lw_tag_once = 1;
+        val ev: str = p_getenv("FID_MATCH_TAG_ONCE");
+        if (ev as i64) != 0 {
+            if ev == "0" {
+                g_lw_tag_once = 0;
+            }
+        }
+    }
+    return g_lw_tag_once == 1;
+}
+
+fn lw_arms_have_guard(arms: Vec<MatchArm>) -> bool {
+    var i: i64 = 0;
+    while i < arms.len() {
+        match arms.get(i).guard {
+            OptBoxExpr::Some(_) => {
+                return true;
+            }
+            OptBoxExpr::None => {
+            }
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+// --- OM158: drops after the last use -------------------------------------
+// FID_DROP_EARLY=1: a local that owns a str, a Vec or a map is dropped
+// after the statement of its block that uses it last, not at the block's
+// end, so a large value that is dead early is freed early. The drop empties
+// the slot, so the block's own drop of it (at its end, or on a `break`,
+// `continue` or `return` taken before) frees nothing a second time.
+//
+// It applies only where nothing can still reach the value through the name
+// afterwards and nothing can point into it:
+//   - the variable is declared by a `val` / `var` of the list, and the drop
+//     is placed in that list, after the statement holding the last use (a
+//     use inside a loop or a branch counts for the whole statement);
+//   - no statement after the declaration mentions the name under `&`, `*`,
+//     a cast (`v as i64` is a raw word), a closure, `spawn`, `await`,
+//     `yield`, a slice index (`v[a..b]`), `comptime`, `asm!` or `?.`, or in
+//     a `defer`, `unsafe`, region, handle, `do`, transaction, select,
+//     parallel, grad or sandbox statement (lw_ed_risky_stmt): a value kept
+//     by another variable, a field or a callee has an owner of its own
+//     (proposal 0004) and outlives the drop;
+//   - the list is no handle block (its statements may be lowered again as
+//     a continuation), and no region is open where the drop would go.
+// Off by default until the suites and the fixpoint have run with it.
+const LW_ED_MAX_STMTS: i64 = 600;
+var g_lw_drop_early: i64 = -1;
+
+fn lw_drop_early_on() -> bool {
+    if g_lw_drop_early < 0 {
+        g_lw_drop_early = 0;
+        val ev: str = p_getenv("FID_DROP_EARLY");
+        if (ev as i64) != 0 {
+            if ev == "1" {
+                g_lw_drop_early = 1;
+            }
+        }
+    }
+    return g_lw_drop_early == 1;
+}
+
+/// Whether a function's result type is a view of something else: a
+/// reference or a slice.
+fn lw_ed_view_type(t: OptType) -> bool {
+    match t {
+        OptType::Some(ty) => {
+            match ty {
+                Type::Ref(_, _) => {
+                    return true;
+                }
+                Type::Generic(n, _) => {
+                    return n == "Slice";
+                }
+                Type::Named(n2) => {
+                    return n2 == "Slice";
+                }
+                _ => {
+                }
+            }
+        }
+        OptType::None => {
+        }
+    }
+    return false;
+}
+
+/// The methods of a str, a Vec or a map whose result owns what it holds
+/// (or is a number or a bool), and those that change it in place.
+fn lw_ed_value_method(m: str) -> bool {
+    return m == "len" || m == "get" || m == "get_or" || m == "push" || m == "pop" || m == "set" || m == "insert" || m == "remove" || m == "clear" || m == "clone" || m == "contains" || m == "contains_key" || m == "is_empty" || m == "first" || m == "last" || m == "keys" || m == "values" || m == "find" || m == "rfind" || m == "starts_with" || m == "ends_with" || m == "split" || m == "lines" || m == "byte_at" || m == "parse_int" || m == "char_count" || m == "reverse" || m == "sort" || m == "extend" || m == "truncate";
+}
+
+/// The index of the last statement of `stmts` after `at` that mentions
+/// `name`, `at` when none does.
+fn lw_ed_last_use(stmts: Vec<Stmt>, at: i64, name: str) -> i64 {
+    var j: i64 = stmts.len() - 1;
+    while j > at {
+        if cow_uses_stmt(stmts.get(j), name) > 0 {
+            return j;
+        }
+        j = j - 1;
+    }
+    return at;
+}
+
+fn lw_ed_risky_from(self: &Lowerer, stmts: Vec<Stmt>, from: i64, name: str) -> bool {
+    var j: i64 = from;
+    while j < stmts.len() {
+        if lw_ed_risky_stmt(self, stmts.get(j), name) {
+            return true;
+        }
+        j = j + 1;
+    }
+    return false;
+}
+
+fn lw_ed_risky_stmts(self: &Lowerer, stmts: Vec<Stmt>, name: str) -> bool {
+    return lw_ed_risky_from(self, stmts, 0, name);
+}
+
+fn lw_ed_risky_opt(self: &Lowerer, b: OptStmts, name: str) -> bool {
+    match b {
+        OptStmts::Some(s) => {
+            return lw_ed_risky_stmts(self, s, name);
+        }
+        OptStmts::None => {
+        }
+    }
+    return false;
+}
+
+fn lw_ed_risky_exprs(self: &Lowerer, es: Vec<Expr>, name: str) -> bool {
+    var i: i64 = 0;
+    while i < es.len() {
+        if lw_ed_risky_expr(self, es.get(i), name) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn lw_ed_risky_arms(self: &Lowerer, arms: Vec<MatchArm>, name: str) -> bool {
+    var i: i64 = 0;
+    while i < arms.len() {
+        var arm: MatchArm = arms.get(i);
+        match arm.guard {
+            OptBoxExpr::Some(g) => {
+                if lw_ed_risky_expr(self, lw_box_expr_unbox(g), name) {
+                    return true;
+                }
+            }
+            OptBoxExpr::None => {
+            }
+        }
+        if lw_ed_risky_stmts(self, arm.body, name) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// Whether `s` mentions `name` in a place where its value may be reached
+/// or pointed into after the name's last use (see the section comment). A
+/// statement kind not listed here is risky as soon as it mentions the name.
+fn lw_ed_risky_stmt(self: &Lowerer, s: Stmt, name: str) -> bool {
+    match s {
+        Stmt::Let(_, _, e, _, _, _, _) => {
+            return lw_ed_risky_expr(self, e, name);
+        }
+        Stmt::Assign(_, _, e, _) => {
+            return lw_ed_risky_expr(self, e, name);
+        }
+        Stmt::IndexAssign(_, ix, _, e, _) => {
+            return lw_ed_risky_expr(self, ix, name) || lw_ed_risky_expr(self, e, name);
+        }
+        Stmt::FieldAssign(ob, _, _, e, _) => {
+            return lw_ed_risky_expr(self, ob, name) || lw_ed_risky_expr(self, e, name);
+        }
+        Stmt::Expr(e, _) => {
+            return lw_ed_risky_expr(self, e, name);
+        }
+        Stmt::Return(v, _) => {
+            match v {
+                OptBoxExpr::Some(rv) => {
+                    return lw_ed_risky_expr(self, lw_box_expr_unbox(rv), name);
+                }
+                OptBoxExpr::None => {
+                }
+            }
+            return false;
+        }
+        Stmt::If(c, tb, eb, _) => {
+            return lw_ed_risky_expr(self, c, name) || lw_ed_risky_stmts(self, tb, name) || lw_ed_risky_opt(self, eb, name);
+        }
+        Stmt::While(c, body, _) => {
+            return lw_ed_risky_expr(self, c, name) || lw_ed_risky_stmts(self, body, name);
+        }
+        Stmt::For(_, it, body, _) => {
+            return lw_ed_risky_expr(self, it, name) || lw_ed_risky_stmts(self, body, name);
+        }
+        Stmt::Loop(body, _) => {
+            return lw_ed_risky_stmts(self, body, name);
+        }
+        Stmt::Match(x, arms, _) => {
+            return lw_ed_risky_expr(self, x, name) || lw_ed_risky_arms(self, arms, name);
+        }
+        Stmt::Continue(_) => {
+            return false;
+        }
+        Stmt::CancelScope(_) => {
+            return false;
+        }
+        _ => {
+        }
+    }
+    return cow_uses_stmt(s, name) > 0;
+}
+
+/// As lw_ed_risky_stmt, for an expression. An expression kind not listed
+/// here is risky as soon as it mentions the name.
+fn lw_ed_risky_expr(self: &Lowerer, e: Expr, name: str) -> bool {
+    match e {
+        Expr::IntLit(_) => {
+            return false;
+        }
+        Expr::FloatLit(_) => {
+            return false;
+        }
+        Expr::StringLit(_) => {
+            return false;
+        }
+        Expr::BoolLit(_) => {
+            return false;
+        }
+        Expr::Ident(_) => {
+            return false;
+        }
+        Expr::Binary(_, l, r) => {
+            return lw_ed_risky_expr(self, lw_box_expr_unbox(l), name) || lw_ed_risky_expr(self, lw_box_expr_unbox(r), name);
+        }
+        Expr::Unary(_, x) => {
+            return lw_ed_risky_expr(self, lw_box_expr_unbox(x), name);
+        }
+        Expr::Call(callee, args) => {
+            // a function that gives back a view (`&str`, `&T`, a slice)
+            // may give one of an argument
+            if lw_ed_view_type(Lowerer_lookup_func_ret_type(self, callee)) {
+                return cow_uses_expr(e, name) > 0;
+            }
+            return lw_ed_risky_exprs(self, args, name);
+        }
+        Expr::MethodCall(recv, m, args) => {
+            // (a method's result type is not looked up here: only the
+            // methods of str, Vec and HashMap that give a value, a number
+            // or a bool are let through on the name itself)
+            match lw_box_expr_unbox(recv) {
+                Expr::Ident(rn) => {
+                    if rn == name && !lw_ed_value_method(m) {
+                        return true;
+                    }
+                }
+                _ => {
+                }
+            }
+            return lw_ed_risky_expr(self, lw_box_expr_unbox(recv), name) || lw_ed_risky_exprs(self, args, name);
+        }
+        Expr::FieldAccess(x, _) => {
+            return lw_ed_risky_expr(self, lw_box_expr_unbox(x), name);
+        }
+        Expr::Index(a, b) => {
+            // a slice of the value is a view into it
+            match lw_box_expr_unbox(b) {
+                Expr::Range(_, _, _) => {
+                    return cow_uses_expr(e, name) > 0;
+                }
+                _ => {
+                }
+            }
+            return lw_ed_risky_expr(self, lw_box_expr_unbox(a), name) || lw_ed_risky_expr(self, lw_box_expr_unbox(b), name);
+        }
+        Expr::StructLit(_, fields, spread) => {
+            var fi: i64 = 0;
+            while fi < fields.len() {
+                if lw_ed_risky_expr(self, fields.get(fi).value, name) {
+                    return true;
+                }
+                fi = fi + 1;
+            }
+            match spread {
+                OptBoxExpr::Some(sp) => {
+                    return lw_ed_risky_expr(self, lw_box_expr_unbox(sp), name);
+                }
+                OptBoxExpr::None => {
+                }
+            }
+            return false;
+        }
+        Expr::If(c, tb, eb) => {
+            return lw_ed_risky_expr(self, lw_box_expr_unbox(c), name) || lw_ed_risky_stmts(self, tb, name) || lw_ed_risky_opt(self, eb, name);
+        }
+        Expr::Block(body) => {
+            return lw_ed_risky_stmts(self, body, name);
+        }
+        Expr::Match(x, arms) => {
+            return lw_ed_risky_expr(self, lw_box_expr_unbox(x), name) || lw_ed_risky_arms(self, arms, name);
+        }
+        Expr::ArrayLit(_, items) => {
+            return lw_ed_risky_exprs(self, items, name);
+        }
+        Expr::TupleLit(items) => {
+            return lw_ed_risky_exprs(self, items, name);
+        }
+        Expr::EnumLit(_, _, items) => {
+            return lw_ed_risky_exprs(self, items, name);
+        }
+        Expr::StrConcat(l, r) => {
+            return lw_ed_risky_expr(self, lw_box_expr_unbox(l), name) || lw_ed_risky_expr(self, lw_box_expr_unbox(r), name);
+        }
+        Expr::Coalesce(l, r) => {
+            return lw_ed_risky_expr(self, lw_box_expr_unbox(l), name) || lw_ed_risky_expr(self, lw_box_expr_unbox(r), name);
+        }
+        Expr::Range(l, r, _) => {
+            return lw_ed_risky_expr(self, lw_box_expr_unbox(l), name) || lw_ed_risky_expr(self, lw_box_expr_unbox(r), name);
+        }
+        Expr::Try(x) => {
+            return lw_ed_risky_expr(self, lw_box_expr_unbox(x), name);
+        }
+        Expr::IsCheck(x, _) => {
+            return lw_ed_risky_expr(self, lw_box_expr_unbox(x), name);
+        }
+        Expr::NamedArg(_, x) => {
+            return lw_ed_risky_expr(self, lw_box_expr_unbox(x), name);
+        }
+        Expr::PipeForward(l, r) => {
+            return lw_ed_risky_expr(self, lw_box_expr_unbox(l), name) || lw_ed_risky_expr(self, lw_box_expr_unbox(r), name);
+        }
+        _ => {
+        }
+    }
+    return cow_uses_expr(e, name) > 0;
 }
 
 /// L3A: `do Effect.op(args)` with continuation capture: the handler body
@@ -10635,6 +11069,11 @@ fn Lowerer_spawn_call_ex(self: &mut Lowerer, callee: str, args: Vec<Expr>, vals:
         if k == RC_FN {
             nv = Lowerer_rc_dup(self, v, t);
         }
+        // ArcVec<T> and ArcStr cross threads by pointer (zero copy): the
+        // thread gets its own owner of the shared buffer, but no deep copy.
+        if k == RC_ARC_VEC || k == RC_ARC_STR {
+            nv = Lowerer_rc_dup(self, v, t);
+        }
         if tid != 0 {
             // EV6: a value proved unique at compile time (Lowerer_su_*)
             // that this statement owns outright (a fresh temporary or a
@@ -10739,6 +11178,39 @@ fn Lowerer_spawn_call_ex(self: &mut Lowerer, callee: str, args: Vec<Expr>, vals:
         out.push(nv);
         i = i + 1;
     }
+    // BG256: if callee is a closure variable (not a named function declaration),
+    // pass the closure env pointer as the first argument so the spawned thread
+    // can call through CallPtr. The wrapper __spawn_closure_N(env, __sa0, ...)
+    // calls CallPtr(env, __sa0, ...).
+    var closure_tys: Vec<Type> = Vec::new();
+    var callee_ty_opt: OptType = Lowerer_lookup_var_ast_type(self, callee);
+    match callee_ty_opt {
+        OptType::Some(ct) => {
+            match ct {
+                Type::Func(ctys, cret) => {
+                    if !Lowerer_has_function(self, callee) {
+                        // This is a closure variable: prepend env pointer as first arg
+                        var env_val: i64 = Lowerer_lower_expr(self, Expr::Ident(callee));
+                        out.insert(0, env_val);
+                        // Prepend closure param types (excluding env)
+                        var cti: i64 = 0;
+                        while cti < ctys.len() {
+                            tys.insert(0, ctys.get(ctys.len() - 1 - cti));
+                            cti = cti + 1;
+                        }
+                        irtys.insert(0, IrType::Ptr(Box::new(IrType::I64)));
+                        copied.insert(0, false);
+                        heaped.insert(0, false);
+                        closure_tys = ctys;
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        OptType::None => {
+        }
+    }
     var entry: str = callee;
     // BG383: a struct or fixed-array result goes through a result pointer
     // the callee takes first (before the env); the thread calls its entry
@@ -10767,7 +11239,24 @@ fn Lowerer_spawn_call_ex(self: &mut Lowerer, callee: str, args: Vec<Expr>, vals:
         _ => {
         }
     }
-    if ret_known && (ret_agg || any_heap) {
+    // BG256: if callee is a closure variable, use a closure wrapper that
+    // passes the env pointer as the first argument and calls through CallPtr.
+    if !closure_tys.is_empty() {
+        // Extract return type from the closure's function type (tys[0] is
+        // Type::Func(ctys, cret) where cret: Box<Type>)
+        var ret_ty: Type = Type::Void;
+        match tys.get(0) {
+            Type::Func(_, cret_box) => {
+                ret_ty = *cret_box;
+            }
+            _ => {
+            }
+        }
+        var w: str = Lowerer_spawn_closure_wrapper(self, closure_tys, ret_ty);
+        if w != "" {
+            entry = w;
+        }
+    } else if ret_known && (ret_agg || any_heap) {
         entry = Lowerer_spawn_ir_wrapper(self, callee, tys, irtys, copied, heaped, ret_ir, ret_agg);
     } else if any {
         var w: str = Lowerer_spawn_wrapper(self, callee, tys, copied);
@@ -10939,6 +11428,77 @@ fn Lowerer_spawn_wrapper(self: &mut Lowerer, callee: str, tys: Vec<Type>, copied
         i = i + 1;
     }
     if !is_void {
+        body.push(Stmt::Return(OptBoxExpr::Some(Box::new(Expr::Ident("__sr"))), 0));
+    }
+    var wf: Func = Func_new_full(fname, params, ret, body, false);
+
+    var saved_func: IrFunction = self.current_func;
+    var saved_has_func: bool = self.has_current_func;
+    var saved_allocas: Vec<StringValueIdEntry> = self.allocas;
+    var saved_alloca_types: Vec<I64IrTypeEntry> = self.alloca_types;
+    var saved_var_ast_types: Vec<StringTypeEntry> = self.var_ast_types;
+    var saved_block: i64 = self.current_block;
+    var saved_sret: OptValueId = self.current_sret;
+    var saved_captures: Vec<ClosureCapture> = self.current_captures;
+    self.current_captures = Vec::new();
+    Lowerer_insert_func_ret_type(self, fname, ret);
+    Lowerer_lower_func(self, wf);
+    self.current_func = saved_func;
+    self.has_current_func = saved_has_func;
+    self.allocas = saved_allocas;
+    self.alloca_types = saved_alloca_types;
+    self.var_ast_types = saved_var_ast_types;
+    Lowerer_ix_reset_tables(self);
+    self.current_block = saved_block;
+    self.current_sret = saved_sret;
+    self.current_captures = saved_captures;
+    return fname;
+}
+
+/// BG256: `__spawn_closure_N(env, a0, ..)` built as IR: calls the closure
+/// whose env pointer is passed as the first parameter (typed as the closure's
+/// function type), passing the remaining parameters through the closure call.
+/// Returns what the closure returns. `tys` are the closure's parameter types
+/// (excluding the env), `ret` its return type. Its name.
+fn Lowerer_spawn_closure_wrapper(self: &mut Lowerer, tys: Vec<Type>, ret: Type) -> str {
+    // Only word-sized returns are supported through this path; struct/array
+    // returns are rejected by the caller.
+    var is_void: bool = false;
+    match ret {
+        Type::Void => {
+            is_void = true;
+        }
+        _ => {
+        }
+    }
+    if !is_void {
+        var rk: i64 = Lowerer_rc_kind(self, ret);
+        if rk == RC_MEM || rk == RC_BOX {
+            return "";
+        }
+        if !lw_par_word(Lowerer_lower_type(self, ret)) && rk != RC_STR && rk != RC_VEC && rk != RC_MAP {
+            return "";
+        }
+    }
+    self.continuation_counter = self.continuation_counter + 1;
+    var fname: str = "__spawn_closure_" + int_to_str(self.continuation_counter);
+    // __env: the closure's function type (env pointer passed as a word).
+    var params: Vec<Param> = Vec::new();
+    params.push(Param_new("__env", Type::Func(tys, Box::new(ret)), false));
+    var cargs: Vec<Expr> = Vec::new();
+    var i: i64 = 0;
+    while i < tys.len() {
+        var pn: str = "__sa" + int_to_str(i);
+        params.push(Param_new(pn, tys.get(i), false));
+        cargs.push(Expr::Ident(pn));
+        i = i + 1;
+    }
+    // Body: return __env(__sa0, __sa1, ...);
+    var body: Vec<Stmt> = Vec::new();
+    if is_void {
+        body.push(Stmt::Expr(Expr::Call("__env", cargs), 0));
+    } else {
+        body.push(Stmt::Let("__sr", OptType::Some(ret), Expr::Call("__env", cargs), true, false, Vec::new(), 0));
         body.push(Stmt::Return(OptBoxExpr::Some(Box::new(Expr::Ident("__sr"))), 0));
     }
     var wf: Func = Func_new_full(fname, params, ret, body, false);
@@ -12975,6 +13535,7 @@ fn Lowerer_lower_select_stmt(self: &mut Lowerer, all_cases: Vec<SelectCase>, def
     var wait_spins: i64 = 0;
     var wait_deadline: i64 = 0;
     var waits: bool = false;
+    var ms: i64 = 0;
     match default {
         OptStmts::Some(_) => {
         }
@@ -12989,7 +13550,7 @@ fn Lowerer_lower_select_stmt(self: &mut Lowerer, all_cases: Vec<SelectCase>, def
         if has_timeout {
             var ms_in: i64 = Lowerer_lower_expr(self, tmo_ms);
             var ms_ty: IrType = Lowerer_get_value_type(self, ms_in);
-            var ms: i64 = Lowerer_lower_cast(self, ms_in, ms_ty, IrType::I64);
+            ms = Lowerer_lower_cast(self, ms_in, ms_ty, IrType::I64);
             var now0: i64 = Lowerer_to_call(self, "p_clock_mono_ms", Vec::new(), IrType::I64);
             var dl: i64 = Lowerer_emit_inst(self, Inst::BinOp(BinOp::Add, now0, ms, IrType::I64));
             wait_deadline = Lowerer_txn_raw_slot(self, IrType::I64);
@@ -13129,29 +13690,42 @@ fn Lowerer_lower_select_stmt(self: &mut Lowerer, all_cases: Vec<SelectCase>, def
                 }
                 Lowerer_set_current_block(self, wait_block);
             }
-            var sp: i64 = Lowerer_emit_inst(self, Inst::Load(wait_spins, IrType::I64));
-            var lim: i64 = Lowerer_emit_inst(self, Inst::ConstInt(SELECT_WAIT_YIELDS, IrType::I64));
-            var few: i64 = Lowerer_emit_inst(self, Inst::BinOp(BinOp::Lt, sp, lim, IrType::Bool));
-            var yield_block: i64 = Lowerer_new_block(self);
-            var nap_block: i64 = Lowerer_new_block(self);
-            Lowerer_emit_terminator(self, Inst::Branch(few, yield_block, nap_block));
-            Lowerer_set_current_block(self, yield_block);
-            var one: i64 = Lowerer_emit_inst(self, Inst::ConstInt(1, IrType::I64));
-            var sp1: i64 = Lowerer_emit_inst(self, Inst::BinOp(BinOp::Add, sp, one, IrType::I64));
-            var _ss: i64 = Lowerer_emit_inst(self, Inst::Store(wait_spins, sp1, OptIrType::None));
-            var yeff: EffectSet = EffectSet_new();
-            EffectSet_add(&mut yeff, Effect::IO);
-            var _yv: i64 = Lowerer_emit_inst(self, Inst::Call("p_co_yield", Vec::new(), IrType::Void, yeff));
-            Lowerer_emit_terminator(self, Inst::Jump(poll_start));
-            Lowerer_set_current_block(self, nap_block);
-            var nap_ms: i64 = Lowerer_emit_inst(self, Inst::ConstInt(1, IrType::I64));
-            var stopped: i64 = Lowerer_to_call(self, "p_co_sleep", lw_c_vec1_i64(nap_ms), IrType::I64);
-            // 1: the token of an enclosing `timeout(ms) { }` block (or a
-            // cancelled task's) stopped the nap: the select ends with no
-            // case run, as a cancelled receive gives up
-            var zero_s: i64 = Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64));
-            var cancelled: i64 = Lowerer_emit_inst(self, Inst::BinOp(BinOp::Neq, stopped, zero_s, IrType::Bool));
-            Lowerer_emit_terminator(self, Inst::Branch(cancelled, merge_block, poll_start));
+            // CN70: with `p_select_wait`, block until any channel is ready or
+            // the timeout expires. Returns the ready channel's index (0-based),
+            // or -1 on timeout/closed-empty, -2 on token cancellation.
+            var sw_args: Vec<i64> = Vec::new();
+            sw_args.push(Lowerer_emit_inst(self, Inst::ConstInt(cases.len() as i64, IrType::I64)));
+            var ci2: i64 = 0;
+            while ci2 < 8 {
+                if ci2 < cases.len() {
+                    sw_args.push(chan_vals.get(ci2));
+                } else {
+                    sw_args.push(Lowerer_emit_inst(self, Inst::ConstInt(0 - 1, IrType::I64)));
+                }
+                ci2 = ci2 + 1;
+            }
+            sw_args.push(Lowerer_emit_inst(self, Inst::ConstInt(ms, IrType::I64)));
+            var sweff: EffectSet = EffectSet_new();
+            EffectSet_add(&mut sweff, Effect::IO);
+            var sw: i64 = Lowerer_emit_inst(self, Inst::Call("p_select_wait", sw_args, IrType::I64, sweff));
+            var minus1: i64 = Lowerer_emit_inst(self, Inst::ConstInt(0 - 1, IrType::I64));
+            var sw_neg1: i64 = Lowerer_emit_inst(self, Inst::BinOp(BinOp::Eq, sw, minus1, IrType::Bool));
+            var sw_neg1_block: i64 = Lowerer_new_block(self);
+            var sw_check_block: i64 = Lowerer_new_block(self);
+            Lowerer_emit_terminator(self, Inst::Branch(sw_neg1, sw_neg1_block, sw_check_block));
+            // sw_check_block: sw >= 0, check which case index matches
+            Lowerer_set_current_block(self, sw_check_block);
+            var si2: i64 = 0;
+            while si2 < cases.len() {
+                var ci_val: i64 = Lowerer_emit_inst(self, Inst::ConstInt(si2, IrType::I64));
+                var sw_eq: i64 = Lowerer_emit_inst(self, Inst::BinOp(BinOp::Eq, sw, ci_val, IrType::Bool));
+                var next_check: i64 = if si2 + 1 < cases.len() { Lowerer_new_block(self) } else { default_block };
+                Lowerer_emit_terminator(self, Inst::Branch(sw_eq, case_blocks.get(si2), next_check));
+                si2 = si2 + 1;
+            }
+            // sw_neg1_block: sw == -1 (timeout/closed-empty), go to default
+            Lowerer_set_current_block(self, sw_neg1_block);
+            Lowerer_emit_terminator(self, Inst::Jump(default_block));
         }
     }
     if !Lowerer_current_block_has_terminator(self) {
@@ -14074,6 +14648,76 @@ pub fn Lowerer_lower_stmt(self: &mut Lowerer, stmt: Stmt) {
         }
     }
     Lowerer_lower_stmt_plain(self, stmt);
+    // FC27: a future this function awaits more than once
+    match stmt {
+        Stmt::Let(aw_name, _, _, _, _, _, aw_line) => {
+            if self.own_on && lw_awaited_again(aw_name) && !Lowerer_current_block_has_terminator(self) {
+                Lowerer_await_keep_declare(self, aw_name, aw_line);
+            }
+        }
+        _ => {
+        }
+    }
+}
+
+/// FC27: the result type of the future in variable `name` (`Future<T>`'s
+/// T), Infer when it is none.
+fn Lowerer_await_result_type(self: &Lowerer, name: str) -> Type {
+    match Lowerer_await_fut_type(self, Expr::Ident(name)) {
+        OptType::Some(ft) => {
+            match ft {
+                Type::Generic(fname, fargs) => {
+                    if fname == "Future" && fargs.len() > 0 {
+                        return fargs.get(0);
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        OptType::None => {
+        }
+    }
+    return Type::Infer;
+}
+
+/// FC27: `name` holds a future awaited more than once (BG46: every await
+/// then reads the task's one result). The variable's scope gets a hidden
+/// owner of that result, so it is freed when the future goes:
+///   - a str, Vec or map result: `__awres_<name>`, an empty variable of the
+///     result's type that the first await fills with the task's own value
+///     (each await still hands out a value of its own);
+///   - a plain struct result: `__awst_<name>`, the struct itself, and the
+///     flag `__awfl_<name>`: the first await copies the task's heap block
+///     there and frees the block, the later ones read the copy.
+/// Before, the task's value (or its block) was left allocated.
+fn Lowerer_await_keep_declare(self: &mut Lowerer, name: str, line: i64) {
+    var rt: Type = Lowerer_await_result_type(self, name);
+    var k: i64 = Lowerer_rc_kind(self, rt);
+    if k == RC_STR || k == RC_VEC || k == RC_MAP {
+        Lowerer_lower_stmt_plain(self, Stmt::LetUninit("__awres_" + name, rt, Vec::new(), line));
+        match Lowerer_lookup_alloca(self, "__awres_" + name) {
+            OptValueId::Some(slot) => {
+                // (the slot is zeroed once, at entry: empty it for this
+                // pass through the declaration, as in a loop)
+                Lowerer_rc_clear_slot(self, slot, rt);
+            }
+            OptValueId::None => {
+            }
+        }
+        return;
+    }
+    if k != RC_NONE {
+        return;
+    }
+    match Lowerer_lower_type(self, rt) {
+        IrType::Struct(_) => {
+            Lowerer_lower_stmt_plain(self, Stmt::LetUninit("__awst_" + name, rt, Vec::new(), line));
+            Lowerer_lower_stmt_plain(self, Stmt::Let("__awfl_" + name, OptType::Some(Type::I64), Expr::IntLit(0), true, false, Vec::new(), line));
+        }
+        _ => {
+        }
+    }
 }
 
 // --- FC119: one probe for `m.insert(k, m.get_or(k, d) <op> x)` -------------
@@ -14414,6 +15058,14 @@ fn Lowerer_lower_stmt_plain(self: &mut Lowerer, stmt: Stmt) {
 }
 
 fn Lowerer_lower_stmt_inner(self: &mut Lowerer, stmt: Stmt) {
+    // Proposal 0010: an assignment to a 128-bit place (Lowerer_wide_stmt)
+    if g_lw_wide_on {
+        var wide_st: Vec<Stmt> = Lowerer_wide_stmt(self, stmt);
+        if wide_st.len() > 0 {
+            Lowerer_lower_stmt_inner(self, wide_st.get(0));
+            return;
+        }
+    }
     match stmt {
         Stmt::Let(name, ty, expr, _is_mut, is_persist, annotations, _line) => {
             Lowerer_lower_let_stmt(self, name, ty, expr, _is_mut, is_persist, annotations, _line);
@@ -14950,7 +15602,10 @@ fn Lowerer_lower_stmt_inner(self: &mut Lowerer, stmt: Stmt) {
             var ret_saved_hint: OptType = self.let_hint;
             match expr {
                 OptBoxExpr::Some(he) => {
-                    if lw_ret_hint_expr(lw_box_expr_unbox(he)) {
+                    // (proposal 0010: and in a program with the 128-bit
+                    // types, so `return Option::Some(5)` of an
+                    // `Option<i128>` widens the 5)
+                    if lw_ret_hint_expr(lw_box_expr_unbox(he)) || (g_lw_wide_on && lw_wide_hint_lit(lw_box_expr_unbox(he))) {
                         self.let_hint = OptType::Some(self.own_ret_ty);
                     }
                     // BG434: `return if c { f".." } else { f".." }` / `return
@@ -14977,6 +15632,8 @@ fn Lowerer_lower_stmt_inner(self: &mut Lowerer, stmt: Stmt) {
                             if mv < 0 {
                                 mv = Lowerer_lower_owned(self, lw_box_expr_unbox(e), self.own_ret_ty);
                             }
+                            // Proposal 0010: `return 1;` of a 128-bit result
+                            mv = Lowerer_coerce_return(self, mv);
                             Lowerer_emit_sret_copy(self, mv);
                         }
                         OptValueId::None => {
@@ -16617,9 +17274,11 @@ pub fn Lowerer_lower_method_call(self: &mut Lowerer, receiver: Box<Expr>, method
             if str_starts_with(oname, "dyn:") {
                 var trait_name: str = str_slice(oname, 4, str_len(oname));
                 var dyn_ret: IrType = IrType::I64;
+                var dyn_ret_ast: Type = Type::Infer;
                 match Lowerer_lookup_func_ret_type(self, oname + "::" + method) {
                     OptType::Some(t) => {
                         dyn_ret = Lowerer_lower_type(self, t);
+                        dyn_ret_ast = t;
                     }
                     OptType::None => {
                     }
@@ -16653,10 +17312,13 @@ pub fn Lowerer_lower_method_call(self: &mut Lowerer, receiver: Box<Expr>, method
                         var dsr_feff: EffectSet = EffectSet_new();
                         EffectSet_add(&mut dsr_feff, Effect::Alloc);
                         Lowerer_emit_inst(self, Inst::Call("p_free", dsr_fa, IrType::Void, dsr_feff));
-                        // (not made a temporary: the AST inference types a
-                        // dyn call i64, so a `let` would not claim it and
-                        // the statement's end would free what the let reads;
-                        // what the struct owns is left, a leak)
+                        // FC27: the copy is a temporary of the statement,
+                        // of the type the trait declares: a `let` claims it
+                        // by its value (Lowerer_rc_value_type reads the
+                        // temporary's type first), anything else frees what
+                        // the struct owns at the statement's end. (It was
+                        // no temporary, and its strings and Vecs leaked.)
+                        Lowerer_rc_temp(self, dsr_local, dyn_ret_ast);
                         return dsr_local;
                     }
                     // BG387: a fixed-array result the same way (the method
@@ -17023,6 +17685,30 @@ pub fn Lowerer_lower_method_call(self: &mut Lowerer, receiver: Box<Expr>, method
             while i2f_i < arg_vals.len() && i2f_i + i2f_off < i2f_ps.len() {
                 arg_vals.set(i2f_i, Lowerer_int_to_float_value(self, arg_vals.get(i2f_i), Lowerer_lower_type(self, i2f_ps.get(i2f_i + i2f_off))));
                 i2f_i = i2f_i + 1;
+            }
+        }
+    }
+    // Proposal 0010: a narrower integer given to a Vec or a map of 128-bit
+    // integers (`v.push(9)`, `m.insert("k", 10)`, a 128-bit key) is widened
+    if g_lw_wide_on && arg_vals.len() > 0 {
+        if str_starts_with(mangled_name, "Vec_") && (method == "push" || method == "insert" || method == "set") {
+            var wv_k: i64 = lw_wide_kind_ast(Lowerer_resolve_type(self, Lowerer_rc_vec_elem_ast(self, lw_box_expr_unbox(receiver))));
+            if wv_k != 0 {
+                var wv_at: i64 = arg_vals.len() - 1;
+                arg_vals.set(wv_at, Lowerer_wide_value(self, arg_vals.get(wv_at), wv_k));
+            }
+        }
+        if str_starts_with(mangled_name, "HashMap_") {
+            var wm_kv: Vec<Type> = Lowerer_rc_map_kv_ast(self, lw_box_expr_unbox(receiver));
+            if wm_kv.len() == 2 {
+                var wm_kk: i64 = lw_wide_kind_ast(Lowerer_resolve_type(self, wm_kv.get(0)));
+                var wm_vk: i64 = lw_wide_kind_ast(Lowerer_resolve_type(self, wm_kv.get(1)));
+                if wm_kk != 0 && (method == "insert" || method == "get" || method == "get_or" || method == "contains" || method == "contains_key" || method == "remove") {
+                    arg_vals.set(0, Lowerer_wide_value(self, arg_vals.get(0), wm_kk));
+                }
+                if wm_vk != 0 && arg_vals.len() >= 2 && (method == "insert" || method == "get_or") {
+                    arg_vals.set(1, Lowerer_wide_value(self, arg_vals.get(1), wm_vk));
+                }
             }
         }
     }
@@ -19060,6 +19746,81 @@ fn lw_ref_taken_of(stmts: Vec<Stmt>) -> i64 {
     return m;
 }
 
+/// FC27: the task's own result `h`, just polled from the future `fut` (a
+/// variable awaited more than once), goes to the hidden owner its
+/// declaration made (Lowerer_await_keep_declare), when it has one. Every
+/// await polls the same value: the store replaces it with itself.
+fn Lowerer_await_keep_store(self: &mut Lowerer, fut: Expr, h: i64) {
+    match fut {
+        Expr::Ident(n) => {
+            match Lowerer_lookup_alloca(self, "__awres_" + n) {
+                OptValueId::Some(slot) => {
+                    Lowerer_emit_inst(self, Inst::Store(slot, h, OptIrType::None));
+                }
+                OptValueId::None => {
+                }
+            }
+        }
+        _ => {
+        }
+    }
+}
+
+/// FC27: the struct result of the future `fut`, awaited more than once,
+/// through its hidden copy: the first await copies the task's heap block
+/// `polled` there and frees the block; every await gives a copy of it. -1
+/// when the variable has no hidden copy (the block is then kept, as before).
+fn Lowerer_await_keep_struct(self: &mut Lowerer, fut: Expr, polled: i64, fut_ty: IrType) -> i64 {
+    var name: str = "";
+    match fut {
+        Expr::Ident(n) => {
+            name = n;
+        }
+        _ => {
+        }
+    }
+    var st: i64 = -1;
+    var fl: i64 = -1;
+    match Lowerer_lookup_alloca(self, "__awst_" + name) {
+        OptValueId::Some(a) => {
+            st = a;
+        }
+        OptValueId::None => {
+        }
+    }
+    match Lowerer_lookup_alloca(self, "__awfl_" + name) {
+        OptValueId::Some(b) => {
+            fl = b;
+        }
+        OptValueId::None => {
+        }
+    }
+    if st < 0 || fl < 0 {
+        return -1;
+    }
+    var seen: i64 = Lowerer_emit_inst(self, Inst::Load(fl, IrType::I64));
+    var zero: i64 = Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64));
+    var first: i64 = Lowerer_emit_inst(self, Inst::BinOp(BinOp::Eq, seen, zero, IrType::Bool));
+    var take_bb: i64 = Lowerer_new_block(self);
+    var merge_bb: i64 = Lowerer_new_block(self);
+    Lowerer_emit_terminator(self, Inst::Branch(first, take_bb, merge_bb));
+    Lowerer_set_current_block(self, take_bb);
+    var heap: i64 = Lowerer_emit_inst(self, Inst::BitCast(polled, IrType::I64, IrType::Ptr(Box::new(fut_ty))));
+    Lowerer_emit_inst(self, Inst::StructCopy(st, heap, fut_ty));
+    var pf: Vec<i64> = Vec::new();
+    pf.push(Lowerer_emit_inst(self, Inst::BitCast(polled, IrType::I64, lw_ptr_u8())));
+    var pfe: EffectSet = EffectSet_new();
+    EffectSet_add(&mut pfe, Effect::Alloc);
+    Lowerer_emit_inst(self, Inst::Call("p_free", pf, IrType::Void, pfe));
+    var one: i64 = Lowerer_emit_inst(self, Inst::ConstInt(1, IrType::I64));
+    Lowerer_emit_inst(self, Inst::Store(fl, one, OptIrType::None));
+    Lowerer_emit_terminator(self, Inst::Jump(merge_bb));
+    Lowerer_set_current_block(self, merge_bb);
+    var local: i64 = Lowerer_emit_inst(self, Inst::Alloca(fut_ty, Lowerer_current_region(self)));
+    Lowerer_emit_inst(self, Inst::StructCopy(local, st, fut_ty));
+    return local;
+}
+
 /// BG46: whether the function being lowered awaits the future in variable
 /// `n` more than once (lw_ref_roots_expr counts them). Every await of it
 /// then polls the same result: each takes an owner of its own, where one
@@ -19557,7 +20318,26 @@ fn Lowerer_lower_arg_for_param(self: &mut Lowerer, arg: Expr, callee: str, i: i6
             }
         }
     }
+    // Proposal 0010: an enum or tuple literal passed as an argument takes
+    // the parameter's type, as a let's literal takes the let's, so a
+    // narrower integer in it is widened (`show(Option::Some(5))` of an
+    // `Option<i128>` parameter). Only in a program with the 128-bit types.
+    var wh_saved: OptType = self.let_hint;
+    var wh_set: bool = false;
+    if g_lw_wide_on && lw_wide_hint_lit(arg) {
+        var wh_at: i64 = HashMap_get(self.func_info_at, callee);
+        if wh_at > 0 && wh_at <= self.func_param_asts.len() {
+            var wh_ps: Vec<Type> = self.func_param_asts.get(wh_at - 1);
+            if i < wh_ps.len() {
+                self.let_hint = OptType::Some(lw_rc_strip_ref(wh_ps.get(i)));
+                wh_set = true;
+            }
+        }
+    }
     var v_lw: i64 = Lowerer_lower_expr(self, arg);
+    if wh_set {
+        self.let_hint = wh_saved;
+    }
     // An integer passed where the parameter is a float is the number
     // (`half(5)`): Lowerer_int_to_float_value, as a declaration makes it
     var i2f_at: i64 = HashMap_get(self.func_info_at, callee);
@@ -19760,7 +20540,15 @@ fn Lowerer_lower_fstr_fmt(self: &mut Lowerer, value_expr: Expr, spec_expr: Expr)
         _ => {
         }
     }
-    if is_ptr {
+    // Proposal 0010: a 128-bit integer has its own formatter (wide.fd
+    // `__i128_fmt`: what fstr_fmt_i64 does, on two words)
+    var ff_wk: i64 = 0;
+    if g_lw_wide_on {
+        ff_wk = lw_wide_kind_ir(e_ty);
+    }
+    if ff_wk != 0 {
+        fn_name = lw_wide_prefix(ff_wk) + "fmt";
+    } else if is_ptr {
         fn_name = "fstr_fmt_str";
     } else if ir_type_eq(e_ty, IrType::F64) {
         fn_name = "fstr_fmt_f64";
@@ -21598,6 +22386,11 @@ fn Lowerer_lower_match_expr(self: &mut Lowerer, e: Box<Expr>, arms0: Vec<MatchAr
     }
 
     var i: i64 = 0;
+    // OM141: the enum tag of the value matched, once it is read (-1: not
+    // yet). Shared by the arms unless one has a guard (a guard runs
+    // between two tests and could change the value matched).
+    var om141_tag: i64 = -1;
+    val om141_share: bool = lw_match_tag_once() && !lw_arms_have_guard(arms);
     while i < arms.len() {
         var arm: MatchArm = arms.get(i);
         var arm_block: i64 = Lowerer_new_block(self);
@@ -21678,8 +22471,17 @@ fn Lowerer_lower_match_expr(self: &mut Lowerer, e: Box<Expr>, arms0: Vec<MatchAr
                 }
             }
             Pattern::EnumVariant(enum_name, variant, bindings) => {
-                var tag_ptr: i64 = Lowerer_emit_inst(self, Inst::GetFieldPtr(match_val, 0, IrType::I64));
-                var tag_val: i64 = Lowerer_emit_inst(self, Inst::Load(tag_ptr, IrType::I64));
+                // OM141: the tag is read once for the whole match (each
+                // arm read it again, so the chain compared a different
+                // value per arm and no backend saw one switch on it)
+                var tag_val: i64 = om141_tag;
+                if tag_val < 0 {
+                    var tag_ptr: i64 = Lowerer_emit_inst(self, Inst::GetFieldPtr(match_val, 0, IrType::I64));
+                    tag_val = Lowerer_emit_inst(self, Inst::Load(tag_ptr, IrType::I64));
+                    if om141_share {
+                        om141_tag = tag_val;
+                    }
+                }
 
                 var variant_idx: i64 = 0;
                 // BG11: the enum a bare variant names (`pen`) decides both
@@ -22030,6 +22832,13 @@ fn Lowerer_lower_try_expr(self: &mut Lowerer, e: Box<Expr>) -> i64 {
         // owner of its own, then this function's values are dropped. A
         // Result whose type is unknown here drops nothing (it may borrow).
         var tty: Type = Lowerer_rc_value_type(self, lw_box_expr_unbox(e), tval);
+        // FC27: a Result (or Option) whose type is not known here leaves a
+        // region as what it becomes, this function's result: the error is
+        // copied out as one of that type. (It could not be copied, and its
+        // regions' memory was kept for good.)
+        if self.own_on && self.rg_on && Lowerer_rg_open(self) > 0 && lw_type_is_infer(tty) && lw_try_carrier(self.own_ret_ty) && Lowerer_rc_kind(self, self.own_ret_ty) == RC_MEM {
+            tty = self.own_ret_ty;
+        }
         var eval_r: i64 = tval;
         // Leaving this function's regions (proposal 0005): the copy below
         // is made outside them; lw_rg_unwind ends them at the return
@@ -22097,6 +22906,30 @@ fn Lowerer_lower_try_expr(self: &mut Lowerer, e: Box<Expr>) -> i64 {
     }
     var val_ptr: i64 = Lowerer_emit_inst(self, Inst::GetFieldPtr(tval, 1, ok_ty));
     return Lowerer_emit_inst(self, Inst::Load(val_ptr, ok_ty));
+}
+
+/// FC27: whether `t` is a type nothing is known of.
+fn lw_type_is_infer(t: Type) -> bool {
+    match t {
+        Type::Infer => {
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// FC27: whether `t` is a `Result<..>` or an `Option<..>`.
+fn lw_try_carrier(t: Type) -> bool {
+    match t {
+        Type::Generic(gn, _) => {
+            return gn == "Result" || gn == "Option";
+        }
+        _ => {
+        }
+    }
+    return false;
 }
 
 /// BG65: whether `t` is a Result or an Option whose type arguments are all
@@ -22549,6 +23382,10 @@ fn Lowerer_lower_struct_lit_expr(self: &mut Lowerer, name: str, fields: Vec<Fiel
                             box_params.push(gpi);
                         }
                     }
+                    // Proposal 0010: `S { n: 5 }` with a 128-bit field
+                    if g_lw_wide_on && lw_wide_kind_ir(field_ty) != 0 {
+                        field_val = Lowerer_wide_value(self, field_val, lw_wide_kind_ir(field_ty));
+                    }
                     match field_ty {
                         IrType::Struct(field_struct_name) => {
                             // a tuple or a generic instance given as a word
@@ -22704,6 +23541,12 @@ fn Lowerer_lower_fstring_expr(self: &mut Lowerer, parts: Vec<FStringPart>) -> i6
                     }
                     _ => {
                     }
+                }
+                // Proposal 0010: a 128-bit integer as its decimal text (its
+                // value is the address of two words, not of a string)
+                if g_lw_wide_on && lw_wide_kind_ir(e_ty) != 0 {
+                    str_val = Lowerer_wide_text(self, e_val, lw_wide_kind_ir(e_ty));
+                    is_ptr = true;
                 }
                 if !is_ptr {
                     if ir_type_eq(e_ty, IrType::F64) {
@@ -23014,6 +23857,17 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                 Lowerer_set_current_block(self, merge_bb);
                 return Lowerer_emit_inst(self, Inst::Load(slot, IrType::Bool));
             }
+            // Proposal 0010: an operator on a 128-bit integer is a call of
+            // stdlib/wide.fd (Lowerer_wide_binop)
+            if g_lw_wide_on {
+                var wd_l: Expr = lw_box_expr_unbox(left);
+                var wd_r: Expr = lw_box_expr_unbox(right);
+                var wd_lk: i64 = lw_wide_kind_ir(Lowerer_infer_expr_type(self, wd_l));
+                var wd_rk: i64 = lw_wide_kind_ir(Lowerer_infer_expr_type(self, wd_r));
+                if wd_lk != 0 || wd_rk != 0 {
+                    return Lowerer_lower_expr(self, Lowerer_wide_binop(self, op, wd_l, wd_r, wd_lk, wd_rk));
+                }
+            }
             // V1a (miscompile-log): a literal on the left of `<<`/`>>`
             // (`(2 << a) - b`) takes the type of the other operand when
             // that one's is fixed and narrow, as a bare literal does (§3.5);
@@ -23057,6 +23911,17 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
             // `m.rmul(2.0)`; on units (@dimension) the dimension rule
             // (typechecker section "units of measure", Lowerer_binop_plan)
             var sop: str = binop_operator_method(op);
+            // AI9: an ordering comparison on a type with `lt` / `le` /
+            // `gt` / `ge` is that method (typechecker.fd tc_cmp_method)
+            var cmp_m: str = lw_cmp_method(op);
+            if str_len(cmp_m) > 0 {
+                var cmp_o: str = lw_op_owner(Lowerer_infer_expr_type(self, lw_box_expr_unbox(left)));
+                if str_len(cmp_o) > 0 && !is_vec_type_name(cmp_o) && Lowerer_struct_dim(self, cmp_o) == 0 && Lowerer_has_function(self, cmp_o + "_" + cmp_m) {
+                    var cmp_args: Vec<Expr> = Vec::new();
+                    cmp_args.push(lw_box_expr_unbox(right));
+                    return Lowerer_lower_expr(self, Expr::MethodCall(left, cmp_m, cmp_args));
+                }
+            }
             if str_len(sop) > 0 {
                 var sop_lt: IrType = Lowerer_infer_expr_type(self, lw_box_expr_unbox(left));
                 var sop_plan: i64 = Lowerer_binop_plan_exprs(self, op, sop_lt, lw_box_expr_unbox(right));
@@ -23070,6 +23935,11 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                     var rop_args: Vec<Expr> = Vec::new();
                     rop_args.push(lw_box_expr_unbox(left));
                     return Lowerer_lower_expr(self, Expr::MethodCall(right, "r" + sop, rop_args));
+                }
+                if sop_plan == 4 {
+                    var scl_args: Vec<Expr> = Vec::new();
+                    scl_args.push(lw_box_expr_unbox(right));
+                    return Lowerer_lower_expr(self, Expr::MethodCall(left, sop + "_scalar", scl_args));
                 }
                 if sop_plan == 3 {
                     return Lowerer_lower_dim_operator(self, op, lw_box_expr_unbox(left), lw_box_expr_unbox(right), sop_lt, Lowerer_infer_expr_type(self, lw_box_expr_unbox(right)));
@@ -23254,6 +24124,27 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
             return Lowerer_emit_inst(self, Inst::BinOp(op, left_val, right_val, result_ty));
         }
         Expr::Unary(op, e) => {
+            // Proposal 0010: `-a` and `~a` on a 128-bit integer
+            if g_lw_wide_on {
+                var wu_k: i64 = lw_wide_kind_ir(Lowerer_infer_expr_type(self, lw_box_expr_unbox(e)));
+                if wu_k != 0 {
+                    var wu_args: Vec<Expr> = Vec::new();
+                    wu_args.push(lw_box_expr_unbox(e));
+                    match op {
+                        UnaryOp::Neg => {
+                            if self.current_func.is_wrapping {
+                                return Lowerer_lower_expr(self, Expr::Call(lw_wide_prefix(wu_k) + "neg_wrap", wu_args));
+                            }
+                            return Lowerer_lower_expr(self, Expr::Call(lw_wide_prefix(wu_k) + "neg", wu_args));
+                        }
+                        UnaryOp::BitNot => {
+                            return Lowerer_lower_expr(self, Expr::Call(lw_wide_prefix(wu_k) + "not", wu_args));
+                        }
+                        _ => {
+                        }
+                    }
+                }
+            }
             // Integer negation is a checked 0 - x (-i64::MIN overflows).
             match op {
                 UnaryOp::Neg => {
@@ -23266,7 +24157,12 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                         }
                         _ => {
                             // CL10: `-d` on a unit: the unit holding its f64 negated
-                            var neg_un: str = lw_ir_struct_name(Lowerer_infer_expr_type(self, inner));
+                            var neg_un: str = lw_op_owner(Lowerer_infer_expr_type(self, inner));
+                            // AI9: `-a` on a type with a method `neg(self)`
+                            if str_len(neg_un) > 0 && !is_vec_type_name(neg_un) && Lowerer_struct_dim(self, neg_un) == 0 && Lowerer_has_function(self, neg_un + "_neg") {
+                                var neg_args: Vec<Expr> = Vec::new();
+                                return Lowerer_lower_expr(self, Expr::MethodCall(e, "neg", neg_args));
+                            }
                             if str_len(neg_un) > 0 && Lowerer_struct_dim(self, neg_un) != 0 {
                                 var neg_inits: Vec<FieldInit> = Vec::new();
                                 neg_inits.push(FieldInit_new(Lowerer_dim_field(self, neg_un), Expr::Unary(UnaryOp::Neg, Box::new(Lowerer_dim_operand(self, inner, neg_un)))));
@@ -23607,6 +24503,16 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
             return result;
         }
         Expr::Cast(e, ty) => {
+            // Proposal 0010: `as` to or from a 128-bit integer
+            if g_lw_wide_on {
+                match Lowerer_wide_cast(self, lw_box_expr_unbox(e), ty) {
+                    OptExpr::Some(wc) => {
+                        return Lowerer_lower_expr(self, wc);
+                    }
+                    OptExpr::None => {
+                    }
+                }
+            }
             // CN67: `e as i64` of an enum without payloads is its variant's
             // discriminant (`A = 1`) or position (it was the value's word)
             if lw_cn67_int_type(ty) {
@@ -23794,6 +24700,15 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                 if i < tl_hint.len() {
                     ev = Lowerer_float_as(self, ev, Lowerer_lower_type(self, tl_hint.get(i)));
                 }
+                // Proposal 0010: a narrower integer where the tuple's type
+                // says a 128-bit one is widened (two words, not one)
+                var tl_wk: i64 = 0;
+                if g_lw_wide_on && i < tl_hint.len() {
+                    tl_wk = lw_wide_kind_ast(Lowerer_resolve_type(self, tl_hint.get(i)));
+                    if tl_wk != 0 {
+                        ev = Lowerer_wide_value(self, ev, tl_wk);
+                    }
+                }
                 var east: Type = Type::Infer;
                 if self.own_on {
                     east = Lowerer_rc_value_type(self, el, ev);
@@ -23824,6 +24739,9 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                             east = inferred;
                         }
                     }
+                }
+                if tl_wk != 0 {
+                    east = Type::Named(lw_wide_struct(tl_wk));
                 }
                 // a nested tuple held as a word (a parameter's, a Vec's
                 // element) is its address: kept inline, as the tuple's type
@@ -24191,6 +25109,19 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                         }
                     }
                     if is_type_param {
+                        // Proposal 0010: `Option::Some(5)` where the hint
+                        // says Option<i128>: the 5 as a 128-bit integer
+                        // (then a struct payload, copied to the heap below)
+                        if g_lw_wide_on && lw_plain_int(arg_ty) {
+                            var ep_wk: i64 = lw_wide_kind_ir(Lowerer_enum_param_hint_ir(self, enum_name, enum_type_params, declared_ast_ty));
+                            if ep_wk != 0 {
+                                arg_val = Lowerer_wide_value(self, arg_val, ep_wk);
+                                arg_ty = Lowerer_get_value_type(self, arg_val);
+                                if self.own_on && owned_tys.len() > 0 {
+                                    owned_tys.set(owned_tys.len() - 1, Type::Named(lw_wide_struct(ep_wk)));
+                                }
+                            }
+                        }
                         // Type parameter: one word. A struct or enum value is
                         // copied to the heap and the word points at the copy
                         // (an Option<Pt> made in a function outlives its
@@ -24239,6 +25170,11 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                         // a tuple and a generic struct instance inline too,
                         // as the enum's layout holds them (Lowerer_held_ir)
                         declared_ir_ty = Lowerer_held_ir(self, declared_ast_ty, enum_type_params);
+                        // Proposal 0010: `E::One(7)` of a `One(i128)`
+                        if g_lw_wide_on && lw_wide_kind_ir(declared_ir_ty) != 0 && lw_plain_int(arg_ty) {
+                            arg_val = Lowerer_wide_value(self, arg_val, lw_wide_kind_ir(declared_ir_ty));
+                            arg_ty = Lowerer_get_value_type(self, arg_val);
+                        }
                         match declared_ir_ty {
                             IrType::Struct(_) => {
                                 is_inline_struct = true;
@@ -24727,6 +25663,36 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                 _ => {
                 }
             }
+            // Proposal 0010: `var a: [u128; 2] = [12, 13];`: the let's
+            // element type when it is a 128-bit integer (the literal's own
+            // is the narrower one of its elements), each element widened
+            var al_wk: i64 = lw_wide_kind_ast(arr_elem_ast);
+            if g_lw_wide_on && al_wk == 0 {
+                var al_he: Type = Type::Infer;
+                match self.let_hint {
+                    OptType::Some(alh2) => {
+                        match Lowerer_resolve_type(self, alh2) {
+                            Type::Array(ahe2, _) => {
+                                al_he = Lowerer_resolve_type(self, lw_box_type_unbox(ahe2));
+                            }
+                            Type::ArrayConst(ahe3, _) => {
+                                al_he = Lowerer_resolve_type(self, lw_box_type_unbox(ahe3));
+                            }
+                            _ => {
+                            }
+                        }
+                    }
+                    OptType::None => {
+                    }
+                }
+                al_wk = lw_wide_kind_ast(al_he);
+                if al_wk != 0 {
+                    arr_elem_ast = al_he;
+                }
+            }
+            if !g_lw_wide_on {
+                al_wk = 0;
+            }
             // CN58: an element type the parser could not see is the first
             // element's (as the type checker took it)
             var ir_elem_ty: IrType = Lowerer_lower_type(self, lw_array_lit_elem(self, arr_elem_ast, elements));
@@ -24739,6 +25705,9 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                 var elem_val: i64 = Lowerer_lower_result_coll_new(self, elements.get(i), arr_elem_ast);
                 if elem_val < 0 {
                     elem_val = Lowerer_lower_expr(self, elements.get(i));
+                }
+                if al_wk != 0 {
+                    elem_val = Lowerer_wide_value(self, elem_val, al_wk);
                 }
                 // GetElemPtr takes the index as a value, not a literal.
                 var idx: i64 = Lowerer_emit_inst(self, Inst::ConstInt(i, IrType::I64));
@@ -24905,6 +25874,7 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                                         // duplicated by the let and leaked)
                                         var aw_v: i64 = Lowerer_lower_cast(self, polled, IrType::I64, fut_ty);
                                         if aw_again {
+                                            Lowerer_await_keep_store(self, lw_box_expr_unbox(e), aw_v);
                                             aw_v = Lowerer_rc_dup(self, aw_v, fargs.get(0));
                                         }
                                         Lowerer_rc_temp(self, aw_v, fargs.get(0));
@@ -24946,6 +25916,14 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                                         return Lowerer_lower_cast(self, polled, IrType::I64, fut_ty);
                                     }
                                     IrType::Struct(_) => {
+                                        // FC27: awaited again, with the hidden copy
+                                        // of Lowerer_await_keep_declare
+                                        if aw_again {
+                                            var aws: i64 = Lowerer_await_keep_struct(self, lw_box_expr_unbox(e), polled, fut_ty);
+                                            if aws >= 0 {
+                                                return aws;
+                                            }
+                                        }
                                         // Copied out of the task's heap block, which is then freed
                                         var heap: i64 = Lowerer_emit_inst(self, Inst::BitCast(polled, IrType::I64, IrType::Ptr(Box::new(fut_ty))));
                                         var local: i64 = Lowerer_emit_inst(self, Inst::Alloca(fut_ty, Lowerer_current_region(self)));
@@ -24991,6 +25969,7 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                                                 }
                                             }
                                             if aw_again {
+                                                Lowerer_await_keep_store(self, lw_box_expr_unbox(e), aw_h);
                                                 aw_h = Lowerer_rc_dup(self, aw_h, fargs.get(0));
                                             }
                                             Lowerer_rc_temp(self, aw_h, fargs.get(0));
@@ -25037,8 +26016,48 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                         svals.push(Lowerer_lower_keep(self, sargs.get(ai)));
                         ai = ai + 1;
                     }
+                    // BG256: if callee is a variable holding a closure value
+                    // (not a named function declaration), generate a wrapper
+                    // that calls through the closure's env pointer, passed as
+                    // the first argument. The thread gets its own owner of the
+                    // env (RC_FN dup in Lowerer_spawn_call_ex).
+                    var entry: str = callee;
+                    // Check both local and global variables for a closure value.
+                    var callee_ty_opt: OptType = Lowerer_lookup_var_ast_type(self, callee);
+                    match callee_ty_opt {
+                        OptType::None => {
+                            callee_ty_opt = Lowerer_global_ast_type(self, callee);
+                        }
+                        _ => {
+                        }
+                    }
+                    match callee_ty_opt {
+                        OptType::Some(callee_ty) => {
+                            match callee_ty {
+                                Type::Func(ctys, cret) => {
+                                    if !Lowerer_has_function(self, callee) {
+                                        // Lower the closure variable to get its
+                                        // env pointer, duped for the thread.
+                                        var env_val: i64 = Lowerer_lower_keep(self, Expr::Ident(callee));
+                                        // Prepend env pointer to the args.
+                                        svals.insert(0, env_val);
+                                        sargs.insert(0, Expr::Ident(callee));
+                                        var ret_ty: Type = *cret;
+                                        var wrapper: str = Lowerer_spawn_closure_wrapper(self, ctys, ret_ty);
+                                        if wrapper != "" {
+                                            entry = wrapper;
+                                        }
+                                    }
+                                }
+                                _ => {
+                                }
+                            }
+                        }
+                        OptType::None => {
+                        }
+                    }
                     // FC35: inside a `spawn scope`, through its executor
-                    return Lowerer_spawn_call_ex(self, callee, sargs, svals, !g_lw_spawn_unscoped);
+                    return Lowerer_spawn_call_ex(self, entry, sargs, svals, !g_lw_spawn_unscoped);
                 }
                 _ => {
                     // Non-call spawn - fall back to eager evaluation
@@ -26976,6 +27995,11 @@ pub fn Lowerer_lower_match(self: &mut Lowerer, expr: Expr, arms: Vec<MatchArm>) 
     var merge_block: i64 = Lowerer_new_block(self);
 
     var i: i64 = 0;
+    // OM141: the enum tag of the value matched, once it is read (-1: not
+    // yet). Shared by the arms unless one has a guard (a guard runs
+    // between two tests and could change the value matched).
+    var om141_tag: i64 = -1;
+    val om141_share: bool = lw_match_tag_once() && !lw_arms_have_guard(arms);
     while i < arms.len() {
         var arm: MatchArm = arms.get(i);
         var arm_block: i64 = Lowerer_new_block(self);
@@ -27061,8 +28085,17 @@ pub fn Lowerer_lower_match(self: &mut Lowerer, expr: Expr, arms: Vec<MatchArm>) 
             }
             Pattern::EnumVariant(enum_name, variant, bindings) => {
                 // Load tag from offset 0 and compare with variant index
-                var tag_ptr: i64 = Lowerer_emit_inst(self, Inst::GetFieldPtr(match_val, 0, IrType::I64));
-                var tag_val: i64 = Lowerer_emit_inst(self, Inst::Load(tag_ptr, IrType::I64));
+                // OM141: the tag is read once for the whole match (each
+                // arm read it again, so the chain compared a different
+                // value per arm and no backend saw one switch on it)
+                var tag_val: i64 = om141_tag;
+                if tag_val < 0 {
+                    var tag_ptr: i64 = Lowerer_emit_inst(self, Inst::GetFieldPtr(match_val, 0, IrType::I64));
+                    tag_val = Lowerer_emit_inst(self, Inst::Load(tag_ptr, IrType::I64));
+                    if om141_share {
+                        om141_tag = tag_val;
+                    }
+                }
 
                 // Find variant index
                 var variant_idx: i64 = 0;
@@ -27548,9 +28581,407 @@ pub fn Lowerer_emit_zeroize(self: &mut Lowerer) {
     }
 }
 
+// --- 128-bit integers (proposal 0010) -------------------------------------
+//
+// `i128` is the struct `__I128` of stdlib/wide.fd and `u128` is `__U128`
+// (the parser writes the names and imports the module), so a 128-bit value
+// is stored, passed, returned and held in a Vec as any two-word struct is.
+// What is left to the lowering:
+//   - an operator on one is a call (`a + b` is `__i128_add(a, b)`,
+//     Lowerer_wide_binop; `-a`, `~a`: Lowerer_lower_expr);
+//   - `as` to and from it (Lowerer_wide_cast);
+//   - a narrower integer stored where one is wanted is widened
+//     (Lowerer_wide_value: a declaration, an assignment, an argument, a
+//     result, a field);
+//   - `x op= e` is `x = x op e` (Lowerer_wide_stmt);
+//   - print shows its decimal text (Lowerer_emit_print).
+// Every backend runs the same wide.fd code. A program that names neither
+// type has no `__I128` struct and none of this runs (g_lw_wide_on).
+
+/// The program being lowered has the 128-bit types (it imports wide.fd).
+var g_lw_wide_on: bool = false;
+
+/// 1 for `__I128` (i128), 2 for `__U128` (u128), 0 for any other name.
+fn lw_wide_struct_kind(n: str) -> i64 {
+    if n == "__I128" {
+        return 1;
+    }
+    if n == "__U128" {
+        return 2;
+    }
+    return 0;
+}
+
+/// The 128-bit kind of an IR type (the struct, or a pointer to it).
+fn lw_wide_kind_ir(t: IrType) -> i64 {
+    return lw_wide_struct_kind(lw_ir_struct_name(t));
+}
+
+/// The 128-bit kind of an AST type.
+fn lw_wide_kind_ast(t: Type) -> i64 {
+    match t {
+        Type::Named(n) => {
+            return lw_wide_struct_kind(n);
+        }
+        _ => {
+        }
+    }
+    return 0;
+}
+
+fn lw_wide_prefix(k: i64) -> str {
+    if k == 2 {
+        return "__u128_";
+    }
+    return "__i128_";
+}
+
+fn lw_wide_struct(k: i64) -> str {
+    if k == 2 {
+        return "__U128";
+    }
+    return "__I128";
+}
+
+/// The wide.fd function of a binary operator ("" for `&&`, `||` and the
+/// shifts, which Lowerer_wide_binop handles itself); the wrapping one for
+/// `+ - *` in a `@wrapping` function.
+fn lw_wide_op_name(op: BinOp, wrapping: bool) -> str {
+    var wrap: str = "";
+    if wrapping {
+        wrap = "_wrap";
+    }
+    if binop_eq(op, BinOp::Add) {
+        return "add" + wrap;
+    }
+    if binop_eq(op, BinOp::Sub) {
+        return "sub" + wrap;
+    }
+    if binop_eq(op, BinOp::Mul) {
+        return "mul" + wrap;
+    }
+    if binop_eq(op, BinOp::Div) {
+        return "div";
+    }
+    if binop_eq(op, BinOp::Mod) {
+        return "rem";
+    }
+    if binop_eq(op, BinOp::Eq) {
+        return "eq";
+    }
+    if binop_eq(op, BinOp::Neq) {
+        return "ne";
+    }
+    if binop_eq(op, BinOp::Lt) {
+        return "lt";
+    }
+    if binop_eq(op, BinOp::Gt) {
+        return "gt";
+    }
+    if binop_eq(op, BinOp::LtEq) {
+        return "le";
+    }
+    if binop_eq(op, BinOp::GtEq) {
+        return "ge";
+    }
+    if binop_eq(op, BinOp::BitAnd) {
+        return "and";
+    }
+    if binop_eq(op, BinOp::BitOr) {
+        return "or";
+    }
+    if binop_eq(op, BinOp::BitXor) {
+        return "xor";
+    }
+    return "";
+}
+
+/// `e` (of 128-bit kind `ek`, 0 for a narrower integer) as an operand of
+/// kind `k`: a narrower one is left to the call, whose parameter widens it
+/// (Lowerer_wide_value); the other signedness is converted as `as` does.
+fn lw_wide_as(e: Expr, ek: i64, k: i64) -> Expr {
+    if ek == 0 || ek == k {
+        return e;
+    }
+    return Expr::Cast(Box::new(e), Type::Named(lw_wide_struct(k)));
+}
+
+/// `l op r` where an operand is a 128-bit integer (`lk`, `rk`: the kinds),
+/// as the call of wide.fd that computes it. A shift's amount is an i64; a
+/// shift of a narrower integer by a 128-bit amount stays a shift.
+fn Lowerer_wide_binop(self: &Lowerer, op: BinOp, l: Expr, r: Expr, lk: i64, rk: i64) -> Expr {
+    var args: Vec<Expr> = Vec::new();
+    if binop_eq(op, BinOp::Shl) || binop_eq(op, BinOp::Shr) {
+        var amount: Expr = r;
+        if rk != 0 {
+            amount = Expr::Cast(Box::new(r), Type::I64);
+        }
+        if lk == 0 {
+            return Expr::Binary(op, Box::new(l), Box::new(amount));
+        }
+        args.push(l);
+        args.push(amount);
+        if binop_eq(op, BinOp::Shl) {
+            return Expr::Call(lw_wide_prefix(lk) + "shl", args);
+        }
+        return Expr::Call(lw_wide_prefix(lk) + "shr", args);
+    }
+    var k: i64 = lk;
+    if k == 0 {
+        k = rk;
+    }
+    args.push(lw_wide_as(l, lk, k));
+    args.push(lw_wide_as(r, rk, k));
+    return Expr::Call(lw_wide_prefix(k) + lw_wide_op_name(op, self.current_func.is_wrapping), args);
+}
+
+/// `inner as ty` when the source or the target is a 128-bit integer, as
+/// the expression that converts it; None for any other cast. To one: a
+/// narrower integer is sign- or zero-extended by its own signedness, the
+/// other 128-bit type keeps its bits. From one: the low 64 bits, then the
+/// narrower cast.
+fn Lowerer_wide_cast(self: &Lowerer, inner: Expr, ty: Type) -> OptExpr {
+    var rty: Type = Lowerer_resolve_type(self, ty);
+    var dk: i64 = lw_wide_kind_ast(rty);
+    var st: IrType = Lowerer_infer_expr_type(self, inner);
+    var sk: i64 = lw_wide_kind_ir(st);
+    if dk == 0 && sk == 0 {
+        return OptExpr::None;
+    }
+    var args: Vec<Expr> = Vec::new();
+    // a float: `__i128_from_f64(f)` / `__i128_to_f64(x)`, an f32 by way
+    // of f64 (toward zero and saturating, as a float cast to an integer)
+    if dk != 0 && ir_type_is_float(st) {
+        if ir_type_eq(st, IrType::F64) {
+            args.push(inner);
+        } else {
+            args.push(Expr::Cast(Box::new(inner), Type::F64));
+        }
+        return OptExpr::Some(Expr::Call(lw_wide_prefix(dk) + "from_f64", args));
+    }
+    if sk != 0 && (type_eq(rty, Type::F64) || type_eq(rty, Type::F32)) {
+        args.push(inner);
+        var as_f64: Expr = Expr::Call(lw_wide_prefix(sk) + "to_f64", args);
+        if type_eq(rty, Type::F64) {
+            return OptExpr::Some(as_f64);
+        }
+        return OptExpr::Some(Expr::Cast(Box::new(as_f64), Type::F32));
+    }
+    args.push(inner);
+    if dk != 0 {
+        if sk == dk {
+            return OptExpr::Some(inner);
+        }
+        if sk == 1 {
+            return OptExpr::Some(Expr::Call("__i128_as_u128", args));
+        }
+        if sk == 2 {
+            return OptExpr::Some(Expr::Call("__u128_as_i128", args));
+        }
+        if ir_type_eq(st, IrType::U64) {
+            return OptExpr::Some(Expr::Call(lw_wide_prefix(dk) + "from_u64", args));
+        }
+        return OptExpr::Some(Expr::Call(lw_wide_prefix(dk) + "cast_i64", args));
+    }
+    var lo: Expr = Expr::Call(lw_wide_prefix(sk) + "lo", args);
+    if type_eq(rty, Type::U64) {
+        return OptExpr::Some(lo);
+    }
+    return OptExpr::Some(Expr::Cast(Box::new(lo), ty));
+}
+
+/// `val` where a 128-bit integer of kind `k` is wanted: a narrower integer
+/// (a literal, a u8, an i64) is widened, by `__i128_from_i64` and its kin
+/// (a negative value has no u128: that one panics); a value that is one
+/// already (the address of its two words) is itself.
+fn Lowerer_wide_value(self: &mut Lowerer, val: i64, k: i64) -> i64 {
+    var vt: IrType = Lowerer_get_value_type(self, val);
+    if !lw_plain_int(vt) {
+        return val;
+    }
+    var fname: str = lw_wide_prefix(k) + "from_i64";
+    var v: i64 = val;
+    if ir_type_eq(vt, IrType::U64) {
+        fname = lw_wide_prefix(k) + "from_u64";
+    } else if !ir_type_eq(vt, IrType::I64) {
+        v = Lowerer_lower_cast(self, val, vt, IrType::I64);
+    }
+    var sret_ptr: i64 = Lowerer_emit_inst(self, Inst::Alloca(IrType::Struct(lw_wide_struct(k)), Lowerer_current_region(self)));
+    var sret_args: Vec<i64> = Vec::new();
+    sret_args.push(sret_ptr);
+    sret_args.push(Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64)));
+    sret_args.push(v);
+    var effects: EffectSet = EffectSet_new();
+    var fi: i64 = IrModule_effects_pos(self.module, fname);
+    if fi >= 0 {
+        EffectSet_add_all(&mut effects, &self.module.function_effects.get(fi).effects);
+    }
+    var _call: i64 = Lowerer_emit_inst(self, Inst::Call(fname, sret_args, IrType::Void, effects));
+    Lowerer_rc_note_sret(self, sret_ptr, fname);
+    return sret_ptr;
+}
+
+/// The decimal text of the 128-bit integer `value` of kind `k` (what
+/// `print` and an f-string show). The text is a temporary of the
+/// statement: Lowerer_emit_inst notes a call that returns a str
+/// (Lowerer_rc_note_call), so it is not registered again here.
+fn Lowerer_wide_text(self: &mut Lowerer, value: i64, k: i64) -> i64 {
+    var wenv: i64 = Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64));
+    var wargs: Vec<i64> = Vec::new();
+    wargs.push(wenv);
+    wargs.push(value);
+    var wname: str = lw_wide_prefix(k) + "to_str";
+    var weff: EffectSet = EffectSet_new();
+    var wfi: i64 = IrModule_effects_pos(self.module, wname);
+    if wfi >= 0 {
+        EffectSet_add_all(&mut weff, &self.module.function_effects.get(wfi).effects);
+    } else {
+        EffectSet_add(&mut weff, Effect::Alloc);
+    }
+    return Lowerer_emit_inst(self, Inst::Call(wname, wargs, lw_ptr_u8(), weff));
+}
+
+/// An enum or tuple literal: what takes its type from where it goes
+/// (Lowerer_lower_arg_for_param).
+fn lw_wide_hint_lit(e: Expr) -> bool {
+    match e {
+        Expr::TupleLit(_) => {
+            return true;
+        }
+        Expr::EnumLit(_, _, _) => {
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// The operator of a compound assignment.
+fn lw_wide_assign_binop(op: AssignOp) -> BinOp {
+    match op {
+        AssignOp::SubAssign => {
+            return BinOp::Sub;
+        }
+        AssignOp::MulAssign => {
+            return BinOp::Mul;
+        }
+        AssignOp::DivAssign => {
+            return BinOp::Div;
+        }
+        AssignOp::ModAssign => {
+            return BinOp::Mod;
+        }
+        AssignOp::BitAndAssign => {
+            return BinOp::BitAnd;
+        }
+        AssignOp::BitOrAssign => {
+            return BinOp::BitOr;
+        }
+        AssignOp::BitXorAssign => {
+            return BinOp::BitXor;
+        }
+        AssignOp::ShlAssign => {
+            return BinOp::Shl;
+        }
+        AssignOp::ShrAssign => {
+            return BinOp::Shr;
+        }
+        _ => {
+        }
+    }
+    return BinOp::Add;
+}
+
+fn lw_wide_assign_plain(op: AssignOp) -> bool {
+    match op {
+        AssignOp::Assign => {
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// What is assigned to the 128-bit place `target` (of kind `k`) by `target
+/// op= value`: `target op value` for a compound assignment; for a plain
+/// one, `value` as a 128-bit integer when it is a narrower one.
+fn Lowerer_wide_assigned(self: &Lowerer, target: Expr, k: i64, op: AssignOp, value: Expr) -> Expr {
+    if !lw_wide_assign_plain(op) {
+        return Expr::Binary(lw_wide_assign_binop(op), Box::new(target), Box::new(value));
+    }
+    var args: Vec<Expr> = Vec::new();
+    args.push(value);
+    if ir_type_eq(Lowerer_infer_expr_type(self, value), IrType::U64) {
+        return Expr::Call(lw_wide_prefix(k) + "from_u64", args);
+    }
+    return Expr::Call(lw_wide_prefix(k) + "from_i64", args);
+}
+
+/// An assignment to a 128-bit place rewritten so that what is stored is a
+/// 128-bit value: `x op= e` as `x = x op e` (the place is read once more;
+/// an index or an object with side effects runs twice), and `p.f = 5`,
+/// `v[i] = 5`, `*p = 5` with the narrower value widened. No statement
+/// when `stmt` needs no rewrite.
+fn Lowerer_wide_stmt(self: &Lowerer, stmt: Stmt) -> Vec<Stmt> {
+    var out: Vec<Stmt> = Vec::new();
+    match stmt {
+        Stmt::Assign(name, op, value, line) => {
+            if lw_wide_assign_plain(op) {
+                return out;
+            }
+            var ak: i64 = lw_wide_kind_ir(Lowerer_infer_expr_type(self, Expr::Ident(name)));
+            if ak != 0 {
+                out.push(Stmt::Assign(name, AssignOp::Assign, Lowerer_wide_assigned(self, Expr::Ident(name), ak, op, value), line));
+            }
+        }
+        Stmt::FieldAssign(obj, field, op, value, line) => {
+            var ftarget: Expr = Expr::FieldAccess(Box::new(obj), field);
+            var fk: i64 = lw_wide_kind_ir(Lowerer_infer_expr_type(self, ftarget));
+            if fk != 0 && (!lw_wide_assign_plain(op) || lw_wide_kind_ir(Lowerer_infer_expr_type(self, value)) == 0) {
+                out.push(Stmt::FieldAssign(obj, field, AssignOp::Assign, Lowerer_wide_assigned(self, ftarget, fk, op, value), line));
+            }
+        }
+        Stmt::IndexAssign(name, idx, op, value, line) => {
+            var itarget: Expr = Expr::Index(Box::new(Expr::Ident(name)), Box::new(idx));
+            var ik: i64 = lw_wide_kind_ir(Lowerer_infer_expr_type(self, itarget));
+            if ik != 0 && (!lw_wide_assign_plain(op) || lw_wide_kind_ir(Lowerer_infer_expr_type(self, value)) == 0) {
+                out.push(Stmt::IndexAssign(name, idx, AssignOp::Assign, Lowerer_wide_assigned(self, itarget, ik, op, value), line));
+            }
+        }
+        Stmt::DerefAssign(target, op, value, line) => {
+            var dtarget: Expr = Expr::Deref(Box::new(target));
+            var dk: i64 = lw_wide_kind_ir(Lowerer_infer_expr_type(self, dtarget));
+            if dk != 0 && (!lw_wide_assign_plain(op) || lw_wide_kind_ir(Lowerer_infer_expr_type(self, value)) == 0) {
+                out.push(Stmt::DerefAssign(target, AssignOp::Assign, Lowerer_wide_assigned(self, dtarget, dk, op, value), line));
+            }
+        }
+        _ => {
+        }
+    }
+    return out;
+}
+
 pub fn Lowerer_infer_binop_type(self: &Lowerer, op: BinOp, left: Expr, right: Expr) -> IrType {
     // Comparison operators return bool
     if binop_eq(op, BinOp::Eq) || binop_eq(op, BinOp::Neq) || binop_eq(op, BinOp::Lt) || binop_eq(op, BinOp::LtEq) || binop_eq(op, BinOp::Gt) || binop_eq(op, BinOp::GtEq) {
+        // AI9: but an ordering served by a method has the method's type
+        var cmp_m: str = lw_cmp_method(op);
+        if str_len(cmp_m) > 0 {
+            match left {
+                Expr::IntLit(_) => {
+                }
+                Expr::FloatLit(_) => {
+                }
+                _ => {
+                    var cmp_o: str = lw_op_owner(Lowerer_infer_expr_type(self, left));
+                    if str_len(cmp_o) > 0 && !is_vec_type_name(cmp_o) && Lowerer_struct_dim(self, cmp_o) == 0 && Lowerer_has_function(self, cmp_o + "_" + cmp_m) {
+                        return Lowerer_lookup_func_ret_ty_ir(self, cmp_o + "_" + cmp_m);
+                    }
+                }
+            }
+        }
         return IrType::Bool;
     }
     // Logical operators return bool
@@ -27560,19 +28991,30 @@ pub fn Lowerer_infer_binop_type(self: &Lowerer, op: BinOp, left: Expr, right: Ex
     // Arithmetic operators: infer from left operand. Inferred once: inferring
     // it again for CL10 below made nested `((1 + 2) + 3) + ...` exponential
     var left_ty: IrType = Lowerer_infer_expr_type(self, left);
+    // Proposal 0010: an operator on a 128-bit integer gives one (a shift
+    // has its left operand's type)
+    if g_lw_wide_on && lw_wide_kind_ir(left_ty) != 0 {
+        return IrType::Struct(lw_wide_struct(lw_wide_kind_ir(left_ty)));
+    }
     // CL10: an operator on a struct has its method's type (`a + b` is `a.add(b)`)
     var sop: str = Lowerer_struct_operator_ty(self, op, left_ty);
     if str_len(sop) > 0 {
-        return Lowerer_lookup_func_ret_ty_ir(self, lw_ir_struct_name(left_ty) + "_" + sop);
+        return Lowerer_lookup_func_ret_ty_ir(self, lw_op_owner(left_ty) + "_" + sop);
     }
     var right_ty: IrType = Lowerer_infer_expr_type(self, right);
+    if g_lw_wide_on && lw_wide_kind_ir(right_ty) != 0 && !binop_eq(op, BinOp::Shl) && !binop_eq(op, BinOp::Shr) {
+        return IrType::Struct(lw_wide_struct(lw_wide_kind_ir(right_ty)));
+    }
     // CL10: a unit's operator (the dimension rule), or `2.0 * m` (`m.rmul`)
     var sop_plan: i64 = Lowerer_binop_plan(self, op, left_ty, right_ty);
     if sop_plan == 1 {
-        return Lowerer_lookup_func_ret_ty_ir(self, lw_ir_struct_name(left_ty) + "_" + binop_operator_method(op));
+        return Lowerer_lookup_func_ret_ty_ir(self, lw_op_owner(left_ty) + "_" + binop_operator_method(op));
+    }
+    if sop_plan == 4 {
+        return Lowerer_lookup_func_ret_ty_ir(self, lw_op_owner(left_ty) + "_" + binop_operator_method(op) + "_scalar");
     }
     if sop_plan == 2 {
-        return Lowerer_lookup_func_ret_ty_ir(self, lw_ir_struct_name(right_ty) + "_r" + binop_operator_method(op));
+        return Lowerer_lookup_func_ret_ty_ir(self, lw_op_owner(right_ty) + "_r" + binop_operator_method(op));
     }
     if sop_plan == 3 {
         return Lowerer_dim_result_ty(self, op, left_ty, right_ty);
@@ -28045,6 +29487,11 @@ fn lw_ctx_type_literals(e: Expr, t: Type, irt: IrType) -> Expr {
 /// `print` shows a u64 as unsigned, on every backend: through the Fides
 /// formatter (no runtime has an unsigned printer).
 fn Lowerer_emit_print(self: &mut Lowerer, value: i64, ty: IrType) -> i64 {
+    // Proposal 0010: a 128-bit integer prints as its decimal text
+    if g_lw_wide_on && lw_wide_kind_ir(ty) != 0 {
+        var ws: i64 = Lowerer_wide_text(self, value, lw_wide_kind_ir(ty));
+        return Lowerer_emit_inst(self, Inst::Print(ws, lw_ptr_u8()));
+    }
     if ir_type_eq(ty, IrType::U64) {
         match Lowerer_lookup_func_ret_type(self, "u64_to_str") {
             OptType::Some(_) => {
@@ -28069,6 +29516,10 @@ pub fn Lowerer_infer_unary_type(self: &Lowerer, op: UnaryOp, expr: Expr) -> IrTy
     if ir_type_is_float(t) || lw_plain_int(t) {
         return t;
     }
+    // Proposal 0010: `-a` and `~a` on a 128-bit integer give one
+    if g_lw_wide_on && lw_wide_kind_ir(t) != 0 {
+        return IrType::Struct(lw_wide_struct(lw_wide_kind_ir(t)));
+    }
     // BG156: `!b` on a bool is a bool (typed i64, C printed 1/0)
     match op {
         UnaryOp::Not => {
@@ -28082,6 +29533,11 @@ pub fn Lowerer_infer_unary_type(self: &Lowerer, op: UnaryOp, expr: Expr) -> IrTy
     // CL10: `-d` on a unit is the unit
     match op {
         UnaryOp::Neg => {
+            // AI9: `-a` served by a method `neg` has its type
+            var neg_o: str = lw_op_owner(t);
+            if str_len(neg_o) > 0 && !is_vec_type_name(neg_o) && Lowerer_struct_dim(self, neg_o) == 0 && Lowerer_has_function(self, neg_o + "_neg") {
+                return Lowerer_lookup_func_ret_ty_ir(self, neg_o + "_neg");
+            }
             var un: str = lw_ir_struct_name(t);
             if str_len(un) > 0 && Lowerer_struct_dim(self, un) != 0 {
                 return IrType::Struct(un);
@@ -28573,7 +30029,7 @@ fn lw_narrow_word(t: IrType) -> bool {
 /// table (the same as in src/lower.rs): a string result then prints and
 /// concatenates as a string. I64 for a method returning a number.
 fn lw_string_method_ret_ty(method: str) -> IrType {
-    if method == "push_str" || method == "to_string" || method == "trim" || method == "replace" || method == "char_at" || method == "to_uppercase" || method == "to_lowercase" || method == "repeat" || method == "clone" || method == "substring" {
+    if method == "push_str" || method == "to_string" || method == "trim" || method == "replace" || method == "char_at" || method == "to_upper" || method == "to_lower" || method == "to_uppercase" || method == "to_lowercase" || method == "repeat" || method == "clone" || method == "substring" {
         return IrType::Opaque("String");
     }
     if method == "is_empty" || method == "contains" || method == "starts_with" || method == "ends_with" {
@@ -28738,6 +30194,10 @@ pub fn Lowerer_lookup_func_ret_ty_ir(self: &Lowerer, name: str) -> IrType {
 /// (`return 1;`): convert it numerically, as `val x: f64 = 1;` does.
 pub fn Lowerer_coerce_return(self: &mut Lowerer, val: i64) -> i64 {
     var ret_ty: IrType = self.current_func.ret_ty;
+    // Proposal 0010: `return 1;` from a function that gives a 128-bit integer
+    if g_lw_wide_on && lw_wide_kind_ir(ret_ty) != 0 {
+        return Lowerer_wide_value(self, val, lw_wide_kind_ir(ret_ty));
+    }
     var val_ty: IrType = Lowerer_get_value_type(self, val);
     if ir_type_is_float(ret_ty) && ir_type_is_int(val_ty) {
         return Lowerer_lower_cast(self, val, val_ty, ret_ty);
@@ -28752,6 +30212,11 @@ pub fn Lowerer_coerce_return(self: &mut Lowerer, val: i64) -> i64 {
 /// the interpreter did not; the native backend read the integer's bits as the
 /// float (`val f: f64 = n` printed 0.000..., `half(5)` got 0.0).
 pub fn Lowerer_int_to_float_value(self: &mut Lowerer, val: i64, want: IrType) -> i64 {
+    // Proposal 0010: and a narrower integer where a 128-bit one is wanted
+    // is widened (Lowerer_wide_value)
+    if g_lw_wide_on && lw_wide_kind_ir(want) != 0 {
+        return Lowerer_wide_value(self, val, lw_wide_kind_ir(want));
+    }
     if !ir_type_is_float(want) {
         return val;
     }
@@ -29727,6 +31192,15 @@ pub fn Lowerer_infer_expr_ast_type(self: &Lowerer, expr: Expr) -> Type {
             // arithmetic on floats a float.
             var cfl: Type = Lowerer_infer_expr_ast_type(self, lw_box_expr_unbox(bl));
             var cfr: Type = Lowerer_infer_expr_ast_type(self, lw_box_expr_unbox(br));
+            // Proposal 0010: on a 128-bit integer, that type
+            if g_lw_wide_on {
+                if lw_wide_kind_ast(cfl) != 0 {
+                    return cfl;
+                }
+                if lw_wide_kind_ast(cfr) != 0 && !binop_eq(op, BinOp::Shl) && !binop_eq(op, BinOp::Shr) {
+                    return cfr;
+                }
+            }
             match cfl {
                 Type::Str => {
                     return Type::Str;
@@ -30917,12 +32391,15 @@ fn Lowerer_enum_lit_temp_type(self: &mut Lowerer, en: str, variant: str, args: V
                             var pi: i64 = 0;
                             while pi < ps.len() && pi < owned.len() {
                                 var ok: i64 = Lowerer_rc_kind(self, owned.get(pi));
-                                if ok == RC_STR || ok == RC_VEC || ok == RC_MAP || ok == RC_FN {
+                                // (a plain struct payload too, with
+                                // FID_OWN_PAYLOAD: the literal owns its copy)
+                                var ok_box: bool = lw_own_payload_on() && Lowerer_rc_is_mem_type(self, Lowerer_resolve_type(self, owned.get(pi)));
+                                if ok == RC_STR || ok == RC_VEC || ok == RC_MAP || ok == RC_FN || ok_box {
                                     match ps.get(pi).ty {
                                         Type::Named(pn) => {
                                             var ti: i64 = 0;
                                             while ti < ed.type_params.len() && ti < bound.len() {
-                                                if ed.type_params.get(ti) == pn && Lowerer_rc_kind(self, bound.get(ti)) == RC_NONE {
+                                                if ed.type_params.get(ti) == pn && Lowerer_rc_kind(self, bound.get(ti)) == RC_NONE && !(ok_box && Lowerer_rc_is_mem_type(self, Lowerer_resolve_type(self, bound.get(ti)))) {
                                                     bound.set(ti, owned.get(pi));
                                                 }
                                                 ti = ti + 1;
@@ -31080,11 +32557,12 @@ pub fn Lowerer_struct_operator_ty(self: &Lowerer, op: BinOp, left_ty: IrType) ->
     if str_len(m) == 0 {
         return "";
     }
-    var sname: str = lw_ir_struct_name(left_ty);
+    var sname: str = lw_op_owner(left_ty);
     if str_len(sname) == 0 || is_vec_type_name(sname) {
         return "";
     }
-    if Lowerer_has_function(self, sname + "_" + m) && Lowerer_struct_dim(self, sname) == 0 {
+    // (AI9: with a scalar form too, the operand decides: Lowerer_binop_plan)
+    if Lowerer_has_function(self, sname + "_" + m) && Lowerer_struct_dim(self, sname) == 0 && !Lowerer_has_function(self, sname + "_" + m + "_scalar") {
         return m;
     }
     return "";
@@ -31143,8 +32621,9 @@ fn lw_operand_fits(pt: IrType, ot: IrType) -> bool {
     if ir_type_is_int(pt) {
         return ir_type_is_int(ot);
     }
-    var ps: str = lw_ir_struct_name(pt);
-    var os: str = lw_ir_struct_name(ot);
+    // (AI9: the builtin Tensor is a type of its own here, as a struct is)
+    var ps: str = lw_op_owner(pt);
+    var os: str = lw_op_owner(ot);
     if str_len(ps) > 0 || str_len(os) > 0 {
         return ps == os;
     }
@@ -31172,19 +32651,24 @@ fn Lowerer_operator_fits(self: &Lowerer, sname: str, m: str, ot: IrType) -> bool
 
 /// How `a op b` lowers: 0 as a plain operator (or vecN's own path), 1 the
 /// left struct's method (`a.add(b)`), 2 the right struct's r-method
-/// (`b.rmul(a)`), 3 the dimension rule on units (Lowerer_lower_dim_operator).
+/// (`b.rmul(a)`), 3 the dimension rule on units (Lowerer_lower_dim_operator),
+/// 4 the left type's scalar method (`a.mul_scalar(k)`, AI9).
 pub fn Lowerer_binop_plan(self: &Lowerer, op: BinOp, left_ty: IrType, right_ty: IrType) -> i64 {
     var m: str = binop_operator_method(op);
     if str_len(m) == 0 {
         return 0;
     }
-    var lsn: str = lw_ir_struct_name(left_ty);
+    var lsn: str = lw_op_owner(left_ty);
     if str_len(lsn) > 0 {
         if is_vec_type_name(lsn) {
             return 0;
         }
         var has_m: bool = Lowerer_has_function(self, lsn + "_" + m);
         if Lowerer_struct_dim(self, lsn) == 0 {
+            // AI9: a number on the right of a method taking its own type
+            if Lowerer_has_function(self, lsn + "_" + m + "_scalar") && (!has_m || !Lowerer_operator_fits(self, lsn, m, right_ty)) && Lowerer_operator_fits(self, lsn, m + "_scalar", right_ty) {
+                return 4;
+            }
             if has_m {
                 return 1;
             }
@@ -31199,7 +32683,7 @@ pub fn Lowerer_binop_plan(self: &Lowerer, op: BinOp, left_ty: IrType, right_ty: 
         }
         return 3;
     }
-    var rsn: str = lw_ir_struct_name(right_ty);
+    var rsn: str = lw_op_owner(right_ty);
     if str_len(rsn) == 0 || is_vec_type_name(rsn) {
         return 0;
     }
@@ -31215,12 +32699,12 @@ pub fn Lowerer_binop_plan(self: &Lowerer, op: BinOp, left_ty: IrType, right_ty: 
 /// Lowerer_binop_plan with the right operand's type inferred only when it
 /// can matter (a literal on the right of a non-struct is never a struct).
 pub fn Lowerer_binop_plan_exprs(self: &Lowerer, op: BinOp, left_ty: IrType, right: Expr) -> i64 {
-    var lsn: str = lw_ir_struct_name(left_ty);
+    var lsn: str = lw_op_owner(left_ty);
     if str_len(lsn) > 0 {
         if is_vec_type_name(lsn) {
             return 0;
         }
-        if Lowerer_struct_dim(self, lsn) == 0 {
+        if Lowerer_struct_dim(self, lsn) == 0 && !Lowerer_has_function(self, lsn + "_" + binop_operator_method(op) + "_scalar") {
             if Lowerer_has_function(self, lsn + "_" + binop_operator_method(op)) {
                 return 1;
             }
@@ -31466,7 +32950,7 @@ fn Lowerer_compound_struct_assign(self: &mut Lowerer, name: str, op: AssignOp, e
         return false;
     }
     var target: Expr = Expr::Ident(name);
-    if str_len(lw_ir_struct_name(Lowerer_infer_expr_type(self, target))) == 0 {
+    if str_len(lw_op_owner(Lowerer_infer_expr_type(self, target))) == 0 {
         return false;
     }
     var value: Expr = Expr::Binary(assign_op_binop(op), Box::new(target), Box::new(expr));
@@ -31488,6 +32972,38 @@ fn Lowerer_compound_field_assign(self: &mut Lowerer, object: Expr, field: str, o
     var value: Expr = Expr::Binary(assign_op_binop(op), Box::new(place), Box::new(expr));
     Lowerer_lower_stmt_inner(self, Stmt::FieldAssign(object, field, AssignOp::Assign, value, line));
     return true;
+}
+
+/// AI9: the type name whose operator methods serve a value of type `ty`:
+/// the struct it is or points to, "Tensor" for the builtin tensor (its
+/// methods come from `impl Tensor` in stdlib/tensor.fd), or "".
+fn lw_op_owner(ty: IrType) -> str {
+    if ir_type_is_opaque_named(ty, "Tensor") {
+        return "Tensor";
+    }
+    return lw_ir_struct_name(ty);
+}
+
+/// AI9: the method an ordering comparison calls on a type that has one
+/// (typechecker.fd tc_cmp_method), "" for any other operator.
+fn lw_cmp_method(op: BinOp) -> str {
+    match op {
+        BinOp::Lt => {
+            return "lt";
+        }
+        BinOp::LtEq => {
+            return "le";
+        }
+        BinOp::Gt => {
+            return "gt";
+        }
+        BinOp::GtEq => {
+            return "ge";
+        }
+        _ => {
+        }
+    }
+    return "";
 }
 
 /// The struct a type is or points to, or "".
@@ -31592,6 +33108,8 @@ const RC_ARC: i64 = 9;
 /// type 0): it never drops them (a leak there, never a double free).
 /// false: dyn values are plain words, never freed, as before.
 const RC_DYN: i64 = 10;
+const RC_ARC_VEC: i64 = 11;
+const RC_ARC_STR: i64 = 12;
 const LOWER_DYN_OWN: bool = true;
 
 /// A temporary the current statement owns; `claimed` once it was kept.
@@ -31968,6 +33486,13 @@ pub fn Lowerer_rc_kind(self: &mut Lowerer, t0: Type) -> i64 {
             if n == "HashMap" {
                 return RC_MAP;
             }
+            if n == "ArcStr" {
+                return RC_ARC_STR;
+            }
+            // Monomorphized generic structs: ArcVec<T> becomes ArcVec__i64 etc.
+            if str_starts_with(n, "ArcVec") {
+                return RC_ARC_VEC;
+            }
         }
         Type::Generic(n, _) => {
             if n == "Vec" {
@@ -31987,6 +33512,9 @@ pub fn Lowerer_rc_kind(self: &mut Lowerer, t0: Type) -> i64 {
             }
             if n == "Arc" {
                 return RC_ARC;
+            }
+            if n == "ArcVec" {
+                return RC_ARC_VEC;
             }
         }
         // a tuple is a struct of its shape (its layout, Lowerer_key_tuple_ir)
@@ -32038,8 +33566,74 @@ pub fn Lowerer_rc_kind(self: &mut Lowerer, t0: Type) -> i64 {
         }
         i = i + 1;
     }
+    // A struct held where an enum's type parameter goes (`Option<P>`) is a
+    // heap copy the enum's word points at (Expr::EnumLit): the enum owns
+    // that copy even when P itself owns nothing (lw_own_payload_on)
+    if k == RC_NONE && lw_own_payload_on() && Lowerer_rc_boxed_payload(self, t) {
+        k = RC_MEM;
+    }
     HashMap_insert(self.own_kind_cache, key, k + 1);
     return k;
+}
+
+/// An enum whose type parameter holds a plain struct (`Option<P>`,
+/// `Result<P, E>`, `Option<i128>`) owns the heap copy its payload word
+/// points at, and frees it. Before, such an enum owned nothing and every
+/// copy was left allocated (16 bytes for an `Option::Some(p)` of a two-word
+/// struct). On by default since Dec 18 (verify-selfhost.sh gave the same
+/// failures with it on and off); FID_OWN_PAYLOAD=0 turns it off.
+var g_lw_own_payload: i64 = -1;
+
+fn lw_own_payload_on() -> bool {
+    if g_lw_own_payload < 0 {
+        g_lw_own_payload = 1;
+        val ev: str = p_getenv("FID_OWN_PAYLOAD");
+        if (ev as i64) != 0 {
+            if ev == "0" {
+                g_lw_own_payload = 0;
+            }
+        }
+    }
+    return g_lw_own_payload == 1;
+}
+
+/// Whether enum type `t` has a payload declared as one of its type
+/// parameters whose argument is a struct, an enum or a tuple: a payload
+/// held as a heap copy (Expr::EnumLit boxes it; Lowerer_rc_gen_param_payload
+/// copies and frees it).
+fn Lowerer_rc_boxed_payload(self: &Lowerer, t: Type) -> bool {
+    var name: str = lw_rc_type_name(t);
+    if name == "" {
+        return false;
+    }
+    var args: Vec<Type> = lw_rc_type_args(t);
+    if args.len() == 0 {
+        return false;
+    }
+    match Lowerer_lookup_enum(self, name) {
+        OptEnumDef::Some(ed) => {
+            var vi: i64 = 0;
+            while vi < ed.variants.len() {
+                match ed.variants.get(vi).data {
+                    OptParams::Some(ps) => {
+                        var pi: i64 = 0;
+                        while pi < ps.len() {
+                            if lw_rc_is_param(ps.get(pi).ty, ed.type_params) && Lowerer_rc_is_mem_type(self, Lowerer_resolve_type(self, lw_rc_subst(ps.get(pi).ty, ed.type_params, args))) {
+                                return true;
+                            }
+                            pi = pi + 1;
+                        }
+                    }
+                    OptParams::None => {
+                    }
+                }
+                vi = vi + 1;
+            }
+        }
+        OptEnumDef::None => {
+        }
+    }
+    return false;
 }
 
 /// The index of struct-like type `t` among those with generated functions.
@@ -32225,6 +33819,18 @@ pub fn Lowerer_rc_dup(self: &mut Lowerer, v: i64, t: Type) -> i64 {
         }
         return Lowerer_emit_inst(self, Inst::Call(sf, sa, IrType::I64, lw_rc_eff()));
     }
+    if k == RC_ARC_VEC {
+        var sa: Vec<i64> = Vec::new();
+        sa.push(Lowerer_rc_env(self));
+        sa.push(Lowerer_rc_as_i64(self, v));
+        return Lowerer_emit_inst(self, Inst::Call("ArcVec_dup", sa, IrType::I64, lw_rc_eff()));
+    }
+    if k == RC_ARC_STR {
+        var sa: Vec<i64> = Vec::new();
+        sa.push(Lowerer_rc_env(self));
+        sa.push(Lowerer_rc_as_i64(self, v));
+        return Lowerer_emit_inst(self, Inst::Call("ArcStr_dup", sa, IrType::I64, lw_rc_eff()));
+    }
     if k == RC_DYN {
         return Lowerer_dyn_glue_call(self, v, lw_dyn_trait_of(Lowerer_resolve_type(self, t)), true);
     }
@@ -32290,6 +33896,20 @@ pub fn Lowerer_rc_drop(self: &mut Lowerer, v: i64, t: Type) {
             sdf = "Arc_drop_t";
         }
         Lowerer_emit_inst(self, Inst::Call(sdf, sd, IrType::Void, lw_rc_eff()));
+        return;
+    }
+    if k == RC_ARC_VEC {
+        var sd: Vec<i64> = Vec::new();
+        sd.push(Lowerer_rc_env(self));
+        sd.push(Lowerer_rc_as_i64(self, v));
+        Lowerer_emit_inst(self, Inst::Call("ArcVec_drop_t", sd, IrType::Void, lw_rc_eff()));
+        return;
+    }
+    if k == RC_ARC_STR {
+        var sd: Vec<i64> = Vec::new();
+        sd.push(Lowerer_rc_env(self));
+        sd.push(Lowerer_rc_as_i64(self, v));
+        Lowerer_emit_inst(self, Inst::Call("ArcStr_drop_t", sd, IrType::Void, lw_rc_eff()));
         return;
     }
     if k == RC_MEM {
@@ -33286,6 +34906,11 @@ fn Lowerer_rc_gen_body(self: &mut Lowerer, p: i64, t: Type, dup: bool) {
                         var pi: i64 = 0;
                         while pi < ps.len() {
                             if Lowerer_rc_kind(self, lw_rc_subst(ps.get(pi).ty, ed.type_params, args)) != RC_NONE {
+                                any = true;
+                            }
+                            // a plain struct in a type parameter's place:
+                            // its heap copy (Lowerer_rc_boxed_payload)
+                            if lw_own_payload_on() && lw_rc_is_param(ps.get(pi).ty, ed.type_params) && Lowerer_rc_is_mem_type(self, Lowerer_resolve_type(self, lw_rc_subst(ps.get(pi).ty, ed.type_params, args))) {
                                 any = true;
                             }
                             pi = pi + 1;

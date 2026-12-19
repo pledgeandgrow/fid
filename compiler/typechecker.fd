@@ -944,6 +944,11 @@ pub struct TypeChecker {
     linear_structs: Vec<str>,
     send_structs: Vec<str>,
     sync_structs: Vec<str>,
+    // Closure expressions assigned directly to variables (val k = fn(...) => {...}),
+    // parallel vecs keyed by variable name. Used at spawn time to check that a
+    // closure passed as `spawn k(...)` has only @send captures (BG256).
+    closure_var_names: Vec<str>,
+    closure_var_exprs: Vec<Expr>,
     consumed_vars: Vec<str>,
     scope_linear_vars: Vec<LinearVarStack>,
     loop_depth: i64,
@@ -1230,7 +1235,7 @@ impl TypeChecker {
         // FC47: nothing of an earlier check
         tc_globals_reset();
         var tc: TypeChecker = TypeChecker {
-            scopes: Vec::new(), funcs: Vec::new(), structs: Vec::new(), enums: Vec::new(), enum_variants: Vec::new(), enum_type_params: Vec::new(), enum_tp_set: HashMap_new(), consts: Vec::new(), globals: Vec::new(), type_aliases: Vec::new(), methods: Vec::new(), current_type_params: Vec::new(), current_type_param_bounds: Vec::new(), skip_bodies: 0, scoped_structs: Vec::new(), methods_index: HashMap_new(), methods_indexed: 0, methods_hm: Vec::new(), sname_index: HashMap_new(), sname_indexed: 0, ename_index: HashMap_new(), ename_indexed: 0, ename_next: Vec::new(), ename_tail: HashMap_new(), func_generic_names: Vec::new(), func_generic_tps: Vec::new(), func_generic_bounds: Vec::new(), impl_pairs: Vec::new(), impl_tp_names: Vec::new(), impl_tp_lists: Vec::new(), value_param_names: Vec::new(), value_param_types: Vec::new(), traits: Vec::new(), trait_assoc_types: Vec::new(), trait_impl_assoc_bindings: Vec::new(), item_modules: Vec::new(), item_visibility: Vec::new(), field_visibility: Vec::new(), struct_modules: Vec::new(), current_module: "", errors: Vec::new(), warnings: Vec::new(), granted_caps: Vec::new(), strict_caps: false, func_effects: Vec::new(), ho_param_effects: Vec::new(), region_stack: Vec::new(), cap_verified: Vec::new(), current_func_name: OptString::None, reported_undefined: Vec::new(), ca6_scope_depth: 0, ca6_names: Vec::new(), ca6_lines: Vec::new(), func_effects_index: HashMap_new(), heap_alloc_index: HashMap_new(), ffi_reach_index: HashMap_new(), cap_bits_at: HashMap_new(), cap_pos_at: HashMap_new(), cap_names: Vec::new(), cap_calls: Vec::new(), ho_param_effects_index: HashMap_new(), cur_ho_params: Vec::new(), ho_fn_index: HashMap_new(), ho_fn_idx: Vec::new(), ho_fn_pnames: Vec::new(), item_modules_index: HashMap_new(), item_visibility_index: HashMap_new(), struct_modules_index: HashMap_new(), method_call_callers: Vec::new(), method_call_owners: Vec::new(), method_call_names: Vec::new(), current_return_types: Vec::new(), current_ret_ty: OptType::None, extern_fns: Vec::new(), current_self_type: OptString::None, sandbox_depth: 0, in_conserve: false, in_no_alloc: false, txn_depth: 0, struct_tp_names: Vec::new(), struct_tp_lists: Vec::new(), gpu_region_depth: 0, region_budgets: Vec::new(), region_lines: Vec::new(), var_alloc_lines: Vec::new(), linear_structs: Vec::new(), send_structs: Vec::new(), sync_structs: Vec::new(), consumed_vars: Vec::new(), scope_linear_vars: Vec::new(), loop_depth: 0, loop_kinds: Vec::new(), unsafe_depth: 0, checking_fn: "", thread_entries: Vec::new(), write_funcs: Vec::new(), write_globals: Vec::new(), write_lines: Vec::new(), read_funcs: Vec::new(), read_globals: Vec::new(), read_lines: Vec::new(), uninit_vars: Vec::new(), current_line: 0, val_vars_per_scope: Vec::new(), check_depth: 0, func_cache: HashMap_new(), private_fields: HashMap_new(), private_field_modules: Vec::new(), struct_cache: HashMap_new(), enum_cache: HashMap_new(), const_cache: HashMap_new(), global_cache: HashMap_new(), alias_cache: HashMap_new(), caches_built: false, field_default_at: HashMap_new(), field_default_exprs: Vec::new(), fn_pnames_at: HashMap_new(), fn_pnames: Vec::new(), fn_pdefaults: Vec::new(), deprecated_at: HashMap_new(), deprecated_msgs: Vec::new(), last_fn_names: HashMap_new(),
+            scopes: Vec::new(), funcs: Vec::new(), structs: Vec::new(), enums: Vec::new(), enum_variants: Vec::new(), enum_type_params: Vec::new(), enum_tp_set: HashMap_new(), consts: Vec::new(), globals: Vec::new(), type_aliases: Vec::new(), methods: Vec::new(), current_type_params: Vec::new(), current_type_param_bounds: Vec::new(), skip_bodies: 0, scoped_structs: Vec::new(), methods_index: HashMap_new(), methods_indexed: 0, methods_hm: Vec::new(), sname_index: HashMap_new(), sname_indexed: 0, ename_index: HashMap_new(), ename_indexed: 0, ename_next: Vec::new(), ename_tail: HashMap_new(), func_generic_names: Vec::new(), func_generic_tps: Vec::new(), func_generic_bounds: Vec::new(), impl_pairs: Vec::new(), impl_tp_names: Vec::new(), impl_tp_lists: Vec::new(), value_param_names: Vec::new(), value_param_types: Vec::new(), traits: Vec::new(), trait_assoc_types: Vec::new(), trait_impl_assoc_bindings: Vec::new(), item_modules: Vec::new(), item_visibility: Vec::new(), field_visibility: Vec::new(), struct_modules: Vec::new(), current_module: "", errors: Vec::new(), warnings: Vec::new(), granted_caps: Vec::new(), strict_caps: false, func_effects: Vec::new(), ho_param_effects: Vec::new(), region_stack: Vec::new(), cap_verified: Vec::new(), current_func_name: OptString::None, reported_undefined: Vec::new(), ca6_scope_depth: 0, ca6_names: Vec::new(), ca6_lines: Vec::new(), func_effects_index: HashMap_new(), heap_alloc_index: HashMap_new(), ffi_reach_index: HashMap_new(), cap_bits_at: HashMap_new(), cap_pos_at: HashMap_new(), cap_names: Vec::new(), cap_calls: Vec::new(), ho_param_effects_index: HashMap_new(), cur_ho_params: Vec::new(), ho_fn_index: HashMap_new(), ho_fn_idx: Vec::new(), ho_fn_pnames: Vec::new(), item_modules_index: HashMap_new(), item_visibility_index: HashMap_new(), struct_modules_index: HashMap_new(), method_call_callers: Vec::new(), method_call_owners: Vec::new(), method_call_names: Vec::new(), current_return_types: Vec::new(), current_ret_ty: OptType::None, extern_fns: Vec::new(), current_self_type: OptString::None, sandbox_depth: 0, in_conserve: false, in_no_alloc: false, txn_depth: 0, struct_tp_names: Vec::new(), struct_tp_lists: Vec::new(), gpu_region_depth: 0, region_budgets: Vec::new(), region_lines: Vec::new(), var_alloc_lines: Vec::new(), linear_structs: Vec::new(), send_structs: Vec::new(), sync_structs: Vec::new(), closure_var_names: Vec::new(), closure_var_exprs: Vec::new(), consumed_vars: Vec::new(), scope_linear_vars: Vec::new(), loop_depth: 0, loop_kinds: Vec::new(), unsafe_depth: 0, checking_fn: "", thread_entries: Vec::new(), write_funcs: Vec::new(), write_globals: Vec::new(), write_lines: Vec::new(), read_funcs: Vec::new(), read_globals: Vec::new(), read_lines: Vec::new(), uninit_vars: Vec::new(), current_line: 0, val_vars_per_scope: Vec::new(), check_depth: 0, func_cache: HashMap_new(), private_fields: HashMap_new(), private_field_modules: Vec::new(), struct_cache: HashMap_new(), enum_cache: HashMap_new(), const_cache: HashMap_new(), global_cache: HashMap_new(), alias_cache: HashMap_new(), caches_built: false, field_default_at: HashMap_new(), field_default_exprs: Vec::new(), fn_pnames_at: HashMap_new(), fn_pnames: Vec::new(), fn_pdefaults: Vec::new(), deprecated_at: HashMap_new(), deprecated_msgs: Vec::new(), last_fn_names: HashMap_new(),
         };
         // Push initial scope
         tc.scopes.push(Vec::new());
@@ -1421,6 +1426,10 @@ fn tc_deprecated_message(args: Vec<str>) -> str {
 /// bytes of a string (or printed as a number). A struct, or a reference to
 /// one, is an error that says how to show it.
 fn TypeChecker_check_fstring_part(self: &mut TypeChecker, t: Type) {
+    // Proposal 0010: a 128-bit integer shows as its decimal text
+    if tc_wide_kind(t) != 0 {
+        return;
+    }
     var name: str = "";
     match t {
         Type::Named(n) => {
@@ -1866,6 +1875,75 @@ fn tc_is_unsafe_fn(key: str) -> bool {
     return HashMap_get(g_tc_unsafe_fns, key) == 1;
 }
 
+/// AI9: the method an ordering comparison calls on a type that has one
+/// (`a < b` is `a.lt(b)`), "" for any other operator.
+pub fn tc_cmp_method(op: BinOp) -> str {
+    match op {
+        BinOp::Lt => {
+            return "lt";
+        }
+        BinOp::LtEq => {
+            return "le";
+        }
+        BinOp::Gt => {
+            return "gt";
+        }
+        BinOp::GtEq => {
+            return "ge";
+        }
+        _ => {
+        }
+    }
+    return "";
+}
+
+/// AI9: "Tensor" when `t` is the builtin tensor type in any of its
+/// spellings (`Tensor`, `Tensor<f32>`, `Tensor<f64, [2, 3]>`), else "".
+/// The builtin takes operator methods from an `impl Tensor` block
+/// (stdlib/tensor.fd) as a struct does.
+pub fn tc_tensor_name(t: Type) -> str {
+    match t {
+        Type::Named(n) => {
+            if n == "Tensor" {
+                return "Tensor";
+            }
+        }
+        Type::Generic(n, _) => {
+            if n == "Tensor" {
+                return "Tensor";
+            }
+        }
+        Type::ShapedTensor(_, _) => {
+            return "Tensor";
+        }
+        _ => {
+        }
+    }
+    return "";
+}
+
+/// AI9: the type name whose operator method serves `-a` or an ordering
+/// comparison of a value of type `t`: a struct that is no unit, or the
+/// builtin Tensor; "" when `t` is neither or has no method `m`.
+fn TypeChecker_operator_owner(self: &mut TypeChecker, t: Type, m: str) -> str {
+    var n: str = tc_tensor_name(t);
+    if str_len(n) == 0 {
+        match t {
+            Type::Named(sn) => {
+                if tc_is_struct(self, sn) && !tc_is_vec_type(sn) && tc_struct_dim(sn) == 0 && tc_wide_kind(t) == 0 && !TypeChecker_is_typed_string(self, t) {
+                    n = sn;
+                }
+            }
+            _ => {
+            }
+        }
+    }
+    if str_len(n) == 0 || TypeChecker_method_find(self, n, m) < 0 {
+        return "";
+    }
+    return n;
+}
+
 /// CL10: the method an arithmetic operator calls on a struct.
 pub fn tc_operator_method(op: BinOp) -> str {
     return binop_operator_method(op);
@@ -1961,7 +2039,19 @@ fn tc_assign_bitwise_symbol(op: AssignOp) -> str {
 /// `a.<op method>(b)`, or an error naming the method to write.
 fn TypeChecker_check_struct_operator(self: &mut TypeChecker, op: BinOp, sname: str, rt: Type) -> Type {
     var m: str = tc_operator_method(op);
+    // AI9: a number on the right of a type whose `add` takes its own type
+    // calls `add_scalar` (`t * 2.0` on a Tensor is `t.mul_scalar(2.0)`)
+    if !TypeChecker_struct_operator_fits(self, sname, m, rt) && TypeChecker_struct_operator_fits(self, sname, m + "_scalar", rt) {
+        var sc_info: MethodInfo = self.methods.get(TypeChecker_methods_at(self, sname)).val.get(TypeChecker_method_find(self, sname, m + "_scalar")).val;
+        TypeChecker_record_method_call(self, sname, m + "_scalar");
+        TypeChecker_warn_deprecated_method(self, sname, m + "_scalar");
+        return sc_info.ret_ty;
+    }
     var mei: i64 = TypeChecker_method_find(self, sname, m);
+    if mei < 0 && sname == "Tensor" {
+        self.errors.push("Type error (line " + int_to_str(self.current_line) + "): no operator `" + tc_operator_symbol(m) + "` on a Tensor here: the tensor operators are methods of stdlib/tensor.fd.\n    Fix: add `use tensor;` at the top of the file, or call the function (`p_tensor_add(a, b)`).");
+        return Type::Never;
+    }
     if mei < 0 {
         self.errors.push("Type error (line " + int_to_str(self.current_line) + "): no operator `" + tc_operator_symbol(m) + "` on struct '" + sname + "': it has no method `" + m + "`.\n    Fix: give it one, `impl " + sname + " { fn " + m + "(self: " + sname + ", other: " + sname + ") -> " + sname + " { ... } }`; `a " + tc_operator_symbol(m) + " b` then calls `a." + m + "(b)`.");
         return Type::Never;
@@ -2241,9 +2331,17 @@ fn TypeChecker_compound_struct_expr(self: &TypeChecker, target: str, op: AssignO
         OptType::Some(t) => {
             match TypeChecker_resolve_type(self, t) {
                 Type::Named(n) => {
-                    if tc_is_struct(self, n) && !TypeChecker_is_typed_string(self, Type::Named(n)) {
+                    if (tc_is_struct(self, n) || n == "Tensor") && !TypeChecker_is_typed_string(self, Type::Named(n)) {
                         return Expr::Binary(assign_op_binop(op), Box::new(Expr::Ident(target)), Box::new(e));
                     }
+                }
+                Type::Generic(gn, _) => {
+                    if gn == "Tensor" {
+                        return Expr::Binary(assign_op_binop(op), Box::new(Expr::Ident(target)), Box::new(e));
+                    }
+                }
+                Type::ShapedTensor(_, _) => {
+                    return Expr::Binary(assign_op_binop(op), Box::new(Expr::Ident(target)), Box::new(e));
                 }
                 _ => {
                 }
@@ -2648,6 +2746,19 @@ pub fn TypeChecker_register_program(self: &mut TypeChecker, program: Program, mo
             pi = pi + 1;
         }
         var ret_ty: Type = TypeChecker_resolve_type(self, ext.ret_ty);
+        // Proposal 0010: a 128-bit integer is two words here and `__int128`
+        // (or nothing, with MSVC) in C: it does not cross the boundary
+        var ext_wide: bool = tc_wide_kind(ret_ty) != 0;
+        var ewi: i64 = 0;
+        while ewi < param_types.len() {
+            if tc_wide_kind(param_types.get(ewi)) != 0 {
+                ext_wide = true;
+            }
+            ewi = ewi + 1;
+        }
+        if ext_wide {
+            self.errors.push("Type error: extern function '" + ext.pledge_name + "' takes or returns a 128-bit integer: i128 and u128 have no C form here\n    Fix: pass the two halves as u64 (`x as u64`, `(x >> 64) as u64`), or a pointer to them.");
+        }
         self.funcs.push(StringFuncSig_new(ext.pledge_name, FuncSig_new(param_types, ret_ty)));
         TypeChecker_set_item_module(self, ext.pledge_name, module);
         self.extern_fns.push(ext.pledge_name);
@@ -3748,7 +3859,7 @@ fn annotation_target_mask(name: str) -> i64 {
     if name == "event" || name == "emit" || name == "contract" {
         return 1;
     }
-    if name == "deterministic" || name == "conserve" || name == "gas" || name == "no-alloc" || name == "no-recursion" || name == "no-unbounded" || name == "no-indirect" || name == "requires-audit" || name == "bounded-stack" || name == "firmware" || name == "no-panic" || name == "crashfree" || name == "medical" || name == "safety-critical" || name == "autosar" || name == "dal-a" || name == "constant_time" || name == "realtime" || name == "differentiable" || name == "quantized" || name == "checkpoint" || name == "dp" || name == "shard" || name == "adapter" || name == "audit" || name == "simd" || name == "interrupt" || name == "kernel" || name == "shader" || name == "unsafe" || name == "test" || name == "allocator" || name == "sanitizer" || name == "sink" || name == "declassify" || name == "wrapping" || name == "panic_handler" || name == "deprecated" || name == "export" || name == "cold" || name == "must_use" || name == "no_grad" {
+    if name == "deterministic" || name == "conserve" || name == "gas" || name == "no-alloc" || name == "no-recursion" || name == "no-unbounded" || name == "no-indirect" || name == "requires-audit" || name == "bounded-stack" || name == "firmware" || name == "no-panic" || name == "crashfree" || name == "medical" || name == "safety-critical" || name == "autosar" || name == "dal-a" || name == "constant_time" || name == "realtime" || name == "differentiable" || name == "quantized" || name == "checkpoint" || name == "dp" || name == "shard" || name == "adapter" || name == "audit" || name == "simd" || name == "interrupt" || name == "kernel" || name == "shader" || name == "unsafe" || name == "test" || name == "allocator" || name == "sanitizer" || name == "sink" || name == "declassify" || name == "wrapping" || name == "panic_handler" || name == "deprecated" || name == "export" || name == "jni" || name == "cold" || name == "must_use" || name == "no_grad" {
         return 1;
     }
     if name == "linear" || name == "send" || name == "sync" || name == "repr" || name == "packed" || name == "derive" || name == "scoped" {
@@ -3771,6 +3882,12 @@ fn annotation_target_mask(name: str) -> i64 {
     // fn + param + local
     if name == "zeroize" {
         return 8;
+    }
+    // AI60: the shape of a buffer that is not a `Tensor` (reference §3.2),
+    // on a parameter, a function (its result), a local or a struct field;
+    // compiler/shapecheck.fd reads it
+    if name == "shape" {
+        return 15;
     }
     // CN79: a global's value per thread (the parser reads it on `var`;
     // `@cpu_local`, which nothing read, is rejected in check_one_annotation_fd)
@@ -16439,6 +16556,11 @@ pub fn TypeChecker_check_func(self: &mut TypeChecker, func: Func) {
             pi = pi + 1;
         }
     }
+    // XT70: the Java VM calls an `@jni` function with the JNIEnv pointer and
+    // the object (or class) before the method's own arguments
+    if func.params.len() < 2 && tc_has_annotation(func.annotations, "jni") {
+        self.errors.push("Type error (line " + int_to_str(func.line) + ", in '" + func.name + "'): @jni function '" + func.name + "' takes " + int_to_str(func.params.len()) + " of the two parameters every JNI native method receives: the JNIEnv pointer and the object (or class).\n    Fix: declare them first, `fn " + func.name + "(env: i64, this: i64, ...)`.");
+    }
     var saved_conserve: bool = self.in_conserve;
     self.in_conserve = tc_has_conserve(func);
     // Whether this body is @no-alloc (directly or through a composite like
@@ -18529,6 +18651,9 @@ pub fn TypeChecker_is_numeric(self: &TypeChecker, ty: Type) -> bool {
     if tc_is_char(ty) {
         return true;
     }
+    if tc_wide_kind(ty) != 0 {
+        return true;
+    }
     match ty {
         Type::Infer => {
             return true;
@@ -18577,6 +18702,9 @@ pub fn TypeChecker_is_numeric(self: &TypeChecker, ty: Type) -> bool {
 }
 
 pub fn TypeChecker_is_integer(self: &TypeChecker, ty: Type) -> bool {
+    if tc_wide_kind(ty) != 0 {
+        return true;
+    }
     match ty {
         Type::Infer => {
             return true;
@@ -18621,6 +18749,42 @@ pub fn TypeChecker_is_integer(self: &TypeChecker, ty: Type) -> bool {
         }
     }
     return false;
+}
+
+/// Proposal 0010: 1 for the built-in `i128`, 2 for `u128`, 0 for any other
+/// type. The parser writes the two as the structs `__I128` and `__U128` of
+/// stdlib/wide.fd; to the checks they are integers of 128 bits.
+pub fn tc_wide_kind(t: Type) -> i64 {
+    match t {
+        Type::Named(n) => {
+            if n == "__I128" {
+                return 1;
+            }
+            if n == "__U128" {
+                return 2;
+            }
+        }
+        Type::I128 => {
+            return 1;
+        }
+        Type::U128 => {
+            return 2;
+        }
+        _ => {
+        }
+    }
+    return 0;
+}
+
+/// A type as a message names it: `i128`/`u128` for the 128-bit integers.
+fn tc_wide_text(t: Type) -> str {
+    if tc_wide_kind(t) == 1 {
+        return "i128";
+    }
+    if tc_wide_kind(t) == 2 {
+        return "u128";
+    }
+    return type_to_str(t);
 }
 
 /// CN66: whether `t` is the type `char`.
@@ -18826,6 +18990,9 @@ pub fn int_rank(ty: Type) -> i64 {
         Type::Named(cn) => {
             if cn == "char" {
                 return 2;
+            }
+            if cn == "__I128" || cn == "__U128" {
+                return 4;
             }
             return 255;
         }
@@ -19340,6 +19507,30 @@ fn tc_cast_makes_raw_str(self: &TypeChecker, src: Type) -> bool {
 /// checked: the compiler's own modules and the trusted base are not either
 /// (tc_module_needs_unsafe).
 fn TypeChecker_check_cast(self: &mut TypeChecker, e: Expr, src: Type, dst: Type) {
+    // Proposal 0010: `as` takes a 128-bit integer to and from the other
+    // integer types (and bool, char) and the floats
+    if !tc_cast_type_unknown(src) && !tc_cast_type_unknown(dst) && (tc_wide_kind(src) != 0 || tc_wide_kind(dst) != 0) {
+        var wide_other: Type = src;
+        var wide_name: str = "u128";
+        if tc_wide_kind(src) != 0 {
+            wide_other = dst;
+            if tc_wide_kind(src) == 1 {
+                wide_name = "i128";
+            }
+        } else if tc_wide_kind(dst) == 1 {
+            wide_name = "i128";
+        }
+        // a float converts both ways (wide.fd `__i128_to_f64`,
+        // `__i128_from_f64`: toward zero, saturating, as reference §4.6)
+        if TypeChecker_is_float(self, wide_other) {
+            return;
+        }
+        if !TypeChecker_is_integer(self, wide_other) && !type_eq(wide_other, Type::Bool) && !tc_is_char(wide_other) {
+            self.errors.push("Type error: no cast between " + wide_name + " and " + type_to_str(wide_other) + "\n    Fix: `as` converts a 128-bit integer to and from the integer types and the floats only.");
+            return;
+        }
+        return;
+    }
     if !tc_module_needs_unsafe(self.current_module) || self.unsafe_depth > 0 {
         return;
     }
@@ -19530,6 +19721,9 @@ fn tc_int_bits(ty: Type) -> i64 {
             if cn == "char" {
                 return 32;
             }
+            if cn == "__I128" || cn == "__U128" {
+                return 128;
+            }
             return 0;
         }
         _ => {
@@ -19555,6 +19749,9 @@ fn tc_int_signed(ty: Type) -> bool {
         }
         Type::I128 => {
             return true;
+        }
+        Type::Named(sn) => {
+            return sn == "__I128";
         }
         _ => {
             return false;
@@ -20154,6 +20351,12 @@ pub fn TypeChecker_types_compatible(self: &TypeChecker, declared: Type, actual: 
     if type_eq(decl, Type::Infer) || type_eq(act, Type::Infer) {
         return true;
     }
+    // AI60: a shaped tensor is a tensor (its shape is then dynamic), and a
+    // plain tensor is given where a shape is declared (shapecheck.fd
+    // checks the shapes it knows)
+    if str_len(tc_tensor_name(decl)) > 0 && str_len(tc_tensor_name(act)) > 0 && (type_eq(decl, Type::Named("Tensor")) || type_eq(act, Type::Named("Tensor"))) {
+        return true;
+    }
     // CN43: `T::Item` of a concrete `T` is the type T's impl binds to it;
     // of a type parameter (or `Self` in a trait) it is abstract and matches
     // the same associated type, a type parameter or what is not yet known,
@@ -20334,6 +20537,21 @@ pub fn TypeChecker_types_compatible(self: &TypeChecker, declared: Type, actual: 
         if !(type_eq(decl, Type::Str) && !is_runtime_layer(self.current_module) && tc_unsafe_compiler_mode() == 2) {
             return true;
         }
+    }
+    // Proposal 0010: a 128-bit integer takes a narrower integer (the
+    // lowering widens it where it is stored). It becomes a narrower integer,
+    // a float, or the 128-bit type of the other signedness only where `as`
+    // says so, and no float becomes one.
+    var decl_wk: i64 = tc_wide_kind(decl);
+    var act_wk: i64 = tc_wide_kind(act);
+    if decl_wk != 0 || act_wk != 0 {
+        if decl_wk != 0 && act_wk != 0 {
+            return decl_wk == act_wk;
+        }
+        if decl_wk != 0 {
+            return TypeChecker_is_integer(self, act);
+        }
+        return false;
     }
     // Implicit widening
     if can_implicitly_widen(act, decl) {
@@ -24704,6 +24922,11 @@ fn TypeChecker_isolate_err(self: &TypeChecker, ty: Type, depth: i64) -> str {
             if name == "Vec" || name == "HashMap" || name == "Option" || name == "Result" {
                 return "";
             }
+            // ArcVec<T> and ArcStr cross threads by pointer (zero copy);
+            // they are shared, not copied, so isolation does not apply.
+            if name == "ArcVec" || name == "ArcStr" {
+                return "";
+            }
             // CN76: a user generic struct or enum, its fields and payloads
             // with these arguments put in (the lowering copies the
             // instance's owned parts as it does a plain struct's)
@@ -24976,6 +25199,14 @@ pub fn TypeChecker_is_send_type(self: &TypeChecker, ty: Type) -> bool {
             if name == "Arc" {
                 return args.len() == 1 && TypeChecker_is_sync_type(self, args.get(0));
             }
+            // ArcVec<T> crosses by pointer (zero copy): T must be @send.
+            // ArcStr is immutable text: always @send.
+            if name == "ArcVec" {
+                return args.len() == 1 && TypeChecker_is_send_type(self, args.get(0));
+            }
+            if name == "ArcStr" {
+                return true;
+            }
             if name == "Vec" || name == "HashMap" || name == "String" || name == "Channel" || name == "Mutex" || name == "Future" || name == "Option" || name == "Result" || name == "Box" {
                 var i: i64 = 0;
                 while i < args.len() {
@@ -25180,6 +25411,21 @@ pub fn TypeChecker_is_sync_type(self: &TypeChecker, ty: Type) -> bool {
                     }
                     i = i + 1;
                 }
+                return true;
+            }
+            // ArcVec<T> is @sync when T is @sync (shared by atomic count).
+            // ArcStr is immutable text: always @sync.
+            if name == "ArcVec" {
+                var i: i64 = 0;
+                while i < args.len() {
+                    if !TypeChecker_is_sync_type(self, args.get(i)) {
+                        return false;
+                    }
+                    i = i + 1;
+                }
+                return true;
+            }
+            if name == "ArcStr" {
                 return true;
             }
             return TypeChecker_aggregate_is_sync(self, name, args);
@@ -26047,6 +26293,16 @@ fn TypeChecker_check_stmt_inner(self: &mut TypeChecker, stmt: Stmt) {
             }
             var expr_ty: Type = TypeChecker_check_expr_with_hint(self, expr, hint);
             TypeChecker_consume_linear_in_expr(self, expr, line);
+            // BG256: remember closure expressions assigned to variables so
+            // that `spawn k(...)` can check the closure's captures are @send.
+            match expr {
+                Expr::Closure(_, _, _) => {
+                    self.closure_var_names.push(name);
+                    self.closure_var_exprs.push(expr);
+                }
+                _ => {
+                }
+            }
             // CN45: `var m = HashMap::new();` with no type is a
             // HashMap<str, i64>, as it was
             match ty {
@@ -27767,6 +28023,21 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
             // Time" would hide the unit's message
             // (test_frontend_units_compare_fail)
             if is_cmp && !binop_eq(op, BinOp::Eq) && !binop_eq(op, BinOp::Neq) {
+                // AI9: a type with `lt` / `le` / `gt` / `ge` orders by it
+                // (`a < b` on tensors is the tensor of 1.0 and 0.0)
+                var ai9_cm: str = tc_cmp_method(op);
+                var ai9_co: str = TypeChecker_operator_owner(self, lt_r, ai9_cm);
+                if str_len(ai9_co) > 0 {
+                    if !TypeChecker_struct_operator_fits(self, ai9_co, ai9_cm, rt_r) {
+                        if !type_eq(rt_r, Type::Never) {
+                            self.errors.push("Type error (line " + int_to_str(self.current_line) + "): `" + ai9_co + " " + tc_cmp_symbol(op) + " " + type_to_str(rt_r) + "`: `" + ai9_co + "." + ai9_cm + "` does not take " + type_to_str(rt_r) + ".\n    Fix: compare with the type `" + ai9_co + "." + ai9_cm + "` takes (self and one operand).");
+                        }
+                        return Type::Never;
+                    }
+                    var ai9_ci: MethodInfo = self.methods.get(TypeChecker_methods_at(self, ai9_co)).val.get(TypeChecker_method_find(self, ai9_co, ai9_cm)).val;
+                    TypeChecker_record_method_call(self, ai9_co, ai9_cm);
+                    return ai9_ci.ret_ty;
+                }
                 var cmp_un: str = tc_dim_struct_name(self, lt_r);
                 if str_len(cmp_un) > 0 && tc_struct_dim(cmp_un) != 0 {
                     if !type_eq(rt_r, lt_r) && !type_eq(rt_r, Type::Never) {
@@ -27886,9 +28157,20 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
             // `a.op(b)`; the lowering makes the same call
             if is_arith {
                 var cl10_left_struct: bool = false;
+                // AI9: the builtin Tensor takes its operators as a struct does
+                if str_len(tc_tensor_name(lt_r)) > 0 {
+                    return TypeChecker_check_struct_operator(self, op, "Tensor", rt_r);
+                }
+                if str_len(tc_tensor_name(rt_r)) > 0 && !type_eq(lt_r, Type::Never) {
+                    var ai9_r: Type = TypeChecker_check_right_struct_operator(self, op, lt_r, "Tensor", rt_r, box_expr_unbox(left));
+                    if !type_eq(ai9_r, Type::Infer) {
+                        return ai9_r;
+                    }
+                }
                 match lt_r {
                     Type::Named(oln) => {
-                        if !tc_is_vec_type(oln) && tc_is_struct(self, oln) && !TypeChecker_is_typed_string(self, lt_r) {
+                        // (proposal 0010: a 128-bit integer is a number)
+                        if !tc_is_vec_type(oln) && tc_is_struct(self, oln) && !TypeChecker_is_typed_string(self, lt_r) && tc_wide_kind(lt_r) == 0 {
                             // and on units, the dimension rule (CL10, section "units of measure")
                             return TypeChecker_check_struct_or_dim_operator(self, op, oln, lt_r, rt_r, box_expr_unbox(right));
                         }
@@ -27902,7 +28184,7 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
                 if !cl10_left_struct {
                     match rt_r {
                         Type::Named(orn) => {
-                            if !tc_is_vec_type(orn) && tc_is_struct(self, orn) && !TypeChecker_is_typed_string(self, rt_r) {
+                            if !tc_is_vec_type(orn) && tc_is_struct(self, orn) && !TypeChecker_is_typed_string(self, rt_r) && tc_wide_kind(rt_r) == 0 {
                                 var rres: Type = TypeChecker_check_right_struct_operator(self, op, lt_r, orn, rt_r, box_expr_unbox(left));
                                 if !type_eq(rres, Type::Infer) {
                                     return rres;
@@ -27957,8 +28239,18 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
             if type_eq(rt_eff, Type::Str) {
                 rt_eff = Type::I64;
             }
+            // Proposal 0010: a 128-bit integer and a float do not mix, and
+            // neither do i128 and u128: `as` says which the result is
+            if (tc_wide_kind(lt_eff) != 0 && (TypeChecker_is_float(self, rt_eff) || (tc_wide_kind(rt_eff) != 0 && tc_wide_kind(rt_eff) != tc_wide_kind(lt_eff)))) || (tc_wide_kind(rt_eff) != 0 && TypeChecker_is_float(self, lt_eff)) {
+                self.errors.push("Type error (line " + int_to_str(self.current_line) + "): `" + tc_binop_symbol(op) + "` on " + tc_wide_text(lt_eff) + " and " + tc_wide_text(rt_eff) + ": a 128-bit integer mixes only with integers of its own signedness or narrower ones\n    Fix: convert one side with `as` (`a as u128`, `(x as i64) as f64`).");
+                return Type::Never;
+            }
             if TypeChecker_is_numeric(self, lt_eff) && TypeChecker_is_numeric(self, rt_eff) {
                 if TypeChecker_is_integer(self, lt_eff) && TypeChecker_is_integer(self, rt_eff) {
+                    // a shift has its left operand's type
+                    if (binop_eq(op, BinOp::Shl) || binop_eq(op, BinOp::Shr)) && (tc_wide_kind(lt_eff) != 0 || tc_wide_kind(rt_eff) != 0) {
+                        return lt_eff;
+                    }
                     return wider_type(lt_eff, rt_eff);
                 }
                 if type_eq(lt_eff, Type::F64) || type_eq(rt_eff, Type::F64) {
@@ -27981,6 +28273,15 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
                     var neg_un: str = tc_dim_struct_name(self, TypeChecker_resolve_type(self, ty));
                     if str_len(neg_un) > 0 && tc_struct_dim(neg_un) != 0 {
                         return ty;
+                    }
+                    // AI9: `-a` on a type with a method `neg(self)`
+                    var ai9_no: str = TypeChecker_operator_owner(self, TypeChecker_resolve_type(self, ty), "neg");
+                    if str_len(ai9_no) > 0 {
+                        var ai9_ni: MethodInfo = self.methods.get(TypeChecker_methods_at(self, ai9_no)).val.get(TypeChecker_method_find(self, ai9_no, "neg")).val;
+                        if ai9_ni.has_self && ai9_ni.param_types.len() == 1 {
+                            TypeChecker_record_method_call(self, ai9_no, "neg");
+                            return ai9_ni.ret_ty;
+                        }
                     }
                     if !TypeChecker_is_numeric(self, ty) && !TypeChecker_is_reported(self, ty) {
                         self.errors.push("Type error: cannot negate " + type_to_str(ty) + "\n    Fix: negate numbers only (`-(x as i64)` for a value that converts to one); for a bool write `!x`.");
@@ -29398,10 +29699,11 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
             match box_expr_unbox(inner) {
                 Expr::Call(spawned, spawned_args) => {
                     self.thread_entries.push(spawned);
-                    // BG256 (decided Dec 1): a function value does not reach
-                    // another thread. `spawn k()` with k a local or global
-                    // holding a closure started a thread by the name "k"
-                    // ("Thread: unknown function 'k'", result 0).
+                    // BG256: `spawn k(...)` where k is a variable holding a
+                    // closure value: the closure crosses threads by its env
+                    // pointer (zero copy), so its captures must be @send.
+                    // Named functions (global fn declarations) are still
+                    // started by name and are fine.
                     var sp_value: bool = TypeChecker_is_local_var(self, spawned);
                     if !sp_value {
                         match TypeChecker_lookup_global_cache(self, spawned) {
@@ -29413,7 +29715,76 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
                         }
                     }
                     if sp_value {
-                        self.errors.push("Thread safety error (line " + int_to_str(self.current_line) + "): `spawn " + spawned + "(...)` starts the function value '" + spawned + "' on another thread; a function value is not @send (its type does not say what it captures).\n    Fix: spawn a named function (`spawn work(x)`) and pass what the closure captures as its arguments.");
+                        // A variable or global holding a function value: check
+                        // whether it is a closure whose captures are all @send.
+                        var vty_opt: OptType = TypeChecker_lookup(self, spawned);
+                        match vty_opt {
+                            OptType::Some(vty) => {
+                                match vty {
+                                    Type::Func(_, _) => {
+                                        // Look up the closure expression assigned to this variable.
+                                        var ci: i64 = 0;
+                                        var found_closure: bool = false;
+                                        while ci < self.closure_var_names.len() {
+                                            if self.closure_var_names.get(ci) == spawned {
+                                                found_closure = true;
+                                                break;
+                                            }
+                                            ci = ci + 1;
+                                        }
+                                        if found_closure {
+                                            // Check the closure's captures are @send.
+                                            TypeChecker_check_spawn_closure(self, self.closure_var_exprs.get(ci), 0);
+                                        } else {
+                                            // A function value whose closure we don't
+                                            // have (returned from another function,
+                                            // etc.): we cannot verify its captures,
+                                            // so reject conservatively.
+                                            self.errors.push("Thread safety error (line " + int_to_str(self.current_line) + "): `spawn " + spawned + "(...)` starts the function value '" + spawned + "' on another thread; a function value is not @send (its type does not say what it captures).\n    Fix: spawn a named function (`spawn work(x)`) and pass what the closure captures as its arguments.");
+                                        }
+                                    }
+                                    _ => {
+                                        // Not a function value: e.g. a local var
+                                        // of another type used as a callee -- this
+                                        // is a different error, reported elsewhere.
+                                    }
+                                }
+                            }
+                            OptType::None => {
+                                // sp_value is true because of a global variable
+                                // (TypeChecker_lookup_global_cache returned Some).
+                                // Check the global variable's type and closure.
+                                var gty_opt: OptType = TypeChecker_lookup_global_cache(self, spawned);
+                                match gty_opt {
+                                    OptType::Some(gty) => {
+                                        match gty {
+                                            Type::Func(_, _) => {
+                                                var ci: i64 = 0;
+                                                var found_closure: bool = false;
+                                                while ci < self.closure_var_names.len() {
+                                                    if self.closure_var_names.get(ci) == spawned {
+                                                        found_closure = true;
+                                                        break;
+                                                    }
+                                                    ci = ci + 1;
+                                                }
+                                                if found_closure {
+                                                    TypeChecker_check_spawn_closure(self, self.closure_var_exprs.get(ci), 0);
+                                                } else {
+                                                    self.errors.push("Thread safety error (line " + int_to_str(self.current_line) + "): `spawn " + spawned + "(...)` starts the function value '" + spawned + "' on another thread; a function value is not @send (its type does not say what it captures).\n    Fix: spawn a named function (`spawn work(x)`) and pass what the closure captures as its arguments.");
+                                                }
+                                            }
+                                            _ => {
+                                            }
+                                        }
+                                    }
+                                    OptType::None => {
+                                        // Assume it's a named function (global
+                                        // fn declaration), which is fine.
+                                    }
+                                }
+                            }
+                        }
                     }
                     // BG159: a thread or task started by name keeps at most
                     // 8 arguments in its block, on every compiled backend
@@ -29452,8 +29823,20 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
                             self.errors.push("Thread safety error (line " + int_to_str(self.current_line) + "): argument " + int_to_str(ai + 1) + " of the spawned call: " + arc_err + ".
     Fix: share only sync values through an Arc (numbers, bool, Mutex, channels, atomics, structs of such values), or put the value in a Mutex: Arc<Mutex<T>>.");
                         } else if !TypeChecker_is_send_type(self, aty) {
-                            self.errors.push("Thread safety error (line " + int_to_str(self.current_line) + "): argument " + int_to_str(ai + 1) + " of the spawned call has type " + type_to_str(aty) + ", which is not @send.
+                            // BG256: a closure value is @send if all its captures are @send;
+                            // TypeChecker_check_spawn_closure already verified this above.
+                            var is_func_ty: bool = false;
+                            match aty {
+                                Type::Func(_, _) => {
+                                    is_func_ty = true;
+                                }
+                                _ => {
+                                }
+                            }
+                            if !is_func_ty {
+                                self.errors.push("Thread safety error (line " + int_to_str(self.current_line) + "): argument " + int_to_str(ai + 1) + " of the spawned call has type " + type_to_str(aty) + ", which is not @send.
     Fix: pass a value (numbers, strings, structs of such values) or mark the struct @send.");
+                            }
                         } else {
                             // The thread gets a whole copy of the argument
                             // (or the argument itself, moved, when it is
@@ -30107,6 +30490,15 @@ pub fn TypeChecker_check_method_call(self: &mut TypeChecker, receiver: Expr, met
     // A type alias names the type it is for: `type Ints = Vec<i64>` calls
     // Vec's methods (reference §2.8)
     recv_ty = TypeChecker_resolve_type(self, recv_ty);
+    // AI60: a shaped tensor has the methods of `impl Tensor`
+    if str_len(tc_tensor_name(recv_ty)) > 0 {
+        recv_ty = Type::Named("Tensor");
+        // AI9: `a @ k` with a number (a Tensor parameter takes a word)
+        if method == "matmul" && arg_types.len() == 1 && TypeChecker_is_numeric(self, arg_types.get(0)) {
+            self.errors.push("Type error (line " + int_to_str(self.current_line) + "): `Tensor @ " + type_to_str(arg_types.get(0)) + "`: the matrix product takes two tensors.\n    Fix: write `a * k` to multiply every element by a number.");
+            return Type::Never;
+        }
+    }
     // RT6: the first push onto an untyped `Vec::new()` types it
     recv_ty = TypeChecker_rt6_note_push(self, receiver, recv_ty, method, arg_types);
     if self.region_budgets.len() > 0 {
@@ -36020,6 +36412,10 @@ fn tc_is_cmp_op(op: BinOp) -> bool {
 /// The struct or enum a comparison operand is (through a reference), or ""
 /// for anything else (numbers, strings, Vec, HashMap, String, unknown).
 fn tc_cmp_user_type(self: &TypeChecker, t: Type) -> str {
+    // Proposal 0010: a 128-bit integer orders as a number
+    if tc_wide_kind(t) != 0 {
+        return "";
+    }
     var n: str = "";
     match t {
         Type::Named(nn) => {

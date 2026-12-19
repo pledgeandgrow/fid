@@ -1,0 +1,147 @@
+// Native runtime memory: memmove's forward, backward-overlap and disjoint
+// paths against a byte-at-a-time oracle. Offsets 0..8, overlaps 1..24 and
+// lengths around 8/16/32 bytes cover equal and unequal alignment, vector
+// blocks, word/head/tail loops, both ends of the allocation and guard bytes.
+// Needs native FFI (the interpreter reports that extern "C" is unavailable).
+// Expected output:
+// backward 3240 bad 0
+// forward 3240 bad 0
+// disjoint 3240 bad 0
+// same/zero 19 bad 0
+// done
+
+extern "C" include "<string.h>" {
+    fn memmove(dst: i64, src: i64, n: i64) -> i64;
+}
+
+@unsafe
+fn ldb(a: i64) -> i64 {
+    var p: *mut u8 = a;
+    var v: i64 = 0;
+    unsafe { v = *p; }
+    return v;
+}
+
+@unsafe
+fn stb(a: i64, v: i64) {
+    var p: *mut u8 = a;
+    unsafe { *p = v; }
+}
+
+@unsafe
+fn fill(p: i64) {
+    var i: i64 = 0;
+    while i < 512 {
+        stb(p + i, 1 + (i * 37) % 251);
+        i = i + 1;
+    }
+}
+
+// SAFETY: every caller passes byte ranges inside its 512-byte allocation.
+@unsafe
+fn oracle(p: i64, dst: i64, src: i64, n: i64) {
+    if dst > src && dst < src + n {
+        var i: i64 = n;
+        while i > 0 {
+            i = i - 1;
+            stb(p + dst + i, ldb(p + src + i));
+        }
+    } else {
+        var j: i64 = 0;
+        while j < n {
+            stb(p + dst + j, ldb(p + src + j));
+            j = j + 1;
+        }
+    }
+}
+
+@unsafe
+fn one(a: i64, b: i64, dst: i64, src: i64, n: i64) -> i64 {
+    fill(a);
+    fill(b);
+    if memmove(a + dst, a + src, n) != a + dst {
+        return 1;
+    }
+    oracle(b, dst, src, n);
+    var i: i64 = 0;
+    while i < 512 {
+        if ldb(a + i) != ldb(b + i) {
+            println(f"memmove mismatch dst={dst} src={src} n={n} byte={i}: {ldb(a + i)} != {ldb(b + i)}");
+            return 1;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn lengths() -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    out.push(0);
+    out.push(1);
+    out.push(7);
+    out.push(8);
+    out.push(9);
+    out.push(15);
+    out.push(16);
+    out.push(17);
+    out.push(24);
+    out.push(31);
+    out.push(32);
+    out.push(33);
+    out.push(40);
+    out.push(65);
+    out.push(129);
+    return out;
+}
+
+@unsafe
+fn main() -> i64 {
+    val a: i64 = p_malloc(512);
+    val b: i64 = p_malloc(512);
+    val lens: Vec<i64> = lengths();
+    var back: i64 = 0;
+    var forward: i64 = 0;
+    var disjoint: i64 = 0;
+    var cases: i64 = 0;
+    var delta: i64 = 1;
+    while delta <= 24 {
+        var off: i64 = 0;
+        while off <= 8 {
+            var li: i64 = 0;
+            while li < lens.len() {
+                val n: i64 = lens.get(li);
+                back = back + one(a, b, off + delta, off, n);
+                forward = forward + one(a, b, off, off + delta, n);
+                disjoint = disjoint + one(a, b, 256, off, n);
+                cases = cases + 1;
+                li = li + 1;
+            }
+            off = off + 1;
+        }
+        delta = delta + 1;
+    }
+    println(f"backward {cases} bad {back}");
+    println(f"forward {cases} bad {forward}");
+    println(f"disjoint {cases} bad {disjoint}");
+    var other: i64 = 0;
+    var li: i64 = 0;
+    while li < lens.len() {
+        val n: i64 = lens.get(li);
+        other = other + one(a, b, 80, 80, n);
+        li = li + 1;
+    }
+    // Zero bytes at the end must not touch the guard or dereference an end
+    // pointer. The normal cases already exercise zero at several alignments.
+    other = other + one(a, b, 512, 512, 0);
+    other = other + one(a, b, 511, 511, 0);
+    other = other + one(a, b, 0, 511, 0);
+    other = other + one(a, b, 511, 0, 0);
+    println(f"same/zero {lens.len() + 4} bad {other}");
+    p_free(a);
+    p_free(b);
+    println("done");
+    if back + forward + disjoint + other != 0 {
+        return 1;
+    }
+    return 0;
+}

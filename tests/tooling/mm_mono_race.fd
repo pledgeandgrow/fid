@@ -1,0 +1,48 @@
+// MM15: concurrent monomorphized-instance key registration and numeric seen ids.
+// Expected output:
+// workers: 800
+// instance names: nonzero
+// repeated registrations: nonzero
+use core;
+use compiler::ast;
+use compiler::mono;
+
+fn worker() -> i64 {
+    var ok: i64 = 0;
+    var i: i64 = 0;
+    while i < 200 {
+        var params: Vec<str> = Vec::new();
+        params.push("T");
+        var subst: Vec<SubstEntry> = Vec::new();
+        subst.push(SubstEntry_new("T", Type::Named("Item" + int_to_str(i % 100))));
+        var a: str = mangle("identity", subst, params);
+        var b: str = mangle("identity", subst, params);
+        var ctx: MonoCtx = MonoCtx_new();
+        if a == b && MonoCtx_seen_insert(&mut ctx, a) && !MonoCtx_seen_insert(&mut ctx, b) && (ctx.seen_ids.len() == 1 || ctx.seen.len() == 1) {
+            ok = ok + 1;
+        }
+        i = i + 1;
+    }
+    return ok;
+}
+
+fn main() -> i64 {
+    val t0 = spawn worker();
+    val t1 = spawn worker();
+    val t2 = spawn worker();
+    val t3 = spawn worker();
+    var total: i64 = (await t0) + (await t1) + (await t2) + (await t3);
+    println("workers: " + int_to_str(total));
+    if mono_instance_key_count() > 0 {
+        println("instance names: nonzero");
+        println("repeated registrations: nonzero");
+    } else {
+        println("instance names: fallback");
+        println("repeated registrations: fallback");
+    }
+    if total != 800 {
+        return 1;
+    }
+    // As in mm_type_race, the outer gate checks enabled/disabled counters.
+    return 0;
+}

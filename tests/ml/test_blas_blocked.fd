@@ -1,0 +1,206 @@
+// AI15 / AI18: the blocked f32 GEMM of stdlib/blas.fd (packed panels, the
+// 8 x 8 micro-kernel, blocks over k, rows and columns) against the plain
+// i, j, p loop it must reproduce: every element is the sum over p of
+// A[i][p] * B[p][j] in ascending p from 0.0, one f32 rounding per multiply
+// and per add. The comparison is of bits, not within a tolerance, on:
+//
+//   blas_fides_sgemm_ref   one thread, Vec<f32> in and out
+//   blas_fides_sgemm_par   the work pool of stdlib/parallel.fd
+//   blas_fides_sgemm_raw, blas_fides_sgemm_raw_par   raw f32 arrays
+//   blas_sgemm_range's fallback (B a view into a longer Vec), under
+//   FIDES_BLAS=none or with no library found
+//
+// The shapes cross every block edge: m and n below, at and past 8 (the
+// panels), k past 256 (BLAS_KC), m past 384 (BLAS_MC) and past 64 (a block
+// of rows of the pool), n past 4096 (BLAS_NC); alpha and beta other than 1
+// and 0. They are kept thin (the other dimensions 1 or 2) for `fid run`. The last line before PASS is a digest of every result, the same on
+// run, ccompile and emit and for any FIDES_THREADS.
+use ml_oracle;
+use simd;
+use blas;
+use parallel;
+
+var g_lcg: i64 = 88172645463325252;
+@wrapping
+fn lcg_next() -> f32 {
+    g_lcg = g_lcg * 6364136223846793005 + 1442695040888963407;
+    val v: i64 = (g_lcg >> 40) & 0xFFFFFF;
+    return (((v as f64) - 8388608.0) / 8388608.0) as f32;
+}
+
+fn fill(n: i64) -> Vec<f32> {
+    var v: Vec<f32> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        v.push(lcg_next());
+        i = i + 1;
+    }
+    return v;
+}
+
+// The plain loop: what the kernel must give, bit for bit.
+fn plain(m: i64, n: i64, k: i64, alpha: f32, a: &Vec<f32>, b: &Vec<f32>, b_off: i64, beta: f32,
+        c: &Vec<f32>, always_beta: bool) -> Vec<f32> {
+    var r: Vec<f32> = Vec::new();
+    var i: i64 = 0;
+    while i < m {
+        var j: i64 = 0;
+        while j < n {
+            var sum: f32 = 0.0 as f32;
+            var p: i64 = 0;
+            while p < k {
+                sum = sum + a.get(i * k + p) * b.get(b_off + p * n + j);
+                p = p + 1;
+            }
+            if beta == (0.0 as f32) && !always_beta {
+                r.push(alpha * sum);
+            } else {
+                r.push(alpha * sum + beta * c.get(i * n + j));
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return r;
+}
+
+@wrapping
+fn raw_of(v: &Vec<f32>) -> i64 {
+    var p: i64 = 0;
+    // SAFETY: room for v.len() f32, each written below; freed by its user
+    unsafe {
+        p = p_malloc(v.len() * 4 + 64);
+    }
+    var i: i64 = 0;
+    while i < v.len() {
+        // SAFETY: element i of the block
+        unsafe {
+            *((p + i * 4) as *mut f32) = v.get(i);
+        }
+        i = i + 1;
+    }
+    return p;
+}
+
+@wrapping
+fn vec_of(p: i64, n: i64) -> Vec<f32> {
+    var v: Vec<f32> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        var x: f32 = 0.0 as f32;
+        // SAFETY: element i of a block of n f32
+        unsafe {
+            x = *((p + i * 4) as *mut f32);
+        }
+        v.push(x);
+        i = i + 1;
+    }
+    return v;
+}
+
+var g_digest: i64 = 1469598103934665603;
+
+@wrapping
+fn same_bits(r: &mut MlReport, id: str, got: &Vec<f32>, want: &Vec<f32>) {
+    if got.len() != want.len() {
+        mlo_bad(r, id + "/len", int_to_str(got.len()), int_to_str(want.len()));
+        return;
+    }
+    var bad: i64 = -1;
+    var i: i64 = 0;
+    while i < got.len() {
+        val g: i64 = f32_bits(got.get(i));
+        g_digest = (g_digest ^ g) * 1099511628211;
+        if g != f32_bits(want.get(i)) && bad < 0 {
+            bad = i;
+        }
+        i = i + 1;
+    }
+    if bad >= 0 {
+        mlo_bad(r, id + "[" + int_to_str(bad) + "]", int_to_str(f32_bits(got.get(bad))),
+            int_to_str(f32_bits(want.get(bad))));
+    } else {
+        mlo_ok(r);
+    }
+}
+
+// `all`: also the raw entries and blas_sgemm_range (not for the widest
+// shapes: `fid run` is slow on long Vecs).
+fn one(r: &mut MlReport, m: i64, n: i64, k: i64, alpha: f32, beta: f32, all: bool) {
+    val id: str = int_to_str(m) + "x" + int_to_str(n) + "x" + int_to_str(k);
+    val a: Vec<f32> = fill(m * k);
+    val pad: i64 = 3;
+    val bl: Vec<f32> = fill(pad + k * n);
+    var b: Vec<f32> = Vec::new();
+    var i: i64 = 0;
+    while i < k * n {
+        b.push(bl.get(pad + i));
+        i = i + 1;
+    }
+    val c: Vec<f32> = fill(m * n);
+    val want: Vec<f32> = plain(m, n, k, alpha, &a, &b, 0, beta, &c, false);
+    val got: Vec<f32> = blas_fides_sgemm_ref(m, n, k, alpha, &a, &b, beta, &c);
+    same_bits(r, id + "/ref", &got, &want);
+    val gotp: Vec<f32> = blas_fides_sgemm_par(m, n, k, alpha, &a, &b, beta, &c);
+    same_bits(r, id + "/par", &gotp, &want);
+    if !all {
+        return;
+    }
+    // C = C + A * B on raw arrays, C starting from zeros: alpha 1, beta 0
+    val zeros: Vec<f32> = Vec::filled(m * n, 0.0 as f32);
+    val want1: Vec<f32> = plain(m, n, k, 1.0 as f32, &a, &b, 0, 0.0 as f32, &zeros, false);
+    val ra: i64 = raw_of(&a);
+    val rb: i64 = raw_of(&b);
+    val rc: i64 = raw_of(&zeros);
+    val rd: i64 = raw_of(&zeros);
+    // SAFETY: blocks of m * k, k * n and m * n f32 made above
+    unsafe {
+        blas_fides_sgemm_raw(m, n, k, ra, rb, rc);
+        blas_fides_sgemm_raw_par(m, n, k, ra, rb, rd);
+    }
+    val gr: Vec<f32> = vec_of(rc, m * n);
+    val grp: Vec<f32> = vec_of(rd, m * n);
+    same_bits(r, id + "/raw", &gr, &want1);
+    same_bits(r, id + "/rawpar", &grp, &want1);
+    // SAFETY: the four blocks of raw_of, not used after this
+    unsafe {
+        p_free(ra);
+        p_free(rb);
+        p_free(rc);
+        p_free(rd);
+    }
+    if !blas_available() {
+        val wantr: Vec<f32> = plain(m, n, k, alpha, &a, &bl, pad, beta, &c, true);
+        val gotr: Vec<f32> = blas_sgemm_range(m, n, k, alpha, &a, &bl, pad, beta, &c);
+        same_bits(r, id + "/range", &gotr, &wantr);
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("blas_blocked");
+    val one_f: f32 = 1.0 as f32;
+    val zero: f32 = 0.0 as f32;
+    one(&mut r, 1, 1, 1, one_f, zero, true);
+    one(&mut r, 3, 5, 2, one_f, zero, true);
+    one(&mut r, 8, 8, 8, one_f, zero, true);
+    one(&mut r, 7, 9, 5, 0.5 as f32, 0.25 as f32, true);
+    one(&mut r, 9, 7, 11, one_f, zero, true);
+    one(&mut r, 16, 24, 3, 1.5 as f32, zero, true);
+    one(&mut r, 17, 23, 9, one_f, (0.0 - 0.75) as f32, true);
+    // k past one block of BLAS_KC (256) and past two
+    one(&mut r, 1, 2, 259, one_f, zero, true);
+    one(&mut r, 2, 1, 515, 0.5 as f32, 2.0 as f32, true);
+    // rows past a block of the pool (64) and past BLAS_MC (384)
+    one(&mut r, 131, 2, 1, one_f, zero, true);
+    one(&mut r, 386, 1, 2, 0.25 as f32, one_f, true);
+    // columns past a block of packed panels of the pool (128) and past
+    // BLAS_NC (4096)
+    one(&mut r, 1, 131, 2, one_f, zero, true);
+    one(&mut r, 1, 4098, 1, one_f, zero, false);
+    // nothing to do
+    one(&mut r, 0, 4, 3, one_f, zero, true);
+    one(&mut r, 4, 0, 3, one_f, zero, true);
+    one(&mut r, 4, 3, 0, one_f, 0.5 as f32, true);
+    print("DIGEST " + int_to_str(g_digest) + "\n");
+    return mlo_finish(&r);
+}

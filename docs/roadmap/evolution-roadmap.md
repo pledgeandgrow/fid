@@ -90,6 +90,14 @@ Two costs come on top of every entry:
       static region/unique types rather than a run-time uniqueness scan,
       values held in struct fields (typed channels that can own
       aggregates), and the stdlib audit.
+      Dec 17: the static-uniqueness leftover was picked into batch 1 of
+      optional-roadmap.md (B1.3). Its analysis: `@linear` types (§8.7)
+      already implement most of uniqueness (a linear value moves rather
+      than copies and is consumed exactly once); what separates linearity
+      from Pony's `iso` is that a unique value can be lent out and become
+      unique again when the borrow ends. The proposal question is whether
+      `unique` is a mode on ordinary types or a wrapper type in the
+      spirit of sync.fd's `Mutex<T>`.
       Nov 29: the globals clause is now partly closed -- the CN52 read
       side checks reads of written globals from threads on both backends,
       with `unsafe` as the documented publish-before-spawn escape, and
@@ -174,6 +182,20 @@ Two costs come on top of every entry:
       recovering from a panic the same way on four backends: a dead task
       leaves memory, owner counts and held locks behind.
       First version: 3-4 weeks. Solid: 2-3 months.
+      Dec 17: picked into batch 1 of optional-roadmap.md (B1.1), whose
+      analysis adds: CN74's semantic decision must land first (the same
+      panic behaviour on every backend); EV6's atomic owner counts are
+      what make isolation sound at all; and per-task arenas (0005,
+      decision D2) are the cheap teardown — a task whose heap is one
+      arena is freed in one step, locks included if arena-scoped.
+      Common-Lisp restarts were considered and rejected for isolation:
+      they repair errors, not corruption.
+      Dec 17 (later): CN74's decision landed as proposal 0012 with its
+      interpreter leg — the precondition this entry waited on. The
+      supervisor's interface exists (`task_panicked`); what a
+      supervision tree still needs is the C/native legs of 0012, then
+      restart policy as a library (no new syntax: a supervisor is a
+      task that observes and re-spawns).
 
 - [ ] EV11. Generational references (L). From Vale.
       A reference that can be stored, checked cheaply on each use: an
@@ -500,6 +522,13 @@ predictable native code. These parts fit Fides:
       First version (module hashes in stamps and the pure-test cache):
       2-3 weeks. Solid (dependency identity and semantic rename): 1-2
       months.
+      Dec 17: picked into batch 1 of optional-roadmap.md (B1.5), with a
+      scope warning the scan makes explicit: content addressing fixes
+      identity, not determinism. The byte-instability
+      serve-fncache-check.sh showed is a correctness bug in the writers
+      (ml-determinism.md and the MM track own that half); this goal is
+      the other half — given deterministic serialization, stop
+      invalidating work for reasons that are not semantic.
 
 - [ ] EV28. Typed service boundaries (M-L). From Unison's typed service
       calls, without mobile computation.
@@ -524,6 +553,59 @@ Not proposed: moving arbitrary computations between machines, typed durable
 storage of closures, or a managed cloud. Those are Unison's own central
 bets and would make Fides a different product. EV26 is the cheapest idea
 to adopt; EV25 is the largest and needs a proposal before any code.
+
+## Added Dec 17 2026 — from the optional-roadmap scan
+
+These two were picked into batch 1 of
+[optional-roadmap.md](optional-roadmap.md) (B1.2, B1.4), where the longer
+analysis lives. Both exploit analysis the compiler already does rather
+than adding machinery.
+
+- [ ] EV30. A loop-independence contract (surface S, vectorizer M-L).
+      From Fortran's `do concurrent`.
+      The measured problem: `nbody` loses about 7x and `spectral` 3.8x to
+      Rust on the native backends (benchmarks.md, known weak spots), and
+      OP22 records "reductions are never vectorized, and checked `+`
+      lanes hold the vectorizer back". Every addition carries overflow
+      control flow and every index a bounds check, in every build, and
+      control flow is what the vectorizer cannot see through. The
+      contract: the programmer declares a loop's iterations independent
+      and the compiler may reorder, vectorize and parallelize. Fides
+      cannot copy Fortran's unsoundness (a violating loop is undefined
+      behavior there); the sound first version is verify-and-reject —
+      the compiler proves independence for counted loops over disjoint
+      Vec index ranges and rejects what it cannot prove — with
+      speculate-and-bail (run-time overlap tests, scalar fallback) as a
+      possible later widening. The arithmetic half is backend work, not
+      language work: vectorizing checked `+` means masking overflow
+      lanes and re-running scalar on detection. Unblocks OP22/TG11
+      rather than replacing them.
+      First version (surface plus the verifier for the counted-loop
+      shapes the lost benchmarks use): 2-3 weeks. Solid (vectorized
+      checked arithmetic on pe_ir and nat, conformance tests): 2-3
+      months. Write a design proposal first.
+
+- [ ] EV31. Range types (M). From Ada (`type Percent is range 0..100`).
+      The compiler already computes value ranges: compiler/checks.fd's
+      range analysis is what drops dead bounds and overflow checks
+      (EV5 step 1 uses it for `@crashfree`). Range types expose the same
+      information in the type system: `i64 in 0..100` cannot be out of
+      range, construction is the only checked point, widening is free and
+      narrowing is checked; indexing a Vec with an index typed in its
+      bounds loses its bounds check because the type says so, not because
+      the optimizer got lucky. Converts run-time panics into compile-time
+      errors, which positioning.md names as what the checks do not give
+      today. The proposal must settle the conversion rules, arithmetic on
+      ranged values (range propagation as in Ada, or fallback to the base
+      type), and the ergonomics question: a library `Ranged<i64, 0, 100>`
+      over const generics is nearly possible today but unergonomic by
+      construction while operators cannot be overloaded — language
+      feature versus library-plus-operators is a real design decision,
+      not a detail (optional-roadmap.md scan row C++/operator-overloading
+      is OPEN for the same reason).
+      First version (typechecker surface, conversions, check elimination
+      through checks.fd): about a month. Solid: 2-3 months. Write a
+      design proposal first.
 
 ## Totals
 
@@ -592,7 +674,7 @@ to adopt; EV25 is the largest and needs a proposal before any code.
 
 ### G. Runtime behaviour: panics, tasks, errors (CN73–CN80) (cons)
 
-- [ ] CN74. A task that panics is an error at its `await` (L).
+- [>] CN74. A task that panics is an error at its `await` (L).
       Today: reference §8.2: a panic "is never caught and never confined
       to the task or thread that raised it: a panic in a spawned task ends
       the whole program as one in `main` does"; nothing unwinds. RT15
@@ -603,3 +685,20 @@ to adopt; EV25 is the largest and needs a proposal before any code.
       scope` cancels its other tasks, while a panic on the main thread
       still ends the program; or this entry records why the abort rule
       stays, and status.md's Limits say what a service must do instead.
+      Dec 17: the semantic decision is proposal 0012 (containment +
+      propagation at `await` + observation without propagation +
+      Trio-nursery `spawn scope`; detached tasks contained; runtime
+      panics stay fatal; no edition gate). **Interpreter leg landed**:
+      a panic is confined at the task boundary, `p_future_poll`
+      re-panics it in the awaiting task, `p_task_panicked` observes,
+      the deadlock detector stays fatal; verified on `fid run` by
+      test_task_panic_contained/two_hops/detached/await_propagates
+      (backends: run) and s8_2_panic_confined_to_task. Reference §8.2
+      states the rule. Still open: the C runtime leg (the design is in
+      0012: `__p_panic_do` intercepts, settles the task like normal
+      completion and leaves it; threads record and `pthread_exit`;
+      propagation in `p_future_poll`), the two native runtimes, the
+      `spawn scope` sibling-cancellation, `task_panic_message`'s typed
+      ABI (the interpreter has the raw builtin; the word-to-str
+      ownership question belongs with the C leg), and widening the
+      tests' `//@ backends:` as the legs land.

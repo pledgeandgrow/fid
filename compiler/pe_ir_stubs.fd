@@ -9000,9 +9000,11 @@ pub fn PeirGen_emit_copy_rcx_to_rax(self: &mut PeirGen, size: i64) -> void {
     }
 }
 
-/// p_arena_save -> 0, p_arena_restore / p_region_free: no-ops.  Heap
-/// memory here is never reused, so there is nothing to give back (as in
-/// the interpreter).
+/// p_arena_save -> 0, p_arena_restore / p_region_free: no-ops. Heap memory
+/// here is never reused, so there is nothing to give back (as in the
+/// interpreter). p_intern_str returns its input: compiler/sym.fd never calls
+/// it after p_arena_save returned 0, but keeping the fallback reachable makes
+/// that runtime test safe on every PE build.
 pub fn PeirGen_gen_arena_stubs(self: &mut PeirGen) -> void {
     var names: Vec<str> = Vec::new();
     names.push("p_arena_save");
@@ -9011,6 +9013,8 @@ pub fn PeirGen_gen_arena_stubs(self: &mut PeirGen) -> void {
     // returns_zero = false
     names.push("p_region_free");
     // returns_zero = false
+    names.push("p_intern_str");
+    // returns its first argument (not interned)
     var i: i64 = 0;
     while i < names.len() {
         var name: str = names.get(i);
@@ -9019,6 +9023,8 @@ pub fn PeirGen_gen_arena_stubs(self: &mut PeirGen) -> void {
             PeirEnc_place_label(&mut self.enc, label);
             if i == 0 {
                 PeirEnc_xor_rr(&mut self.enc, PEIR_RAX, PEIR_RAX);
+            } else if i == 3 {
+                PeirEnc_mov_rr(&mut self.enc, PEIR_RAX, PEIR_RCX);
             }
             PeirEnc_ret(&mut self.enc);
         }

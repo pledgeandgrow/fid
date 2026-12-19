@@ -129,6 +129,17 @@ outside tasks (`main`, or `(thread)` off the main thread), or at
 Printed by `__p_co_print_chain` (C), `pert_task_chain` (pe_ir) and
 `pe_co_print_chain` (machine layer). Test: `test_task_chain_fail.fd`.
 
+## Containment (CN74, proposal 0012)
+
+On `fid run` — the compiled backends land the same rule leg by leg — a
+panic is confined to the task or thread that raised it: it prints as
+above, the task ends, the program goes on. `await` of the task panics in
+the awaiting task with the same panic, so a failure is never silently
+lost; a supervisor does not await but reads `task_panicked(t)` and
+starts the work again. A panic in `main` still ends the program, and a
+panic of the runtime itself (the deadlock detector, the scheduler) is
+never confined.
+
 ## Tasks in `fid run`
 
 The interpreter's tasks interleave as the compiled runtimes' do. A task runs

@@ -2108,6 +2108,31 @@ pub fn Interpreter_get_function(self: &Interpreter, name: str) -> OptIrFunction 
     return OptIrFunction::Some(self.module.functions.get(idx).func);
 }
 
+/// Project D: hot reload — replace the interpreter's function table with a
+/// freshly compiled IrModule's functions, preserving memory, globals, and
+/// persist state. First definition wins (same as IrModule_get_function).
+/// Returns 0 on success, 1 if the new module has no `main` function.
+pub fn Interpreter_reload_module(self: &mut Interpreter, new_mod: IrModule) -> i64 {
+    // Replace functions in the module
+    self.module.functions = new_mod.functions;
+    // Rebuild the fn cache (first definition wins): replace with a fresh table
+    self.fn_cache = StrTable_new(1024);
+    var fi: i64 = 0;
+    while fi < self.module.functions.len() {
+        var fname: str = self.module.functions.get(fi).name;
+        if StrTable_find(&self.fn_cache, fname) < 0 {
+            StrTable_set(&mut self.fn_cache, fname, fi);
+        }
+        fi = fi + 1;
+    }
+    // Check that main exists
+    var main_idx: i64 = StrTable_get(&self.fn_cache, "main", -1);
+    if main_idx < 0 {
+        return 1;
+    }
+    return 0;
+}
+
 pub fn Interpreter_verbose(self: &mut Interpreter) {
     self.verbose = true;
 }
@@ -4518,6 +4543,39 @@ pub fn Interpreter_execute_inst(self: &mut Interpreter, inst: Inst, inst_id: i64
             if name == "Str_dup" && arg_vals.len() == 2 {
                 Interpreter_own_kept(self, arg_vals.get(1));
             }
+            // ArcVec/ArcStr dup: +1 owner, same handle back. The interpreter
+            // runs one task at a time, so the count is informational.
+            if (name == "ArcVec_dup" || name == "ArcStr_dup") && arg_vals.len() == 2 {
+                return ExecOutcome::Value(arg_vals.get(1));
+            }
+            // ArcVec/ArcStr drop: -1 owner; free the shared buffer and header.
+            // The interpreter runs one task at a time, so the count is exact.
+            if (name == "ArcVec_drop_t" || name == "ArcStr_drop_t") && arg_vals.len() == 2 {
+                var vaddr: i64 = 0;
+                match arg_vals.get(1) {
+                    Value::Int(a) => { vaddr = a; }
+                    Value::Ptr(a) => { vaddr = a; }
+                    _ => { }
+                }
+                if vaddr != 0 {
+                    if name == "ArcVec_drop_t" {
+                        // free the element buffer first (word at header + 32)
+                        var buf: i64 = Memory_load_i64(&self.memory, vaddr + 32);
+                        if buf != 0 {
+                            var msg: str = Interpreter_free_block(self, buf);
+                            if str_len(msg) > 0 {
+                                return ExecOutcome::Panic(msg);
+                            }
+                        }
+                    }
+                    // free the header block itself
+                    var msg: str = Interpreter_free_block(self, vaddr);
+                    if str_len(msg) > 0 {
+                        return ExecOutcome::Panic(msg);
+                    }
+                }
+                return ExecOutcome::Value(Value::Void);
+            }
             // BG426: core's p_str_adopt / p_str_take keep a counted string
             // or a literal as it is and copy anything else up to its first
             // zero byte (p_str_from_ptr). The copy Memory_store_cstr makes of
@@ -6408,6 +6466,11 @@ pub fn Interpreter_is_runtime_func_uncached(self: &Interpreter, name: str) -> bo
         return true;
     }
     if str_starts_with(name, "p_thread_") {
+        return true;
+    }
+    // CN74: the task family — spawned by user code through task.fd's
+    // wrappers, so no lowering ever registers the extern (p_task_panicked)
+    if str_starts_with(name, "p_task_") {
         return true;
     }
     if str_starts_with(name, "p_atomic_") {
@@ -8477,6 +8540,59 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
         return ExecOutcome::Value(Value::Void);
     }
 
+    // The tensor, KV-cache, quantization and string builtins, then the
+    // Vec, map, clock, memory, file, directory and process ones, are in
+    // functions of their own: as one function this dispatch took clang
+    // -O2 more than 10 GB, and the unit of the split C that holds it
+    // fell back to -O0, which made `fid run` about 6 times slower (Dec 12).
+    var bout: ExecOutcome = Interpreter_call_runtime_b(self, name, args);
+    if !outcome_is_unhandled(bout) {
+        return bout;
+    }
+    var cout: ExecOutcome = Interpreter_call_runtime_c(self, name, args);
+    if !outcome_is_unhandled(cout) {
+        return cout;
+    }
+
+    var rout: ExecOutcome = Interpreter_call_runtime2(self, name, args);
+    if !outcome_is_unhandled(rout) {
+        return rout;
+    }
+
+    // ─── Default: panic for unknown runtime functions ───
+    // Matches src/interp.rs:6165 — ExecOutcome::Panic("Unknown runtime
+    // function: {name}"). is_runtime_func claims far more names than this
+    // dispatch implements; returning Int(0) fabricated results silently.
+    // A declared extern "C" function that reached here has no interpreter
+    // stub: report it as an FFI call that requires a native build.
+    var ei: i64 = 0;
+    while ei < self.module.extern_functions.len() {
+        if self.module.extern_functions.get(ei).name == name {
+            var c_name: str = name;
+            var di: i64 = 0;
+            while di < self.module.extern_decls.len() {
+                var d: ExternDecl = self.module.extern_decls.get(di);
+                if d.pledge_name == name {
+                    c_name = d.c_name;
+                }
+                di = di + 1;
+            }
+            // The C library calls the interpreter's own runtime can make
+            // for real (stdlib/os.fd); others have no source of truth here
+            var lout: ExecOutcome = Interpreter_libc_call(self, c_name, args);
+            if !outcome_is_unhandled(lout) {
+                return lout;
+            }
+            return ExecOutcome::Panic("FFI function '" + name + "' (extern \"C\" " + c_name + ") is not available in the interpreter — this program requires native FFI; build it with `fid ccompile` instead of `fid run`");
+        }
+        ei = ei + 1;
+    }
+    return ExecOutcome::Panic("Unknown runtime function: " + name);
+}
+
+/// Part of Interpreter_call_runtime: the tensor, KV-cache, quantization
+/// and string builtins. Jump(-99) when `name` is none of them.
+fn Interpreter_call_runtime_b(self: &mut Interpreter, name: str, args: &mut Vec<Value>) -> ExecOutcome {
     // ─── Tensor builtins (Phase 5C.1) — wired to compiler::tensor ───
     // Value::Ptr(addr) stands in for Rust's Value::Tensor (see file header).
     if name == "p_tensor_zeros" {
@@ -9381,6 +9497,12 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
         return ExecOutcome::Value(Value::Str(""));
     }
 
+    return ExecOutcome::Jump(-99);
+}
+
+/// Part of Interpreter_call_runtime: the Vec, map, clock, memory, file,
+/// directory and process builtins. Jump(-99) when `name` is none of them.
+fn Interpreter_call_runtime_c(self: &mut Interpreter, name: str, args: &mut Vec<Value>) -> ExecOutcome {
     // ─── Vec extra runtime functions (ported from src/interp.rs ~2868-3554) ───
 
     // ─── Map extra runtime functions (ported from src/interp.rs ~3208-3579) ───
@@ -9826,41 +9948,7 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
             return ExecOutcome::Value(Value::Void);
         }
     }
-
-    var rout: ExecOutcome = Interpreter_call_runtime2(self, name, args);
-    if !outcome_is_unhandled(rout) {
-        return rout;
-    }
-
-    // ─── Default: panic for unknown runtime functions ───
-    // Matches src/interp.rs:6165 — ExecOutcome::Panic("Unknown runtime
-    // function: {name}"). is_runtime_func claims far more names than this
-    // dispatch implements; returning Int(0) fabricated results silently.
-    // A declared extern "C" function that reached here has no interpreter
-    // stub: report it as an FFI call that requires a native build.
-    var ei: i64 = 0;
-    while ei < self.module.extern_functions.len() {
-        if self.module.extern_functions.get(ei).name == name {
-            var c_name: str = name;
-            var di: i64 = 0;
-            while di < self.module.extern_decls.len() {
-                var d: ExternDecl = self.module.extern_decls.get(di);
-                if d.pledge_name == name {
-                    c_name = d.c_name;
-                }
-                di = di + 1;
-            }
-            // The C library calls the interpreter's own runtime can make
-            // for real (stdlib/os.fd); others have no source of truth here
-            var lout: ExecOutcome = Interpreter_libc_call(self, c_name, args);
-            if !outcome_is_unhandled(lout) {
-                return lout;
-            }
-            return ExecOutcome::Panic("FFI function '" + name + "' (extern \"C\" " + c_name + ") is not available in the interpreter — this program requires native FFI; build it with `fid ccompile` instead of `fid run`");
-        }
-        ei = ei + 1;
-    }
-    return ExecOutcome::Panic("Unknown runtime function: " + name);
+    return ExecOutcome::Jump(-99);
 }
 
 // ===========================================================================
@@ -12287,6 +12375,33 @@ fn str_find_from(s: str, sub: str, from: i64) -> i64 {
 /// thread's return value. A panic in it ends the program (status 1).
 /// Run `func_name(targs)` as a thread or task of its own: with its own
 /// thread-locals (CN79), its value at its end.
+// CN74: the panic the last run_eager contained, read and cleared at once
+// by the task boundary whose run it was (a nested task's boundary clears
+// its own before the outer one reads)
+var g_eager_panicked: bool = false;
+var g_eager_panic_msg: str = "";
+
+// CN74: a panic of the runtime itself is not confined (proposal 0012: the
+// deadlock detector, the scheduler, the allocator are process-level
+// facts). Set where it is raised; run_eager's boundary exits as before.
+var g_eager_fatal: bool = false;
+
+/// Move a panic run_eager just contained into task `idx` (none when the
+/// flag is clear). Clears the handoff either way.
+fn Interpreter_eager_panic_into(self: &mut Interpreter, idx: i64) {
+    if !g_eager_panicked {
+        return;
+    }
+    if idx >= 0 && idx < self.itasks.len() {
+        var pt: ITask = self.itasks.get(idx);
+        pt.panicked = true;
+        pt.panic_msg = g_eager_panic_msg;
+        self.itasks.set(idx, pt);
+    }
+    g_eager_panicked = false;
+    g_eager_panic_msg = "";
+}
+
 pub fn Interpreter_run_eager(self: &mut Interpreter, func_name: str, targs: Vec<Value>, what: str) -> Value {
     val outer_tl: i64 = g_itl_ctx;
     g_itl_next = g_itl_next + 1;
@@ -12311,10 +12426,13 @@ fn Interpreter_run_eager_body(self: &mut Interpreter, func_name: str, targs: Vec
                     return v;
                 }
                 RunResult::Panic(msg) => {
-                    // A panic in a task or thread ends the whole program,
-                    // as on every backend (reference.md 8.2: no task
-                    // survives another's panic)
-                    interp_err_str("Panic: " + msg + "\n");
+                    // CN74: a panic in a task or thread is confined to it
+                    // (proposal 0012): it prints and is reported as before,
+                    // then the task ends — the program goes on. The task's
+                    // boundary frame moves it from g_eager_panic into the
+                    // ITask; an await of the task propagates it.
+                    interp_err_str("Panic: " + msg + "
+");
                     var task_trace: str = "";
                     match Interpreter_take_panic_stack_trace(self) {
                         OptStr::Some(trace) => {
@@ -12325,8 +12443,12 @@ fn Interpreter_run_eager_body(self: &mut Interpreter, func_name: str, targs: Vec
                         }
                     }
                     interp_write_crash_report(msg, task_trace);
-                    interp_rr_exiting(1);
-                    p_exit(1);
+                    if g_eager_fatal {
+                        interp_rr_exiting(1);
+                        p_exit(1);
+                    }
+                    g_eager_panicked = true;
+                    g_eager_panic_msg = msg;
                     return Value::Int(0);
                 }
                 RunResult::Paused => {
@@ -12472,6 +12594,10 @@ pub struct ITask {
     pub result: Value,
     // CA7/CA8: its token slot (p_task_token), empty when it starts
     pub token: i64,
+    // CN74: ended by a panic (its trace printed when it happened); the
+    // panic's message then, "" otherwise. await propagates it (proposal 0012)
+    pub panicked: bool,
+    pub panic_msg: str,
 }
 
 /// What belongs to one call chain: set aside while another task runs.
@@ -12739,7 +12865,8 @@ pub fn Interpreter_mutex_held(self: &Interpreter, mk: i64) -> bool {
 /// A new task of `func` with `targs`; not started.
 pub fn Interpreter_itask_new(self: &mut Interpreter, func: str, targs: Vec<Value>, what: str) -> i64 {
     self.itasks.push(ITask {
-        func: func, args: targs, what: what, started: false, done: false, result: Value::Int(0), token: 0
+        func: func, args: targs, what: what, started: false, done: false, result: Value::Int(0), token: 0,
+        panicked: false, panic_msg: ""
     });
     // FC35: no executor's until p_executor_spawn says so
     itask_exec_set(self.itasks.len() - 1, 0);
@@ -12834,6 +12961,7 @@ fn Interpreter_itask_run_here(self: &mut Interpreter, idx: i64) {
     // stack too; the caller's comes back after it
     var outer_tok: i64 = Interpreter_tok_set(self, 0);
     var rv: Value = Interpreter_run_eager(self, t.func, t.args, t.what);
+    Interpreter_eager_panic_into(self, idx);
     Interpreter_tok_set(self, outer_tok);
     var t2: ITask = self.itasks.get(idx);
     t2.done = true;
@@ -12862,6 +12990,7 @@ pub fn Interpreter_itask_body(self: &mut Interpreter, idx: i64) {
     g_itask_top = itask_stack_here();
     var t: ITask = self.itasks.get(idx);
     var rv: Value = Interpreter_run_eager(self, t.func, t.args, t.what);
+    Interpreter_eager_panic_into(self, idx);
     var t2: ITask = self.itasks.get(idx);
     t2.done = true;
     t2.result = rv;
@@ -13217,6 +13346,7 @@ pub fn Interpreter_itask_builtin(self: &mut Interpreter, name: str, args: &mut V
         // forever: a panic, as the C and native runtimes' deadlock checks
         // give (it hung)
         if Interpreter_itask_await_cycle(self, fi) {
+            g_eager_fatal = true;
             return ExecOutcome::Panic("Tasks are deadlocked: each one awaits another");
         }
         val aw_cur: i64 = self.itask_cur;
@@ -13229,6 +13359,13 @@ pub fn Interpreter_itask_builtin(self: &mut Interpreter, name: str, args: &mut V
         }
         if name == "p_thread_join" {
             return ExecOutcome::Value(Value::Void);
+        }
+        // CN74: an await of a panicked task panics here with its panic —
+        // the failure travels the task chain one hop at a time, contained
+        // again at this task's own boundary (proposal 0012). p_thread_join
+        // above and p_co_result stay raw reads for supervisors.
+        if self.itasks.get(fi).done && self.itasks.get(fi).panicked {
+            return ExecOutcome::Panic(self.itasks.get(fi).panic_msg);
         }
         return ExecOutcome::Value(fv);
     }
@@ -13249,6 +13386,22 @@ pub fn Interpreter_itask_builtin(self: &mut Interpreter, name: str, args: &mut V
             return ExecOutcome::Value(Value::Int(0 - 9223372036854775807));
         }
         return ExecOutcome::Value(self.itasks.get(ni).result);
+    }
+    // CN74: the supervisor's read of a task's panic (proposal 0012).
+    // Neither propagates: looking at a failure is how one contains it.
+    if name == "p_task_panicked" {
+        val pni: i64 = Interpreter_itask_of(self, arg_value(args, 0), false);
+        if pni >= 0 && self.itasks.get(pni).panicked {
+            return ExecOutcome::Value(Value::Int(1));
+        }
+        return ExecOutcome::Value(Value::Int(0));
+    }
+    if name == "p_task_panic_message" {
+        val pmi: i64 = Interpreter_itask_of(self, arg_value(args, 0), false);
+        if pmi >= 0 && self.itasks.get(pmi).panicked {
+            return ExecOutcome::Value(Value::Str(self.itasks.get(pmi).panic_msg));
+        }
+        return ExecOutcome::Value(Value::Str(""));
     }
     if name == "p_co_done" || name == "p_co_result" {
         var di: i64 = Interpreter_itask_of(self, arg_value(args, 0), false);
@@ -13412,6 +13565,11 @@ pub fn Interpreter_call_runtime2(self: &mut Interpreter, name: str, args: &mut V
             what = "Executor";
         }
         var res: Value = Interpreter_run_eager(self, func_name, targs, what);
+        // CN74: this path is the eager fallback, not a task boundary of the
+        // itask kind: drop the handoff (the panic printed already) so it is
+        // not misread as an enclosing task's own
+        g_eager_panicked = false;
+        g_eager_panic_msg = "";
         var fidx2: i64 = self.future_values.len();
         self.future_values.push(res);
         if exec_idx >= 0 && exec_idx < self.executor_count {
@@ -13761,6 +13919,69 @@ pub fn Interpreter_call_runtime2(self: &mut Interpreter, name: str, args: &mut V
             return ExecOutcome::Value(Value::Int(0 - 9223372036854775806));
         }
         return ExecOutcome::Value(Value::Int(pending));
+    }
+
+    // ─── select wait: block until any channel is ready or timeout expires ─
+    // Arguments: ch1, ch2, ..., chN, timeout_ms
+    // Returns: index of ready channel (0-based), -1 on timeout/closed-empty,
+    // -2 on cancelled token
+    if name == "p_select_wait" {
+        var nch: i64 = args.len() - 1;
+        if nch < 1 {
+            return ExecOutcome::Value(Value::Int(-1));
+        }
+        var tmo_ms: i64 = arg_int(args, nch, 0);
+        var start_ms: i64 = interp_mono_ms();
+        var spins: i64 = 0;
+        loop {
+            // Check each channel for readiness
+            var ci: i64 = 0;
+            while ci < nch {
+                var ch: i64 = arg_int(args, ci, 0);
+                if ch >= 1 && ch <= self.chans.len() {
+                    var cs: ChanState = self.chans.get(ch - 1);
+                    if cs.head < cs.buf.len() || cs.closed {
+                        return ExecOutcome::Value(Value::Int(ci));
+                    }
+                }
+                ci = ci + 1;
+            }
+            // Check timeout
+            if tmo_ms > 0 {
+                var now: i64 = interp_mono_ms();
+                if now - start_ms >= tmo_ms {
+                    return ExecOutcome::Value(Value::Int(-1));
+                }
+            }
+            // Check cancellation
+            var rtok: i64 = Interpreter_tok_get(self);
+            if rtok != 0 && Interpreter_tok_cancelled(self, rtok) {
+                return ExecOutcome::Value(Value::Int(-2));
+            }
+            // Yield to other tasks (first 64 spins yield, then nap 1 ms)
+            spins = spins + 1;
+            if spins < 64 {
+                Interpreter_itask_wait_turn(self, spins);
+            } else {
+                // Nap 1 ms via p_co_sleep equivalent
+                var stok: i64 = Interpreter_tok_get(self);
+                if stok != 0 {
+                    if Interpreter_tok_cancelled(self, stok) {
+                        return ExecOutcome::Value(Value::Int(-2));
+                    }
+                    var send: i64 = interp_mono_ms() + 1;
+                    while true {
+                        var sleft: i64 = send - interp_mono_ms();
+                        if sleft <= 0 {
+                            break;
+                        }
+                        Interpreter_host_switch(self, 1, Interpreter_tok_slice(self, stok, sleft), 0, 0);
+                    }
+                } else {
+                    Interpreter_host_switch(self, 1, 0, 0, 0);
+                }
+            }
+        }
     }
 
     // ─── C library stubs ───

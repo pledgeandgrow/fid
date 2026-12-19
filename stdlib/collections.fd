@@ -15,11 +15,13 @@ module collections;
 use vec;
 // ─── Deque (Double-Ended Queue) ─────────────────────────────────────────
 
-/// A double-ended queue of i64 values on a ring buffer: push and pop at
-/// both ends are O(1) (growth amortized), with no shifting or compaction
-/// passes. Empty/out-of-range reads return Option::None; the `*_or`
-/// variants supply a default.
-/// Elements are i64 (words); see queue.fd's note on generic element types.
+/// A double-ended queue of T values backed by a Vec.
+/// push_back/pop_back are O(1) amortized; push_front/pop_front are O(n)
+/// (element shift). Empty/out-of-range reads return Option::None; the
+/// `*_or` variants supply a default.
+///
+/// Generic over the element type: `Deque<str>`, `Deque<Vec<i64>>` and
+/// deques of structs hold their values whole.
 ///
 /// Example:
 ///   var d = Deque::new();
@@ -32,82 +34,40 @@ use vec;
 ///   assert_eq(d.pop_back_or(0), 3);
 ///   assert_eq(d.peek_front_or(0), 2);
 pub struct Deque<T> {
-    // `data` is the ring: capacity is data.len(), elements live at
-    // (head + i) mod capacity. `count` is the number of live elements.
-    pub data: Vec<i64>,
-    pub head: i64,
-    pub count: i64,
+    // `data` holds elements front-first: data[0] is the front.
+    pub data: Vec<T>,
 }
 
-impl Deque {
+impl<T> Deque<T> {
     /// Create a new empty deque.
-    pub fn new() -> Deque {
+    pub fn new() -> Deque<T> {
         return Deque {
-            data: Vec::new(), head: 0, count: 0
+            data: Vec::new()
         };
     }
 
-    // Double the ring (8 to start), keeping FIFO order and head at 0.
-    fn grow(self: &mut Deque) -> void {
-        var old_cap = self.data.len();
-        var new_cap = 8;
-        if old_cap > 0 {
-            new_cap = old_cap * 2;
-        }
-        var fresh: Vec<i64> = Vec::new();
-        var i = 0;
-        while i < self.count {
-            fresh.push(self.data.get((self.head + i) % old_cap));
-            i = i + 1;
-        }
-        i = self.count;
-        while i < new_cap {
-            fresh.push(0);
-            i = i + 1;
-        }
-        self.data = fresh;
-        self.head = 0;
-    }
-
-    /// Add a value to the front. O(1).
-    pub fn push_front(self: &mut Deque, value: i64) -> void {
-        var cap = self.data.len();
-        if self.count >= cap {
-            self.grow();
-            cap = self.data.len();
-        }
-        self.head = (self.head + cap - 1) % cap;
-        self.data.set(self.head, value);
-        self.count = self.count + 1;
+    /// Add a value to the front. O(n) — shifts existing elements right.
+    pub fn push_front(self: &mut Deque<T>, value: T) -> void {
+        self.data.insert(0, value);
     }
 
     /// Add a value to the back. O(1) amortized.
-    pub fn push_back(self: &mut Deque, value: i64) -> void {
-        var cap = self.data.len();
-        if self.count >= cap {
-            self.grow();
-            cap = self.data.len();
-        }
-        self.data.set((self.head + self.count) % cap, value);
-        self.count = self.count + 1;
+    pub fn push_back(self: &mut Deque<T>, value: T) -> void {
+        self.data.push(value);
     }
 
-    /// Remove and return the front value, or Option::None if empty.
-    pub fn pop_front(self: &mut Deque) -> Option<i64> {
-        if self.count == 0 {
+    /// Remove and return the front value, or Option::None if empty. O(n).
+    pub fn pop_front(self: &mut Deque<T>) -> Option<T> {
+        if self.data.is_empty() {
             return Option::None;
         }
-        var cap = self.data.len();
-        var value = self.data.get(self.head);
-        self.head = (self.head + 1) % cap;
-        self.count = self.count - 1;
-        return Option::Some(value);
+        return Option::Some(self.data.remove(0));
     }
 
     /// pop_front, or `default` when the deque is empty.
-    pub fn pop_front_or(self: &mut Deque, default: i64) -> i64 {
+    pub fn pop_front_or(self: &mut Deque<T>, default: T) -> T {
         match self.pop_front() {
-            Option::Some(v) => {
+            Option::Some(v: T) => {
                 return v;
             }
             Option::None => {
@@ -116,22 +76,18 @@ impl Deque {
         }
     }
 
-    /// Remove and return the back value, or Option::None if empty.
-    pub fn pop_back(self: &mut Deque) -> Option<i64> {
-        if self.count == 0 {
+    /// Remove and return the back value, or Option::None if empty. O(1).
+    pub fn pop_back(self: &mut Deque<T>) -> Option<T> {
+        if self.data.is_empty() {
             return Option::None;
         }
-        var cap = self.data.len();
-        var idx = (self.head + self.count - 1) % cap;
-        var value = self.data.get(idx);
-        self.count = self.count - 1;
-        return Option::Some(value);
+        return Option::Some(self.data.pop());
     }
 
     /// pop_back, or `default` when the deque is empty.
-    pub fn pop_back_or(self: &mut Deque, default: i64) -> i64 {
+    pub fn pop_back_or(self: &mut Deque<T>, default: T) -> T {
         match self.pop_back() {
-            Option::Some(v) => {
+            Option::Some(v: T) => {
                 return v;
             }
             Option::None => {
@@ -141,17 +97,17 @@ impl Deque {
     }
 
     /// Peek at the front value without removing it, or Option::None.
-    pub fn peek_front(self: Deque) -> Option<i64> {
-        if self.count == 0 {
+    pub fn peek_front(self: Deque<T>) -> Option<T> {
+        if self.data.is_empty() {
             return Option::None;
         }
-        return Option::Some(self.data.get(self.head));
+        return Option::Some(self.data.get(0));
     }
 
     /// peek_front, or `default` when the deque is empty.
-    pub fn peek_front_or(self: Deque, default: i64) -> i64 {
+    pub fn peek_front_or(self: Deque<T>, default: T) -> T {
         match self.peek_front() {
-            Option::Some(v) => {
+            Option::Some(v: T) => {
                 return v;
             }
             Option::None => {
@@ -161,18 +117,17 @@ impl Deque {
     }
 
     /// Peek at the back value without removing it, or Option::None.
-    pub fn peek_back(self: Deque) -> Option<i64> {
-        if self.count == 0 {
+    pub fn peek_back(self: Deque<T>) -> Option<T> {
+        if self.data.is_empty() {
             return Option::None;
         }
-        var cap = self.data.len();
-        return Option::Some(self.data.get((self.head + self.count - 1) % cap));
+        return Option::Some(self.data.get(self.data.len() - 1));
     }
 
     /// peek_back, or `default` when the deque is empty.
-    pub fn peek_back_or(self: Deque, default: i64) -> i64 {
+    pub fn peek_back_or(self: Deque<T>, default: T) -> T {
         match self.peek_back() {
-            Option::Some(v) => {
+            Option::Some(v: T) => {
                 return v;
             }
             Option::None => {
@@ -182,34 +137,32 @@ impl Deque {
     }
 
     /// Check if the deque is empty.
-    pub fn is_empty(self: Deque) -> bool {
-        return self.count == 0;
+    pub fn is_empty(self: Deque<T>) -> bool {
+        return self.data.is_empty();
     }
 
     /// Get the number of elements.
-    pub fn len(self: Deque) -> i64 {
-        return self.count;
+    pub fn len(self: Deque<T>) -> i64 {
+        return self.data.len();
     }
 
-    /// Clear all elements, keeping the allocated ring.
-    pub fn clear(self: &mut Deque) -> void {
-        self.head = 0;
-        self.count = 0;
+    /// Clear all elements.
+    pub fn clear(self: &mut Deque<T>) -> void {
+        self.data.clear();
     }
 
     /// Get element at index (0 = front), or Option::None when out of range.
-    pub fn get(self: Deque, idx: i64) -> Option<i64> {
-        if idx < 0 || idx >= self.count {
+    pub fn get(self: Deque<T>, idx: i64) -> Option<T> {
+        if idx < 0 || idx >= self.data.len() {
             return Option::None;
         }
-        var cap = self.data.len();
-        return Option::Some(self.data.get((self.head + idx) % cap));
+        return Option::Some(self.data.get(idx));
     }
 
     /// get, or `default` when out of range.
-    pub fn get_or(self: Deque, idx: i64, default: i64) -> i64 {
+    pub fn get_or(self: Deque<T>, idx: i64, default: T) -> T {
         match self.get(idx) {
-            Option::Some(v) => {
+            Option::Some(v: T) => {
                 return v;
             }
             Option::None => {
@@ -219,24 +172,17 @@ impl Deque {
     }
 
     /// The elements in order (front first) as a Vec.
-    pub fn to_vec(self: Deque) -> Vec<i64> {
-        var out: Vec<i64> = Vec::new();
-        var cap = self.data.len();
-        var i = 0;
-        while i < self.count {
-            out.push(self.data.get((self.head + i) % cap));
-            i = i + 1;
-        }
-        return out;
+    pub fn to_vec(self: Deque<T>) -> Vec<T> {
+        return self.data;
     }
 
     /// Drain all elements into a Vec (front first).
-    pub fn drain(self: &mut Deque) -> Vec<i64> {
-        var out: Vec<i64> = Vec::new();
-        while self.count > 0 {
-            out.push(self.pop_front_or(0));
+    pub fn drain(self: &mut Deque<T>) -> Vec<T> {
+        var result: Vec<T> = Vec::new();
+        while !self.data.is_empty() {
+            result.push(self.data.remove(0));
         }
-        return out;
+        return result;
     }
 }
 

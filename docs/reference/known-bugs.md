@@ -37,49 +37,43 @@ cold-bootstrap bug is practicality and portability, not a known correctness
 blocker.
 
 
-**2g.120 — match bindings of `Vec`/`HashMap` enum payloads can mutate the
-scrutinee.** A pattern binding is a copy under the value rule of §8.1, but
-`Lowerer_load_enum_field` reads the owning handle without adding an owner and
-`Lowerer_mb_owns_copy` makes an owning copy only for strings and owning
-structs. A direct `Vec` or `HashMap` payload binding therefore still aliases
-the payload when the arm writes through it. For example, matching
-`E::VecPayload(v)` and running `v.push(7)` inside the arm makes the original
-payload one element longer on `fid run`, `ccompile` and `emit`; it should
-change only the binding's copy. `HashMap.insert` through a binding shows the
-same bug. The copy path must treat `RC_VEC` and `RC_MAP` as owning payloads
-when the arm assigns or mutates the binding (and code that means to replace
-the enum must write the enum back explicitly).
-
-**2g.23 — pe_ir: a by-value fixed array past ~28 KB reads garbage.**
-A `[i64; N]` parameter passed by value truncates past about index 3,500 under
-the default Windows `emit`; `pub const` arrays and a local copy read fine.
-Seen with unicode_data's 3,832-entry table. Roadmap FC108.
-
-**2g.51 — fixed arrays through `&mut` parameters.** Writes through a
-`&mut [i64; N]` parameter are lost on `fid run` and C (checked Dec 4: `h[3] =
-f[3] + g[3]` in a callee leaves the caller's `h[3]` at 0; returning a fixed
-array works). stdlib/x25519.fd uses a ten-field struct instead.
-
-**2g.57 — `Vec<str>.sort()` does not order strings** (checked Dec 4:
-`pear apple fig` stays as pushed). `Vec_sort` orders words; sort strings with
-`sort_by` (stdlib/vec.fd) and a string comparison. Also: `HashMap.keys()` is
-in insertion order.
-
 **2g.27 (partly) — borrow, reference-escape and `@secret` errors in an
 imported module** are reported against the importing file and a line of the
 module (checked Dec 4 for borrowck). Type errors already name the module's own
 file and line.
 
-**2c.10 — no 128-bit integers.** `i128`/`u128` are rejected with E020 ("not
-supported yet"), so nothing is silently narrowed, but `compiler/ir.fd` still
-maps them to 64 bits internally. The design is proposal 0010 (two-word
-values, `stdlib/wide.fd`), not built.
+**2c.10 (partly) — 128-bit integers: what is left.** `i128` and `u128`
+compute on 128 bits since Dec 18 (proposal 0010: a two-word struct of
+`stdlib/wide.fd`, each operator a call of it; `test_i128_basic.fd`,
+`test_i128_literals.fd`, `test_i128_forms.fd`), with literals, float casts
+and f-string specs. Left:
+- an operator is a call, and a literal past 64 bits is read from its digits
+  each time it runs, so both are slower than their 64-bit forms;
+- past 2^53 a cast to a float may be off by the last bit (each word is
+  rounded, then their sum);
+- `comptime` does not fold 128-bit values: one declared `i128` / `u128` is
+  computed at run time, and 128-bit arithmetic inside any other comptime
+  block is checked as 64-bit (a compile error past i64);
+- a hex literal takes no type suffix (`0xFF as u128`, as for every width).
+A 128-bit payload of a type parameter (`Option<i128>`, `Result<u128, E>`),
+as any plain struct payload of a type parameter, is now owned and freed by
+its enum (lower.fd `lw_own_payload_on`; `FID_OWN_PAYLOAD=0` turns that off).
+Checked with a one-stage build on run, emit, `--nat` and ccompile; the
+suites and the three-stage fixpoint were not run with it.
 
 **2g.117 — `fidesc run --max-steps` does not bound waiting tasks.** In the
 Rust interpreter a channel or scheduler wait is not counted as a step, so a
 livelocked interleave (`tests/bootstrap/test_task_interleave.fd`) never
 returns; it once held a `verify.sh --save` run for 15 hours. Run that test
 with a wall-clock timeout.
+
+**2g.82 — `fid serve` memory function-cache reuse is not byte-stable.**
+Hit and miss images of the file-backed cache were made identical on Nov 21,
+but the in-memory cache used between `fid serve` build requests is not there:
+the Dec 5 `serve-fncache-check.sh` run had the first serve-built image match
+one-shot `emit`, while the second memory-cache image differed from byte 41.
+Use `--no-fncache` or a fresh process when byte identity matters. The `--debug`
+sections of a cache hit still need their own comparison.
 
 **2g.49 — interpreter OOM flake.** Under memory pressure `fid run` sometimes
 stops with `p_malloc: OOM — failed to allocate new arena chunk` (seen on
@@ -88,9 +82,6 @@ Retry before calling it a regression on a loaded CI runner.
 
 ### Not re-checked since they were partly fixed
 
-- **2g.82** — function cache: hit and miss images were made identical
-  (Nov 21), but a cache hit's `--debug` sections and `fid serve` rebuilds
-  were not compared again.
 - **2g.100** — native crash traces: the innermost function stays a frame
   now; the malformed `called from` line was not re-checked.
 - **2g.103** — x86-64 CFI claiming r14/r15 saves at CFA-24 where the

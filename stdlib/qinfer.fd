@@ -1,0 +1,1035 @@
+// qinfer: a decoder run with quantized weights and f32 activations
+// (aiml-roadmap AI42).
+//
+// One forward path for three kinds of weight matrix. A linear layer is a
+// QiLin: `rows` outputs, each a row of `cols` inputs, row-major (the order
+// of a GGUF tensor with ne[0] = cols), held in the model's three arenas:
+//
+//   QI_F32   rows * cols f32 values in `f`.
+//   QI_Q8_0  GGUF's Q8_0 blocks of 32 elements: the 32 int8 quants are four
+//            words of `q` (eight bytes a word, little endian, in the file's
+//            order) and the block's f16 scale is one f32 of `d`.
+//   QI_Q4_0  GGUF's Q4_0 blocks: the 16 bytes of nibbles are two words of
+//            `q` (byte j holds element j in its low nibble and element
+//            j + 16 in its high nibble, each quant + 8), the scale in `d`.
+//
+// So a quantized matrix takes 8 or 4 bits a weight plus 32 bits of scale a
+// block (the file's 16-bit scale is widened once, when it is loaded), and
+// the quants are the file's bytes, not unpacked.
+//
+// The kernels multiply quantized weights by f32 activations and give f32:
+//
+//   y[r] = sum over blocks b of  d[r, b] * (sum over j of q[r, b, j] * x[32 b + j])
+//
+// The activations are not quantized (ggml's mul_mat quantizes them to Q8_0
+// first: stdlib/qmatmul.fd is that arithmetic). Every operation is rounded
+// to f32. The order of the additions is fixed, so every backend gives the
+// same bits: inside a block four partial sums (element j goes to sum
+// j mod 4 for F32 and Q8_0; for Q4_0 the low nibble of byte j goes to sum
+// 2j mod 4 and its high nibble to sum (2j + 1) mod 4), combined as
+// (s0 + s1) + (s2 + s3); the blocks are added in order. An F32 row is
+// summed the same way in steps of eight, its last cols mod 8 elements
+// added in order to the combined sum.
+//
+// A matrix whose rows are not whole blocks (cols mod 32 != 0) stays F32,
+// as llama.cpp's quantizer leaves it.
+//
+// Usage:
+//   use llm;
+//   use qinfer;
+//   val f: QiModel = qi_from_llm(&m, QI_F32);    // m: LlmModel, the f32 weights
+//   val q: QiModel = qi_from_llm(&m, QI_Q4_0);   // quantized as ggml's reference does
+//   val g: QiModel = qi_load_gguf("model-q8_0.gguf");   // the file's own blocks
+//   val p: QiPpl = qi_perplexity(&q, &tokens, 2048, QI_PPL_STRIDE);
+module qinfer;
+use vec;
+use math;
+use fs;
+use gguf;
+use half;
+use llm;
+use qmatmul;
+use simd;
+
+/// Kinds of weight matrix (ggml's type ids for the quantized ones).
+pub const QI_F32: i64 = 0;
+pub const QI_Q4_0: i64 = 2;
+pub const QI_Q8_0: i64 = 8;
+
+/// The usual stride of a perplexity run.
+pub const QI_PPL_STRIDE: i64 = 2048;
+
+/// A weight matrix in the model's arenas: `off` is where its values start
+/// in `f` (QI_F32) or its words in `q` (quantized), `doff` its scales in
+/// `d`.
+pub struct QiLin {
+    pub kind: i64,
+    pub rows: i64,
+    pub cols: i64,
+    pub off: i64,
+    pub doff: i64,
+}
+
+/// One decoder block. The norms and the biases are offsets into `f`; a
+/// bias of -1 is absent.
+pub struct QiLayer {
+    pub input_ln: i64,
+    pub q: QiLin,
+    pub k: QiLin,
+    pub v: QiLin,
+    pub o: QiLin,
+    pub q_bias: i64,
+    pub k_bias: i64,
+    pub v_bias: i64,
+    pub post_ln: i64,
+    pub gate: QiLin,
+    pub up: QiLin,
+    pub down: QiLin,
+}
+
+/// A Llama-family decoder. `rope_pairs`: RoPE turns the pairs (2i, 2i + 1)
+/// (GGUF files of the llama and mistral architectures) and not the pairs
+/// (i, i + d/2) (Hugging Face weights, GGUF qwen2).
+pub struct QiModel {
+    pub cfg: LlmConfig,
+    pub rope_pairs: bool,
+    pub f: Vec<f32>,
+    pub q: Vec<i64>,
+    pub d: Vec<f32>,
+    pub embed: QiLin,
+    pub head: QiLin,
+    pub layers: Vec<QiLayer>,
+    pub final_ln: i64,
+}
+
+/// A perplexity: the summed negative log likelihood (natural log) of
+/// `count` scored tokens over `windows` forward passes, and
+/// exp(nll / count).
+pub struct QiPpl {
+    pub nll: f64,
+    pub count: i64,
+    pub windows: i64,
+    pub ppl: f64,
+}
+
+fn qi_lin_none() -> QiLin {
+    return QiLin {
+        kind: QI_F32, rows: 0, cols: 0, off: 0, doff: 0
+    };
+}
+
+/// The name of a kind.
+pub fn qi_kind_name(kind: i64) -> str {
+    if kind == QI_Q8_0 {
+        return "Q8_0";
+    }
+    if kind == QI_Q4_0 {
+        return "Q4_0";
+    }
+    return "F32";
+}
+
+/// The bytes a matrix takes in the arenas.
+pub fn qi_lin_bytes(l: QiLin) -> i64 {
+    if l.kind == QI_F32 {
+        return l.rows * l.cols * 4;
+    }
+    val nb: i64 = l.rows * (l.cols / 32);
+    if l.kind == QI_Q8_0 {
+        return nb * 36;
+    }
+    return nb * 20;
+}
+
+// ─── Building the arenas ────────────────────────────────────────────────
+
+/// rows x cols f32 values (row-major) appended to `f`.
+pub fn qi_add_f32(f: &mut Vec<f32>, rows: i64, cols: i64, w: &Vec<f32>) -> QiLin {
+    if w.len() != rows * cols {
+        panic("qinfer: " + int_to_str(w.len()) + " values for " + int_to_str(rows) + " x "
+            + int_to_str(cols));
+    }
+    val off: i64 = f.len();
+    var i: i64 = 0;
+    while i < w.len() {
+        f.push(w.get(i));
+        i = i + 1;
+    }
+    return QiLin {
+        kind: QI_F32, rows: rows, cols: cols, off: off, doff: 0
+    };
+}
+
+@wrapping
+fn qi_word(b: &Vec<i64>, o: i64) -> i64 {
+    var w: i64 = 0;
+    var k: i64 = 7;
+    while k >= 0 {
+        w = (w << 8) | (b.get(o + k) & 255);
+        k = k - 1;
+    }
+    return w;
+}
+
+/// A matrix from bytes in GGUF's block layout (one byte an element of
+/// `bytes`, starting at `bo`: what gguf.fd and qmatmul.fd hold), appended
+/// to `q` and `d`.
+pub fn qi_add_blocks(q: &mut Vec<i64>, d: &mut Vec<f32>, kind: i64, rows: i64, cols: i64,
+        bytes: &Vec<i64>, bo: i64) -> QiLin {
+    if kind != QI_Q8_0 && kind != QI_Q4_0 {
+        panic("qinfer: blocks of kind " + int_to_str(kind) + " (Q8_0 = 8, Q4_0 = 2)");
+    }
+    if cols % 32 != 0 {
+        panic("qinfer: a row of " + int_to_str(cols) + " elements is not whole blocks of 32");
+    }
+    var bb: i64 = 34;
+    var words: i64 = 4;
+    if kind == QI_Q4_0 {
+        bb = 18;
+        words = 2;
+    }
+    val nb: i64 = rows * (cols / 32);
+    if bo < 0 || bo + nb * bb > bytes.len() {
+        panic("qinfer: " + int_to_str(bytes.len() - bo) + " bytes for " + int_to_str(nb)
+            + " blocks of " + qi_kind_name(kind));
+    }
+    val off: i64 = q.len();
+    val doff: i64 = d.len();
+    var b: i64 = 0;
+    while b < nb {
+        val o: i64 = bo + b * bb;
+        d.push(f16_to_f32((bytes.get(o) & 255) | ((bytes.get(o + 1) & 255) << 8)));
+        var k: i64 = 0;
+        while k < words {
+            q.push(qi_word(bytes, o + 2 + 8 * k));
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    return QiLin {
+        kind: kind, rows: rows, cols: cols, off: off, doff: doff
+    };
+}
+
+/// rows x cols f32 values quantized to `kind` as ggml's reference
+/// quantizers do (qmatmul.fd) and appended; kept F32 when kind is QI_F32
+/// or a row is not whole blocks.
+pub fn qi_add_quantized(m: &mut QiModel, kind: i64, rows: i64, cols: i64, w: &Vec<f32>) -> QiLin {
+    if kind == QI_F32 || cols % 32 != 0 {
+        return qi_add_f32(&mut m.f, rows, cols, w);
+    }
+    var x: Vec<f64> = Vec::filled(w.len(), 0.0);
+    var i: i64 = 0;
+    while i < w.len() {
+        x.set(i, w.get(i) as f64);
+        i = i + 1;
+    }
+    val qm: QmMat = qm_quantize(kind, rows, cols, &x);
+    return qi_add_blocks(&mut m.q, &mut m.d, kind, rows, cols, &qm.bytes, 0);
+}
+
+// ─── Reading a matrix ───────────────────────────────────────────────────
+
+// Quant j (0..31) of block b of a matrix, as an integer.
+@wrapping
+fn qi_quant(q: &Vec<i64>, l: QiLin, b: i64, j: i64) -> i64 {
+    if l.kind == QI_Q8_0 {
+        val w: i64 = q.get(l.off + b * 4 + j / 8);
+        return (w << (56 - 8 * (j % 8))) >> 56;
+    }
+    val jj: i64 = j % 16;
+    val w4: i64 = q.get(l.off + b * 2 + jj / 8);
+    var sh: i64 = 8 * (jj % 8);
+    if j >= 16 {
+        sh = sh + 4;
+    }
+    return ((w4 >> sh) & 15) - 8;
+}
+
+/// Row r of a matrix as f32 values (a quantized one dequantized: d * q),
+/// written to out[oo ..]. An embedding lookup.
+pub fn qi_row_into(m: &QiModel, l: QiLin, r: i64, out: &mut Vec<f32>, oo: i64) {
+    if r < 0 || r >= l.rows {
+        panic("qinfer: row " + int_to_str(r) + " of " + int_to_str(l.rows));
+    }
+    var c: i64 = 0;
+    if l.kind == QI_F32 {
+        while c < l.cols {
+            out.set(oo + c, m.f.get(l.off + r * l.cols + c));
+            c = c + 1;
+        }
+        return;
+    }
+    val nb: i64 = l.cols / 32;
+    while c < l.cols {
+        val b: i64 = r * nb + c / 32;
+        out.set(oo + c, m.d.get(l.doff + b) * (qi_quant(&m.q, l, b, c % 32) as f32));
+        c = c + 1;
+    }
+}
+
+/// Every value of a matrix as f32, row-major.
+pub fn qi_values(m: &QiModel, l: QiLin) -> Vec<f32> {
+    var out: Vec<f32> = Vec::filled(l.rows * l.cols, 0.0 as f32);
+    var r: i64 = 0;
+    while r < l.rows {
+        qi_row_into(m, l, r, &mut out, r * l.cols);
+        r = r + 1;
+    }
+    return out;
+}
+
+// ─── The kernels ────────────────────────────────────────────────────────
+
+/// y[yo + r] = row r of an F32 matrix at f[off ..] times x[xo ..].
+pub fn qi_matvec_f32(f: &Vec<f32>, off: i64, rows: i64, cols: i64, x: &Vec<f32>, xo: i64,
+        y: &mut Vec<f32>, yo: i64) {
+    val c8: i64 = cols - cols % 8;
+    var r: i64 = 0;
+    while r < rows {
+        val base: i64 = off + r * cols;
+        var a0: f32 = 0.0 as f32;
+        var a1: f32 = 0.0 as f32;
+        var a2: f32 = 0.0 as f32;
+        var a3: f32 = 0.0 as f32;
+        var c: i64 = 0;
+        while c < c8 {
+            val wo: i64 = base + c;
+            val xc: i64 = xo + c;
+            a0 = a0 + f.get(wo) * x.get(xc);
+            a1 = a1 + f.get(wo + 1) * x.get(xc + 1);
+            a2 = a2 + f.get(wo + 2) * x.get(xc + 2);
+            a3 = a3 + f.get(wo + 3) * x.get(xc + 3);
+            a0 = a0 + f.get(wo + 4) * x.get(xc + 4);
+            a1 = a1 + f.get(wo + 5) * x.get(xc + 5);
+            a2 = a2 + f.get(wo + 6) * x.get(xc + 6);
+            a3 = a3 + f.get(wo + 7) * x.get(xc + 7);
+            c = c + 8;
+        }
+        var acc: f32 = (a0 + a1) + (a2 + a3);
+        while c < cols {
+            acc = acc + f.get(base + c) * x.get(xo + c);
+            c = c + 1;
+        }
+        y.set(yo + r, acc);
+        r = r + 1;
+    }
+}
+
+/// y[yo + r] = row r of a Q8_0 matrix (words at q[off ..], scales at
+/// d[doff ..]) times the f32 activations x[xo ..].
+@wrapping
+pub fn qi_matvec_q8(q: &Vec<i64>, off: i64, d: &Vec<f32>, doff: i64, rows: i64, cols: i64,
+        x: &Vec<f32>, xo: i64, y: &mut Vec<f32>, yo: i64) {
+    val nb: i64 = cols / 32;
+    var r: i64 = 0;
+    while r < rows {
+        var acc: f32 = 0.0 as f32;
+        var b: i64 = 0;
+        while b < nb {
+            val blk: i64 = r * nb + b;
+            var a0: f32 = 0.0 as f32;
+            var a1: f32 = 0.0 as f32;
+            var a2: f32 = 0.0 as f32;
+            var a3: f32 = 0.0 as f32;
+            var k: i64 = 0;
+            while k < 4 {
+                val w: i64 = q.get(off + blk * 4 + k);
+                val xc: i64 = xo + b * 32 + k * 8;
+                a0 = a0 + (((w << 56) >> 56) as f32) * x.get(xc);
+                a1 = a1 + (((w << 48) >> 56) as f32) * x.get(xc + 1);
+                a2 = a2 + (((w << 40) >> 56) as f32) * x.get(xc + 2);
+                a3 = a3 + (((w << 32) >> 56) as f32) * x.get(xc + 3);
+                a0 = a0 + (((w << 24) >> 56) as f32) * x.get(xc + 4);
+                a1 = a1 + (((w << 16) >> 56) as f32) * x.get(xc + 5);
+                a2 = a2 + (((w << 8) >> 56) as f32) * x.get(xc + 6);
+                a3 = a3 + ((w >> 56) as f32) * x.get(xc + 7);
+                k = k + 1;
+            }
+            acc = acc + d.get(doff + blk) * ((a0 + a1) + (a2 + a3));
+            b = b + 1;
+        }
+        y.set(yo + r, acc);
+        r = r + 1;
+    }
+}
+
+/// y[yo + r] = row r of a Q4_0 matrix times the f32 activations x[xo ..]:
+/// the nibbles are unpacked as they are read.
+@wrapping
+pub fn qi_matvec_q4(q: &Vec<i64>, off: i64, d: &Vec<f32>, doff: i64, rows: i64, cols: i64,
+        x: &Vec<f32>, xo: i64, y: &mut Vec<f32>, yo: i64) {
+    val nb: i64 = cols / 32;
+    var r: i64 = 0;
+    while r < rows {
+        var acc: f32 = 0.0 as f32;
+        var b: i64 = 0;
+        while b < nb {
+            val blk: i64 = r * nb + b;
+            var a0: f32 = 0.0 as f32;
+            var a1: f32 = 0.0 as f32;
+            var a2: f32 = 0.0 as f32;
+            var a3: f32 = 0.0 as f32;
+            var k: i64 = 0;
+            while k < 2 {
+                val w: i64 = q.get(off + blk * 2 + k);
+                val lo: i64 = xo + b * 32 + k * 8;
+                val hi: i64 = lo + 16;
+                a0 = a0 + (((w & 15) - 8) as f32) * x.get(lo);
+                a1 = a1 + ((((w >> 4) & 15) - 8) as f32) * x.get(hi);
+                a2 = a2 + ((((w >> 8) & 15) - 8) as f32) * x.get(lo + 1);
+                a3 = a3 + ((((w >> 12) & 15) - 8) as f32) * x.get(hi + 1);
+                a0 = a0 + ((((w >> 16) & 15) - 8) as f32) * x.get(lo + 2);
+                a1 = a1 + ((((w >> 20) & 15) - 8) as f32) * x.get(hi + 2);
+                a2 = a2 + ((((w >> 24) & 15) - 8) as f32) * x.get(lo + 3);
+                a3 = a3 + ((((w >> 28) & 15) - 8) as f32) * x.get(hi + 3);
+                a0 = a0 + ((((w >> 32) & 15) - 8) as f32) * x.get(lo + 4);
+                a1 = a1 + ((((w >> 36) & 15) - 8) as f32) * x.get(hi + 4);
+                a2 = a2 + ((((w >> 40) & 15) - 8) as f32) * x.get(lo + 5);
+                a3 = a3 + ((((w >> 44) & 15) - 8) as f32) * x.get(hi + 5);
+                a0 = a0 + ((((w >> 48) & 15) - 8) as f32) * x.get(lo + 6);
+                a1 = a1 + ((((w >> 52) & 15) - 8) as f32) * x.get(hi + 6);
+                a2 = a2 + ((((w >> 56) & 15) - 8) as f32) * x.get(lo + 7);
+                a3 = a3 + ((((w >> 60) & 15) - 8) as f32) * x.get(hi + 7);
+                k = k + 1;
+            }
+            acc = acc + d.get(doff + blk) * ((a0 + a1) + (a2 + a3));
+            b = b + 1;
+        }
+        y.set(yo + r, acc);
+        r = r + 1;
+    }
+}
+
+/// y[yo .. yo + l.rows] = l times x[xo .. xo + l.cols]: the kernel of the
+/// matrix's kind.
+pub fn qi_matvec_into(m: &QiModel, l: QiLin, x: &Vec<f32>, xo: i64, y: &mut Vec<f32>, yo: i64) {
+    if xo < 0 || xo + l.cols > x.len() || yo < 0 || yo + l.rows > y.len() {
+        panic("qinfer: a matvec of " + int_to_str(l.rows) + " x " + int_to_str(l.cols)
+            + " is out of bounds");
+    }
+    if l.kind == QI_Q8_0 {
+        qi_matvec_q8(&m.q, l.off, &m.d, l.doff, l.rows, l.cols, x, xo, y, yo);
+    } else if l.kind == QI_Q4_0 {
+        qi_matvec_q4(&m.q, l.off, &m.d, l.doff, l.rows, l.cols, x, xo, y, yo);
+    } else {
+        qi_matvec_f32(&m.f, l.off, l.rows, l.cols, x, xo, y, yo);
+    }
+}
+
+/// A linear layer on n rows of activations (x is n x l.cols, row-major):
+/// n x l.rows, plus the bias at f[bias ..] unless bias is -1.
+pub fn qi_linear(m: &QiModel, l: QiLin, bias: i64, x: &Vec<f32>, n: i64) -> Vec<f32> {
+    var out: Vec<f32> = Vec::filled(n * l.rows, 0.0 as f32);
+    var t: i64 = 0;
+    while t < n {
+        qi_matvec_into(m, l, x, t * l.cols, &mut out, t * l.rows);
+        if bias >= 0 {
+            var c: i64 = 0;
+            while c < l.rows {
+                val at: i64 = t * l.rows + c;
+                out.set(at, out.get(at) + m.f.get(bias + c));
+                c = c + 1;
+            }
+        }
+        t = t + 1;
+    }
+    return out;
+}
+
+// ─── The decoder ────────────────────────────────────────────────────────
+
+// RMSNorm of the n rows of x (n x e) by the weight at f[w ..].
+fn qi_rms(m: &QiModel, x: &Vec<f32>, n: i64, e: i64, w: i64) -> Vec<f32> {
+    var out: Vec<f32> = Vec::filled(n * e, 0.0 as f32);
+    var t: i64 = 0;
+    while t < n {
+        val base: i64 = t * e;
+        var ss: f32 = 0.0 as f32;
+        var c: i64 = 0;
+        while c < e {
+            val v: f32 = x.get(base + c);
+            ss = ss + v * v;
+            c = c + 1;
+        }
+        val inv: f32 = (1.0 / math_sqrt((ss / (e as f32)) as f64 + m.cfg.rms_norm_eps)) as f32;
+        c = 0;
+        while c < e {
+            out.set(base + c, x.get(base + c) * inv * m.f.get(w + c));
+            c = c + 1;
+        }
+        t = t + 1;
+    }
+    return out;
+}
+
+// cos and sin of pos * theta^(-2i / d) for pos < n, i < d / 2:
+// [pos][i][cos, sin].
+fn qi_rope_table(n: i64, d: i64, theta: f64) -> Vec<f32> {
+    val half: i64 = d / 2;
+    var inv: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < half {
+        inv.push(math_pow(theta, -1.0 * (2 * i) as f64 / d as f64));
+        i = i + 1;
+    }
+    var out: Vec<f32> = Vec::filled(n * half * 2, 0.0 as f32);
+    var pos: i64 = 0;
+    while pos < n {
+        i = 0;
+        while i < half {
+            val a: f64 = pos as f64 * inv.get(i);
+            out.set((pos * half + i) * 2, math_cos(a) as f32);
+            out.set((pos * half + i) * 2 + 1, math_sin(a) as f32);
+            i = i + 1;
+        }
+        pos = pos + 1;
+    }
+    return out;
+}
+
+// Rotate the heads of every position of x (n x heads x d) in place.
+fn qi_rope(x: &mut Vec<f32>, n: i64, heads: i64, d: i64, table: &Vec<f32>, pairs: bool) {
+    val half: i64 = d / 2;
+    var t: i64 = 0;
+    while t < n {
+        var hh: i64 = 0;
+        while hh < heads {
+            val base: i64 = (t * heads + hh) * d;
+            var i: i64 = 0;
+            while i < half {
+                val ca: f32 = table.get((t * half + i) * 2);
+                val sa: f32 = table.get((t * half + i) * 2 + 1);
+                var iu: i64 = base + i;
+                var iv: i64 = base + i + half;
+                if pairs {
+                    iu = base + 2 * i;
+                    iv = iu + 1;
+                }
+                val u: f32 = x.get(iu);
+                val v: f32 = x.get(iv);
+                x.set(iu, u * ca - v * sa);
+                x.set(iv, v * ca + u * sa);
+                i = i + 1;
+            }
+            hh = hh + 1;
+        }
+        t = t + 1;
+    }
+}
+
+// Causal grouped-query attention: q is n x h x d, k and v n x hk x d.
+fn qi_attention(q: &Vec<f32>, k: &Vec<f32>, v: &Vec<f32>, n: i64, h: i64, hk: i64,
+        d: i64) -> Vec<f32> {
+    val scale: f32 = (1.0 / math_sqrt(d as f64)) as f32;
+    val group: i64 = h / hk;
+    var ctx: Vec<f32> = Vec::filled(n * h * d, 0.0 as f32);
+    var scores: Vec<f32> = Vec::filled(n, 0.0 as f32);
+    var t: i64 = 0;
+    while t < n {
+        var hh: i64 = 0;
+        while hh < h {
+            val kh: i64 = hh / group;
+            val qb: i64 = (t * h + hh) * d;
+            var mx: f32 = 0.0 as f32;
+            var j: i64 = 0;
+            while j <= t {
+                val kb: i64 = (j * hk + kh) * d;
+                var acc: f32 = 0.0 as f32;
+                var c: i64 = 0;
+                while c < d {
+                    acc = acc + q.get(qb + c) * k.get(kb + c);
+                    c = c + 1;
+                }
+                val sc: f32 = acc * scale;
+                scores.set(j, sc);
+                if j == 0 || sc > mx {
+                    mx = sc;
+                }
+                j = j + 1;
+            }
+            var sum: f32 = 0.0 as f32;
+            j = 0;
+            while j <= t {
+                val ex: f32 = math_exp((scores.get(j) - mx) as f64) as f32;
+                scores.set(j, ex);
+                sum = sum + ex;
+                j = j + 1;
+            }
+            j = 0;
+            while j <= t {
+                val p: f32 = scores.get(j) / sum;
+                val vb: i64 = (j * hk + kh) * d;
+                var c2: i64 = 0;
+                while c2 < d {
+                    ctx.set(qb + c2, ctx.get(qb + c2) + p * v.get(vb + c2));
+                    c2 = c2 + 1;
+                }
+                j = j + 1;
+            }
+            hh = hh + 1;
+        }
+        t = t + 1;
+    }
+    return ctx;
+}
+
+fn qi_silu(x: f32) -> f32 {
+    val sig: f32 = (1.0 / (1.0 + math_exp(0.0 - (x as f64)))) as f32;
+    return x * sig;
+}
+
+/// The decoder's prefill up to the final norm: tokens -> hidden states,
+/// row-major [tokens.len, hidden_size]. The same code for every kind of
+/// weight: only qi_matvec_into looks at the kind.
+pub fn qi_hidden(m: &QiModel, tokens: &Vec<i64>) -> Vec<f32> {
+    val n: i64 = tokens.len();
+    val e: i64 = m.cfg.hidden_size;
+    val h: i64 = m.cfg.num_attention_heads;
+    val hk: i64 = m.cfg.num_key_value_heads;
+    val d: i64 = m.cfg.head_dim;
+    var x: Vec<f32> = Vec::filled(n * e, 0.0 as f32);
+    var t: i64 = 0;
+    while t < n {
+        val tok: i64 = tokens.get(t);
+        if tok < 0 || tok >= m.cfg.vocab_size {
+            panic("qinfer: token " + int_to_str(tok) + " out of range");
+        }
+        qi_row_into(m, m.embed, tok, &mut x, t * e);
+        t = t + 1;
+    }
+    val table: Vec<f32> = qi_rope_table(n, d, m.cfg.rope_theta);
+    var li: i64 = 0;
+    while li < m.layers.len() {
+        val z: QiLayer = m.layers.get(li);
+        val nx: Vec<f32> = qi_rms(m, &x, n, e, z.input_ln);
+        var qall: Vec<f32> = qi_linear(m, z.q, z.q_bias, &nx, n);
+        var kall: Vec<f32> = qi_linear(m, z.k, z.k_bias, &nx, n);
+        val vall: Vec<f32> = qi_linear(m, z.v, z.v_bias, &nx, n);
+        qi_rope(&mut qall, n, h, d, &table, m.rope_pairs);
+        qi_rope(&mut kall, n, hk, d, &table, m.rope_pairs);
+        val ctx: Vec<f32> = qi_attention(&qall, &kall, &vall, n, h, hk, d);
+        val ao: Vec<f32> = qi_linear(m, z.o, -1, &ctx, n);
+        t = 0;
+        while t < n * e {
+            x.set(t, x.get(t) + ao.get(t));
+            t = t + 1;
+        }
+        val nx2: Vec<f32> = qi_rms(m, &x, n, e, z.post_ln);
+        var act: Vec<f32> = qi_linear(m, z.gate, -1, &nx2, n);
+        val up: Vec<f32> = qi_linear(m, z.up, -1, &nx2, n);
+        t = 0;
+        while t < act.len() {
+            act.set(t, qi_silu(act.get(t)) * up.get(t));
+            t = t + 1;
+        }
+        val ff: Vec<f32> = qi_linear(m, z.down, -1, &act, n);
+        t = 0;
+        while t < n * e {
+            x.set(t, x.get(t) + ff.get(t));
+            t = t + 1;
+        }
+        li = li + 1;
+    }
+    return qi_rms(m, &x, n, e, m.final_ln);
+}
+
+/// Full prefill: tokens -> logits, row-major [tokens.len, vocab_size].
+pub fn qi_forward(m: &QiModel, tokens: &Vec<i64>) -> Vec<f32> {
+    val hid: Vec<f32> = qi_hidden(m, tokens);
+    return qi_linear(m, m.head, -1, &hid, tokens.len());
+}
+
+// ─── Perplexity ─────────────────────────────────────────────────────────
+
+/// -log softmax(logits)[target], in f64 (natural log).
+pub fn qi_nll(logits: &Vec<f32>, target: i64) -> f64 {
+    var mx: f64 = logits.get(0) as f64;
+    var i: i64 = 1;
+    while i < logits.len() {
+        val v: f64 = logits.get(i) as f64;
+        if v > mx {
+            mx = v;
+        }
+        i = i + 1;
+    }
+    var s: f64 = 0.0;
+    i = 0;
+    while i < logits.len() {
+        s = s + math_exp(logits.get(i) as f64 - mx);
+        i = i + 1;
+    }
+    return math_log(s) - (logits.get(target) as f64 - mx);
+}
+
+/// The perplexity of a token stream: windows of at most n_ctx tokens that
+/// start every `stride` tokens (QI_PPL_STRIDE: 2048). A window scores the
+/// tokens no earlier window scored, each given the window's tokens before
+/// it; a window's first token is context only, so with stride == n_ctx
+/// the windows are disjoint and each gives n_ctx - 1 scores.
+pub fn qi_perplexity(m: &QiModel, tokens: &Vec<i64>, n_ctx: i64, stride: i64) -> QiPpl {
+    if n_ctx < 2 || stride < 1 || stride > n_ctx {
+        panic("qinfer: perplexity needs n_ctx >= 2 and 1 <= stride <= n_ctx");
+    }
+    val total: i64 = tokens.len();
+    val e: i64 = m.cfg.hidden_size;
+    var nll: f64 = 0.0;
+    var count: i64 = 0;
+    var windows: i64 = 0;
+    var logits: Vec<f32> = Vec::filled(m.cfg.vocab_size, 0.0 as f32);
+    var begin: i64 = 0;
+    var prev_end: i64 = 0;
+    var more: bool = total >= 2;
+    while more {
+        var end: i64 = begin + n_ctx;
+        if end > total {
+            end = total;
+        }
+        var win: Vec<i64> = Vec::new();
+        var j: i64 = begin;
+        while j < end {
+            win.push(tokens.get(j));
+            j = j + 1;
+        }
+        val hid: Vec<f32> = qi_hidden(m, &win);
+        var first: i64 = prev_end;
+        if first < begin + 1 {
+            first = begin + 1;
+        }
+        j = first;
+        while j < end {
+            qi_matvec_into(m, m.head, &hid, (j - 1 - begin) * e, &mut logits, 0);
+            nll = nll + qi_nll(&logits, tokens.get(j));
+            count = count + 1;
+            j = j + 1;
+        }
+        windows = windows + 1;
+        prev_end = end;
+        begin = begin + stride;
+        more = end < total;
+    }
+    var ppl: f64 = 0.0;
+    if count > 0 {
+        ppl = math_exp(nll / (count as f64));
+    }
+    return QiPpl {
+        nll: nll, count: count, windows: windows, ppl: ppl
+    };
+}
+
+// ─── Models ─────────────────────────────────────────────────────────────
+
+fn qi_model_empty(cfg: LlmConfig, rope_pairs: bool) -> QiModel {
+    return QiModel {
+        cfg: cfg, rope_pairs: rope_pairs, f: Vec::new(), q: Vec::new(), d: Vec::new(),
+        embed: qi_lin_none(), head: qi_lin_none(), layers: Vec::new(), final_ln: 0
+    };
+}
+
+// Weight i of an LlmModel's packed arena (two f32 bit patterns a cell).
+fn qi_llm_weight(w: &Vec<i64>, i: i64) -> f32 {
+    var bits: i64 = w.get(i / 2);
+    if i % 2 != 0 {
+        bits = bits >> 32;
+    }
+    return f32_from_bits(bits & 0xFFFFFFFF);
+}
+
+// A vector of an LlmModel appended to f: its offset, or -1 when absent.
+fn qi_llm_vec(m: &mut QiModel, src: &LlmModel, t: LlmTensorRef) -> i64 {
+    if t.length == 0 {
+        return -1;
+    }
+    val off: i64 = m.f.len();
+    var i: i64 = 0;
+    while i < t.length {
+        m.f.push(qi_llm_weight(&src.weights, t.offset + i));
+        i = i + 1;
+    }
+    return off;
+}
+
+// A linear weight of an LlmModel (stored transposed, [cols][rows]) as a
+// matrix of `kind`.
+fn qi_llm_lin(m: &mut QiModel, src: &LlmModel, t: LlmTensorRef, kind: i64, rows: i64, cols: i64,
+        transposed: bool) -> QiLin {
+    if t.length != rows * cols {
+        panic("qinfer: a weight of " + int_to_str(t.length) + " values for " + int_to_str(rows)
+            + " x " + int_to_str(cols));
+    }
+    var w: Vec<f32> = Vec::filled(rows * cols, 0.0 as f32);
+    var r: i64 = 0;
+    while r < rows {
+        var c: i64 = 0;
+        while c < cols {
+            var at: i64 = r * cols + c;
+            if transposed {
+                at = c * rows + r;
+            }
+            w.set(r * cols + c, qi_llm_weight(&src.weights, t.offset + at));
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    return qi_add_quantized(m, kind, rows, cols, &w);
+}
+
+/// The model `src` (stdlib/llm.fd, f32) with every weight matrix as
+/// `kind`: QI_F32 keeps the values, QI_Q8_0 and QI_Q4_0 quantize them as
+/// ggml's reference quantizers do. The norms and biases stay f32, and so
+/// does a matrix whose rows are not whole blocks of 32. RoPE is the one
+/// llm.fd applies (pairs (i, i + d/2)).
+pub fn qi_from_llm(src: &LlmModel, kind: i64) -> QiModel {
+    if kind != QI_F32 && kind != QI_Q8_0 && kind != QI_Q4_0 {
+        panic("qinfer: kind " + int_to_str(kind) + " (F32 = 0, Q4_0 = 2, Q8_0 = 8)");
+    }
+    val cfg: LlmConfig = src.cfg;
+    val e: i64 = cfg.hidden_size;
+    val hq: i64 = cfg.num_attention_heads * cfg.head_dim;
+    val hkd: i64 = cfg.num_key_value_heads * cfg.head_dim;
+    val inter: i64 = cfg.intermediate_size;
+    var m: QiModel = qi_model_empty(cfg, false);
+    var li: i64 = 0;
+    while li < src.layers.len() {
+        val s: LlmLayer = src.layers.get(li);
+        val input_ln: i64 = qi_llm_vec(&mut m, src, s.input_ln);
+        val q: QiLin = qi_llm_lin(&mut m, src, s.q, kind, hq, e, true);
+        val k: QiLin = qi_llm_lin(&mut m, src, s.k, kind, hkd, e, true);
+        val v: QiLin = qi_llm_lin(&mut m, src, s.v, kind, hkd, e, true);
+        val o: QiLin = qi_llm_lin(&mut m, src, s.o, kind, e, hq, true);
+        val q_bias: i64 = qi_llm_vec(&mut m, src, s.q_bias);
+        val k_bias: i64 = qi_llm_vec(&mut m, src, s.k_bias);
+        val v_bias: i64 = qi_llm_vec(&mut m, src, s.v_bias);
+        val post_ln: i64 = qi_llm_vec(&mut m, src, s.post_ln);
+        val gate: QiLin = qi_llm_lin(&mut m, src, s.gate, kind, inter, e, true);
+        val up: QiLin = qi_llm_lin(&mut m, src, s.up, kind, inter, e, true);
+        val down: QiLin = qi_llm_lin(&mut m, src, s.down, kind, e, inter, true);
+        m.layers.push(QiLayer {
+            input_ln: input_ln, q: q, k: k, v: v, o: o, q_bias: q_bias, k_bias: k_bias,
+            v_bias: v_bias, post_ln: post_ln, gate: gate, up: up, down: down
+        });
+        li = li + 1;
+    }
+    m.embed = qi_llm_lin(&mut m, src, src.embed, kind, cfg.vocab_size, e, false);
+    m.final_ln = qi_llm_vec(&mut m, src, src.final_ln);
+    m.head = qi_llm_lin(&mut m, src, src.lm_head, kind, cfg.vocab_size, e, true);
+    return m;
+}
+
+// Tensor `name` of a GGUF file as a vector appended to f (-1 when the
+// file has none and it is optional).
+fn qi_gg_vec(m: &mut QiModel, g: &GgufFile, name: str, want: i64, optional: bool) -> i64 {
+    val ti: i64 = gguf_find_tensor(g, name);
+    if ti < 0 {
+        if optional {
+            return -1;
+        }
+        panic("qinfer: missing tensor " + name);
+    }
+    val bits: Vec<i64> = gguf_tensor_f32_bits(g, ti);
+    if bits.len() != want {
+        panic("qinfer: tensor " + name + " has " + int_to_str(bits.len()) + " values, not "
+            + int_to_str(want));
+    }
+    val off: i64 = m.f.len();
+    var i: i64 = 0;
+    while i < bits.len() {
+        m.f.push(f32_from_bits(bits.get(i)));
+        i = i + 1;
+    }
+    return off;
+}
+
+// Tensor `name` as a matrix: its own blocks when it is Q8_0 or Q4_0 with
+// whole rows, its values in f32 otherwise.
+fn qi_gg_lin(m: &mut QiModel, g: &GgufFile, fv: &FileView, name: str, rows: i64,
+        cols: i64) -> QiLin {
+    val ti: i64 = gguf_find_tensor(g, name);
+    if ti < 0 {
+        panic("qinfer: missing tensor " + name);
+    }
+    val t: GgufTensor = g.tensors.get(ti);
+    if t.count != rows * cols || t.dims.len() != 2 || t.dims.get(0) != cols {
+        panic("qinfer: tensor " + name + " is not " + int_to_str(rows) + " rows of "
+            + int_to_str(cols));
+    }
+    if (t.ggml_type == GGML_Q8_0 || t.ggml_type == GGML_Q4_0) && cols % 32 == 0 {
+        var bytes: Vec<i64> = Vec::filled(t.nbytes, 0);
+        var i: i64 = 0;
+        while i < t.nbytes {
+            bytes.set(i, fv.byte(t.start + i));
+            i = i + 1;
+        }
+        return qi_add_blocks(&mut m.q, &mut m.d, t.ggml_type, rows, cols, &bytes, 0);
+    }
+    val bits: Vec<i64> = gguf_tensor_f32_bits(g, ti);
+    if bits.len() != rows * cols {
+        panic("qinfer: tensor " + name + " has a type this reader does not dequantize");
+    }
+    val off: i64 = m.f.len();
+    var j: i64 = 0;
+    while j < bits.len() {
+        m.f.push(f32_from_bits(bits.get(j)));
+        j = j + 1;
+    }
+    return QiLin {
+        kind: QI_F32, rows: rows, cols: cols, off: off, doff: 0
+    };
+}
+
+/// A decoder from a GGUF file (architectures llama, qwen2, mistral). A
+/// Q8_0 or Q4_0 tensor keeps the file's blocks and runs through the
+/// quantized kernels; every other type is dequantized to f32.
+pub fn qi_load_gguf(path: str) -> QiModel {
+    var g: GgufFile = gguf_open(path);
+    if !g.ok {
+        panic("qinfer: " + g.err);
+    }
+    val arch: str = gguf_get_str(&g, "general.architecture");
+    if arch != "llama" && arch != "qwen2" && arch != "mistral" {
+        panic("qinfer: gguf architecture '" + arch
+            + "' is not one this loader implements (llama, qwen2, mistral)");
+    }
+    val e: i64 = gguf_get_int(&g, arch + ".embedding_length", 0);
+    val nl: i64 = gguf_get_int(&g, arch + ".block_count", 0);
+    val hq: i64 = gguf_get_int(&g, arch + ".attention.head_count", 0);
+    val hk: i64 = gguf_get_int(&g, arch + ".attention.head_count_kv", hq);
+    val inter: i64 = gguf_get_int(&g, arch + ".feed_forward_length", 0);
+    if e <= 0 || nl <= 0 || hq <= 0 || inter <= 0 {
+        panic(
+            "qinfer: gguf metadata misses embedding_length, block_count, head_count or feed_forward_length");
+    }
+    var hd: i64 = gguf_get_int(&g, arch + ".attention.key_length", 0);
+    if hd <= 0 {
+        hd = e / hq;
+    }
+    val eti: i64 = gguf_find_tensor(&g, "token_embd.weight");
+    if eti < 0 {
+        panic("qinfer: missing tensor token_embd.weight");
+    }
+    val vocab: i64 = g.tensors.get(eti).dims.get(1);
+    val tied: bool = gguf_find_tensor(&g, "output.weight") < 0;
+    val cfg: LlmConfig = LlmConfig {
+        vocab_size: vocab, hidden_size: e, intermediate_size: inter, num_hidden_layers: nl,
+        num_attention_heads: hq, num_key_value_heads: hk, head_dim: hd,
+        max_position_embeddings: gguf_get_int(&g, arch + ".context_length", 32768),
+        rope_theta: gguf_get_f64(&g, arch + ".rope.freq_base", 10000.0),
+        rms_norm_eps: gguf_get_f64(&g, arch + ".attention.layer_norm_rms_epsilon", 0.00001),
+        tie_word_embeddings: tied, attention_bias: gguf_find_tensor(&g, "blk.0.attn_q.bias") >= 0,
+    };
+    var views: Vec<FileView> = Vec::new();
+    match FileView::open(path) {
+        Option::Some(v) => {
+            views.push(v);
+        }
+        Option::None => {
+        }
+    }
+    if views.len() == 0 {
+        panic("qinfer: cannot read " + path);
+    }
+    var fv: FileView = views.get(0);
+    var m: QiModel = qi_model_empty(cfg, arch != "qwen2");
+    var li: i64 = 0;
+    while li < nl {
+        val p: str = "blk." + int_to_str(li) + ".";
+        val input_ln: i64 = qi_gg_vec(&mut m, &g, p + "attn_norm.weight", e, false);
+        val q: QiLin = qi_gg_lin(&mut m, &g, &fv, p + "attn_q.weight", hq * hd, e);
+        val k: QiLin = qi_gg_lin(&mut m, &g, &fv, p + "attn_k.weight", hk * hd, e);
+        val v: QiLin = qi_gg_lin(&mut m, &g, &fv, p + "attn_v.weight", hk * hd, e);
+        val o: QiLin = qi_gg_lin(&mut m, &g, &fv, p + "attn_output.weight", e, hq * hd);
+        val q_bias: i64 = qi_gg_vec(&mut m, &g, p + "attn_q.bias", hq * hd, true);
+        val k_bias: i64 = qi_gg_vec(&mut m, &g, p + "attn_k.bias", hk * hd, true);
+        val v_bias: i64 = qi_gg_vec(&mut m, &g, p + "attn_v.bias", hk * hd, true);
+        val post_ln: i64 = qi_gg_vec(&mut m, &g, p + "ffn_norm.weight", e, false);
+        val gate: QiLin = qi_gg_lin(&mut m, &g, &fv, p + "ffn_gate.weight", inter, e);
+        val up: QiLin = qi_gg_lin(&mut m, &g, &fv, p + "ffn_up.weight", inter, e);
+        val down: QiLin = qi_gg_lin(&mut m, &g, &fv, p + "ffn_down.weight", e, inter);
+        m.layers.push(QiLayer {
+            input_ln: input_ln, q: q, k: k, v: v, o: o, q_bias: q_bias, k_bias: k_bias,
+            v_bias: v_bias, post_ln: post_ln, gate: gate, up: up, down: down
+        });
+        li = li + 1;
+    }
+    m.embed = qi_gg_lin(&mut m, &g, &fv, "token_embd.weight", vocab, e);
+    m.final_ln = qi_gg_vec(&mut m, &g, "output_norm.weight", e, false);
+    if tied {
+        m.head = m.embed;
+    } else {
+        m.head = qi_gg_lin(&mut m, &g, &fv, "output.weight", vocab, e);
+    }
+    fv.close();
+    gguf_close(&mut g);
+    return m;
+}
+
+/// The model with every quantized matrix dequantized to f32 (d * q): the
+/// f32 model a quantized file stands for.
+pub fn qi_dequantized(src: &QiModel) -> QiModel {
+    return qi_quantized(src, QI_F32);
+}
+
+fn qi_quant_lin(m: &mut QiModel, src: &QiModel, l: QiLin, kind: i64) -> QiLin {
+    val w: Vec<f32> = qi_values(src, l);
+    return qi_add_quantized(m, kind, l.rows, l.cols, &w);
+}
+
+// n values of src.f at `off` appended to m.f: the new offset (-1 stays -1).
+fn qi_copy_vec(m: &mut QiModel, src: &QiModel, off: i64, n: i64) -> i64 {
+    if off < 0 {
+        return -1;
+    }
+    val at: i64 = m.f.len();
+    var i: i64 = 0;
+    while i < n {
+        m.f.push(src.f.get(off + i));
+        i = i + 1;
+    }
+    return at;
+}
+
+/// The model with every matrix quantized to `kind` from its f32 values
+/// (QI_F32: every matrix as f32, a quantized one dequantized: d * q, the
+/// f32 model a quantized file stands for). A matrix whose rows are not
+/// whole blocks of 32 stays F32.
+pub fn qi_quantized(src: &QiModel, kind: i64) -> QiModel {
+    if kind != QI_F32 && kind != QI_Q8_0 && kind != QI_Q4_0 {
+        panic("qinfer: kind " + int_to_str(kind) + " (F32 = 0, Q4_0 = 2, Q8_0 = 8)");
+    }
+    val e: i64 = src.cfg.hidden_size;
+    var m: QiModel = qi_model_empty(src.cfg, src.rope_pairs);
+    var li: i64 = 0;
+    while li < src.layers.len() {
+        var z: QiLayer = src.layers.get(li);
+        z.input_ln = qi_copy_vec(&mut m, src, z.input_ln, e);
+        z.q_bias = qi_copy_vec(&mut m, src, z.q_bias, z.q.rows);
+        z.k_bias = qi_copy_vec(&mut m, src, z.k_bias, z.k.rows);
+        z.v_bias = qi_copy_vec(&mut m, src, z.v_bias, z.v.rows);
+        z.post_ln = qi_copy_vec(&mut m, src, z.post_ln, e);
+        z.q = qi_quant_lin(&mut m, src, z.q, kind);
+        z.k = qi_quant_lin(&mut m, src, z.k, kind);
+        z.v = qi_quant_lin(&mut m, src, z.v, kind);
+        z.o = qi_quant_lin(&mut m, src, z.o, kind);
+        z.gate = qi_quant_lin(&mut m, src, z.gate, kind);
+        z.up = qi_quant_lin(&mut m, src, z.up, kind);
+        z.down = qi_quant_lin(&mut m, src, z.down, kind);
+        m.layers.push(z);
+        li = li + 1;
+    }
+    m.final_ln = qi_copy_vec(&mut m, src, src.final_ln, e);
+    val shared: bool = src.head.kind == src.embed.kind && src.head.off == src.embed.off
+        && src.head.doff == src.embed.doff;
+    m.embed = qi_quant_lin(&mut m, src, src.embed, kind);
+    if shared {
+        m.head = m.embed;
+    } else {
+        m.head = qi_quant_lin(&mut m, src, src.head, kind);
+    }
+    return m;
+}
+
+/// The bytes the model's weights take in their formats: 4 an f32 value or
+/// scale, 8 a word of quants (a Vec<f32> cell is 8 bytes in memory today).
+pub fn qi_model_bytes(m: &QiModel) -> i64 {
+    return m.f.len() * 4 + m.q.len() * 8 + m.d.len() * 4;
+}

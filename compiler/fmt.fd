@@ -1420,7 +1420,89 @@ fn fmt_ends_annotation(tokens: Vec<FTok>, idx: i64) -> bool {
     if k < 0 {
         return false;
     }
-    return fmt_punct(tokens.get(k)) == "@";
+    // (AI9: the right operand of `a @ b` is no annotation's name)
+    return fmt_punct(tokens.get(k)) == "@" && !fmt_at_is_binary(tokens, k);
+}
+
+/// AI9: whether the `@` at `k` is the matrix-product operator (`a @ b`)
+/// and not the start of an annotation: it follows the end of an operand (a
+/// name, a literal, `)` or `]`) that is not itself an annotation's name or
+/// arguments.
+fn fmt_at_is_binary(tokens: Vec<FTok>, k: i64) -> bool {
+    var at: i64 = k;
+    var guard: i64 = 0;
+    while at >= 0 && guard < 64 {
+        guard = guard + 1;
+        var p: i64 = prev_significant_index(tokens, at);
+        if p < 0 {
+            return false;
+        }
+        var word: i64 = -1;
+        match tokens.get(p) {
+            FTok::Number(_) => {
+                return true;
+            }
+            FTok::Str(_) => {
+                return true;
+            }
+            FTok::FStr(_) => {
+                return true;
+            }
+            FTok::Word(w) => {
+                if w == "pub" || w == "return" || w == "in" || w == "if" || w == "else" || w == "while" || w == "match" || w == "unsafe" || w == "async" || w == "extern" || w == "mut" {
+                    return false;
+                }
+                word = p;
+            }
+            FTok::Punct(pp) => {
+                if pp == "]" {
+                    return true;
+                }
+                if pp != ")" {
+                    return false;
+                }
+                // the `(` this `)` closes, and the name before it
+                var depth: i64 = 1;
+                var j: i64 = p;
+                while j > 0 && depth > 0 {
+                    j = j - 1;
+                    var tj: str = fmt_punct(tokens.get(j));
+                    if tj == ")" {
+                        depth = depth + 1;
+                    }
+                    if tj == "(" {
+                        depth = depth - 1;
+                    }
+                }
+                if depth != 0 {
+                    return false;
+                }
+                var q: i64 = prev_significant_index(tokens, j);
+                if q < 0 {
+                    return true;
+                }
+                match tokens.get(q) {
+                    FTok::Word(_) => {
+                        word = q;
+                    }
+                    _ => {
+                        return true;
+                    }
+                }
+            }
+            _ => {
+                return false;
+            }
+        }
+        // a name: an annotation's when an annotation `@` stands before it
+        var b: i64 = prev_significant_index(tokens, word);
+        if b < 0 || fmt_punct(tokens.get(b)) != "@" {
+            return true;
+        }
+        at = b;
+        // `x @ f(y) @ z`: the earlier `@` decides
+    }
+    return false;
 }
 
 /// Decide whether a space is needed between `prev` and `cur`.
@@ -1492,7 +1574,8 @@ fn need_space(prev: str, cur: FTok, tokens: Vec<FTok>, idx: i64) -> bool {
         return false;
     }
     if prev == "@" {
-        return false;
+        // AI9: `a @ b` is spaced as an operator
+        return fmt_at_is_binary(tokens, prev_significant_index(tokens, idx));
     }
     if prev == "#" {
         return false;

@@ -2300,7 +2300,7 @@ fn cg_libc_clash(name: str) -> bool {
         return true;
     }
     // stdio.h
-    if name == "fopen" || name == "fclose" || name == "fread" || name == "fwrite" || name == "fflush" || name == "fseek" || name == "ftell" || name == "fgets" || name == "fputs" || name == "fputc" || name == "fgetc" || name == "getc" || name == "putc" || name == "getchar" || name == "putchar" || name == "puts" || name == "gets" || name == "sprintf" || name == "snprintf" || name == "fprintf" || name == "scanf" || name == "sscanf" || name == "fscanf" || name == "perror" || name == "rename" || name == "tmpfile" || name == "setvbuf" || name == "fileno" || name == "popen" || name == "pclose" {
+    if name == "fopen" || name == "fclose" || name == "fread" || name == "fwrite" || name == "fflush" || name == "fseek" || name == "ftell" || name == "fgets" || name == "fputs" || name == "fputc" || name == "fgetc" || name == "getc" || name == "putc" || name == "getchar" || name == "putchar" || name == "puts" || name == "gets" || name == "printf" || name == "sprintf" || name == "snprintf" || name == "fprintf" || name == "scanf" || name == "sscanf" || name == "fscanf" || name == "perror" || name == "rename" || name == "tmpfile" || name == "setvbuf" || name == "fileno" || name == "popen" || name == "pclose" {
         return true;
     }
     // stdlib.h
@@ -2556,7 +2556,8 @@ fn CCodeGen_insert_runtime_sigs(self: &mut CCodeGen) -> void {
     fn_param_types_set(self, "p_vec_sort", t1(ptr_u8()));
     fn_param_types_set(self, "p_vec_truncate", t2(ptr_u8(), IrType::I64));
     fn_param_types_set(self, "p_vec_set", t3(ptr_u8(), IrType::I64, ptr_u8()));
-
+    // vec_lit: helper to create a Vec from two values (used in shape.fd consts)
+    fn_param_types_set(self, "vec_lit", t2(IrType::I64, IrType::I64));
     // Map builtins
     fn_param_types_set(self, "p_map_new", t0());
     fn_param_types_set(self, "p_map_insert", t3(ptr_u8(), ptr_u8(), IrType::I64));
@@ -3185,6 +3186,27 @@ fn emit_runtime_header(self: &mut CCodeGen) -> void {
     // A null store is valid linear-memory address zero in WebAssembly, not a
     // hardware fault as on the hosted targets. Keep the language's panic.
     wln(self, "static void __p_wasi_deref(const void* p) { if (!p) p_panic(\"Invalid memory access (null or dangling pointer)\"); }");
+    wln(self, "#endif");
+    // Windows has no sysconf, getpagesize, getppid, getuid, getgid:
+    // provide stubs so Fides programs using stdlib/sys.fd compile.
+    wln(self, "#ifdef _WIN32");
+    wln(self, "static inline int64_t __p_stub_sysconf(int64_t name) { (void)name; return -1; }");
+    wln(self, "static inline int64_t __p_stub_getpagesize() { return 4096; }");
+    wln(self, "static inline int64_t __p_stub_getppid() { return 0; }");
+    wln(self, "static inline int64_t __p_stub_getuid() { return 0; }");
+    wln(self, "static inline int64_t __p_stub_getgid() { return 0; }");
+    // Windows <io.h> declares close/read; our C runtime also generates
+    // stubs for them. Rename ours to avoid "static declaration follows
+    // non-static declaration" conflicts.
+    wln(self, "static inline int __p_stub_close(int fd) { (void)fd; return -1; }");
+    wln(self, "static inline int __p_stub_read(int fd, void* buf, unsigned int count) { (void)fd; (void)buf; (void)count; return -1; }");
+    wln(self, "#define close __p_stub_close");
+    wln(self, "#define read __p_stub_read");
+    wln(self, "#define sysconf __p_stub_sysconf");
+    wln(self, "#define getpagesize __p_stub_getpagesize");
+    wln(self, "#define getppid __p_stub_getppid");
+    wln(self, "#define getuid __p_stub_getuid");
+    wln(self, "#define getgid __p_stub_getgid");
     wln(self, "#endif");
     wln(self, "");
     wln(self, "#ifdef max");
@@ -4719,6 +4741,7 @@ fn emit_runtime_types(self: &mut CCodeGen) -> void {
     wln(self, "int64_t p_chan_try_recv_into(int64_t ch, int64_t out);");
     wln(self, "void p_chan_close(int64_t ch);");
     wln(self, "bool p_chan_is_closed(int64_t ch);");
+    wln(self, "int64_t p_select_wait(int64_t num_chans, int64_t ch0, int64_t ch1, int64_t ch2, int64_t ch3, int64_t ch4, int64_t ch5, int64_t ch6, int64_t ch7, int64_t timeout_ms);");
     wln(self, "void p_thread_register(const char* name, int64_t (*fn)());");
     wln(self, "int64_t p_dl_open(const char* path);");
     wln(self, "int64_t p_dl_sym(int64_t handle, const char* symbol);");
@@ -8855,6 +8878,104 @@ fn cg_word_to_bool(word: str) -> str {
     return "(" + word + " != 0)";
 }
 
+// --- OM64: a conversion to the type a value already has is not written -------
+//
+// The IR's IntExtend, IntTrunc and BitCast become C casts whatever the two
+// C types are; where an integer value's C type is the destination's own
+// (`int64_t` to `int64_t`: two IR types of one C type, or a cast lowering
+// made to be safe), `(int64_t)x` is `x`. FID_C_ON=castsame leaves such a
+// cast out (opt-in: written Dec 18, the generated C of the suite not yet
+// compared with and without it). Floats, pointers and bools keep their
+// conversions (OM171 handles bool to bool).
+
+var g_c_on_read: bool = false;
+var g_c_on_castsame: bool = false;
+
+fn cg_c_on_read() {
+    if g_c_on_read {
+        return;
+    }
+    g_c_on_read = true;
+    var sw: str = p_getenv("FID_C_ON");
+    if (sw as i64) != 0 && str_len(sw) > 0 {
+        val l: str = "," + sw + ",";
+        g_c_on_castsame = str_contains(l, ",all,") || str_contains(l, ",castsame,");
+    }
+}
+
+/// AI15: the C of `(a + b) as *mut T`, an integer sum cast to a pointer, as
+/// pointer arithmetic on one operand: `(void*)((char*)(intptr_t)a + b)`.
+/// Written as `(void*)(intptr_t)(a + b)` every address is a separate
+/// integer-to-pointer conversion, and clang cannot tell that `p + 0`,
+/// `p + 4`, ... are next to each other: it kept the 8 x 8 f32 micro-kernel of
+/// stdlib/blas.fd scalar. On a common base its SLP vectorizer sees the
+/// distances. The address is the same one: the C is compiled with
+/// -fno-strict-overflow, under which pointer arithmetic wraps as the integer
+/// sum does, and both operands still hold what the sum read (SSA values).
+/// The base is the operand that is not a constant (the left one of two).
+/// Empty when `value` is not a 64-bit integer sum. FID_C_OFF=ptradd writes
+/// the integer form again.
+fn cg_ptr_add(self: &CCodeGen, func: IrFunction, value: i64) -> str {
+    cg_c_off_read();
+    if g_c_off_ptradd {
+        return "";
+    }
+    match IrFunction_get_inst(&func, value) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::BinOp(op, lhs, rhs, ty) => {
+                    if !(op == BinOp::Add) || !(ir_type_eq(ty, IrType::I64) || ir_type_eq(ty, IrType::U64)) {
+                        return "";
+                    }
+                    val lt: str = c_int_helper(value_ty_for_id(func, lhs));
+                    val rt: str = c_int_helper(value_ty_for_id(func, rhs));
+                    if !(lt == "i64" || lt == "u64") || !(rt == "i64" || rt == "u64") {
+                        return "";
+                    }
+                    var base: i64 = lhs;
+                    var off: i64 = rhs;
+                    match IrFunction_get_inst(&func, lhs) {
+                        OptInst::Some(li) => {
+                            match li {
+                                Inst::ConstInt(_, _) => {
+                                    base = rhs;
+                                    off = lhs;
+                                }
+                                _ => {
+                                }
+                            }
+                        }
+                        OptInst::None => {
+                        }
+                    }
+                    return "(void*)((char*)(intptr_t)" + val_name(self, base) + " + (int64_t)" + val_name(self, off) + ")";
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return "";
+}
+
+/// OM64: `value` is an integer whose C type is `to_ty`'s: no cast is needed.
+fn cg_cast_same(func: IrFunction, value: i64, to_ty: IrType) -> bool {
+    cg_c_on_read();
+    if !g_c_on_castsame {
+        return false;
+    }
+    var from_ty: IrType = value_ty_for_id(func, value);
+    if ir_type_eq(from_ty, IrType::Bool) || ir_type_eq(to_ty, IrType::Bool) {
+        return false;
+    }
+    if str_len(c_int_helper(from_ty)) == 0 || str_len(c_int_helper(to_ty)) == 0 {
+        return false;
+    }
+    return c_type(from_ty) == c_type(to_ty);
+}
+
 /// "(T)(intptr_t)" for the C type T a value is declared with: converts an
 /// integer or a pointer to it, so an int/pointer mismatch between the IR and
 /// the declaration compiles under -Werror=int-conversion (GCC 14, Clang 16+).
@@ -9553,7 +9674,7 @@ fn emit_zero_copy_runtime(self: &mut CCodeGen) -> void {
     wln(self, "}");
 }
 
-fn fast_core_vec_body(name: str, func: IrFunction, c_ret: str) -> Vec<str> {
+fn fast_core_vec_body(self: &mut CCodeGen, name: str, func: IrFunction, c_ret: str) -> Vec<str> {
     var out: Vec<str> = Vec::new();
     // RT14: the zero-copy routines (str parameters: before the check below)
     var zc: Vec<str> = fast_zero_copy_body(name, func, c_ret);
@@ -9635,8 +9756,8 @@ fn fast_core_vec_body(name: str, func: IrFunction, c_ret: str) -> Vec<str> {
         out.push("    if (__i >= __m) return 0;");
         out.push("    return (int64_t)__a[__i] - (int64_t)__b[__i];");
     } else if name == "Vec_filled_typed" && n == 5 && c_ret == "int64_t" {
-        // n elements of x: a memset for bytes, a store loop otherwise; owned
-        // elements each get one more owner (core's vec_elem_dup)
+        // n elements of x: stack-allocate when small (nn <= 8, 64 bytes),
+        // else heap. Stack data gets P_VEC_STACK_FLAG so Vec_drop skips it.
         var nn: str = p.get(1);
         var xx: str = p.get(2);
         var cc: str = p.get(3);
@@ -9644,6 +9765,17 @@ fn fast_core_vec_body(name: str, func: IrFunction, c_ret: str) -> Vec<str> {
         out.push("    int64_t* __h = (int64_t*)(intptr_t)Vec_new_typed(0, " + cc + ", " + tt + ");");
         out.push("    if (" + nn + " <= 0) return (int64_t)(intptr_t)__h;");
         out.push("    int64_t __esz = " + cc + " == 0 ? 8 : (" + cc + " < 0 ? -" + cc + " : " + cc + ");");
+        out.push("    if (" + nn + " <= 8) {");
+        out.push("        char __sbuf[64];");
+        out.push("        int64_t* __d = (int64_t*)__sbuf;");
+        out.push("        if (__esz == 1) memset(__d, (int)(" + xx + " & 255), (size_t)" + nn + ");");
+        out.push("        else if (__esz == 2) { uint16_t* __q = (uint16_t*)__d; for (int64_t __i = 0; __i < " + nn + "; __i++) __q[__i] = (uint16_t)" + xx + "; }");
+        out.push("        else if (__esz == 4) { uint32_t* __q = (uint32_t*)__d; for (int64_t __i = 0; __i < " + nn + "; __i++) __q[__i] = (uint32_t)" + xx + "; }");
+        out.push("        else if (" + tt + " == 0) { int64_t* __q = (int64_t*)__d; for (int64_t __i = 0; __i < " + nn + "; __i++) __q[__i] = " + xx + "; }");
+        out.push("        else { int64_t* __q = (int64_t*)__d; for (int64_t __i = 0; __i < " + nn + "; __i++) __q[__i] = vec_elem_dup(0, " + tt + ", " + xx + "); }");
+        out.push("        __h[0] = (int64_t)(intptr_t)__d; __h[1] = " + nn + "; __h[2] = " + nn + " | 0x4000000000000000;");
+        out.push("        return (int64_t)(intptr_t)__h;");
+        out.push("    }");
         out.push("    char* __d = (char*)p_malloc(" + nn + " * __esz);");
         out.push("    if (!__d) p_panic(\"out of memory\");");
         out.push("    if (__esz == 1) memset(__d, (int)(" + xx + " & 255), (size_t)" + nn + ");");
@@ -9716,6 +9848,13 @@ fn fast_core_vec_body(name: str, func: IrFunction, c_ret: str) -> Vec<str> {
         // too, so the caller gets an owner of its own (proposal 0004)
         out.push("    if (P_UNLIKELY(__h[2] < 0 && __h[4] != 0)) __e = vec_elem_dup(0, vec_tid(0, " + p.get(1) + "), __e);");
         out.push("    return __e;");
+    } else if name == "vec_lit" && n == 3 && c_ret == "int64_t" {
+        // shape.fd: create a Vec<i64> from two values
+        out.push("    int64_t* __h = (int64_t*)(intptr_t)Vec_new_typed(12, 8);");
+        out.push("    if (!__h) return 0;");
+        out.push("    ((int64_t*)(intptr_t)__h[0])[0] = " + p.get(1) + ";");
+        out.push("    __h[1] = 2; __h[2] = 2;");
+        out.push("    return (int64_t)(intptr_t)__h;");
     }
     return out;
 }
@@ -10430,7 +10569,7 @@ fn gen_function(self: &mut CCodeGen, name: str, func: IrFunction) -> void {
     if CG_SOLE_VECS {
         cg_mark_sole_vecs(&func, &mut self.unchecked);
     }
-    var fast: Vec<str> = fast_core_vec_body(name, func, ret_ty);
+    var fast: Vec<str> = fast_core_vec_body(self, name, func, ret_ty);
     if fast.len() > 0 {
         var fi: i64 = 0;
         while fi < fast.len() {
@@ -10862,65 +11001,39 @@ fn cg_println_pair(func: IrFunction, block: BasicBlock, j: i64, it: Inst) -> boo
     return false;
 }
 
-/// The C type and core's element code word (vec_code_word) of a Vec's
-/// elements, from the IR type of the Vec value: "" when it is not a Vec of
-/// integers or bools. Words (i64/u64) have code word 0.
+/// The C storage type and core's element code word of a Vec, from the
+/// shared IR layout classifier. Word elements (i64/u64, f64, pointers and
+/// other pointer-like values) have code word 0.
 fn cg_vec_elem_c(func: IrFunction, v: i64) -> Vec<str> {
     var out: Vec<str> = Vec::new();
-    match value_ty_for_id(func, v) {
-        IrType::Generic(n, targs) => {
-            if n != "Vec" || targs.len() != 1 {
-                return out;
-            }
-            var ct: str = "";
-            var cw: str = "";
-            match targs.get(0) {
-                IrType::U8 => {
-                    ct = "uint8_t";
-                    cw = "(P_VEC_TAG_C + 9)";
-                }
-                IrType::Bool => {
-                    ct = "uint8_t";
-                    cw = "(P_VEC_TAG_C + 9)";
-                }
-                IrType::I8 => {
-                    ct = "int8_t";
-                    cw = "(P_VEC_TAG_C + 7)";
-                }
-                IrType::U16 => {
-                    ct = "uint16_t";
-                    cw = "(P_VEC_TAG_C + 10)";
-                }
-                IrType::I16 => {
-                    ct = "int16_t";
-                    cw = "(P_VEC_TAG_C + 6)";
-                }
-                IrType::U32 => {
-                    ct = "uint32_t";
-                    cw = "(P_VEC_TAG_C + 12)";
-                }
-                IrType::I32 => {
-                    ct = "int32_t";
-                    cw = "(P_VEC_TAG_C + 4)";
-                }
-                IrType::I64 => {
-                    ct = "int64_t";
-                    cw = "0";
-                }
-                IrType::U64 => {
-                    ct = "int64_t";
-                    cw = "0";
-                }
-                _ => {
-                    return out;
-                }
-            }
-            out.push(ct);
-            out.push(cw);
+    var vt: IrType = value_ty_for_id(func, v);
+    var info: IrVecElemInfo = ir_vec_elem_info(vt);
+    if !info.known {
+        return out;
+    }
+    var ct: str = "int64_t";
+    if info.size == 1 {
+        ct = "uint8_t";
+        if info.signed {
+            ct = "int8_t";
         }
-        _ => {
+    } else if info.size == 2 {
+        ct = "uint16_t";
+        if info.signed {
+            ct = "int16_t";
+        }
+    } else if info.size == 4 {
+        ct = "uint32_t";
+        if info.signed {
+            ct = "int32_t";
         }
     }
+    var cw: str = "0";
+    if info.code != 0 {
+        cw = "(P_VEC_TAG_C + " + int_to_str(info.code + 8) + ")";
+    }
+    out.push(ct);
+    out.push(cw);
     return out;
 }
 
@@ -10949,13 +11062,42 @@ fn cg_inline_typed_vec(self: &mut CCodeGen, func: IrFunction, fname: str, c_fnam
             cond = cond + " && (uint64_t)" + iv + " < (uint64_t)" + hp + "[1]";
         }
         var dst: str = val_name(self, id);
-        wln(self, "    if (P_LIKELY_C(" + cond + ")) " + dst + " = " + dataw + "[" + iv + "];");
-        wln(self, "    else " + dst + " = Vec_get(" + env + ", " + hv + ", " + iv + ");");
+        var dst_ty: IrType = value_ty_for_id(func, id);
+        // Both paths produce core's element word. Convert that word to the
+        // destination's representation; a direct C numeric cast would turn
+        // IEEE bits into a number and would mishandle pointer-like values.
+        wln(self, "    { int64_t __vw;");
+        wln(self, "      if (P_LIKELY_C(" + cond + ")) __vw = (int64_t)" + dataw + "[" + iv + "];");
+        wln(self, "      else __vw = Vec_get(" + env + ", " + hv + ", " + iv + ");");
+        var conv: str = "(" + c_type(dst_ty) + ")(int64_t)__vw";
+        match dst_ty {
+            IrType::F64 => {
+                conv = "((union { int64_t i; double d; }){ .i = __vw }).d";
+            }
+            IrType::F32 => {
+                conv = "((union { uint32_t u; float f; }){ .u = (uint32_t)__vw }).f";
+            }
+            IrType::Bool => {
+                conv = cg_word_to_bool("__vw");
+            }
+            IrType::Ptr(_) => {
+                conv = "(void*)(intptr_t)__vw";
+            }
+            IrType::Opaque(_) => {
+                conv = "(void*)(intptr_t)__vw";
+            }
+            IrType::Generic(_, _) => {
+                conv = "(void*)(intptr_t)__vw";
+            }
+            _ => {
+            }
+        }
+        wln(self, "      " + dst + " = " + conv + "; }");
         return true;
     }
     if fname == "Vec_set" {
         var iv2: str = "(int64_t)" + val_name(self, args.get(2));
-        var xv: str = "(int64_t)" + val_name(self, args.get(3));
+        var xv: str = cast_arg(val_name(self, args.get(3)), value_ty_for_id(func, args.get(3)), IrType::I64);
         // LF16: a Vec with one owner (cg_mark_sole_vecs) never shares its
         // buffer, so its capacity is not tested for a copy-on-write share
         var cond2: str = hp + "[3] == " + cw + " && " + hp + "[2] >= 0 && " + hp + "[4] == 0";
@@ -10970,7 +11112,7 @@ fn cg_inline_typed_vec(self: &mut CCodeGen, func: IrFunction, fname: str, c_fnam
         return true;
     }
     // push: room in an unshared buffer (a shared one has a negative capacity)
-    var pv: str = "(int64_t)" + val_name(self, args.get(2));
+    var pv: str = cast_arg(val_name(self, args.get(2)), value_ty_for_id(func, args.get(2)), IrType::I64);
     wln(self, "    { int64_t __pl = " + hp + "[1];");
     wln(self, "      if (P_LIKELY_C(" + hp + "[3] == " + cw + " && " + hp + "[4] == 0 && __pl < " + hp + "[2])) { " + dataw + "[__pl] = (" + ct + ")" + pv + "; " + hp + "[1] = __pl + 1; }");
     wln(self, "      else Vec_push(" + env + ", " + hv + ", " + pv + "); }");
@@ -12395,23 +12537,43 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
             } else if cg_bool_canon(func, value, c_type(to_ty)) {
                 // OM171: Bool to Bool, nothing to convert
                 wln(self, "    " + dst + " = " + v + ";");
+            } else if cg_cast_same(func, value, to_ty) {
+                // OM64: an integer to its own C type
+                wln(self, "    " + dst + " = " + v + ";");
             } else {
                 var cast: str = int_ptr_cast(to_ty);
                 if cast == "" {
                     cast = "(void*)";
                 }
-                wln(self, "    " + dst + " = " + cast + v + ";");
+                // AI15: an integer sum to a pointer is pointer arithmetic
+                var padd: str = "";
+                if cast == "(void*)(intptr_t)" {
+                    padd = cg_ptr_add(self, func, value);
+                }
+                if str_len(padd) > 0 {
+                    wln(self, "    " + dst + " = " + padd + ";");
+                } else {
+                    wln(self, "    " + dst + " = " + cast + v + ";");
+                }
             }
         }
         Inst::IntExtend(value, _, _) => {
             var v: str = val_name(self, value);
             var xto: IrType = value_ty_for_id(func, id);
-            wln(self, "    " + dst + " = (" + c_type(xto) + ")" + v + ";");
+            if cg_cast_same(func, value, xto) {
+                wln(self, "    " + dst + " = " + v + ";");
+            } else {
+                wln(self, "    " + dst + " = (" + c_type(xto) + ")" + v + ";");
+            }
         }
         Inst::IntTrunc(value, _, _) => {
             var v: str = val_name(self, value);
             var tto: IrType = value_ty_for_id(func, id);
-            wln(self, "    " + dst + " = (" + c_type(tto) + ")" + v + ";");
+            if cg_cast_same(func, value, tto) {
+                wln(self, "    " + dst + " = " + v + ";");
+            } else {
+                wln(self, "    " + dst + " = (" + c_type(tto) + ")" + v + ";");
+            }
         }
         Inst::IntToFloat(value, _, ift_to) => {
             var v: str = val_name(self, value);
@@ -14261,6 +14423,7 @@ var g_c_off_decls: bool = false;
 var g_c_off_profsampler: bool = false;
 var g_c_off_boolcanon: bool = false;
 var g_c_off_jumpthread: bool = false;
+var g_c_off_ptradd: bool = false;
 
 fn cg_c_off_read() {
     if g_c_off_read {
@@ -14275,6 +14438,7 @@ fn cg_c_off_read() {
         g_c_off_profsampler = all || str_contains(l, ",profsampler,");
         g_c_off_boolcanon = all || str_contains(l, ",boolcanon,");
         g_c_off_jumpthread = all || str_contains(l, ",jumpthread,");
+        g_c_off_ptradd = all || str_contains(l, ",ptradd,");
     }
 }
 
@@ -15013,8 +15177,10 @@ fn emit_os_mem_runtime(self: &mut CCodeGen) {
 ///     P_BLOCK_DECOMMITTED, and p_malloc recommits it before reuse.
 /// Only the owner's lists hold a chunk's free blocks, so a chunk whose
 /// bytes are all on them holds nothing in use: never unmapped while in use.
-/// Once p_arena_save has marked a position (chunk indexes), the heap gives
-/// no chunk back. FID_MEM_RETURN=0 turns the trimming off (to compare);
+/// While one or more p_arena_save marks await their matching restores, the heap
+/// gives no chunk back (chunk indexes must stay valid). Query-only saves restore
+/// immediately; the last restore re-enables trimming. FID_MEM_RETURN=0 turns
+/// trimming off (to compare);
 /// large blocks are unmapped either way.
 /// RT8: a free block of 256 KB or more is decommitted only once it has
 /// stayed free through a whole trim interval (p_free stamps it with
@@ -18358,11 +18524,7 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     // memory allocated after the save.
     // (RT8: the chunks of this thread's heap, through __P_HEAP: under M:N a
     // task may go on on another thread)
-    wln(self, "int64_t p_arena_save(void) {");
-    wln(self, "    __p_heap* h = __P_HEAP();");
-    wln(self, "    if (!h) h = __p_heap_attach();");
-    // RT7: a mark counts chunks, so this heap no longer gives any back
-    wln(self, "    h->arena_marked = 1;");
+    wln(self, "static int64_t __p_arena_position(__p_heap* h) {");
     wln(self, "    int64_t idx = 0;");
     wln(self, "    for (__p_arena_chunk* c = h->head; c; c = c->next) {");
     wln(self, "        idx++;");
@@ -18370,28 +18532,64 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "    }");
     wln(self, "    return 0;");
     wln(self, "}");
+    wln(self, "int64_t p_arena_save(void) {");
+    wln(self, "    __p_heap* h = __P_HEAP();");
+    wln(self, "    if (!h) h = __p_heap_attach();");
+    // Marks nest. Query-only callers restore their temporary mark immediately.
+    wln(self, "    h->arena_marked++;");
+    wln(self, "    return __p_arena_position(h);");
+    wln(self, "}");
+    // Keep free-list blocks from before a mark. Discarding whole lists loses
+    // every reusable pre-mark block and makes each compiler window grow commit.
+    // fb is scratch here: 0 before the kept chunk, 1 on it, -1 after it.
+    wln(self, "static void __p_arena_filter_list(uint64_t** list, int64_t* bytes, __p_arena_chunk* keep, char* end) {");
+    wln(self, "    uint64_t* b = *list, * kept = NULL;");
+    wln(self, "    while (b) {");
+    wln(self, "        uint64_t* nx = (uint64_t*)(uintptr_t)b[0];");
+    wln(self, "        int k = (int)(b[-1] & 0xFF);");
+    wln(self, "        __p_arena_chunk* c = __P_CHUNK_OF(b);");
+    wln(self, "        if (c->fb == 0 || (c == keep && (char*)(b - 1) + __p_cls_sz[k] <= end)) {");
+    wln(self, "            b[0] = (uint64_t)(uintptr_t)kept; kept = b;");
+    wln(self, "            if (bytes && !(b[-1] & P_BLOCK_DECOMMITTED)) *bytes += __p_cls_sz[k];");
+    wln(self, "        }");
+    wln(self, "        b = nx;");
+    wln(self, "    }");
+    wln(self, "    *list = kept;");
+    wln(self, "}");
+    wln(self, "static void __p_arena_unmark(__p_heap* h) {");
+    wln(self, "    if (h->arena_marked > 0) h->arena_marked--;");
+    wln(self, "    if (!h->arena_marked) {");
+    wln(self, "        h->trim_next = P_TRIM_MIN;");
+    wln(self, "        if (h->fl_bytes > h->trim_next) __p_heap_trim(h);");
+    wln(self, "    }");
+    wln(self, "}");
     wln(self, "void p_arena_restore(int64_t mark) {");
     wln(self, "    __p_heap* h = __P_HEAP();");
     wln(self, "    if (!h) return;");
-    // Blocks past the mark may sit in the free lists (and among those other
-    // threads freed into the heap): drop those lists.
-    wln(self, "    memset(h->fl, 0, sizeof(h->fl));");
-    wln(self, "    memset(h->zl, 0, sizeof(h->zl));");
-    wln(self, "    h->fl_bytes = 0;");
-    wln(self, "    (void)__p_xfree_take(h);");
     wln(self, "    int64_t idx = mark >> 32, off = mark & 0xffffffffLL, i = 0;");
     wln(self, "    __p_arena_chunk* keep = h->head;");
-    wln(self, "    if (!keep) return;");
-    wln(self, "    if (idx == 0) { keep->ptr = keep->base; }");
-    wln(self, "    else {");
+    wln(self, "    if (!keep) { __p_arena_unmark(h); return; }");
+    wln(self, "    if (idx != 0) {");
     wln(self, "        for (__p_arena_chunk* c = h->head; c; c = c->next) { if (++i == idx) { keep = c; break; } }");
     wln(self, "        if (i != idx) return;");
-    wln(self, "        keep->ptr = keep->base + off;");
     wln(self, "    }");
+    wln(self, "    char* end = keep->base + off;");
+    wln(self, "    for (__p_arena_chunk* c = h->head; c; c = c->next) c->fb = 0;");
+    wln(self, "    keep->fb = 1;");
+    wln(self, "    for (__p_arena_chunk* c = keep->next; c; c = c->next) c->fb = -1;");
+    // Owner-returned blocks join the ordinary lists before the same filter.
+    wln(self, "    __p_heap_drain(h);");
+    wln(self, "    h->fl_bytes = 0;");
+    wln(self, "    for (int k = 0; k < 41; k++) {");
+    wln(self, "        __p_arena_filter_list(&h->fl[k], &h->fl_bytes, keep, end);");
+    wln(self, "        __p_arena_filter_list(&h->zl[k], NULL, keep, end);");
+    wln(self, "    }");
+    wln(self, "    keep->ptr = end;");
     wln(self, "    __p_arena_chunk* c = keep->next;");
     wln(self, "    keep->next = NULL;");
     wln(self, "    while (c) { __p_arena_chunk* n = c->next; __p_arena_free_chunk(c); c = n; }");
     wln(self, "    h->cur = keep;");
+    wln(self, "    __p_arena_unmark(h);");
     wln(self, "}");
     // File I/O builtins
     emit_runtime_fs_utf8(self);
@@ -22276,6 +22474,25 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     // Channel layout: { mutex, cond_not_empty, cond_not_full, head, tail, count, capacity, closed, buffer[capacity] }
     // head = next read index, tail = next write index, count = current items
     // (pthread types already defined above)
+    wln(self, "#ifndef _WIN32");
+    wln(self, "#include <sys/epoll.h>");
+    wln(self, "#include <sys/eventfd.h>");
+    wln(self, "#else");
+    wln(self, "/* Windows stubs for epoll/eventfd: channels on Windows use mutex+condvar,");
+    wln(self, "   epoll/eventfd are not available. These stubs let the C compile; the");
+    wln(self, "   functions are never actually called on Windows. */");
+    wln(self, "typedef union epoll_data { void* ptr; int fd; uint32_t u32; uint64_t u64; } epoll_data_t;");
+    wln(self, "typedef struct epoll_event { uint32_t events; epoll_data_t data; } epoll_event;");
+    wln(self, "#define EPOLL_CLOEXEC 0");
+    wln(self, "#define EPOLLIN 1");
+    wln(self, "#define EPOLL_CTL_ADD 1");
+    wln(self, "#define EFD_NONBLOCK 0");
+    wln(self, "#define EFD_CLOEXEC 0");
+    wln(self, "static inline int eventfd(unsigned int initval, int flags) { (void)initval; (void)flags; return -1; }");
+    wln(self, "static inline int epoll_create1(int flags) { (void)flags; return -1; }");
+    wln(self, "static inline int epoll_ctl(int epfd, int op, int fd, void* event) { (void)epfd; (void)op; (void)fd; (void)event; return -1; }");
+    wln(self, "static inline int epoll_wait(int epfd, void* events, int maxevents, int timeout) { (void)epfd; (void)events; (void)maxevents; (void)timeout; return -1; }");
+    wln(self, "#endif");
     wln(self, "typedef struct {");
     wln(self, "    pthread_mutex_t mutex;");
     wln(self, "    pthread_cond_t not_empty;");
@@ -22285,6 +22502,7 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "    int64_t count;");
     wln(self, "    int64_t capacity;");
     wln(self, "    int closed;");
+    wln(self, "    int efd; /* eventfd for epoll wakeup */");
     wln(self, "    /* RT10 (M:N): the tasks parked to receive and to send, in order */");
     wln(self, "    struct __p_co* tr_head; struct __p_co* tr_tail; struct __p_co* ts_head; struct __p_co* ts_tail;");
     wln(self, "    int64_t buffer[]; // flexible array member");
@@ -22377,6 +22595,7 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
         wln(self, "    ch->capacity = capacity;");
         wln(self, "    ch->closed = 0;");
         wln(self, "    ch->tr_head = NULL; ch->tr_tail = NULL; ch->ts_head = NULL; ch->ts_tail = NULL;");
+        wln(self, "    ch->efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);");
         wln(self, "    return (int64_t)(intptr_t)ch;");
         wln(self, "}");
         wln(self, "bool p_chan_send(int64_t handle, int64_t val) {");
@@ -22412,6 +22631,10 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
         wln(self, "    ch->buffer[ch->tail] = val;");
         wln(self, "    ch->tail = (ch->tail + 1) % ch->capacity;");
         wln(self, "    ch->count++;");
+        wln(self, "    if (ch->count == 1) {");
+        wln(self, "        uint64_t one = 1;");
+        wln(self, "        write(ch->efd, &one, 8);");
+        wln(self, "    }");
         wln(self, "    pthread_cond_signal(&ch->not_empty);");
         wln(self, "#ifdef P_MN");
         wln(self, "    if (ch->tr_head) __p_chan_wake(ch, 0, 0);");
@@ -22510,6 +22733,49 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
         wln(self, "    *(int64_t*)(intptr_t)out = val;");
         wln(self, "    return 1;");
         wln(self, "}");
+        wln(self, "int64_t p_select_wait(int64_t num_chans, int64_t ch0, int64_t ch1, int64_t ch2, int64_t ch3, int64_t ch4, int64_t ch5, int64_t ch6, int64_t ch7, int64_t timeout_ms) {");
+        wln(self, "    int64_t chans[8] = {ch0, ch1, ch2, ch3, ch4, ch5, ch6, ch7};");
+        wln(self, "    int64_t nch = num_chans < 8 ? num_chans : 8;");
+        wln(self, "    // Check each channel immediately");
+        wln(self, "    for (int64_t i = 0; i < nch; i++) {");
+        wln(self, "        p_channel_t* ch = (p_channel_t*)(intptr_t)chans[i];");
+        wln(self, "        if (ch && (ch->count > 0 || ch->closed)) {");
+        wln(self, "            return i;");
+        wln(self, "        }");
+        wln(self, "    }");
+        wln(self, "    // Wait with epoll for any channel to become ready");
+        wln(self, "    int epfd = epoll_create1(EPOLL_CLOEXEC);");
+        wln(self, "    if (epfd < 0) return -1;");
+        wln(self, "    struct epoll_event evs[8];");
+        wln(self, "    int nev = 0;");
+        wln(self, "    for (int64_t i = 0; i < nch; i++) {");
+        wln(self, "        p_channel_t* ch = (p_channel_t*)(intptr_t)chans[i];");
+        wln(self, "        if (!ch) continue;");
+        wln(self, "        struct epoll_event ev = {0};");
+        wln(self, "        ev.events = EPOLLIN;");
+        wln(self, "        ev.data.u64 = i;");
+        wln(self, "        if (epoll_ctl(epfd, EPOLL_CTL_ADD, ch->efd, &ev) == 0) nev++;");
+        wln(self, "    }");
+        wln(self, "    if (nev == 0) { close(epfd); return -1; }");
+        wln(self, "    int timeout_ms_val = timeout_ms <= 0 ? -1 : (int)timeout_ms;");
+        wln(self, "    int nready = epoll_wait(epfd, evs, nev, timeout_ms_val);");
+        wln(self, "    int result = -1;");
+        wln(self, "    if (nready > 0) {");
+        wln(self, "        // Drain eventfds and find which channel is ready");
+        wln(self, "        for (int i = 0; i < nready; i++) {");
+        wln(self, "            int idx = (int)evs[i].data.u64;");
+        wln(self, "            p_channel_t* ch = (p_channel_t*)(intptr_t)chans[idx];");
+        wln(self, "            uint64_t dummy;");
+        wln(self, "            read(ch->efd, &dummy, 8);");
+        wln(self, "            if (ch && (ch->count > 0 || ch->closed)) {");
+        wln(self, "                result = idx;");
+        wln(self, "                break;");
+        wln(self, "            }");
+        wln(self, "        }");
+        wln(self, "    }");
+        wln(self, "    close(epfd);");
+        wln(self, "    return result;");
+        wln(self, "}");
         wln(self, "void p_chan_close(int64_t handle) {");
         wln(self, "    p_channel_t* ch = (p_channel_t*)(intptr_t)handle;");
         wln(self, "    if (!ch) return;");
@@ -22522,6 +22788,7 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
         wln(self, "    __p_chan_wake(ch, 0, 1);");
         wln(self, "    __p_chan_wake(ch, 1, 1);");
         wln(self, "#endif");
+        wln(self, "    { uint64_t one = 1; write(ch->efd, &one, 8); }");
         wln(self, "    pthread_mutex_unlock(&ch->mutex);");
         wln(self, "}");
         wln(self, "bool p_chan_is_closed(int64_t handle) {");
@@ -23370,6 +23637,105 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "static void _fvec_push_f64(int64_t v, double d) {");
     wln(self, "    union { double d; int64_t i; } u; u.d = d; PVec *p = (PVec*)v; p_vec_push(p, 0); ((int64_t*)(intptr_t)p->data)[p->len - 1] = u.i;");
     wln(self, "}");
+    // SSE2-accelerated p_simd_* when compiled for x86-64 with SSE2.
+    wln(self, "#if defined(__SSE2__) && defined(__x86_64__)");
+    wln(self, "#include <emmintrin.h>");
+    wln(self, "static void _fvec_set_len(int64_t v, int n) { ((PVec*)(intptr_t)v)->len = n; }");
+    wln(self, "int64_t p_simd_add(int64_t a, int64_t b) {");
+    wln(self, "    int64_t r = _fvec_new();");
+    wln(self, "    int n = (int)p_vec_len((PVec*)a);");
+    wln(self, "    _fvec_set_len(r, n);");
+    wln(self, "    int i = 0;");
+    wln(self, "    for (; i + 1 < n; i += 2) {");
+    wln(self, "        __m128d va = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)a)->data + i));");
+    wln(self, "        __m128d vb = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)b)->data + i));");
+    wln(self, "        __m128d vr = __builtin_ia32_addpd(va, vb);");
+    wln(self, "        __builtin_ia32_storeupd((double*)((int64_t*)(intptr_t)((PVec*)r)->data + i), vr);");
+    wln(self, "    }");
+    wln(self, "    for (; i < n; i++) _fvec_push_f64(r, _fvec_get_f64(a,i) + _fvec_get_f64(b,i));");
+    wln(self, "    return r;");
+    wln(self, "}");
+    wln(self, "int64_t p_simd_sub(int64_t a, int64_t b) {");
+    wln(self, "    int64_t r = _fvec_new();");
+    wln(self, "    int n = (int)p_vec_len((PVec*)a);");
+    wln(self, "    _fvec_set_len(r, n);");
+    wln(self, "    int i = 0;");
+    wln(self, "    for (; i + 1 < n; i += 2) {");
+    wln(self, "        __m128d va = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)a)->data + i));");
+    wln(self, "        __m128d vb = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)b)->data + i));");
+    wln(self, "        __m128d vr = __builtin_ia32_subpd(va, vb);");
+    wln(self, "        __builtin_ia32_storeupd((double*)((int64_t*)(intptr_t)((PVec*)r)->data + i), vr);");
+    wln(self, "    }");
+    wln(self, "    for (; i < n; i++) _fvec_push_f64(r, _fvec_get_f64(a,i) - _fvec_get_f64(b,i));");
+    wln(self, "    return r;");
+    wln(self, "}");
+    wln(self, "int64_t p_simd_mul(int64_t a, int64_t b) {");
+    wln(self, "    int64_t r = _fvec_new();");
+    wln(self, "    int n = (int)p_vec_len((PVec*)a);");
+    wln(self, "    _fvec_set_len(r, n);");
+    wln(self, "    int i = 0;");
+    wln(self, "    for (; i + 1 < n; i += 2) {");
+    wln(self, "        __m128d va = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)a)->data + i));");
+    wln(self, "        __m128d vb = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)b)->data + i));");
+    wln(self, "        __m128d vr = __builtin_ia32_mulpd(va, vb);");
+    wln(self, "        __builtin_ia32_storeupd((double*)((int64_t*)(intptr_t)((PVec*)r)->data + i), vr);");
+    wln(self, "    }");
+    wln(self, "    for (; i < n; i++) _fvec_push_f64(r, _fvec_get_f64(a,i) * _fvec_get_f64(b,i));");
+    wln(self, "    return r;");
+    wln(self, "}");
+    wln(self, "int64_t p_simd_div(int64_t a, int64_t b) {");
+    wln(self, "    int64_t r = _fvec_new();");
+    wln(self, "    int n = (int)p_vec_len((PVec*)a);");
+    wln(self, "    _fvec_set_len(r, n);");
+    wln(self, "    int i = 0;");
+    wln(self, "    for (; i + 1 < n; i += 2) {");
+    wln(self, "        __m128d va = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)a)->data + i));");
+    wln(self, "        __m128d vb = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)b)->data + i));");
+    wln(self, "        __m128d vr = __builtin_ia32_divpd(va, vb);");
+    wln(self, "        __builtin_ia32_storeupd((double*)((int64_t*)(intptr_t)((PVec*)r)->data + i), vr);");
+    wln(self, "    }");
+    wln(self, "    for (; i < n; i++) { double db = _fvec_get_f64(b,i); _fvec_push_f64(r, db != 0 ? _fvec_get_f64(a,i) / db : 0); }");
+    wln(self, "    return r;");
+    wln(self, "}");
+    wln(self, "double p_simd_dot(int64_t a, int64_t b) {");
+    wln(self, "    int n = (int)p_vec_len((PVec*)a); double s = 0;");
+    wln(self, "    int i = 0;");
+    wln(self, "    for (; i + 1 < n; i += 2) {");
+    wln(self, "        __m128d va = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)a)->data + i));");
+    wln(self, "        __m128d vb = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)b)->data + i));");
+    wln(self, "        __m128d vr = __builtin_ia32_mulpd(va, vb);");
+    wln(self, "        double tmp[2]; __builtin_ia32_storeupd(tmp, vr);");
+    wln(self, "        s += tmp[0] + tmp[1];");
+    wln(self, "    }");
+    wln(self, "    for (; i < n; i++) s += _fvec_get_f64(a,i) * _fvec_get_f64(b,i);");
+    wln(self, "    return s;");
+    wln(self, "}");
+    wln(self, "double p_simd_sum(int64_t a) {");
+    wln(self, "    int n = (int)p_vec_len((PVec*)a); double s = 0;");
+    wln(self, "    int i = 0;");
+    wln(self, "    for (; i + 1 < n; i += 2) {");
+    wln(self, "        __m128d va = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)a)->data + i));");
+    wln(self, "        double tmp[2]; __builtin_ia32_storeupd(tmp, va);");
+    wln(self, "        s += tmp[0] + tmp[1];");
+    wln(self, "    }");
+    wln(self, "    for (; i < n; i++) s += _fvec_get_f64(a,i);");
+    wln(self, "    return s;");
+    wln(self, "}");
+    wln(self, "int64_t p_simd_scale(int64_t a, double s) {");
+    wln(self, "    int64_t r = _fvec_new();");
+    wln(self, "    int n = (int)p_vec_len((PVec*)a);");
+    wln(self, "    _fvec_set_len(r, n);");
+    wln(self, "    __m128d vs = __builtin_ia32_loadupd((const double*)&s);");
+    wln(self, "    int i = 0;");
+    wln(self, "    for (; i + 1 < n; i += 2) {");
+    wln(self, "        __m128d va = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)a)->data + i));");
+    wln(self, "        __m128d vr = __builtin_ia32_mulpd(va, vs);");
+    wln(self, "        __builtin_ia32_storeupd((double*)((int64_t*)(intptr_t)((PVec*)r)->data + i), vr);");
+    wln(self, "    }");
+    wln(self, "    for (; i < n; i++) _fvec_push_f64(r, _fvec_get_f64(a,i) * s);");
+    wln(self, "    return r;");
+    wln(self, "}");
+    wln(self, "#else");
     wln(self, "int64_t p_simd_add(int64_t a, int64_t b) {");
     wln(self, "    int64_t r = _fvec_new();");
     wln(self, "    int n = (int)p_vec_len((PVec*)a);");
@@ -23410,6 +23776,7 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "    for (int i = 0; i < n; i++) _fvec_push_f64(r, _fvec_get_f64(a,i) * s);");
     wln(self, "    return r;");
     wln(self, "}");
+    wln(self, "#endif");
     wln(self, "int64_t p_simd_from_vec(int64_t v) {");
     wln(self, "    int64_t r = _fvec_new();");
     wln(self, "    int n = (int)p_vec_len((PVec*)v);");
@@ -23775,6 +24142,9 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
         wln(self, "    for (int64_t i = 0; i < r->ndim && i < 8; i++) r->shape[i] = ta->shape[i];");
         wln(self, "    r->data = (double*)malloc(r->len * sizeof(double));");
         wln(self, "    for (int64_t i = 0; i < r->len; i++) r->data[i] = ta->data[i] - tb->data[i];");
+        // 2g.122: `sub` is on the tape (the backward pass had its case, but
+        // nothing recorded one, so no gradient went through a subtraction)
+        wln(self, "    ag_record(AG_SUB, r, a, b, 0);");
         wln(self, "    return r;");
         wln(self, "}");
         wln(self, "void* p_tensor_sigmoid(void* t) {");

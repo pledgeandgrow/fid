@@ -1,0 +1,342 @@
+// fused: kernels that do several tensor operations in one pass over memory
+// (aiml-roadmap AI20).
+//
+// Every kernel works on f64 values in a flat Vec, `rows` rows of `cols`
+// elements, row-major (the layout of activations.fd, infer.fd and
+// nn_layers.fd), and writes rows * cols values to `out` (the `_into` forms:
+// no allocation; `out` may not be `x`) or returns them.
+//
+//   fused_bias_act     act(x + bias), bias along the columns
+//   fused_rmsnorm      x / sqrt(mean(x^2) + eps) * weight       per row
+//   fused_layernorm    (x - mean) / sqrt(var + eps) * weight + bias   per row
+//   fused_softmax      e^(x - max) / sum(e^(x - max))           per row
+//   fused_gelu         x * Phi(x)
+//
+// One pass: the input is read from memory once. The element-wise kernels
+// (bias and activation, gelu) are one loop. The row kernels need a
+// statistic of the row before they can write it (the sum of squares; the
+// mean, then the variance about it; the maximum), so they run two or three
+// loops over ONE ROW at a time: the row is read from memory by the first
+// loop and is in the cache for the others. A row larger than the cache is
+// read once per loop. (Softmax: the maximum is taken first because
+// e^(x - max) is the composed arithmetic, which the bits have to match,
+// and the only shift that cannot overflow; a shift by a running or a
+// per-block maximum needs a second multiplication of every output, which
+// moves results by more than the 2 ulp these kernels are held to.)
+//
+// The arithmetic is the composed operations', element for element and in
+// the same order, so the results are the same bits:
+//
+//   fused_bias_act     x + bias, then act_relu / act_gelu / act_silu
+//   fused_rmsnorm      infer_rmsnorm on each row
+//   fused_layernorm    nn_layers.fd LayerNorm.forward (weight and bias)
+//   fused_softmax      infer_softmax on each row
+//   fused_gelu         act_gelu
+//
+// tests/ml/test_fused.fd measures the distance in ulp (0 on every
+// backend), and tests/ml/bench/bench_fused.fd the bandwidth.
+module fused;
+use vec;
+use math;
+use activations;
+
+/// Activations of fused_bias_act.
+pub const FUSED_NONE: i64 = 0;
+pub const FUSED_RELU: i64 = 1;
+pub const FUSED_GELU: i64 = 2;
+pub const FUSED_SILU: i64 = 3;
+
+fn fu_check(name: str, x: &Vec<f64>, rows: i64, cols: i64, out: &Vec<f64>) {
+    if rows < 0 || cols < 0 || x.len() != rows * cols {
+        panic(name + ": " + int_to_str(x.len()) + " values for " + int_to_str(rows) + " x "
+            + int_to_str(cols));
+    }
+    if out.len() < rows * cols {
+        panic(name + ": out has " + int_to_str(out.len()) + " elements, needs "
+            + int_to_str(rows * cols));
+    }
+}
+
+fn fu_check_vec(name: str, what: str, v: &Vec<f64>, cols: i64) {
+    if v.len() != cols {
+        panic(name + ": " + what + " has " + int_to_str(v.len()) + " elements, the rows have "
+            + int_to_str(cols));
+    }
+}
+
+// ─── The normal CDF (activations.fd's arithmetic, which is private there) ─
+
+// erf(x) for 0 <= x < 1.5: 2/sqrt(pi) e^(-x^2) sum 2^n x^(2n+1) / (2n+1)!!
+fn fu_erf_series(x: f64) -> f64 {
+    val x2: f64 = x * x;
+    var term: f64 = x;
+    var sum: f64 = x;
+    var n: i64 = 1;
+    while n < 200 {
+        term = term * 2.0 * x2 / ((2 * n + 1) as f64);
+        sum = sum + term;
+        if term < sum * 0.0000000000000000001 {
+            n = 200;
+        }
+        n = n + 1;
+    }
+    return 1.1283791670955126 * math_exp(0.0 - x2) * sum;
+}
+
+// erfc(x) for x >= 1.5: the continued fraction, from the bottom.
+fn fu_erfc_cf(x: f64) -> f64 {
+    var f: f64 = x;
+    var k: i64 = 120;
+    while k >= 1 {
+        f = x + ((k as f64) * 0.5) / f;
+        k = k - 1;
+    }
+    return 0.5641895835477563 * math_exp(0.0 - x * x) / f;
+}
+
+fn fu_erfc(x: f64) -> f64 {
+    if x >= 1.5 {
+        return fu_erfc_cf(x);
+    }
+    if x >= 0.0 {
+        return 1.0 - fu_erf_series(x);
+    }
+    if x > -1.5 {
+        return 1.0 + fu_erf_series(0.0 - x);
+    }
+    return 2.0 - fu_erfc_cf(0.0 - x);
+}
+
+/// GELU of one value, x * Phi(x): act_gelu's arithmetic.
+///
+/// Example:
+///   assert(fused_gelu1(0.0) == 0.0);
+pub fn fused_gelu1(x: f64) -> f64 {
+    return x * (0.5 * fu_erfc(0.0 - x * 0.7071067811865476));
+}
+
+// ─── Bias and activation ────────────────────────────────────────────────
+
+/// out = act(x + bias): the bias (cols values) added to every row and the
+/// activation applied, in one loop. `act` is FUSED_NONE, FUSED_RELU,
+/// FUSED_GELU or FUSED_SILU.
+pub fn fused_bias_act_into(x: &Vec<f64>, rows: i64, cols: i64, bias: &Vec<f64>, act: i64,
+        out: &mut Vec<f64>) {
+    fu_check("fused_bias_act", x, rows, cols, out);
+    fu_check_vec("fused_bias_act", "the bias", bias, cols);
+    if act < FUSED_NONE || act > FUSED_SILU {
+        panic("fused_bias_act: activation " + int_to_str(act)
+            + " (0 none, 1 relu, 2 gelu, 3 silu)");
+    }
+    var r: i64 = 0;
+    while r < rows {
+        val base: i64 = r * cols;
+        var c: i64 = 0;
+        if act == FUSED_RELU {
+            while c < cols {
+                // act_relu's values without a branch on the sign (random
+                // signs cost a misprediction every other element): a
+                // negative value's bits are cleared by its sign, so -0.0
+                // gives +0.0, and a NaN gives +0.0 as `v > 0.0` does.
+                val v: f64 = x.get(base + c) + bias.get(c);
+                val b: i64 = p_f64_to_bits(v);
+                if v != v {
+                    out.set(base + c, 0.0);
+                } else {
+                    out.set(base + c, p_f64_from_bits(b & ((b >> 63) ^ -1)));
+                }
+                c = c + 1;
+            }
+        } else if act == FUSED_GELU {
+            while c < cols {
+                out.set(base + c, fused_gelu1(x.get(base + c) + bias.get(c)));
+                c = c + 1;
+            }
+        } else if act == FUSED_SILU {
+            while c < cols {
+                val v: f64 = x.get(base + c) + bias.get(c);
+                out.set(base + c, v * act_sigmoid1(v));
+                c = c + 1;
+            }
+        } else {
+            while c < cols {
+                out.set(base + c, x.get(base + c) + bias.get(c));
+                c = c + 1;
+            }
+        }
+        r = r + 1;
+    }
+}
+
+/// act(x + bias) as a new Vec.
+///
+/// Example:
+///   var x: Vec<f64> = Vec::new();
+///   x.push(1.0); x.push(-3.0);
+///   var b: Vec<f64> = Vec::new();
+///   b.push(0.5); b.push(1.0);
+///   val y: Vec<f64> = fused_bias_act(&x, 1, 2, &b, FUSED_RELU);
+///   assert(y.get(0) == 1.5);
+///   assert(y.get(1) == 0.0);
+pub fn fused_bias_act(x: &Vec<f64>, rows: i64, cols: i64, bias: &Vec<f64>, act: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::filled(rows * cols, 0.0);
+    fused_bias_act_into(x, rows, cols, bias, act, &mut out);
+    return out;
+}
+
+// ─── GELU ───────────────────────────────────────────────────────────────
+
+/// out = x * Phi(x), element by element.
+pub fn fused_gelu_into(x: &Vec<f64>, out: &mut Vec<f64>) {
+    val n: i64 = x.len();
+    if out.len() < n {
+        panic("fused_gelu: out has " + int_to_str(out.len()) + " elements, needs " + int_to_str(n));
+    }
+    var i: i64 = 0;
+    while i < n {
+        out.set(i, fused_gelu1(x.get(i)));
+        i = i + 1;
+    }
+}
+
+/// GELU as a new Vec.
+pub fn fused_gelu(x: &Vec<f64>) -> Vec<f64> {
+    var out: Vec<f64> = Vec::filled(x.len(), 0.0);
+    fused_gelu_into(x, &mut out);
+    return out;
+}
+
+// ─── RMS norm ───────────────────────────────────────────────────────────
+
+/// RMSNorm of each row: x / sqrt(mean(x^2) + eps) * weight (cols values).
+pub fn fused_rmsnorm_into(x: &Vec<f64>, rows: i64, cols: i64, weight: &Vec<f64>, eps: f64,
+        out: &mut Vec<f64>) {
+    fu_check("fused_rmsnorm", x, rows, cols, out);
+    fu_check_vec("fused_rmsnorm", "the weight", weight, cols);
+    var r: i64 = 0;
+    while r < rows {
+        val base: i64 = r * cols;
+        var ss: f64 = 0.0;
+        var c: i64 = 0;
+        while c < cols {
+            val v: f64 = x.get(base + c);
+            ss = ss + v * v;
+            c = c + 1;
+        }
+        val inv: f64 = 1.0 / math_sqrt(ss / (cols as f64) + eps);
+        c = 0;
+        while c < cols {
+            out.set(base + c, x.get(base + c) * inv * weight.get(c));
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+}
+
+/// RMSNorm as a new Vec.
+///
+/// Example:
+///   var x: Vec<f64> = Vec::new();
+///   x.push(3.0); x.push(-3.0);
+///   var w: Vec<f64> = Vec::filled(2, 1.0);
+///   val y: Vec<f64> = fused_rmsnorm(&x, 1, 2, &w, 0.0);
+///   assert(y.get(0) == 1.0);
+///   assert(y.get(1) == -1.0);
+pub fn fused_rmsnorm(x: &Vec<f64>, rows: i64, cols: i64, weight: &Vec<f64>, eps: f64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::filled(rows * cols, 0.0);
+    fused_rmsnorm_into(x, rows, cols, weight, eps, &mut out);
+    return out;
+}
+
+// ─── Layer norm ─────────────────────────────────────────────────────────
+
+/// LayerNorm of each row: (x - mean) / sqrt(var + eps) * weight + bias,
+/// the variance about the mean, divided by cols (PyTorch's).
+pub fn fused_layernorm_into(x: &Vec<f64>, rows: i64, cols: i64, weight: &Vec<f64>, bias: &Vec<f64>,
+        eps: f64, out: &mut Vec<f64>) {
+    fu_check("fused_layernorm", x, rows, cols, out);
+    fu_check_vec("fused_layernorm", "the weight", weight, cols);
+    fu_check_vec("fused_layernorm", "the bias", bias, cols);
+    val d: f64 = cols as f64;
+    var r: i64 = 0;
+    while r < rows {
+        val base: i64 = r * cols;
+        var s: f64 = 0.0;
+        var c: i64 = 0;
+        while c < cols {
+            s = s + x.get(base + c);
+            c = c + 1;
+        }
+        val mu: f64 = s / d;
+        var v: f64 = 0.0;
+        c = 0;
+        while c < cols {
+            val e: f64 = x.get(base + c) - mu;
+            v = v + e * e;
+            c = c + 1;
+        }
+        val istd: f64 = 1.0 / math_sqrt(v / d + eps);
+        c = 0;
+        while c < cols {
+            out.set(base + c, (x.get(base + c) - mu) * istd * weight.get(c) + bias.get(c));
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+}
+
+/// LayerNorm as a new Vec.
+pub fn fused_layernorm(x: &Vec<f64>, rows: i64, cols: i64, weight: &Vec<f64>, bias: &Vec<f64>,
+        eps: f64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::filled(rows * cols, 0.0);
+    fused_layernorm_into(x, rows, cols, weight, bias, eps, &mut out);
+    return out;
+}
+
+// ─── Softmax ────────────────────────────────────────────────────────────
+
+/// Softmax of each row: e^(x - max) / sum(e^(x - max)).
+pub fn fused_softmax_into(x: &Vec<f64>, rows: i64, cols: i64, out: &mut Vec<f64>) {
+    fu_check("fused_softmax", x, rows, cols, out);
+    if cols == 0 {
+        return;
+    }
+    var r: i64 = 0;
+    while r < rows {
+        val base: i64 = r * cols;
+        var m: f64 = x.get(base);
+        var c: i64 = 1;
+        while c < cols {
+            if x.get(base + c) > m {
+                m = x.get(base + c);
+            }
+            c = c + 1;
+        }
+        var sum: f64 = 0.0;
+        c = 0;
+        while c < cols {
+            val e: f64 = math_exp(x.get(base + c) - m);
+            out.set(base + c, e);
+            sum = sum + e;
+            c = c + 1;
+        }
+        c = 0;
+        while c < cols {
+            out.set(base + c, out.get(base + c) / sum);
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+}
+
+/// Softmax as a new Vec.
+///
+/// Example:
+///   var x: Vec<f64> = Vec::filled(4, 1000.0);
+///   val p: Vec<f64> = fused_softmax(&x, 2, 2);
+///   assert(p.get(3) == 0.5);
+pub fn fused_softmax(x: &Vec<f64>, rows: i64, cols: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::filled(rows * cols, 0.0);
+    fused_softmax_into(x, rows, cols, &mut out);
+    return out;
+}

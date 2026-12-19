@@ -632,3 +632,504 @@ pub fn i128_parse(s: str) -> W128 {
     }
     return mag;
 }
+
+// ─── The built-in `i128` and `u128` (proposal 0010) ─────────────────────
+//
+// The language's `i128` is the struct `__I128` and `u128` is `__U128`: the
+// parser writes the two names where the source says `i128`/`u128` and
+// imports this module, the type checker treats them as integer types, and
+// the lowering turns each operator into a call of a function below
+// (`a + b` is `__i128_add(a, b)`; compiler/lower.fd, "128-bit integers").
+// Every backend therefore runs this code. Two structs, not one, because
+// the type says which arithmetic an operator means.
+
+/// The built-in `i128`.
+pub struct __I128 {
+    pub lo: u64,
+    pub hi: u64,
+}
+
+/// The built-in `u128`.
+pub struct __U128 {
+    pub lo: u64,
+    pub hi: u64,
+}
+
+/// An `i128` as the W128 the library functions take.
+pub fn w128_of_i128(a: __I128) -> W128 {
+    return W128 {
+        lo: a.lo, hi: a.hi
+    };
+}
+
+/// A `u128` as a W128.
+pub fn w128_of_u128(a: __U128) -> W128 {
+    return W128 {
+        lo: a.lo, hi: a.hi
+    };
+}
+
+/// A W128 holding a signed value, as an `i128`.
+pub fn i128_of_w128(w: W128) -> __I128 {
+    return __I128 {
+        lo: w.lo, hi: w.hi
+    };
+}
+
+/// A W128 holding an unsigned value, as a `u128`.
+pub fn u128_of_w128(w: W128) -> __U128 {
+    return __U128 {
+        lo: w.lo, hi: w.hi
+    };
+}
+
+/// A decimal `i128` with an optional leading `-`; panics on anything else.
+pub fn str_to_i128(s: str) -> __I128 {
+    return i128_of_w128(i128_parse(s));
+}
+
+/// A decimal `u128`; panics on anything else.
+pub fn str_to_u128(s: str) -> __U128 {
+    return u128_of_w128(u128_parse(s));
+}
+
+/// An `i128` in decimal (what `println` shows).
+pub fn i128_str(a: __I128) -> str {
+    return i128_to_str(w128_of_i128(a));
+}
+
+/// A `u128` in decimal.
+pub fn u128_str(a: __U128) -> str {
+    return u128_to_str(w128_of_u128(a));
+}
+
+// What the lowering calls. `__i128_<op>` and `__u128_<op>` take and give
+// the built-in types; a shift's amount is an i64.
+
+pub fn __i128_from_i64(v: i64) -> __I128 {
+    return i128_of_w128(i128_from_i64(v));
+}
+
+pub fn __i128_from_u64(v: u64) -> __I128 {
+    return i128_of_w128(u128_from_u64(v));
+}
+
+pub fn __u128_from_u64(v: u64) -> __U128 {
+    return u128_of_w128(u128_from_u64(v));
+}
+
+/// A signed word as a `u128`: a negative one has no `u128` value.
+pub fn __u128_from_i64(v: i64) -> __U128 {
+    if v < 0 {
+        panic("integer overflow: " + int_to_str(v) + " does not fit in u128");
+    }
+    return u128_of_w128(u128_from_u64(v as u64));
+}
+
+/// `x as u128` for an i128 x: the same bits.
+pub fn __i128_as_u128(a: __I128) -> __U128 {
+    return __U128 {
+        lo: a.lo, hi: a.hi
+    };
+}
+
+/// `x as i128` for a u128 x: the same bits.
+pub fn __u128_as_i128(a: __U128) -> __I128 {
+    return __I128 {
+        lo: a.lo, hi: a.hi
+    };
+}
+
+/// `x as i128` for a signed narrower x (sign-extended; `as` never panics).
+pub fn __i128_cast_i64(v: i64) -> __I128 {
+    return i128_of_w128(i128_from_i64(v));
+}
+
+/// `x as u128` for a signed narrower x: sign-extended, the bits kept.
+pub fn __u128_cast_i64(v: i64) -> __U128 {
+    return u128_of_w128(i128_from_i64(v));
+}
+
+/// The low 64 bits (what `x as u64`, and from it every narrower `as`, keeps).
+pub fn __i128_lo(a: __I128) -> u64 {
+    return a.lo;
+}
+
+pub fn __u128_lo(a: __U128) -> u64 {
+    return a.lo;
+}
+
+pub fn __i128_to_str(a: __I128) -> str {
+    return i128_to_str(w128_of_i128(a));
+}
+
+pub fn __u128_to_str(a: __U128) -> str {
+    return u128_to_str(w128_of_u128(a));
+}
+
+pub fn __i128_add(a: __I128, b: __I128) -> __I128 {
+    return i128_of_w128(i128_add(w128_of_i128(a), w128_of_i128(b)));
+}
+
+pub fn __i128_sub(a: __I128, b: __I128) -> __I128 {
+    return i128_of_w128(i128_sub(w128_of_i128(a), w128_of_i128(b)));
+}
+
+pub fn __i128_mul(a: __I128, b: __I128) -> __I128 {
+    return i128_of_w128(i128_mul(w128_of_i128(a), w128_of_i128(b)));
+}
+
+pub fn __i128_div(a: __I128, b: __I128) -> __I128 {
+    return i128_of_w128(i128_div(w128_of_i128(a), w128_of_i128(b)));
+}
+
+pub fn __i128_rem(a: __I128, b: __I128) -> __I128 {
+    return i128_of_w128(i128_rem(w128_of_i128(a), w128_of_i128(b)));
+}
+
+pub fn __i128_neg(a: __I128) -> __I128 {
+    return i128_of_w128(i128_neg(w128_of_i128(a)));
+}
+
+pub fn __i128_add_wrap(a: __I128, b: __I128) -> __I128 {
+    return i128_of_w128(w128_add_wrap(w128_of_i128(a), w128_of_i128(b)));
+}
+
+pub fn __i128_sub_wrap(a: __I128, b: __I128) -> __I128 {
+    return i128_of_w128(w128_sub_wrap(w128_of_i128(a), w128_of_i128(b)));
+}
+
+pub fn __i128_mul_wrap(a: __I128, b: __I128) -> __I128 {
+    return i128_of_w128(w128_mul_wrap(w128_of_i128(a), w128_of_i128(b)));
+}
+
+pub fn __i128_neg_wrap(a: __I128) -> __I128 {
+    return i128_of_w128(w128_neg_wrap(w128_of_i128(a)));
+}
+
+pub fn __i128_and(a: __I128, b: __I128) -> __I128 {
+    return __I128 {
+        lo: a.lo & b.lo, hi: a.hi & b.hi
+    };
+}
+
+pub fn __i128_or(a: __I128, b: __I128) -> __I128 {
+    return __I128 {
+        lo: a.lo | b.lo, hi: a.hi | b.hi
+    };
+}
+
+pub fn __i128_xor(a: __I128, b: __I128) -> __I128 {
+    return __I128 {
+        lo: a.lo ^ b.lo, hi: a.hi ^ b.hi
+    };
+}
+
+pub fn __i128_not(a: __I128) -> __I128 {
+    return i128_of_w128(w128_not(w128_of_i128(a)));
+}
+
+pub fn __i128_shl(a: __I128, n: i64) -> __I128 {
+    return i128_of_w128(w128_shl(w128_of_i128(a), n));
+}
+
+/// Arithmetic: the sign bit fills from the left.
+pub fn __i128_shr(a: __I128, n: i64) -> __I128 {
+    return i128_of_w128(i128_shr(w128_of_i128(a), n));
+}
+
+pub fn __i128_eq(a: __I128, b: __I128) -> bool {
+    return a.lo == b.lo && a.hi == b.hi;
+}
+
+pub fn __i128_ne(a: __I128, b: __I128) -> bool {
+    return a.lo != b.lo || a.hi != b.hi;
+}
+
+pub fn __i128_lt(a: __I128, b: __I128) -> bool {
+    return i128_cmp(w128_of_i128(a), w128_of_i128(b)) < 0;
+}
+
+pub fn __i128_le(a: __I128, b: __I128) -> bool {
+    return i128_cmp(w128_of_i128(a), w128_of_i128(b)) <= 0;
+}
+
+pub fn __i128_gt(a: __I128, b: __I128) -> bool {
+    return i128_cmp(w128_of_i128(a), w128_of_i128(b)) > 0;
+}
+
+pub fn __i128_ge(a: __I128, b: __I128) -> bool {
+    return i128_cmp(w128_of_i128(a), w128_of_i128(b)) >= 0;
+}
+
+pub fn __u128_add(a: __U128, b: __U128) -> __U128 {
+    return u128_of_w128(u128_add(w128_of_u128(a), w128_of_u128(b)));
+}
+
+pub fn __u128_sub(a: __U128, b: __U128) -> __U128 {
+    return u128_of_w128(u128_sub(w128_of_u128(a), w128_of_u128(b)));
+}
+
+pub fn __u128_mul(a: __U128, b: __U128) -> __U128 {
+    return u128_of_w128(u128_mul(w128_of_u128(a), w128_of_u128(b)));
+}
+
+pub fn __u128_div(a: __U128, b: __U128) -> __U128 {
+    return u128_of_w128(u128_div(w128_of_u128(a), w128_of_u128(b)));
+}
+
+pub fn __u128_rem(a: __U128, b: __U128) -> __U128 {
+    return u128_of_w128(u128_rem(w128_of_u128(a), w128_of_u128(b)));
+}
+
+/// `-x` on a u128: only 0 has a negation.
+pub fn __u128_neg(a: __U128) -> __U128 {
+    if a.lo != 0 || a.hi != 0 {
+        panic("integer overflow: negation of a nonzero u128");
+    }
+    return a;
+}
+
+pub fn __u128_add_wrap(a: __U128, b: __U128) -> __U128 {
+    return u128_of_w128(w128_add_wrap(w128_of_u128(a), w128_of_u128(b)));
+}
+
+pub fn __u128_sub_wrap(a: __U128, b: __U128) -> __U128 {
+    return u128_of_w128(w128_sub_wrap(w128_of_u128(a), w128_of_u128(b)));
+}
+
+pub fn __u128_mul_wrap(a: __U128, b: __U128) -> __U128 {
+    return u128_of_w128(w128_mul_wrap(w128_of_u128(a), w128_of_u128(b)));
+}
+
+pub fn __u128_neg_wrap(a: __U128) -> __U128 {
+    return u128_of_w128(w128_neg_wrap(w128_of_u128(a)));
+}
+
+pub fn __u128_and(a: __U128, b: __U128) -> __U128 {
+    return __U128 {
+        lo: a.lo & b.lo, hi: a.hi & b.hi
+    };
+}
+
+pub fn __u128_or(a: __U128, b: __U128) -> __U128 {
+    return __U128 {
+        lo: a.lo | b.lo, hi: a.hi | b.hi
+    };
+}
+
+pub fn __u128_xor(a: __U128, b: __U128) -> __U128 {
+    return __U128 {
+        lo: a.lo ^ b.lo, hi: a.hi ^ b.hi
+    };
+}
+
+pub fn __u128_not(a: __U128) -> __U128 {
+    return u128_of_w128(w128_not(w128_of_u128(a)));
+}
+
+pub fn __u128_shl(a: __U128, n: i64) -> __U128 {
+    return u128_of_w128(w128_shl(w128_of_u128(a), n));
+}
+
+/// Logical: zeros fill from the left.
+pub fn __u128_shr(a: __U128, n: i64) -> __U128 {
+    return u128_of_w128(u128_shr(w128_of_u128(a), n));
+}
+
+pub fn __u128_eq(a: __U128, b: __U128) -> bool {
+    return a.lo == b.lo && a.hi == b.hi;
+}
+
+pub fn __u128_ne(a: __U128, b: __U128) -> bool {
+    return a.lo != b.lo || a.hi != b.hi;
+}
+
+pub fn __u128_lt(a: __U128, b: __U128) -> bool {
+    return u128_cmp(w128_of_u128(a), w128_of_u128(b)) < 0;
+}
+
+pub fn __u128_le(a: __U128, b: __U128) -> bool {
+    return u128_cmp(w128_of_u128(a), w128_of_u128(b)) <= 0;
+}
+
+pub fn __u128_gt(a: __U128, b: __U128) -> bool {
+    return u128_cmp(w128_of_u128(a), w128_of_u128(b)) > 0;
+}
+
+pub fn __u128_ge(a: __U128, b: __U128) -> bool {
+    return u128_cmp(w128_of_u128(a), w128_of_u128(b)) >= 0;
+}
+
+// ─── Floats, literals and format specs (proposal 0010) ──────────────────
+
+/// A u64 as an f64: its two 32-bit halves are exact, their sum is rounded
+/// once.
+fn w128_u64_f64(x: u64) -> f64 {
+    val hi: i64 = (x >> (32 as u64)) as i64;
+    val lo: i64 = (x & (4294967295 as u64)) as i64;
+    return (hi as f64) * 4294967296.0 + (lo as f64);
+}
+
+/// A u128 as an f64. Each word is rounded, then their sum: past 2^53 the
+/// last bit can differ from one rounding of the exact value.
+pub fn u128_to_f64(a: W128) -> f64 {
+    if a.hi == 0 {
+        return w128_u64_f64(a.lo);
+    }
+    return w128_u64_f64(a.hi) * 18446744073709551616.0 + w128_u64_f64(a.lo);
+}
+
+/// An i128 as an f64.
+pub fn i128_to_f64(a: W128) -> f64 {
+    if i128_is_neg(a) {
+        return 0.0 - u128_to_f64(w128_neg_wrap(a));
+    }
+    return u128_to_f64(a);
+}
+
+/// An f64 as a u128, as a float cast to an integer goes (reference §4.6):
+/// toward zero, a value out of range is the nearest end, NaN is 0. Exact:
+/// an f64 has 53 bits, so each 32-bit piece is taken out without rounding.
+pub fn u128_from_f64(f: f64) -> W128 {
+    if !(f > 0.0) {
+        // zero, a negative value, NaN
+        return w128_zero();
+    }
+    if f >= 340282366920938463463374607431768211456.0 {
+        return u128_max();
+    }
+    var r: f64 = f;
+    val c3: i64 = (r / 79228162514264337593543950336.0) as i64;
+    r = r - (c3 as f64) * 79228162514264337593543950336.0;
+    val c2: i64 = (r / 18446744073709551616.0) as i64;
+    r = r - (c2 as f64) * 18446744073709551616.0;
+    val c1: i64 = (r / 4294967296.0) as i64;
+    r = r - (c1 as f64) * 4294967296.0;
+    val c0: i64 = r as i64;
+    return w128(((c3 as u64) << (32 as u64)) | (c2 as u64), ((c1 as u64) << (32 as u64)) | (c0 as u64));
+}
+
+/// An f64 as an i128 (toward zero, saturating, NaN is 0).
+pub fn i128_from_f64(f: f64) -> W128 {
+    if f >= 170141183460469231731687303715884105728.0 {
+        return i128_max();
+    }
+    if f <= 0.0 - 170141183460469231731687303715884105728.0 {
+        return i128_min();
+    }
+    if f < 0.0 {
+        return w128_neg_wrap(u128_from_f64(0.0 - f));
+    }
+    return u128_from_f64(f);
+}
+
+/// The value of a hex digit byte, or -1.
+fn w128_hex_digit(c: i64) -> i64 {
+    if c >= 48 && c <= 57 {
+        return c - 48;
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87;
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55;
+    }
+    return -1;
+}
+
+/// The value of a literal past 64 bits, as the lexer hands it over: decimal
+/// digits, or `0x` and hex digits (at most 128 bits: the lexer checked).
+fn w128_lit(s: str) -> W128 {
+    if !str_starts_with(s, "0x") {
+        return u128_parse(s);
+    }
+    var acc: W128 = w128_zero();
+    val n: i64 = str_len(s);
+    var k: i64 = 2;
+    while k < n {
+        val d: i64 = w128_hex_digit(str_byte_at(s, k));
+        if d < 0 {
+            panic("a 128-bit literal: \"" + s + "\" is not a hex number");
+        }
+        acc = w128_shl(acc, 4);
+        acc = w128(acc.hi, acc.lo | (d as u64));
+        k = k + 1;
+    }
+    return acc;
+}
+
+/// `mag` in a radix of `bits` bits a digit (4: hex, 3: octal, 1: binary).
+fn w128_radix_str(mag: W128, bits: i64, upper: bool) -> str {
+    if w128_is_zero(mag) {
+        return "0";
+    }
+    var digs: str = "0123456789abcdef";
+    if upper {
+        digs = "0123456789ABCDEF";
+    }
+    val mask: u64 = ((1 as u64) << (bits as u64)) - (1 as u64);
+    var out: str = "";
+    var cur: W128 = mag;
+    while !w128_is_zero(cur) {
+        val d: i64 = (cur.lo & mask) as i64;
+        out = str_slice(digs, d, d + 1) + out;
+        cur = u128_shr(cur, bits);
+    }
+    return out;
+}
+
+/// f"{x:spec}" of a 128-bit integer of magnitude `mag`: what fstr_fmt_i64
+/// gives a 64-bit one (width, fill, `+`, `#`, `0`, and x X b o).
+fn w128_fmt(mag: W128, neg: bool, spec: str) -> str {
+    val conv: i64 = fstr_fmt_conv(spec);
+    var s: str = "";
+    if conv == 120 || conv == 88 {
+        s = w128_radix_str(mag, 4, conv == 88);
+    } else if conv == 98 {
+        s = w128_radix_str(mag, 1, false);
+    } else if conv == 111 {
+        s = w128_radix_str(mag, 3, false);
+    } else {
+        s = u128_to_str(mag);
+    }
+    return fstr_fmt_digits(s, neg, spec);
+}
+
+pub fn __i128_to_f64(a: __I128) -> f64 {
+    return i128_to_f64(w128_of_i128(a));
+}
+
+pub fn __u128_to_f64(a: __U128) -> f64 {
+    return u128_to_f64(w128_of_u128(a));
+}
+
+pub fn __i128_from_f64(f: f64) -> __I128 {
+    return i128_of_w128(i128_from_f64(f));
+}
+
+pub fn __u128_from_f64(f: f64) -> __U128 {
+    return u128_of_w128(u128_from_f64(f));
+}
+
+/// A literal past 64 bits that fits an i128 (lexer.fd wide_number).
+pub fn __i128_lit(s: str) -> __I128 {
+    return i128_of_w128(w128_lit(s));
+}
+
+/// A literal past the range of i128.
+pub fn __u128_lit(s: str) -> __U128 {
+    return u128_of_w128(w128_lit(s));
+}
+
+pub fn __i128_fmt(a: __I128, spec: str) -> str {
+    val w: W128 = w128_of_i128(a);
+    if i128_is_neg(w) {
+        return w128_fmt(w128_neg_wrap(w), true, spec);
+    }
+    return w128_fmt(w, false, spec);
+}
+
+pub fn __u128_fmt(a: __U128, spec: str) -> str {
+    return w128_fmt(w128_of_u128(a), false, spec);
+}

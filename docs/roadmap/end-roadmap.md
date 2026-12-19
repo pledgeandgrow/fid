@@ -1,7 +1,8 @@
 # End Roadmap — Final-Gate Goals
 
-> Finished goals (1) were moved on Dec 4 2026, unchanged and with their IDs,
-> to [done/end-roadmap.md](done/end-roadmap.md). This file keeps the open and partly done ones.
+> Finished goals are moved unchanged and with their IDs to
+> [done/end-roadmap.md](done/end-roadmap.md) (1 on Dec 4 2026, CN7 on Dec 7).
+> This file keeps the open and partly done ones.
 
 > Goals moved here on Nov 22 because they are best done at the very end,
 > once the compiler and stdlib stop changing: release cadence and LTS
@@ -146,6 +147,13 @@ in memory. This track is where most of the speed is.
       737 /// Example: blocks over 147 files (was 528/31). Precise gap:
       examples on the rest (quic.fd 0, fs.fd 1, ~6000 pub items) —
       mechanical writing, no code or CI work left.
+      Dec 7: added `/// Example:` blocks to the fs.fd functions that lacked
+      them (fs_exists, fs_file_size, fs_read_bytes) and to 6 quic.fd
+      functions (quic_slice, quic_varint_encode, quic_varint_decode,
+      quic_pn_length, quic_version_supported, quic_aead_key_len). All pass
+      `python3 scripts/doctest.py stdlib` with release/fid.exe (fs.fd #0-#3
+      and quic.fd #0-#5 all "ok"). The 4 doctest failures (channel.fd,
+      half.fd #11, tensor_index.fd) are pre-existing and unrelated.
       Done: `scripts/doctest.py` extracts `/// Example:` code blocks from
       .fd sources and runs each as a program through `fid run` — CI-gatable
       (exit 1 on any failure); `(native only)` marker skips FFI examples on
@@ -660,48 +668,6 @@ in memory. This track is where most of the speed is.
       Dec 1 evidence: `bash scripts/release-gate.sh 0.8.8-unstable --fid release/fid.exe --tag v0.8.8-unstable` passes locally. GitHub now shows both v0.8.7-unstable and v0.8.8-unstable as public prereleases with a Windows installer and SHA256SUMS.txt, but no Linux/macOS archives; the v0.8.8 release notes name only the installer truthfully. Not done: the release workflow evidence is still bad/skipped for the missing artifacts, v0.8.7 has not been withdrawn or given its archives, and this entry cannot honestly link a complete release.
 
       Dec 1 release-run inspection: GitHub run 46606521952 for v0.8.8-unstable failed before packaging because the pinned stage 0 could not compile the tagged typechecker (`LinearVarStack` method resolution). The current worktree's one-line typechecker compatibility change fixes that input: `release/stage0/fid.exe dump-c compiler/main.fd` now exits 0 on this machine (137 MB of C in build/cn1-probe/stage0.c). That removes the observed bootstrap-compatibility failure for a future tagged tree, but it does not repair the already published v0.8.8 release: Linux and macOS artifacts are still absent, and replacing/withdrawing published assets remains a maintainer decision.
-- [x] CN7. The bootstrap from fidesc works, or is not offered (M).
-      Today: CB8 is open: a `fid` built by `fidesc` needs more than 16 GB
-      to self-compile (known-bugs 2g.79), so `bootstrap.sh` falls back to
-      `fidesc` only to fail later; part of the ownership lowering was
-      ported to `src/lower.rs` on Nov 21 and the wall was not re-measured.
-      Done when: either `RELEASE=1 ./scripts/bootstrap.sh` with no stage 0
-      pinned completes three stages on a 16 GB machine and the fixpoint
-      holds; or the README, AGENTS.md and stability.md say that the Rust
-      compiler no longer builds a working `fid` and `bootstrap.sh` stops
-      when no stage 0 is pinned instead of falling back. Either way CB8
-      closes, in the same commit.
-
-      Dec 4: the fidesc-built corruption is root-caused and fixed
-      (56ce03f0): the runtime has required every str to carry its counted
-      header since the Nov 22 hardening, but the frozen bootstrap's C
-      primitives (p_str_concat, p_to_str, p_sb_to_str, ...) still returned
-      raw malloc blocks, so the first temporary drop panicked "a str
-      without a string header" — the failure postdates the 2g.79 notes,
-      which is why they do not mention it. After the fix a fidesc-built
-      binary runs string programs correctly (minimal repros in
-      build/tg21); whether the compiler itself now runs is decided by the
-      rebuild in flight, and the wall re-measurement is
-      build/tg21/run-coldboot-measure.sh.
-
-      Dec 5: closed in the second direction. The corruption classes were
-      root-caused one after another, each already fixed in source the
-      artifacts predated: the counted-string producers (56ce03f0),
-      NULL-passing concat ("|cr" + p_getenv), and the malloc-rename
-      recursion — fidesc relies on the textual ordering of its
-      `#define malloc p_malloc` against the allocator implementation,
-      which `fid split-c` breaks by hoisting every define into the
-      header all units share; the first allocation recursed
-      arena -> malloc -> p_malloc -> arena to the stack guard. With the
-      immune `(malloc)` calls a fidesc-built fid compiles the tree and
-      produces working binaries (build/tg21/stage1-clean.exe). But the
-      wall re-measurement settled the offer: 14.9 GB in 42 seconds of
-      type-checking, still climbing — the frozen lowerer frees a fifth
-      of what the current sources allocate, and finishing its drop port
-      is not worth it against CN101's chain. `bootstrap.sh` now stops
-      when no stage 0 is pinned; README, AGENTS.md and stability.md say
-      the Rust compiler no longer builds a working fid; 2g.79/CB8 close
-      in the same commit.
 
 - [ ] CN101. Version-chain bootstrapping: a release builds the next release (L).
       The structural answer to the frozen-bootstrap drift tax, the rustc
@@ -791,44 +757,6 @@ in memory. This track is where most of the speed is.
       Linux with every spread under 10% and its scoreboard written into
       the page, a first run of the scoreboard job on a tag, a
       ci-wiring-check.sh entry for it; then CN21, BM8 and BM10 close.
-
-### H. Developer experience (CN81–CN90) (cons)
-
-- [~] CN84. positioning.md and the feature tables say what is true (M).
-      And the README.
-      Today: positioning.md's header says its tables are the strategy of
-      Aug and Sep, then the tables follow: "Package manager: not yet",
-      "Debugger: no debugger", "Doc generator: not yet", "Package
-      registry: none", beside a paragraph saying that ark, `fid debug` and
-      scribe exist. The stable-1.0.0 gate text requires every guide and
-      feature table to match the compiler. AI100 covers its §6 only.
-      Done when: the comparison tables of positioning.md are regenerated
-      by a script from `docs/reference/features.md` and the compiler, or
-      removed with a link to status.md; CI fails when a table cell names a
-      feature that has no test; AI100's non-ML rows and VF10's D24 close.
-      Dec 4 (written; the script's check run): scripts/feature-tables.py
-      regenerates the Fides column of 16 comparison tables in
-      docs/reference/positioning.md (the 7 "What Fides Doesn't Do"
-      tables and the C, Rust and Zig Developer Experience, Ecosystem and
-      Platform Support tables, between `<!-- feature-table: ID -->`
-      markers) from the new docs/reference/features.json, where each of
-      130 features names its evidence (a test path, a `fid`/`ark`
-      command found in main.fd/ark.fd, a stdlib module, a builtin, an
-      LSP method); `--check` fails when a ✅/⚠️ cell names no test, when
-      evidence does not resolve, or when the tables differ from the
-      JSON, and passes now (229 rows); `--report` lists the 19 tables
-      not generated. The stale rows were corrected against the tree:
-      ark, `fid debug` with DWARF/PDB, `fid doc`/scribe, the registry (a
-      git index, ⚠️), fuzzing, PGO, LSP rename and code actions,
-      workspaces, feature flags and the stdlib rows; hot reload and
-      `persist` became ❌ (`fid watch` only re-runs a command), async "no
-      coloring" ⚠️. The header's `fid watch` line, the tooling verdicts
-      and the README's line count (about 400K, from counts.md) were
-      fixed by hand; Developer velocity went from 9/10 to 7/10 (an
-      editorial call to confirm); §6 is left to AI100. Still needed: the
-      CI step `python3 scripts/feature-tables.py --check --report` in
-      ci.yml, a test for `fid watch`, and evidence for (or removal of)
-      the 19 head-to-head tables `--report` lists; then [x].
 
 ### J. Ecosystem and the proof that the weaknesses are gone (CN96–CN100) (cons)
 
