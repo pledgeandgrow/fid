@@ -1866,6 +1866,26 @@ it replaces that file's lowering.
       connect-timeout all pass; the two blocking-with-no-timeout cases
       (mid-answer read, connect into the partition) hung and were killed
       at 12 s — a caller without a timeout never learns the link is dead.
+      Dec 19 (a reading of the C runtime in codegen_c.fd,
+      no run): the timers are dequeued in deadline
+      order. The heap orders by wake time and then by
+      creation (__p_th_less), and __p_pl_due pops it
+      while the top's time has come and makes each
+      task ready. A jump that takes all three
+      deadlines of the clock "tasks" case at once
+      (300, 600 and 900 ms) makes the three tasks
+      ready in one pass of the poller; they go to
+      the global queue and idle workers are woken
+      for them (__p_mn_ready), so the order they
+      print in is the order the workers take them
+      and reach the print: 600/300/900 is one
+      sample of that, not a queue that lost its
+      order. Left, a decision first: tasks made
+      ready together run in wake order (the
+      scheduler would have to serialize them), or
+      the chaos check accepts any order of the
+      three lines for the all-at-once case. The two
+      partition cases without a timeout stay.
 - [~] VF18. Sharded tests on thousands of task and thread interleavings (L).
       Done (Nov 7): `scripts/verify/interleave.py` runs
       `tests/verify/interleave.fd` (atomics, a mutex, a channel pipeline,
