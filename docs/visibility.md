@@ -107,6 +107,25 @@ Not yet — revisit later:
 | thechampagne/langs-in-zig | wrong fit: languages implemented in Zig only; fid is self-hosted |
 | hummanta/awesome-compilers | active (merges monthly) but organized by the language each compiler is implemented in; fid's compiler is self-hosted fid, so there is no honest category — the frozen Rust bootstrap does not make it "a Rust-implemented language" without misleading readers |
 
+## Ecosystem artifact registries (2026-12-20)
+
+fid is more than the language: `editors/` holds a VS Code extension,
+tree-sitter grammar (with committed parser.c and queries), zed extension,
+helix/neovim/sublime/emacs support, and `tools/jupyter_kernel.fd` is a full
+Jupyter kernel. Registries for these are PR targets of their own. Verified
+status:
+
+| Registry | Verdict | Detail |
+|----------|---------|--------|
+| jupyter/jupyter wiki "Jupyter kernels" | blocked | canonical kernels list, but the wiki is permission-restricted: `git push` as mehdi-berel gets 403, and wikis have no PR flow. The kernel itself is verified end-to-end: `tests/tooling/jupyter-kernel-check.py` PASS through real jupyter_client (kernel_info, execute -> 42, clean shutdown). Prepared row, ready if access is ever granted: `\| Fides \| [fid-jupyter-kernel](https://github.com/pledgeandgrow/fid/blob/main/docs/guides/jupyter.md) \| Jupyter (protocol 5.3) \| fid on PATH \| \| Written in Fides; speaks ZMTP 3.0 itself over TCP, no ZeroMQ library \|` — sorted after the F# row |
+| zed-industries/extensions | PR submitted | active registry; `path` key in extensions.toml supports extensions inside monorepo subdirectories, so the submodule points at pledgeandgrow/fid (pinned to public main) with `path = "editors/zed"` — no separate extension repo needed. PR: https://github.com/zed-industries/extensions/pull/8739 (fork `mehdi-berel/extensions`, branch `add-fides`; the submodule clone was built from the local repo to skip a 204 MB download — the gitlink records the public commit). CI fixes applied after submission: (1) zed's packager reads the license only from the extension directory itself, so `editors/zed/LICENSE` (MIT) was added in fid `43b4e25c` and the submodule re-pinned; (2) `git submodule add` appends to `.gitmodules` unsorted and CI enforces `pnpm sort-extensions` output byte-for-byte, fixed in the fork (the sort script's two deps were run straight out of pnpm's `.pnpm` store because npmjs tarball downloads kept timing out). Remaining blocker: the zed CLA at https://zed.dev/cla requires a zed.dev sign-in via GitHub OAuth as mehdi-berel — needs the user's credentials in the browser, then `@cla-bot check` on the PR |
+| nvim-treesitter/nvim-treesitter | not ready | hard requirements fid does not meet yet: grammar "tested by users", CI using tree-sitter's upstream workflows on the grammar repo, ts_query_ls-checked reference queries. Monorepo location is supported (`location` key), so the blockers are CI and user testing, not layout |
+| helix-editor/helix | ready but half a day of work | `subpath` in grammar sources supports monorepos; needs `[[language]]`+`[[grammar]]` entries in helix's languages.toml, queries copied/adapted into runtime/queries/fides (capture names differ from the nvim ones), `cargo xtask docgen` + `query-check` verification (needs a Rust toolchain locally) |
+| wbond/package_control_channel | needs dedicated repo | active (Dec 2026), but Package Control installs the referenced repository wholesale — a 204 MB compiler monorepo cannot be the package. Needs a small `sublime-fides` repo with the two editors/sublime files |
+| melpa.org | needs packaging work first | MELPA recipes can point into monorepos (`:files` spec), but editors/emacs/fides.el is a fragment: no lexical-binding line, no package headers, fails package-lint as-is. Rewrite (~40 lines) + byte-compile test first |
+| ml-tooling/best-of-jupyter | skip | auto-generated ranked list; projects enter through metrics collection, not editorial PRs; fid's kernel is not a standalone repo with measurable stats |
+| qinfer/grpc_infer as LLM-inference projects | not listable yet | real quantized GGUF inference and a gRPC inference service exist in stdlib, but they are libraries, not user-facing products (no CLI, no server binary a user runs). Revisit when an `fid infer` style tool ships |
+
 ## Next actions
 
 Executable by an agent autonomously (no user action needed):
