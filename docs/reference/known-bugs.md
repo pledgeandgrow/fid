@@ -17,10 +17,15 @@ Migrated and verified: `hc_chunked` (http.fd — a DoS shape on chunked
 bodies) and `json_string`/`json_unescape`/`json_pretty` (json.fd is now
 lint-clean; output byte-identical on interp and C). Worst remaining:
 graphql 45, datetime 44, markdown 38, deep_link 30, sql_builder 29, yaml
-26, xml 25; core.fd's display functions (`Vec_to_str`,
-`HashMap_to_str_k`, `Vec_to_str_k`, `ByteBuffer.to_str`) were blocked on
-an in-flight core.fd edit. Migration order and the error-model sibling
-campaign: [stdlib-error-policy.md](stdlib-error-policy.md).
+26, xml 25; core.fd's display functions (`Vec_to_str` ×5,
+`HashMap_to_str_k` ×5, `Vec_to_str_k` ×3, `ByteBuffer.to_str`) are
+confirmed genuine by the new lint and await their migration. The lint
+check itself became self-accumulation-aware Dec 21 (compiler.fd CP9,
+verified with a probe file and a fresh one-stage self-hosted build): only
+`x = x + ...` assignments to a str-typed variable inside a loop warn now —
+fresh bounded concats and the byte-access idiom no longer do, so the
+baseline holds real work only. Migration order and the error-model
+sibling campaign: [stdlib-error-policy.md](stdlib-error-policy.md).
 
 **features.json cites modules whose core features are missing — Dec 21,
 2026.** The comparison evidence cites `stdlib/template.fd` although

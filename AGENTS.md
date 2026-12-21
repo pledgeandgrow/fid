@@ -56,6 +56,12 @@ RELEASE=1 CC="zig cc" ./scripts/bootstrap.sh
 #   suite-all.sh). Convert the offenders to LF before building; the
 #   content is unchanged against the index. A permanent fix is a
 #   .gitattributes with `*.sh text eol=lf`.
+#   Windows: bare `bash` here is WSL's (System32 comes before Git Bash on
+#   PATH), and a WSL run dumps Windows-targeted C yet links it with
+#   Ubuntu gcc — it dies at the link with undefined GetProcessTimes. Run
+#   the build scripts with "C:\Program Files\Git\bin\bash.exe" (MINGW64;
+#   there both the WinLibs gcc and zig cc link fine). tcc is not
+#   installed, so the script's first choice is missing.
 
 # Native, no C compiler: about 5-9 minutes, same compiler
 # (scripts/native-fixpoint.sh BACKEND=pe: stage 2 == stage 3)
