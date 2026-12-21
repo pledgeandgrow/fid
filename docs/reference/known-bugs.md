@@ -27,15 +27,14 @@ fresh bounded concats and the byte-access idiom no longer do, so the
 baseline holds real work only. Migration order and the error-model
 sibling campaign: [stdlib-error-policy.md](stdlib-error-policy.md).
 
-**features.json cites modules whose core features are missing — Dec 21,
-2026.** The comparison evidence cites `stdlib/template.fd` although
-`{% if %}`/`{% for %}` are not implemented (they render as literal text),
-and `stdlib:ecs` under "Game engine" although `ecs_dispatch_event` is a
-no-op placeholder (handlers are called directly). The modules' `///`
-docs now carry WARNINGs (template, webrtc, ui, ecs, camera, game), but
-positioning.md cannot be regenerated while it carries uncommitted edits;
-the same pass must fix the pre-existing red: features.json still cites
-`stdlib/iter.fd`, deleted in 3acf7ebf.
+**Resolved Dec 21, 2026 — features.json evidence honesty.** The
+iterators evidence was repointed to stdlib:core + stdlib:vec (stdlib:iter
+was deleted in 3acf7ebf), and the comparison text now states the two
+limitations it implied: web-framework's `template.fd` is variables and
+filters only (`{% if %}`/`{% for %}` render as literal text), and
+game-engine's ecs event dispatcher is a placeholder. positioning.md was
+regenerated and the feature-tables gate is green. The modules' `///`
+docs carry the same warnings (template, webrtc, ui, ecs, camera, game).
 
 **The stdlib error model is incoherent at scale — Dec 21, 2026.** Of
 11,697 typed public functions only 81 return `Result` and 68 `Option`;

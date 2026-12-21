@@ -382,14 +382,14 @@ libraries.
 | Corporate backing | ✅ Mozilla, AWS, Google, Microsoft | ❌ Independent |
 | Production users | ✅ AWS, Cloudflare, Discord, Firefox | ❌ None known |
 | Serialization | ✅ serde (gold standard) | ✅ `@derive(Serialize, Deserialize)` (JSON) |
-| Web framework | ✅ actix, axum, rocket | ⚠️ `stdlib/http.fd`, `router.fd`, `middleware.fd`, `template.fd` |
+| Web framework | ✅ actix, axum, rocket | ⚠️ `stdlib/http.fd`, `router.fd`, `middleware.fd`, `template.fd` (variables and filters only — `{% if %}`/`{% for %}` are not implemented) |
 | Database ORM | ✅ diesel, sqlx | ⚠️ `stdlib/db.fd` (one `Database` interface), `sql_builder.fd`, `migrate.fd`; typed SQL strings; no ORM |
 | HTTP client | ✅ reqwest | ✅ `stdlib/http_client.fd`, `https.fd`, HTTP/2 and HTTP/3 |
 | TLS/SSL | ✅ rustls | ✅ TLS 1.3 in Fides (`stdlib/tls13.fd`), DTLS, QUIC |
 | Crypto | ✅ ring, rustls | ✅ SHA-2, BLAKE3, AES-GCM, ChaCha20-Poly1305, Ed25519, X25519, RSA, ECDSA, post-quantum (`stdlib/pqc.fd`) |
 | Async runtime | ✅ Tokio (mature) | ✅ `async fn` green tasks and an executor (`p_executor_*`, `stdlib/async.fd`) |
 | GUI toolkit | ✅ egui, iced, tauri | ⚠️ Immediate-mode `stdlib/ui.fd`, `webview.fd` |
-| Game engine | ✅ bevy | ⚠️ Game stdlib (ecs, physics3d, tilemap, sprite, audio, input) |
+| Game engine | ✅ bevy | ⚠️ Game stdlib (ecs, physics3d, tilemap, sprite, audio, input); the ecs event dispatcher is a placeholder |
 <!-- /feature-table: rust-ecosystem -->
 
 <!-- feature-table: rust-platform -->
