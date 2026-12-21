@@ -1405,6 +1405,21 @@ Fides' differentiators are effects, capabilities, regions, constant-time/secret 
 
 - [>] OM220. Optimized Fides has public end-state evidence (L). → moved to end-roadmap.md (open; strict-end evidence), Dec 20 2026.
 
+- [ ] OM221. Migrate the remaining quadratic string builders to StringBuilder (L, quality).
+      Today (Dec 21, 2026): scripts/stdlib-lint-gate.py baselines
+      `fid lint --perf` at quadratic=925 (first sweep 1181; tranches
+      banked: hc_chunked, json's three builders, datetime 45, graphql 49,
+      and 96 across markdown/deep_link/sql_builder/yaml/xml/css/i18n).
+      The CP9 check is self-accumulation-aware: it flags `x = x + ...`
+      into a str-typed variable inside a loop — not fresh concats and not
+      the `var addr: i64 = s + i` byte-access idiom. Worst clusters left:
+      deep_link 23, the yaml parsers ~20, markdown's md_to_html 16,
+      sql_build 14. Structural cases (reset-per-iteration buffers,
+      post-loop reads like `str_len(out)`) need per-function design.
+      Done when: the baseline's quadratic count is below 400 with the
+      nightly gate green, every tranche banked via --update, and every
+      touched module's tests pass on run and ccompile.
+
 ## Measurement table: the minimal hello executable (OM116, OM60)
 
 `tests/tooling/om116-hello-size.sh` prints these rows. Each build

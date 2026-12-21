@@ -554,6 +554,36 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       The C build has to compile units holding a function over 500 KB of C one at a time (AGENTS.md).
       Done when: no function in these files exceeds 400 lines; self dump-c, `check compiler/main.fd`, conformance output and native images are byte-identical before and after each split; lowering and type-check times are not worse.
 
+- [ ] FC151. Stdlib coverage debt: the modules whose tests call under half their public functions (L, quality).
+      Today (Dec 21, 2026): scripts/stdlib-coverage.py counts 8,573 of
+      12,409 pub fns called (69.1%), 59 modules under half. Tranches
+      banked: units 12.8->73.0 (test_units_api.fd), ros2_msg
+      32.5->83.1 (test_ros2_cdr.fd), exi 44.6->71.6 (test_exi_bits.fd),
+      rsa 35.6->71.1 (test_rsa_math.fd), png/jpeg helpers pinned
+      (test_png_jpeg_helpers.fd). Worst left: core itself (355 pub fns,
+      200 uncalled — the scan undercounts core's internal use; read the
+      table as a signal, not a verdict), wide 21.0%, vec 13.6%,
+      serialize 14.3%, metal 27.9%, fat32 37.8%, aarch64_sys 46.2%,
+      http 46.5%, nn_module 47.9%; python waits on a CPython test seam.
+      Done when: fewer than 30 modules under half and core, wide, vec and
+      serialize each above 50%; every tranche is a test file passing on
+      run and ccompile.
+
+- [ ] FC152. Converge the stdlib error model on docs/reference/stdlib-error-policy.md (L, quality).
+      Today (Dec 21, 2026): of 11,697 typed pub fns, 81 return Result and
+      68 Option; 48 document "0 on failure" sentinels; `_safe` variants
+      exist in 4 of 468 modules; 1,081 panic(/assert( calls. The policy
+      (rules 1-7) fixes the convention and lists the deviations; the Dec
+      21 tranche documented the lenient contracts of csv_parse,
+      xml_parse and toml_parse (http_client's status-0 was already
+      documented), and game.fd's load_asset was the first repair
+      (sentinel, p_str_free contract, text-only warning).
+      Done when: every pub fn of the modules the book and examples
+      exercise carries a /// contract line for its sentinel or panic
+      paths, the policy doc's audit table has no undocumented row, and
+      convergence proceeds per module — old entry points staying until
+      the changelog says otherwise.
+
 ## Moved here on Dec 4 2026 from competitive-roadmap.md
 
 > These goals kept their IDs and their whole text; competitive-roadmap.md keeps a `[>]` line for each.

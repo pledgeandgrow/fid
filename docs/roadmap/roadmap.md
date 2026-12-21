@@ -20,8 +20,8 @@ subject. Goals moved in from other files keep their IDs (CN, VF, CS, PL, BG,
 
 | Subject | File | New IDs: next free |
 |---------|------|--------------------|
-| Compiler: front end, checks, language depth, stdlib, tools, interop, and bugs | [compiler-roadmap.md](compiler-roadmap.md) | **FC151**; a bug: **BG518** |
-| Speed of generated code | [optimisation-roadmap.md](optimisation-roadmap.md) | **OM221** |
+| Compiler: front end, checks, language depth, stdlib, tools, interop, and bugs | [compiler-roadmap.md](compiler-roadmap.md) | **FC153**; a bug: **BG518** |
+| Speed of generated code | [optimisation-roadmap.md](optimisation-roadmap.md) | **OM222** |
 | Native backends, machine layer, compile speed, debug info, verification | [llvm-roadmap.md](llvm-roadmap.md) | per track: MI31, ME31, LF26, TG24, RA21, WP21, SP21, DB11; verification **RL26** |
 | Compiler memory use, incremental compilation and implementation scalability | [mature-roadmap.md](mature-roadmap.md) | **MM101** |
 | Targets and platforms, hardware | [target-roadmap.md](target-roadmap.md) | **XT101** |
@@ -72,7 +72,7 @@ there as they were:
    never reused, renumbered or moved to another prefix; a goal moved to
    another file keeps its ID.
 4. **Write the entry** in the file's form. Usually:
-   `- [ ] FC151. <What, in one line> (<size>, <kind>).`, then indented lines:
+   `- [ ] FC153. <What, in one line> (<size>, <kind>).`, then indented lines:
    what is true today, with file:line where it helps, and
    `Done when: <the check that proves it>`. Name related goals by ID.
    `mature-roadmap.md` instead supplies the shared lifecycle and completion
