@@ -19,15 +19,14 @@ bound; whether the tests pass on each backend is
 | Imported by at least one test | 464 |
 | Imported by no test | 4 |
 | Public functions | 12409 |
-| Called by a test that imports the module | 8488 (68.4%) |
-| Modules where tests call under half the public functions | 63 |
+| Called by a test that imports the module | 8573 (69.1%) |
+| Modules where tests call under half the public functions | 62 |
 
 ## Largest modules where no test calls half of the public functions
 
 | Module | Tests | Pub fns | Called | Percent |
 |---|---:|---:|---:|---:|
-| core | 5461 | 355 | 155 | 43.7% |
-| units | 6 | 141 | 18 | 12.8% |
+| core | 5468 | 355 | 155 | 43.7% |
 | wide | 1 | 124 | 26 | 21.0% |
 | ros2_msg | 2 | 83 | 27 | 32.5% |
 | aarch64_sys | 1 | 78 | 36 | 46.2% |
@@ -36,6 +35,7 @@ bound; whether the tests pass on each backend is
 | ext4 | 1 | 53 | 26 | 49.1% |
 | nn_module | 10 | 48 | 23 | 47.9% |
 | fat32 | 1 | 45 | 17 | 37.8% |
+| rsa | 3 | 45 | 16 | 35.6% |
 
 ## Modules no test imports (4), largest first
 
@@ -116,7 +116,7 @@ onnx_gen (14), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | config | 4 | 10 | 8 | 80.0% |
 | conv | 3 | 26 | 26 | 100.0% |
 | cookie | 2 | 24 | 21 | 87.5% |
-| core | 5461 | 355 | 155 | 43.7% |
+| core | 5468 | 355 | 155 | 43.7% |
 | cortex_m | 1 | 50 | 28 | 56.0% |
 | crc | 1 | 27 | 20 | 74.1% |
 | crdt | 1 | 47 | 42 | 89.4% |
@@ -476,7 +476,7 @@ onnx_gen (14), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | ui | 1 | 12 | 4 | 33.3% |
 | unicode | 3 | 20 | 20 | 100.0% |
 | unicode_data | 0 | 4 | 0 | 0.0% |
-| units | 6 | 141 | 18 | 12.8% |
+| units | 7 | 141 | 103 | 73.0% |
 | unix_socket | 2 | 7 | 7 | 100.0% |
 | url | 7 | 14 | 14 | 100.0% |
 | usb_device | 1 | 23 | 14 | 60.9% |

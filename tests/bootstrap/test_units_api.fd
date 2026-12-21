@@ -1,0 +1,184 @@
+// The units.fd API surface: constructors, conversions (known values and
+// round trips), derived combinators, add/sub/scale/lt/ratio and the
+// operator impls. Dimension-mismatch rejection lives in the
+// test_frontend_units_* files; this one exercises the runtime API.
+use units;
+
+fn close(a: f64, b: f64) -> bool {
+    var d: f64 = a - b;
+    if d < 0.0 {
+        d = 0.0 - d;
+    }
+    var m: f64 = b;
+    if m < 0.0 {
+        m = 0.0 - m;
+    }
+    return d <= 1e-9 * (1.0 + m);
+}
+
+fn test_units_constructors() {
+    assert(meters(1.5).value == 1.5);
+    assert(kilograms(2.0).value == 2.0);
+    assert(seconds(3.0).value == 3.0);
+    assert(kelvin(4.0).value == 4.0);
+    assert(amperes(5.0).value == 5.0);
+    assert(moles(6.0).value == 6.0);
+    assert(candelas(7.0).value == 7.0);
+    assert(meters_per_second(8.0).value == 8.0);
+    assert(meters_per_second2(9.0).value == 9.0);
+    assert(newtons(10.0).value == 10.0);
+    assert(joules(11.0).value == 11.0);
+    assert(watts(12.0).value == 12.0);
+    assert(pascals(13.0).value == 13.0);
+    assert(hertz(14.0).value == 14.0);
+    assert(square_meters(15.0).value == 15.0);
+    assert(cubic_meters(16.0).value == 16.0);
+}
+
+fn test_units_length_conversions() {
+    assert(close(km_to_m(2.5).value, 2500.0));
+    assert(close(m_to_km(meters(2500.0)), 2.5));
+    assert(close(cm_to_m(300.0).value, 3.0));
+    assert(close(m_to_cm(meters(3.0)), 300.0));
+    assert(close(mm_to_m(4000.0).value, 4.0));
+    assert(close(m_to_mm(meters(4.0)), 4000.0));
+    assert(close(miles_to_m(1.0).value, 1609.344));
+    assert(close(m_to_miles(meters(1609.344)), 1.0));
+    assert(close(feet_to_m(1.0).value, 0.3048));
+    assert(close(m_to_feet(meters(0.3048)), 1.0));
+    assert(close(inches_to_m(1.0).value, 0.0254));
+    assert(close(m_to_inches(meters(0.0254)), 1.0));
+    // round trips through every length pair (the m_to_* return a bare f64)
+    var m: Meters = meters(1234.5);
+    assert(close(km_to_m(m_to_km(m)).value, m.value));
+    assert(close(cm_to_m(m_to_cm(m)).value, m.value));
+    assert(close(mm_to_m(m_to_mm(m)).value, m.value));
+    assert(close(miles_to_m(m_to_miles(m)).value, m.value));
+    assert(close(feet_to_m(m_to_feet(m)).value, m.value));
+    assert(close(inches_to_m(m_to_inches(m)).value, m.value));
+}
+
+fn test_units_mass_temp_time() {
+    assert(close(g_to_kg(1000.0).value, 1.0));
+    assert(close(kg_to_g(kilograms(1.0)), 1000.0));
+    // the module's pound constant is 0.453592 (six decimals, not the exact
+    // 0.45359237): the test pins the contract as shipped
+    assert(close(lb_to_kg(1.0).value, 0.453592));
+    assert(close(kg_to_lb(kilograms(0.453592)), 1.0));
+    assert(close(celsius_to_kelvin(0.0).value, 273.15));
+    assert(close(kelvin_to_celsius(kelvin(273.15)), 0.0));
+    assert(close(fahrenheit_to_kelvin(32.0).value, 273.15));
+    assert(close(kelvin_to_fahrenheit(kelvin(273.15)), 32.0));
+    assert(close(minutes_to_s(2.0).value, 120.0));
+    assert(close(hours_to_s(1.0).value, 3600.0));
+    assert(close(days_to_s(1.0).value, 86400.0));
+    assert(close(s_to_minutes(seconds(120.0)), 2.0));
+    assert(close(s_to_hours(seconds(3600.0)), 1.0));
+}
+
+fn test_units_derived() {
+    assert(close(velocity(meters(100.0), seconds(10.0)).value, 10.0));
+    assert(close(acceleration(meters_per_second(10.0), seconds(2.0)).value, 5.0));
+    assert(close(force(kilograms(10.0), acceleration(meters_per_second(10.0), seconds(2.0))).value, 50.0));
+    assert(close(energy(newtons(10.0), meters(2.0)).value, 20.0));
+    assert(close(power(joules(20.0), seconds(4.0)).value, 5.0));
+    assert(close(pressure(newtons(100.0), square_meters(2.0)).value, 50.0));
+    assert(close(frequency(seconds(0.25)).value, 4.0));
+    assert(close(area(meters(2.0), meters(3.0)).value, 6.0));
+    assert(close(volume(meters(2.0), meters(3.0), meters(4.0)).value, 24.0));
+    assert(close(travel(meters_per_second(10.0), seconds(5.0)).value, 50.0));
+    assert(close(travel_time(meters(50.0), meters_per_second(10.0)).value, 5.0));
+    assert(close(mass_from_force(newtons(100.0), meters_per_second2(10.0)).value, 10.0));
+}
+
+fn test_units_add_sub() {
+    assert(meters_add(meters(1.0), meters(2.0)).value == 3.0);
+    assert(meters_sub(meters(3.0), meters(1.0)).value == 2.0);
+    assert(seconds_add(seconds(1.0), seconds(2.0)).value == 3.0);
+    assert(seconds_sub(seconds(3.0), seconds(1.0)).value == 2.0);
+    assert(kg_add(kilograms(1.0), kilograms(2.0)).value == 3.0);
+    assert(kg_sub(kilograms(3.0), kilograms(1.0)).value == 2.0);
+    assert(newtons_add(newtons(1.0), newtons(2.0)).value == 3.0);
+    assert(newtons_sub(newtons(3.0), newtons(1.0)).value == 2.0);
+    assert(joules_add(joules(1.0), joules(2.0)).value == 3.0);
+    assert(joules_sub(joules(3.0), joules(1.0)).value == 2.0);
+    assert(watts_add(watts(1.0), watts(2.0)).value == 3.0);
+    assert(watts_sub(watts(3.0), watts(1.0)).value == 2.0);
+    assert(close(kelvin_add(kelvin(1.0), kelvin(2.0)).value, 3.0));
+    assert(close(kelvin_sub(kelvin(3.0), kelvin(1.0)).value, 2.0));
+    assert(amperes_add(amperes(1.0), amperes(2.0)).value == 3.0);
+    assert(amperes_sub(amperes(3.0), amperes(1.0)).value == 2.0);
+    assert(moles_add(moles(1.0), moles(2.0)).value == 3.0);
+    assert(moles_sub(moles(3.0), moles(1.0)).value == 2.0);
+    assert(candelas_add(candelas(1.0), candelas(2.0)).value == 3.0);
+    assert(candelas_sub(candelas(3.0), candelas(1.0)).value == 2.0);
+    assert(mps_add(meters_per_second(1.0), meters_per_second(2.0)).value == 3.0);
+    assert(mps_sub(meters_per_second(3.0), meters_per_second(1.0)).value == 2.0);
+    assert(mps2_add(meters_per_second2(1.0), meters_per_second2(2.0)).value == 3.0);
+    assert(mps2_sub(meters_per_second2(3.0), meters_per_second2(1.0)).value == 2.0);
+    assert(pascals_add(pascals(1.0), pascals(2.0)).value == 3.0);
+    assert(pascals_sub(pascals(3.0), pascals(1.0)).value == 2.0);
+    assert(hertz_add(hertz(1.0), hertz(2.0)).value == 3.0);
+    assert(hertz_sub(hertz(3.0), hertz(1.0)).value == 2.0);
+    assert(m2_add(square_meters(1.0), square_meters(2.0)).value == 3.0);
+    assert(m2_sub(square_meters(3.0), square_meters(1.0)).value == 2.0);
+    assert(m3_add(cubic_meters(1.0), cubic_meters(2.0)).value == 3.0);
+    assert(m3_sub(cubic_meters(3.0), cubic_meters(1.0)).value == 2.0);
+}
+
+fn test_units_scale_lt_ratio() {
+    assert(meters_scale(meters(2.0), 3.0).value == 6.0);
+    assert(meters_lt(meters(1.0), meters(2.0)));
+    assert(!meters_lt(meters(2.0), meters(1.0)));
+    assert(close(meters_ratio(meters(10.0), meters(4.0)), 2.5));
+    assert(seconds_scale(seconds(2.0), 3.0).value == 6.0);
+    assert(seconds_lt(seconds(1.0), seconds(2.0)));
+    assert(close(seconds_ratio(seconds(10.0), seconds(4.0)), 2.5));
+    assert(kg_scale(kilograms(2.0), 3.0).value == 6.0);
+    assert(kg_lt(kilograms(1.0), kilograms(2.0)));
+    assert(close(kg_ratio(kilograms(10.0), kilograms(4.0)), 2.5));
+    assert(newtons_scale(newtons(2.0), 3.0).value == 6.0);
+    assert(newtons_lt(newtons(1.0), newtons(2.0)));
+    assert(close(newtons_ratio(newtons(10.0), newtons(4.0)), 2.5));
+    assert(joules_scale(joules(2.0), 3.0).value == 6.0);
+    assert(joules_lt(joules(1.0), joules(2.0)));
+    assert(close(joules_ratio(joules(10.0), joules(4.0)), 2.5));
+    assert(watts_scale(watts(2.0), 3.0).value == 6.0);
+    assert(watts_lt(watts(1.0), watts(2.0)));
+    assert(close(watts_ratio(watts(10.0), watts(4.0)), 2.5));
+}
+
+fn test_units_operators() {
+    var a: Meters = meters(1.0) + meters(2.0);
+    assert(a.value == 3.0);
+    var b: Meters = meters(5.0) - meters(2.0);
+    assert(b.value == 3.0);
+    var c: Meters = meters(2.0) * 3.0;
+    assert(c.value == 6.0);
+    var d: Meters = meters(6.0) / 2.0;
+    assert(d.value == 3.0);
+    var s: Seconds = seconds(1.0) + seconds(2.0);
+    assert(s.value == 3.0);
+    var k: Kilograms = kilograms(2.0) * 2.0;
+    assert(k.value == 4.0);
+    var n: Newtons = newtons(1.0) + newtons(1.0);
+    assert(n.value == 2.0);
+    var j: Joules = joules(3.0) / 3.0;
+    assert(j.value == 1.0);
+    var w: Watts = watts(2.0) - watts(1.0);
+    assert(w.value == 1.0);
+    var kel: Kelvin = kelvin(1.0) + kelvin(1.0);
+    assert(kel.value == 2.0);
+    var amp: Amperes = amperes(2.0) - amperes(1.0);
+    assert(amp.value == 1.0);
+    var mol: Moles = moles(1.0) + moles(1.0);
+    assert(mol.value == 2.0);
+    var cand: Candelas = candelas(2.0) - candelas(1.0);
+    assert(cand.value == 1.0);
+    var v: MetersPerSecond = meters_per_second(2.0) + meters_per_second(1.0);
+    assert(v.value == 3.0);
+    var p: Pascals = pascals(2.0) + pascals(1.0);
+    assert(p.value == 3.0);
+    var h: Hertz = hertz(2.0) - hertz(1.0);
+    assert(h.value == 1.0);
+}
