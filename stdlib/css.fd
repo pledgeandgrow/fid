@@ -236,15 +236,15 @@ fn cp_skip_ws(p: &mut CPz) {
 
 // collect token text up to one of the stop kinds, as source-ish text
 fn cp_collect(p: &mut CPz, stop_a: i64, stop_b: i64, stop_c: i64) -> str {
-    var o: str = "";
+    var sb_o: StringBuilder = StringBuilder::new();
     var depth: i64 = 0;
     while true {
         val t: CssTok = cp_peek(p);
         if t.kind == CSS_EOF {
-            return o;
+            return sb_o.to_str();
         }
         if depth == 0 && (t.kind == stop_a || t.kind == stop_b || t.kind == stop_c) {
-            return o;
+            return sb_o.to_str();
         }
         if t.kind == CSS_LPAREN || t.kind == CSS_LBRACKET {
             depth = depth + 1;
@@ -252,10 +252,10 @@ fn cp_collect(p: &mut CPz, stop_a: i64, stop_b: i64, stop_c: i64) -> str {
         if t.kind == CSS_RPAREN || t.kind == CSS_RBRACKET {
             depth = depth - 1;
         }
-        o = o + css_tok_text(&t);
+        sb_o.append_str(css_tok_text(&t));
         p.i = p.i + 1;
     }
-    return o;
+    return sb_o.to_str();
 }
 
 fn css_tok_text(t: &CssTok) -> str {
@@ -354,17 +354,17 @@ fn cp_decl_block(p: &mut CPz) -> Vec<CssDecl> {
 }
 
 fn css_lower(s: str) -> str {
-    var o: str = "";
+    var sb_o: StringBuilder = StringBuilder::new();
     var i: i64 = 0;
     while i < str_len(s) {
         var c: i64 = str_byte_at(s, i);
         if c >= 65 && c <= 90 {
             c = c + 32;
         }
-        o = o + char_to_str(c);
+        sb_o.append_str(char_to_str(c));
         i = i + 1;
     }
-    return o;
+    return sb_o.to_str();
 }
 
 // does an at-rule's block hold nested rules (true) or declarations?
@@ -495,20 +495,20 @@ pub fn css_specificity_str(spec: i64) -> str {
 // ─── serialization ──────────────────────────────────────────────────────
 
 fn css_decls_min(decls: &Vec<CssDecl>) -> str {
-    var o: str = "";
+    var sb_o: StringBuilder = StringBuilder::new();
     var i: i64 = 0;
     while i < decls.len() {
         val d: CssDecl = decls.get(i);
         if i > 0 {
-            o = o + ";";
+            sb_o.append_str(";");
         }
-        o = o + d.property + ":" + d.value;
+        sb_o.append_str(d.property + ":" + d.value);
         if d.important {
-            o = o + "!important";
+            sb_o.append_str("!important");
         }
         i = i + 1;
     }
-    return o;
+    return sb_o.to_str();
 }
 
 fn css_rule_min(r: &CssRule) -> str {
@@ -521,26 +521,26 @@ fn css_rule_min(r: &CssRule) -> str {
             return head + ";";
         }
         if r.rules.len() > 0 {
-            var inner: str = "";
+            var sb_inner: StringBuilder = StringBuilder::new();
             var i: i64 = 0;
             while i < r.rules.len() {
-                inner = inner + css_rule_min(&r.rules.get(i));
+                sb_inner.append_str(css_rule_min(&r.rules.get(i)));
                 i = i + 1;
             }
-            return head + "{" + inner + "}";
+            return head + "{" + sb_inner.to_str() + "}";
         }
         return head + "{" + css_decls_min(&r.decls) + "}";
     }
-    var sel: str = "";
+    var sb_sel: StringBuilder = StringBuilder::new();
     var i: i64 = 0;
     while i < r.selectors.len() {
         if i > 0 {
-            sel = sel + ",";
+            sb_sel.append_str(",");
         }
-        sel = sel + css_collapse_ws(r.selectors.get(i));
+        sb_sel.append_str(css_collapse_ws(r.selectors.get(i)));
         i = i + 1;
     }
-    return sel + "{" + css_decls_min(&r.decls) + "}";
+    return sb_sel.to_str() + "{" + css_decls_min(&r.decls) + "}";
 }
 
 fn css_collapse_ws(s: str) -> str {
@@ -566,13 +566,13 @@ fn css_collapse_ws(s: str) -> str {
 
 /// Minified text of a parsed stylesheet.
 pub fn css_minify(sheet: &CssSheet) -> str {
-    var o: str = "";
+    var sb_o: StringBuilder = StringBuilder::new();
     var i: i64 = 0;
     while i < sheet.rules.len() {
-        o = o + css_rule_min(&sheet.rules.get(i));
+        sb_o.append_str(css_rule_min(&sheet.rules.get(i)));
         i = i + 1;
     }
-    return o;
+    return sb_o.to_str();
 }
 
 /// Minify CSS source directly.
@@ -581,28 +581,28 @@ pub fn css_minify_str(src: str) -> str {
 }
 
 fn css_pad(n: i64) -> str {
-    var o: str = "";
+    var sb_o: StringBuilder = StringBuilder::new();
     var i: i64 = 0;
     while i < n {
-        o = o + "  ";
+        sb_o.append_str("  ");
         i = i + 1;
     }
-    return o;
+    return sb_o.to_str();
 }
 
 fn css_decls_pretty(decls: &Vec<CssDecl>, indent: i64) -> str {
-    var o: str = "";
+    var sb_o: StringBuilder = StringBuilder::new();
     var i: i64 = 0;
     while i < decls.len() {
         val d: CssDecl = decls.get(i);
-        o = o + css_pad(indent) + d.property + ": " + d.value;
+        sb_o.append_str(css_pad(indent) + d.property + ": " + d.value);
         if d.important {
-            o = o + " !important";
+            sb_o.append_str(" !important");
         }
-        o = o + ";\n";
+        sb_o.append_str(";\n");
         i = i + 1;
     }
-    return o;
+    return sb_o.to_str();
 }
 
 fn css_rule_pretty(r: &CssRule, indent: i64) -> str {
@@ -615,37 +615,37 @@ fn css_rule_pretty(r: &CssRule, indent: i64) -> str {
             return head + ";\n";
         }
         if r.rules.len() > 0 {
-            var inner: str = "";
+            var sb_inner: StringBuilder = StringBuilder::new();
             var i: i64 = 0;
             while i < r.rules.len() {
-                inner = inner + css_rule_pretty(&r.rules.get(i), indent + 1);
+                sb_inner.append_str(css_rule_pretty(&r.rules.get(i), indent + 1));
                 i = i + 1;
             }
-            return head + " {\n" + inner + css_pad(indent) + "}\n";
+            return head + " {\n" + sb_inner.to_str() + css_pad(indent) + "}\n";
         }
         return head + " {\n" + css_decls_pretty(&r.decls, indent + 1) + css_pad(indent) + "}\n";
     }
-    var sel: str = "";
+    var sb_sel: StringBuilder = StringBuilder::new();
     var i: i64 = 0;
     while i < r.selectors.len() {
         if i > 0 {
-            sel = sel + ",\n" + css_pad(indent);
+            sb_sel.append_str(",\n" + css_pad(indent));
         }
-        sel = sel + css_collapse_ws(r.selectors.get(i));
+        sb_sel.append_str(css_collapse_ws(r.selectors.get(i)));
         i = i + 1;
     }
-    return css_pad(indent) + sel + " {\n" + css_decls_pretty(&r.decls, indent + 1) + css_pad(indent) + "}\n";
+    return css_pad(indent) + sb_sel.to_str() + " {\n" + css_decls_pretty(&r.decls, indent + 1) + css_pad(indent) + "}\n";
 }
 
 /// Pretty-printed text of a parsed stylesheet.
 pub fn css_pretty(sheet: &CssSheet) -> str {
-    var o: str = "";
+    var sb_o: StringBuilder = StringBuilder::new();
     var i: i64 = 0;
     while i < sheet.rules.len() {
-        o = o + css_rule_pretty(&sheet.rules.get(i), 0);
+        sb_o.append_str(css_rule_pretty(&sheet.rules.get(i), 0));
         i = i + 1;
     }
-    return o;
+    return sb_o.to_str();
 }
 
 /// A declaration's value for a property in a rule, "" when absent.

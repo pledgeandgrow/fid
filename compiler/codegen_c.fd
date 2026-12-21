@@ -25,6 +25,7 @@ use compiler::ir;
 use compiler::checks;
 use compiler::reach;
 use compiler::build_info;
+use compiler::pgo;
 // --- Vec-based map entry structs ------------------------------------------
 // Replace HashMap with Vec<Entry> + linear search.
 
@@ -243,6 +244,22 @@ fn cg_lt_row(self: &mut CCodeGen, ln: i64) {
             g_c_stats_trace_sites = g_c_stats_trace_sites + 1;
         }
     }
+}
+
+/// OP30: `__builtin_expect` for branch hints using PGO block data.
+/// Returns the condition wrapped in `__builtin_expect(cond, likely)` when
+/// PGO indicates one side is hot; otherwise returns cond unchanged.
+/// likely=1 means cond is likely true; likely=0 means cond is likely false.
+fn cg_be(func: IrFunction, cond: str, then_id: i64, else_id: i64) -> str {
+    var then_hot: bool = !pgo_block_cold(func.name, then_id);
+    var else_hot: bool = !pgo_block_cold(func.name, else_id);
+    if then_hot && !else_hot {
+        return "__builtin_expect(" + cond + ", 1)";
+    }
+    if !then_hot && else_hot {
+        return "__builtin_expect(" + cond + ", 0)";
+    }
+    return cond;
 }
 
 /// CN73: the first and last source line of a function ("lo,hi"; "0,0":
@@ -11725,7 +11742,7 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
         Inst::Branch(cond, then0, else0) => {
             val then: i64 = cg_thread(&func, then0);
             val else_: i64 = cg_thread(&func, else0);
-            var c: str = val_name(self, cond);
+            var c: str = cg_be(func, val_name(self, cond), then0, else0);
             var next: i64 = cg_thread(&func, cg_next_block_id(func, self.cur_block_index));
             // OM65: a branch whose two ways are one block is a jump there;
             // before, nothing was written and the block fell through into

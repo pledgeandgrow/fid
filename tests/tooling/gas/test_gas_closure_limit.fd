@@ -1,0 +1,44 @@
+// 0015: the documented closure limit (proposal 0015, "Known limits"). An
+// unbounded loop inside a closure declared in a metered function is
+// invisible to the gas graph — closures are separate IR functions, not
+// named functions — and runs UNMETERED. This fixture pins the limit so
+// closing it (0015 D2) changes this file deliberately:
+//
+// Metering on (FID_GAS_METER=1), expected stdout:
+//   before
+//   1200          <- outer(400) completes: its own loop is 400 <= 500 while
+//                   the closure ran 400 x 3 = 1200 unmetered iterations
+// then outer(600) panics: outer's OWN loop burns past @gas(500) at its
+// 501st backedge ("gas budget exhausted in outer"), exit != 0, and
+// "never" is never printed.
+//
+// Metering off (the default): FC41 compile error (outer's own unbounded
+// loop under @gas).
+
+@gas(500)
+fn outer(n: i64) -> i64 {
+    val adder = fn(x: i64) -> i64 {
+        var s: i64 = 0;
+        var i: i64 = 0;
+        while i < x {
+            s = s + i;
+            i = i + 1;
+        }
+        return s;
+    };
+    var total: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        total = total + adder(3);
+        i = i + 1;
+    }
+    return total;
+}
+
+fn main() -> i64 {
+    println("before");
+    println(int_to_str(outer(400)));
+    println(int_to_str(outer(600)));
+    println("never");
+    return 0;
+}

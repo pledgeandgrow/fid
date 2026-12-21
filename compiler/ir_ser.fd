@@ -1,7 +1,7 @@
 // Binary codec for IrFunction — the per-function lowered-IR cache (CS4).
 // Same AwBuf/ArBuf byte codec as ast_ser.fd; instructions reference
-// functions/strings/globals by name, so a replayed IrFunction needs no
-// fixups — names re-intern against the live module tables.
+// functions/strings/globals by name. Replay re-interns strings and restores
+// compiler-generated static closure-environment globals into the live module.
 use core;
 use vec;
 use string;
@@ -1591,6 +1591,20 @@ pub fn irc_reintern(module: &mut IrModule, f: IrFunction) {
         match f.insts.get(i).inst {
             Inst::ConstStr(s) => {
                 var _l: str = IrModule_intern_string(module, s);
+            }
+            Inst::GlobalAddr(gname, _) => {
+                // Lowerer_make_fn_env creates this module global as a side
+                // effect of lowering a capture-less function value. A cache
+                // hit replays the GlobalAddr but not that side effect, so
+                // recreate the identical four-word zeroed environment here.
+                if str_starts_with(gname, "__fnenv_") && IrModule_global_pos(module, gname) < 0 {
+                    var zeros: Vec<Expr> = Vec::new();
+                    zeros.push(Expr::IntLit(0));
+                    zeros.push(Expr::IntLit(0));
+                    zeros.push(Expr::IntLit(0));
+                    zeros.push(Expr::IntLit(0));
+                    module.globals.push(GlobalEntry_new(gname, IrType::Array(Box::new(IrType::I64), 4), Expr::ArrayLit(Box::new(Type::I64), zeros)));
+                }
             }
             _ => {
             }

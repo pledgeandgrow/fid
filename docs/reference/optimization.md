@@ -23,7 +23,7 @@ trade something for something.
 
 | Mode | Command | Fides mid-end | C compiler | Native code | Gives up |
 |------|---------|---------------|------------|-------------|----------|
-| default | `fid ccompile f.fd -o f` / `fid emit f.fd -o f` | on for native paths; off for C unless `--iropt`/`--fid-opt aggressive` | `-O2` | optimized | nothing: exact panic traces stay |
+| default | `fid ccompile f.fd -o f` / `fid emit f.fd -o f` | on for all paths | `-O2` (small), `-O1` (large >16 MB C), `-O0` only with `--cc-opt 0` | optimized | nothing: exact panic traces stay |
 | debug | `--debug` | off (no iropt, rules or e-graph: SP13) | `-O0` | default code generation | speed of the program; builds fastest |
 | size | `--size` | on, unrolling off | `-Os`, sections and linker GC | no loop alignment, no inline vector bodies (TG19) | some speed; outside profiling (below) |
 | debug info | `-g` (with any mode) | on, named slots kept (OM134) | as the mode says | DWARF / PDB; a panic prints the failing frame's values (CE8) | some size |
@@ -33,11 +33,12 @@ trade something for something.
 dev build compiles in about a third of the time. It is meant for iterative
 editing; ship with the default mode or `--release`.
 
-`--release` asks the C compiler for `-O2` explicitly (the default unless
-`FIDES_CC_OPT` says otherwise). `--cc-opt 0|1|2|3|s` (or `FIDES_CC_OPT`)
-picks the C compiler's level and wins over all of these; a program over
-16 MB of C is compiled at `-O0` unless told otherwise (gcc and clang take
-tens of minutes on one that large).
+`--release` asks the C compiler for `-O2` explicitly (the default for
+programs under 16 MB of C; larger programs get `-O1` unless `--cc-opt`
+overrides). `--cc-opt 0|1|2|3|s` (or `FIDES_CC_OPT`) picks the C
+compiler's level and wins over all of these; a program over 16 MB of C is
+compiled at `-O1` unless told otherwise (gcc and clang take tens of
+minutes on one that large at `-O2`).
 
 On `ccompile` and `dump-c`, `--fid-opt off|fast|size|aggressive` chooses the
 Fides-side level independently: `off` keeps every function without a mid-end,
@@ -212,15 +213,23 @@ The default mode is the fast one. Beyond it:
   branches and blocks run (compiler/pgo.fd); `fid emit f.fd --profile-use
   <profile>` lays out the cold ones last and weighs inlining by it
   (`FID_NAT_OFF=pgolayout`, `FID_IROPT_OFF=inlinepgo` turn those off).
-  The pe_ir (Windows) backend now respects `pgo_apply()`'s ordering instead
-  of re-sorting function names alphabetically, so hot functions are placed
-  first in PE executables too.
+  The pe_ir (Windows) backend respects `pgo_apply()`'s ordering instead of
+  re-sorting function names alphabetically, so hot functions are placed
+  first in PE executables. Globals are ordered by access frequency (sum of
+  PGO call counts of every function that references them) rather than
+  alphabetically when a profile is active. Branch hints use
+  `__builtin_expect` for blocks the profile shows hot or cold.
 - **The target CPU.** `--cpu x86-64-v3|x86-64-v4` lets the machine layer
   use BMI1 and wider vectors; `--cpu cortex-m3|m4|m7` on the Thumb targets.
   Thumb-2 VFP (Cortex-M4F/M7F) now emits native `VADD.F64`, `VSUB.F64`,
   `VMUL.F64`, `VDIV.F64` through `nat_enc.fd`'s `vfp_dp`/`vfp_mov` instead
   of falling back to `__aeabi_d*` EABI helpers; f64 negation flips the sign
   bit directly.
+- **IR optimizer on by default.** `fid ccompile` runs the Fides mid-end
+  (inlining, DSE, loop vectorization, SLP, range analysis) before C codegen,
+  equivalent to `--iropt`/`FID_C_IROPT=1`. Disable with `--no-iropt` or
+  `FID_C_IROPT=0`. The passes use `FID_IROPT_ON`/`FID_IROPT_OFF` like the
+  native paths.
 - **SSE2 intrinsics on the C path.** `p_simd_add/sub/mul/div/dot/sum/scale`
   use `__builtin_ia32_addpd/subpd/mulpd/divpd` under
   `#if defined(__SSE2__) && defined(__x86_64__)`, processing two f64 lanes
@@ -229,17 +238,19 @@ The default mode is the fast one. Beyond it:
   their vector MIR (`NVK_FADD64`, `x64_vec`, `x64_vld`/`x64_vst`).
 - **`@simd`** on a function asks for vectorization with relaxed cost
   limits ([simd-annotation.md](simd-annotation.md)).
-- **SLP vectorization.** `ime_slp()` (`FID_IROPT_ON=slp`) packs groups of
-  2-4 independent same-op f64 BinOps into packed `p_simd_*` calls: a splat
-  (uniform operands) packs with `Vec_filled_typed`; heterogeneous operands
-  gather with `Vec_new` + per-element `Vec_push`. Results are extracted
-  back with `Vec_get` and all uses remapped.
-- **Loop vectorization.** `ime_vec_loop_try()` (`FID_IROPT_ON=vecloop`)
-  vectorizes simple counted loops over `Vec<f64>` elementwise ops
-  (`a[i] = b[i] + c[i]`): it packs up to 4 lanes into a single
-  `p_simd_*` call and leaves the remainder scalar. The detection framework
-  scans back-edges for the induction variable, its `Vec_len` bound, and
-  element loads/stores indexed by it.
+- **SLP vectorization.** `ime_slp()` runs by default (`FID_IROPT_OFF=slp`
+  turns it off). Packs groups of 2-4 independent same-op f64 BinOps into
+  packed `p_simd_*` calls: a splat (uniform operands) packs with
+  `Vec_filled_typed`; heterogeneous operands gather with `Vec_new` +
+  per-element `Vec_push`. Results are extracted back with `Vec_get` and
+  all uses remapped.
+- **Loop vectorization.** `ime_vec_loop_try()` runs by default
+  (`FID_IROPT_OFF=vecloop` turns it off). Vectorizes simple counted loops
+  over `Vec<f64>` elementwise ops (`a[i] = b[i] + c[i]`): packs up to 4
+  lanes into a single `p_simd_*` call and leaves the remainder scalar. Also
+  vectorizes `f64` reductions (`s = s + a[i]`) via `p_simd_sum(a)` when
+  the loop bound equals `a.len()`. Scans back-edges for the induction
+  variable, its `Vec_len` bound, and element loads/stores indexed by it.
 - **Stack allocation for small Vecs.** `Vec_filled_typed` with `n <= 8`
   allocates a 64-byte stack buffer instead of the heap, sets
   `P_VEC_STACK_FLAG` in the cap word so `Vec_drop` skips it, and heap-allocates
@@ -435,6 +446,8 @@ check disappears only through a proved fact — is
 |------|---------------|---------|--------|
 | A reference never outlives its target; storage requires a lifetime-parameter struct, returned references are tied to inputs, and references are not sent to tasks (LF2) | the escape check, `escape.fd` | reasoning about loads through references | `test_escape_*_fail.fd`, `test_free_escape.fd` |
 | `v.get(i)` / `v.set(i, x)` inside `while i < v.len()` or `for i in 0..v.len()` is in bounds (LF7) | the counted-loop analysis, `checks.fd` `peir_counted_loop` | bounds checks dropped (C, native) | `test_counted_loop.fd` |
+| `Vec_len(v)` result is >= 0 (LF20) | range analysis, `checks.fd` `peir_range_ops` (Vec_len results marked [0, MAX]) | negative-index checks dropped when `Vec_len(v)` is passed as a parameter argument (LF10) | `test_counted_loop.fd` |
+| `Vec_len(v)` result is >= 0 (LF20) | range analysis, `checks.fd` `peir_range_ops` (Vec_len results marked [0, MAX]) | negative-index checks dropped when `Vec_len(v)` is passed as a parameter argument (LF10) | `test_counted_loop.fd` |
 | An add, sub or mul whose operands' ranges keep the result inside i64 cannot overflow (LF8) | integer ranges, `checks.fd` `peir_range_ops` | overflow checks dropped (C, native) | `test_opt_ranges.fd`, `test_opt_ranges_pop_fail.fd` |
 | Inside a block entered only from a branch on `x < n`, `x <= n - 1`; the fact holds through single-entry jumps, through unrelated branches, and after a join all of whose ways in carry a fact on the same value (LF9) | `checks.fd` `peir_range_refine`, `peir_range_scan`, `peir_edge_fact`, `peir_join_fact` (a store to the local ends its fact) | as LF8 (`FID_IROPT_OFF=rangejoin`: no join facts) | `test_opt_ranges.fd`, `test_midend_range_join.fd`, `test_midend_range_join_fail.fd` |
 | A widened `u8`/`i16`/... value lies in its type's range (LF12) | `checks.fd` `peir_type_range` | as LF8 | `test_opt_ranges.fd` |
@@ -446,7 +459,7 @@ check disappears only through a proved fact — is
 | A `@zeroize` local's clearing store is kept (LF19) | the lowering emits it at scope exit; `dse` never touches `zeroize_locals`; rules and the e-graph never remove a store | dead-store elimination skips it | `test_return_order.fd` |
 | A call to a function that, with everything it calls, reads, writes, allocates and prints nothing gives the same value for the same arguments (WP9, OP25) | computed from the IR, not trusted from annotations: `iro_effect_masks` (a fixpoint over the call graph) | merged under dominance (`ru_pure_cse`); moved out of a loop's header when only quiet instructions precede it (`FID_IROPT_OFF=licmcall`) | `test_midend_effects_deep.fd`, `test_midend_licm_header.fd`, `test_midend_licm_header_fail.fd` |
 | A place behind a `&mut` parameter is reached through no other live name; a `&` parameter's place is never written (LF1); what a parameter refers to is never one of the function's own locals (LF2); a local whose address only reaches loads, stores, field addresses or calls that lend it onward overlaps nothing else (`lendref`) | the borrow checker and the escape check; the lowering marks reference parameters (`borrow_kind`). An unmarked pointer parameter is unknown (kind 0): a raw pointer carries no borrow rule | the alias query `ime_addr` / `ime_may_alias`: `loadhoist`, `forward`, `matchfacts`, `linear`, `dse`; `vecalias` extends it to an owned `Vec<i64>`'s buffer (LF3) | `tests/tooling/lendref-check.sh`, `tests/tooling/vecalias-check.sh` |
-| In a function only direct internal calls reach, an i64 parameter starts at the join of its arguments' ranges, and its i64 result at the join of its returns' (LF10) | whole-program visibility: `checks.fd` `peir_note_param_ranges`, `peir_ret_join` (two rounds, sound for recursion) | range analysis as LF8 (`FID_IROPT_OFF=paramrange`, `retrange`) | `test_midend_range_args.fd`, `test_midend_param_range_fail.fd`, `tests/tooling/param-range-check.sh` |
+| In a function only direct internal calls reach, an i64 parameter starts at the join of its arguments' ranges, and its i64 result at the join of its returns' (LF10) | whole-program visibility: `checks.fd` `peir_note_param_ranges`, `peir_ret_join` (two rounds, sound for recursion); `Vec_len(v)` results are marked `[0, MAX]` (LF20) so a parameter receiving `Vec_len(x)` starts at `[0, MAX]` | range analysis as LF8 (`FID_IROPT_OFF=paramrange`, `retrange`) | `test_midend_range_args.fd`, `test_midend_param_range_fail.fd`, `tests/tooling/param-range-check.sh` |
 | A versioned loop's fast copy needs one bounds test before the loop (LF11, ME25) | `checks.fd` `peir_entry_guard`, `iropt.fd` `iro_version`; the Vec's slot must not be re-stored between its `len` and the loop | bounds checks hoisted in the fast copy (`FID_IROPT_OFF=version`) | `tests/tooling/version-default-check.sh`, `test_version_negstart_fail.fd` |
 
 **Adding a fact:** the rule comes first (a check that rejects programs
@@ -463,7 +476,8 @@ set (no measurable gain: it stays off, with the reason recorded); every
 miscompile it ever caused in the miscompile log with a regression test.
 
 **Not carried yet:** relational facts through function boundaries (`i <
-v.len()` of a parameter Vec: LF10 carries intervals only); range facts
+v.len()` of a parameter Vec: LF10 carries intervals only, LF20 marks
+`Vec_len(v)` results as `[0, MAX]`); range facts
 that need a relation over a back edge (the sieve's `m < n`);
 interprocedural check hoisting.
 
@@ -474,9 +488,9 @@ The machine layer (`emit` for Linux, macOS and `--nat`; nat_ir.fd section
 elements into a vector loop followed by the original loop for the
 iterations left over, using the vector MIR of
 [machine-layer.md](machine-layer.md#vector-operations-tg11-op21).
-`fid run`, the C path and pe_ir do not vectorize loops; instead they use
-`p_simd_*` calls emitted by `ime_vec_loop_try()` (`FID_IROPT_ON=vecloop`)
-which processes up to 4 lanes per SIMD instruction.
+`fid run`, the C path and pe_ir use `p_simd_*` calls emitted by
+`ime_vec_loop_try()` (runs by default; `FID_IROPT_OFF=vecloop` turns it
+off), which processes up to 4 lanes per SIMD instruction.
 
 The C path now emits real SSE2 intrinsics for `p_simd_add/sub/mul/div/dot/sum/scale`
 (compiler/codegen_c.fd), guarded by `__SSE2__ && __x86_64__`, with a scalar
@@ -489,15 +503,17 @@ loop; lane arithmetic on them and on invariants (`f64` `+ - * /`; `i64`
 `& | ^`, and `+ -` only where they wrap: a `@wrapping` function, or
 checks.fd proved no overflow); element writes `v.set(i, x)` after every
 read; at most one reduction `s = s op lane` into an `i64` local (`^ | &`
-or a wrapping `+`; never an `f64` sum, whose rounding would change); and
+or a wrapping `+`; never an `f64` sum on the machine layer, whose rounding
+would change; the C path's `ime_vec_loop_try` now also vectorizes `f64`
+reductions `s = s + a[i]` via `p_simd_sum(a)` when `n == a.len()`); and
 `i = i + 1`. Every access is at index `i`, so iterations never touch the
 same element, even when two Vecs are one.
 
 Left alone: a checked `i64` `+`/`-` (except under `@simd`, which takes
-them after a run-time pre-scan and unrolls twice), an `f64` accumulator,
-a read after a write, the counter in the arithmetic, an index other than
-`i`, a call other than the element accesses and `Vec_len`, more than 16
-live vector values.
+them after a run-time pre-scan and unrolls twice), an `f64` accumulator
+on the machine layer, a read after a write, the counter in the arithmetic,
+an index other than `i`, a call other than the element accesses and
+`Vec_len`, more than 16 live vector values.
 
 Before the vector loop, run-time checks (`i >= 0`, `n >= lanes`, each
 Vec of 8-byte words with length at least `n`, each written Vec unshared
@@ -566,9 +582,6 @@ that was expected (OM114), not a wrong result at run time.
 - `--fid-opt off|fast|size|aggressive` is a C-path level, not a general
   mid-end `-O` pipeline for every backend; individual passes are still
   switched one by one.
-- The C path leaves the IR optimizer off by default: the C compiler optimizes
-  it. `ccompile --iropt`, `dump-c --iropt`, `FID_C_IROPT=1` and
-  `--fid-opt aggressive` run the mid-end before C generation.
 - `--panic compact|minimal` (OM75) is checked by
   tests/tooling/om75-panic-modes-check.sh, on the C path; the smaller line
   table of `--size` (OM76) is run by the size mode of

@@ -716,6 +716,76 @@ fn peir_callee_ret(module: &IrModule, name: str) -> IrType {
 }
 
 /// The module's function names, sorted (Rust: keys of a sorted map).
+/// OP30 / data-layout PGO: compute a weight for each global by summing the
+/// PGO call counts of every function that references it (GlobalAddr).
+/// Returns name -> weight map; globals not accessed get weight 0.
+fn pe_pgo_global_weights(module: &IrModule) -> i64 {
+    var weights: i64 = HashMap_new();
+    var gi: i64 = 0;
+    while gi < module.globals.len() {
+        HashMap_insert(weights, module.globals.get(gi).name, 0);
+        gi = gi + 1;
+    }
+    var fi: i64 = 0;
+    while fi < module.functions.len() {
+        var fname: str = module.functions.get(fi).name;
+        var fweight: i64 = pgo_count(fname);
+        var f: IrFunction = module.functions.get(fi).func;
+        var ii: i64 = 0;
+        while ii < f.insts.len() {
+            match f.insts.get(ii).inst {
+                Inst::GlobalAddr(gname, _) => {
+                    var gw: i64 = HashMap_get(weights, gname);
+                    if gw >= 0 {
+                        HashMap_insert(weights, gname, gw + fweight);
+                    }
+                }
+                _ => {}
+            }
+            ii = ii + 1;
+        }
+        fi = fi + 1;
+    }
+    return weights;
+}
+
+/// OP30: order global names by PGO weight (hot first), ties broken by
+/// module order (stable insertion sort).
+fn pe_pgo_order_globals(names: Vec<str>, weights: i64) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < names.len() {
+        var key: str = names.get(i);
+        var kw: i64 = HashMap_get(weights, key);
+        var j: i64 = 0;
+        while j < out.len() {
+            var ow: i64 = HashMap_get(weights, out.get(j));
+            if kw > ow {
+                j = out.len();
+            } else {
+                j = j + 1;
+            }
+        }
+        // j is the insertion point (first position where weight >= kw,
+        // or end). Insert before j.
+        var newout: Vec<str> = Vec::new();
+        var k: i64 = 0;
+        while k < out.len() {
+            if k == j {
+                newout.push(key);
+            }
+            newout.push(out.get(k));
+            k = k + 1;
+        }
+        if j == out.len() {
+            newout.push(key);
+        }
+        out = newout;
+        i = i + 1;
+    }
+    return out;
+}
+
 /// WP17 / OP30: module function names in PGO order (hot first, most called
 /// first, then cold in module order) when a profile is active; otherwise
 /// alphabetical for determinism.
@@ -1102,8 +1172,8 @@ pub fn PeirGen_generate(self: &mut PeirGen, module: &IrModule) -> Vec {
     // OP30: with a profile, order globals by access frequency (hot first);
     // otherwise alphabetical for determinism.
     if pgo_active() {
-        // keep module order (callers of hot functions access their globals
-        // first; globals stay in declaration order which is stable)
+        var gw: i64 = pe_pgo_global_weights(module);
+        global_names = pe_pgo_order_globals(global_names, gw);
     } else {
         global_names = pe_ir_sort_strs(global_names);
     }

@@ -604,7 +604,7 @@ fn c_mode_check(n: i64, start: i64) {
 /// tests/tooling/fc69-flag-table-check.sh fails when a flag read in
 /// compiler/*.fd is missing here: add it when adding a flag.
 fn fid_known_flags() -> str {
-    val flags: str = "," + "--against,--all,--alloc,--allow-untranslated,--arch,--author," + "--backends,--bare,--base,--bin,--binary,--boot,--borrowck,--branch," + "--caps,--cc-opt,--check,--checked-alloc,--cmd,--coff,--coverage," + "--cpu,--cpu-limit,--crash-file,--crash-report,--dap,--debug,--description," + "--dev,--dev-deps,--dry-run,--dump-mir,--echo,--edition,--elf,--emit," + "--emit-only,--entry,--expect,--explain,--export,--fail,--fail-under," + "--fails,--fast,--fast-alloc,--feature,--features,--files,--filter," + "--flag,--fn,--format,--from,--fuzz,--fuzz-cov,--fuzz-cov-std," + "--fuzz-maxlen,--fuzz-seed,--fuzz-std,--generics,--git,--help,--inc,--interval," + "--ir-cache,--iropt,--jobs,--json,--leaks,--lib,--license,--link," + "--load,--locked,--lto,--macho,--match,--max-mem,--max-memory," + "--max-recursion,--max-steps,--mem,--mid-end,--nat,--native," + "--native-only,--no-cache,--no-dev,--no-fncache,--no-irocache," + "--no-opt,--no-pass,--no-pie,--no-timeout,--no-workspace,--obj," + "--output,--package,--path,--perf,--pid,--pipeline,--pie,--port,--profile," + "--profile-use,--raw,--real-clock,--record,--reduce,--release," + "--relink,--remarks,--row,--run,--save-ir,--seconds,--seed-store," + "--seeds,--server,--shared,--size,--smt,--source,--stages,--stats,--stdlib," + "--steps,--strict,--tag,--target,--text,--time,--timeout,--trace," + "--trace-spans,--uefi,--undo,--until,--update,--validate,--verbose," + "--version,--via-c,--wat,--write," + "--fid-opt,--panic,--reach,--reach-all,--missed,";
+    val flags: str = "," + "--against,--all,--alloc,--allow-untranslated,--arch,--author," + "--backends,--bare,--base,--bin,--binary,--boot,--borrowck,--branch," + "--caps,--cc-opt,--check,--checked-alloc,--cmd,--coff,--coverage," + "--cpu,--cpu-limit,--crash-file,--crash-report,--dap,--debug,--description," + "--dev,--dev-deps,--dry-run,--dump-mir,--echo,--edition,--elf,--emit," + "--emit-only,--entry,--expect,--explain,--export,--fail,--fail-under," + "--fails,--fast,--fast-alloc,--feature,--features,--files,--filter," + "--flag,--fn,--format,--from,--fdo-profile,--fuzz,--fuzz-cov,--fuzz-cov-std," + "--fuzz-maxlen,--fuzz-seed,--fuzz-std,--generics,--git,--help,--inc,--interval," + "--ir-cache,--iropt,--jobs,--json,--leaks,--lib,--license,--link," + "--load,--locked,--lto,--macho,--match,--max-mem,--max-memory," + "--max-recursion,--max-steps,--mem,--mid-end,--nat,--native," + "--native-only,--no-cache,--no-dev,--no-fncache,--no-irocache," + "--no-opt,--no-pass,--no-pie,--no-timeout,--no-workspace,--obj," + "--output,--package,--path,--perf,--pid,--pipeline,--pie,--port,--profile," + "--profile-use,--raw,--real-clock,--record,--reduce,--release," + "--relink,--remarks,--row,--run,--save-ir,--seconds,--seed-store," + "--seeds,--server,--shared,--size,--smt,--source,--stages,--stats,--stdlib," + "--steps,--strict,--tag,--target,--text,--time,--timeout,--trace," + "--trace-spans,--uefi,--undo,--until,--update,--validate,--verbose," + "--version,--via-c,--wat,--write," + "--fid-opt,--panic,--reach,--reach-all,--missed,";
     return flags;
 }
 
@@ -6975,14 +6975,28 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
                     c_size = incu_c_estimate();
                 }
                 if c_size > 16777216 {
-                    print("Large program (" + int_to_str(c_size / 1048576) + " MB of C): compiling with -O0 (use --cc-opt 2 for -O2)\n");
-                    cc_opt = "0";
+                    print("Large program (" + int_to_str(c_size / 1048576) + " MB of C): compiling with -O1 (use --cc-opt 2 for -O2, --cc-opt 0 for -O0)\n");
+                    cc_opt = "1";
                 } else {
                     cc_opt = "2";
                 }
             }
             if cc_opt != "0" && cc_opt != "1" && cc_opt != "2" && cc_opt != "3" && cc_opt != "s" {
                 print("Invalid --cc-opt '" + cc_opt + "': use 0, 1, 2, 3 or s\n");
+                return 1;
+            }
+            // --fdo-profile <file>: profile-guided optimization for the C
+            // compiler (gcc/clang -fprofile-use=<file>).  Produce a profile
+            // with `fid run <program> --profile <file>` first, then rebuild
+            // with --fdo-profile <file> to lay out hot code first.
+            // TCC does not support it.
+            var fdo_profile: str = get_flag_value(n, start, "--fdo-profile", "");
+            if str_len(fdo_profile) > 0 && is_tcc {
+                print("--fdo-profile: tcc does not support profile-guided optimization; set CC to gcc, clang or zig cc\n");
+                return 1;
+            }
+            if str_len(fdo_profile) > 0 && is_cl {
+                print("--fdo-profile: cl.exe does not support -fprofile-use; set CC to clang or gcc\n");
                 return 1;
             }
             // --max-mem <bytes[K|M|G]> / --cpu-limit <seconds>: limits built
@@ -7038,6 +7052,10 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
             // the --max-mem / --cpu-limit defaults (above)
             gcc_opt = gcc_opt + lim_defs;
             cl_opt = cl_opt + lim_defs;
+            // --fdo-profile: pass -fprofile-use=<file> to gcc/clang
+            if str_len(fdo_profile) > 0 && !is_tcc && !is_cl {
+                gcc_opt = gcc_opt + " -fprofile-use=" + shell_word(fdo_profile);
+            }
             // OM83: a unit build has separate objects, so --lto must reach
             // both their compilation and the final link. gcc_opt is in every
             // object's cache key as well as inc_build_key's whole argument
@@ -7185,6 +7203,11 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
                 // generated C normally separates these builds too, but keep
                 // the actual driver decision explicit in the artifact key.
                 art_cpu = art_cpu + " debug=" + c_debug_cflags() + c_debug_clflags();
+                // --fdo-profile changes the C compiler flags: a different
+                // profile gives a different binary.
+                if str_len(fdo_profile) > 0 {
+                    art_cpu = art_cpu + " fdo-profile=" + fdo_profile;
+                }
                 // VF12/OM59: reproducibility changes the command environment
                 // and, for PE/MSVC linkers, the flags. A cached default build
                 // must not satisfy FIDES_NO_REPRO=1 or another explicit epoch.

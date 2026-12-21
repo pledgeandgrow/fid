@@ -871,7 +871,26 @@ fn th_cmp_flags(g: &mut ThGen, kind: i64, unsigned: bool) -> i64 {
     return TC_GE;
 }
 
-/// r0:r1 = (a <kind> b) as 0 / 1
+/// r0:r1 = (a <kind> b) as 0 / 1 — condition flags already set in APSR
+/// (e.g. by VMRS after VCMP.F64); `unsigned` is ignored for floats.
+/// kind: 0=eq, 1=ne, 2=lt, 3=le, 4=gt, 5=ge
+fn th_setcc_flags(g: &mut ThGen, kind: i64) {
+    var cond: i64 = match kind {
+        0 => TC_EQ,
+        1 => TC_NE,
+        2 => TC_LT,
+        3 => TC_LS,
+        4 => TC_HI,
+        5 => TC_GE,
+        _ => TC_EQ,
+    };
+    t2_movw(&mut g.e, 0, 1);
+    t2_bcc(&mut g.e, cond, 4);
+    t2_movw(&mut g.e, 0, 0);
+    t2_movw(&mut g.e, 1, 0);
+}
+
+/// r0:r1 = (a <kind> b) as 0 / 1 — does integer comparison then sets result
 fn th_setcc(g: &mut ThGen, kind: i64, unsigned: bool) {
     var cond: i64 = th_cmp_flags(g, kind, unsigned);
     t2_movw(&mut g.e, 0, 1);
@@ -884,31 +903,61 @@ fn th_gen_binop(g: &mut ThGen, id: i64, op: BinOp, left: i64, right: i64, ty: Ir
     var lty: IrType = th_meta_ty(func, left);
     var rty: IrType = th_meta_ty(func, right);
     if ir_type_is_float(ty) || ir_type_is_float(lty) {
-        // FP64 via native VFP instructions (VADD.F64, VSUB.F64, VMUL.F64, VDIV.F64).
-        // Load operands into core register pairs, move to VFP D registers,
-        // compute, move back, store result.
+        // FP64 via native VFP instructions (VADD.F64, VSUB.F64, VMUL.F64, VDIV.F64,
+        // VCMP.F64).
         th_ld(g, 0, 1, left);
         th_ld(g, 2, 3, right);
         // r0:r1 -> D0, r2:r3 -> D1
         vfp_mov(g.e, true, 0, 0, 1);
         vfp_mov(g.e, true, 1, 2, 3);
-        var vop: i64 = 0;
         match op {
-            BinOp::Add => { vop = 0; }
-            BinOp::Sub => { vop = 1; }
-            BinOp::Mul => { vop = 2; }
-            BinOp::Div => { vop = 3; }
+            BinOp::Add => {
+                vfp_dp(g.e, 0, 0, 0, 1);
+                vfp_mov(g.e, false, 0, 0, 1);
+                th_st(g, id, 0, 1);
+                return;
+            }
+            BinOp::Sub => {
+                vfp_dp(g.e, 1, 0, 0, 1);
+                vfp_mov(g.e, false, 0, 0, 1);
+                th_st(g, id, 0, 1);
+                return;
+            }
+            BinOp::Mul => {
+                vfp_dp(g.e, 2, 0, 0, 1);
+                vfp_mov(g.e, false, 0, 0, 1);
+                th_st(g, id, 0, 1);
+                return;
+            }
+            BinOp::Div => {
+                vfp_dp(g.e, 3, 0, 0, 1);
+                vfp_mov(g.e, false, 0, 0, 1);
+                th_st(g, id, 0, 1);
+                return;
+            }
+            BinOp::Eq | BinOp::Neq | BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq => {
+                // VCMP.F64 D0, D1 sets FPSCR flags; VMRS to APSR; then th_setcc.
+                vfp_cmp(g.e, 0, 1);
+                vfp_mrs_apsr(g.e, 0);  // flags go to APSR, Rd is scratch
+                var kind: i64 = match op {
+                    BinOp::Eq => 0,
+                    BinOp::Neq => 1,
+                    BinOp::Lt => 2,
+                    BinOp::LtEq => 3,
+                    BinOp::Gt => 4,
+                    BinOp::GtEq => 5,
+                    _ => 0,
+                };
+                th_setcc_flags(g, kind);
+                th_st(g, id, 0, 1);
+                return;
+            }
             _ => {
                 th_unsupported(g, "floating-point operation");
                 th_st_imm(g, id, 0);
                 return;
             }
         }
-        vfp_dp(g.e, vop, 0, 0, 1);
-        // D0 -> r0:r1
-        vfp_mov(g.e, false, 0, 0, 1);
-        th_st(g, id, 0, 1);
-        return;
     }
     th_ld(g, 0, 1, left);
     th_ld(g, 2, 3, right);

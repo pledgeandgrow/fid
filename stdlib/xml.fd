@@ -92,7 +92,7 @@ fn x_none() -> XmlNode {
 
 /// Decode &amp; &lt; &gt; &quot; &apos; &#NN; &#xHH; entities.
 pub fn xml_unescape(s: str) -> str {
-    var out: str = "";
+    var sb_out: StringBuilder = StringBuilder::new();
     var i: i64 = 0;
     var n: i64 = str_len(s);
     while i < n {
@@ -123,16 +123,16 @@ pub fn xml_unescape(s: str) -> str {
                     rep = x_utf8(str_parse_int(str_slice(ent, 1, str_len(ent))));
                 }
                 if str_len(rep) > 0 {
-                    out = out + rep;
+                    sb_out.append_str(rep);
                     i = semi + 1;
                     continue;
                 }
             }
         }
-        out = out + str_slice(s, i, i + 1);
+        sb_out.append_str(str_slice(s, i, i + 1));
         i = i + 1;
     }
-    return out;
+    return sb_out.to_str();
 }
 
 fn x_utf8(cp: i64) -> str {
@@ -160,24 +160,24 @@ fn x_utf8(cp: i64) -> str {
 
 /// Escape & < > " in text content.
 pub fn xml_escape(s: str) -> str {
-    var out: str = "";
+    var sb_out: StringBuilder = StringBuilder::new();
     var i: i64 = 0;
     while i < n2(str_len(s)) {
         var c: i64 = str_byte_at(s, i);
         if c == 38 {
-            out = out + "&amp;";
+            sb_out.append_str("&amp;");
         } else if c == 60 {
-            out = out + "&lt;";
+            sb_out.append_str("&lt;");
         } else if c == 62 {
-            out = out + "&gt;";
+            sb_out.append_str("&gt;");
         } else if c == 34 {
-            out = out + "&quot;";
+            sb_out.append_str("&quot;");
         } else {
-            out = out + str_slice(s, i, i + 1);
+            sb_out.append_str(str_slice(s, i, i + 1));
         }
         i = i + 1;
     }
-    return out;
+    return sb_out.to_str();
 }
 
 fn n2(n: i64) -> i64 {
@@ -425,7 +425,7 @@ fn x_ws_to_space(s: str) -> str {
 // The further normalization of a value whose declared type is not CDATA:
 // no leading or trailing spaces, one space between tokens.
 fn x_collapse(s: str) -> str {
-    var out: str = "";
+    var sb_out: StringBuilder = StringBuilder::new();
     var i: i64 = 0;
     var n: i64 = str_len(s);
     var pend: bool = false;
@@ -434,9 +434,9 @@ fn x_collapse(s: str) -> str {
         if str_byte_at(s, i) == 32 {
             if run >= 0 {
                 if pend {
-                    out = out + " ";
+                    sb_out.append_str(" ");
                 }
-                out = out + str_slice(s, run, i);
+                sb_out.append_str(str_slice(s, run, i));
                 pend = true;
                 run = -1;
             }
@@ -447,11 +447,11 @@ fn x_collapse(s: str) -> str {
     }
     if run >= 0 {
         if pend {
-            out = out + " ";
+            sb_out.append_str(" ");
         }
-        out = out + str_slice(s, run, n);
+        sb_out.append_str(str_slice(s, run, n));
     }
-    return out;
+    return sb_out.to_str();
 }
 
 fn x_is_name(s: str) -> bool {
@@ -606,7 +606,7 @@ fn xp_decode_in(p: &mut XP, raw: str, pos: i64, attr: bool) -> str {
     if !p.strict && p.enames.len() == 0 {
         return xml_unescape(raw);
     }
-    var out: str = "";
+    var sb_out: StringBuilder = StringBuilder::new();
     var i: i64 = 0;
     var run: i64 = 0;
     var n: i64 = str_len(raw);
@@ -614,14 +614,14 @@ fn xp_decode_in(p: &mut XP, raw: str, pos: i64, attr: bool) -> str {
         var c: i64 = str_byte_at(raw, i);
         if c < 32 && c != 9 && c != 10 && c != 13 {
             if xp_fail(p, pos + i, "control character in text") {
-                return out;
+                return sb_out.to_str();
             }
         }
         if c != 38 {
             i = i + 1;
             continue;
         }
-        out = out + str_slice(raw, run, i);
+        sb_out.append_str(str_slice(raw, run, i));
         var semi: i64 = i + 1;
         while semi < n && str_byte_at(raw, semi) != 59 && semi - i < 40 {
             semi = semi + 1;
@@ -676,7 +676,7 @@ fn xp_decode_in(p: &mut XP, raw: str, pos: i64, attr: bool) -> str {
             }
             if ok && !x_char_ok(cp) {
                 if xp_fail(p, pos + i, "&" + ent + "; is not a character XML allows") {
-                    return out;
+                    return sb_out.to_str();
                 }
                 ok = false;
             }
@@ -689,7 +689,7 @@ fn xp_decode_in(p: &mut XP, raw: str, pos: i64, attr: bool) -> str {
             if e >= 0 {
                 rep = xp_entity_text(p, e, pos + i, attr);
                 if !p.ok {
-                    return out;
+                    return sb_out.to_str();
                 }
             } else if xp_dtd_unread(p) && !p.validate && x_is_name(ent) {
                 // it may be declared in the part of the DTD that was not
@@ -709,18 +709,18 @@ fn xp_decode_in(p: &mut XP, raw: str, pos: i64, attr: bool) -> str {
                 what = "malformed character reference &" + ent + ";";
             }
             if xp_fail(p, pos + i, what) {
-                return out;
+                return sb_out.to_str();
             }
-            out = out + "&";
+            sb_out.append_str("&");
             i = i + 1;
             run = i;
             continue;
         }
-        out = out + rep;
+        sb_out.append_str(rep);
         i = semi + 1;
         run = i;
     }
-    return out + str_slice(raw, run, n);
+    return sb_out.to_str() + str_slice(raw, run, n);
 }
 
 // Parse attributes starting at i (inside a tag); fills node, returns
@@ -1210,7 +1210,7 @@ fn x_pe_ref(p: &mut XP, j: i64) -> i64 {
 // reference: not allowed in the internal subset, not supported in an
 // external one) and a bare '&' are errors.
 fn x_entity_value(p: &mut XP, raw: str, pos: i64) -> str {
-    var out: str = "";
+    var sb_out: StringBuilder = StringBuilder::new();
     var run: i64 = 0;
     var i: i64 = 0;
     var n: i64 = str_len(raw);
@@ -1218,7 +1218,7 @@ fn x_entity_value(p: &mut XP, raw: str, pos: i64) -> str {
         var c: i64 = str_byte_at(raw, i);
         if c == 37 {
             if xp_fail(p, pos + i, "a parameter entity reference (%) in an entity value is not supported") {
-                return out;
+                return sb_out.to_str();
             }
         }
         if c != 38 {
@@ -1236,13 +1236,13 @@ fn x_entity_value(p: &mut XP, raw: str, pos: i64) -> str {
             }
             if cp < 0 || !x_char_ok(cp) {
                 if xp_fail(p, pos + i, "malformed character reference in an entity value") {
-                    return out;
+                    return sb_out.to_str();
                 }
                 i = i + 1;
                 continue;
             }
-            out = out + str_slice(raw, run, i);
-            out = out + x_utf8(cp);
+            sb_out.append_str(str_slice(raw, run, i));
+            sb_out.append_str(x_utf8(cp));
             i = semi + 1;
             run = i;
             continue;
@@ -1250,14 +1250,14 @@ fn x_entity_value(p: &mut XP, raw: str, pos: i64) -> str {
         var e: i64 = x_name(raw, i + 1);
         if e == 0 || x_at(raw, e) != 59 {
             if xp_fail(p, pos + i, "a bare '&' in an entity value (write &amp;)") {
-                return out;
+                return sb_out.to_str();
             }
             i = i + 1;
             continue;
         }
         i = e + 1;
     }
-    return out + str_slice(raw, run, n);
+    return sb_out.to_str() + str_slice(raw, run, n);
 }
 
 fn x_predefined(name: str) -> bool {
@@ -2832,23 +2832,24 @@ pub fn xml_text(node: XmlNode) -> str {
 
 /// Serialize a node tree back to XML text (no pretty indentation).
 pub fn xml_to_str(node: XmlNode) -> str {
-    var out: str = "<" + node.tag;
+    var sb_out: StringBuilder = StringBuilder::new();
+    sb_out.append_str("<" + node.tag);
     var i: i64 = 0;
     while i < node.attr_names.len() {
-        out = out + " " + node.attr_names.get(i) + "=\"" + xml_escape(node.attr_vals.get(i)) + "\"";
+        sb_out.append_str(" " + node.attr_names.get(i) + "=\"" + xml_escape(node.attr_vals.get(i)) + "\"");
         i = i + 1;
     }
     if node.children.len() == 0 && str_len(node.text) == 0 {
-        return out + " />";
+        return sb_out.to_str() + " />";
     }
-    out = out + ">";
-    out = out + xml_escape(node.text);
+    sb_out.append_str(">");
+    sb_out.append_str(xml_escape(node.text));
     var c: i64 = 0;
     while c < node.children.len() {
-        out = out + xml_to_str(node.children.get(c));
+        sb_out.append_str(xml_to_str(node.children.get(c)));
         c = c + 1;
     }
-    return out + "</" + node.tag + ">";
+    return sb_out.to_str() + "</" + node.tag + ">";
 }
 
 /// Build an element node.

@@ -1,0 +1,33 @@
+// MM35: module-local numeric ids are independent across concurrent workers.
+// Expected output: workers: 800
+use core;
+use compiler::ir;
+
+fn worker() -> i64 {
+    var ok: i64 = 0;
+    var i: i64 = 0;
+    while i < 200 {
+        var m: IrModule = IrModule_new();
+        m.functions.push(IrFunctionEntry_new("main", IrFunction_new("main", IrType::I64)));
+        m.functions.push(IrFunctionEntry_new("dead", IrFunction_new("dead", IrType::I64)));
+        m.functions.push(IrFunctionEntry_new("p_live", IrFunction_new("p_live", IrType::I64)));
+        if IrModule_fn_id(&m, "p_live") == 2 && IrModule_fn_name(&m, 1) == "dead" && IrModule_fn_id(&m, "missing") == -1 && IrModule_fn_name(&m, 3) == "" {
+            ok = ok + 1;
+        }
+        i = i + 1;
+    }
+    return ok;
+}
+
+fn main() -> i64 {
+    val t0 = spawn worker();
+    val t1 = spawn worker();
+    val t2 = spawn worker();
+    val t3 = spawn worker();
+    var total: i64 = (await t0) + (await t1) + (await t2) + (await t3);
+    println("workers: " + int_to_str(total));
+    if total != 800 {
+        return 1;
+    }
+    return 0;
+}

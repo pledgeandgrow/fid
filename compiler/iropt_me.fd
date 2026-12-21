@@ -244,7 +244,7 @@ pub fn ime_on_for(name: str, wasm: bool) -> bool {
 /// tests/tooling/lendref-check.sh (its test, then
 /// midend-pass-suite-check.sh PASS=lendref on the whole suite, pe_ir and
 /// --nat: no DIFF/BUILD/VERIFY); if it fails, lendref leaves this list.
-const IME_DEFAULT_ON: str = ",loops,sra,loadhoist,forward,matchfacts,inline2,inlineclo,lendref,unroll,linear,placefwd,vecalias,version,ssa,ssaexit,licmguard,vecdata,";
+const IME_DEFAULT_ON: str = ",loops,sra,loadhoist,forward,matchfacts,inline2,inlineclo,lendref,unroll,linear,placefwd,vecalias,version,ssa,ssaexit,licmguard,vecdata,vecloop,slp,";
 
 // --- Helpers ----------------------------------------------------------------
 
@@ -306,6 +306,20 @@ fn ime_vs(map: &Vec<i64>, v: Vec<i64>) -> Vec<i64> {
         i = i + 1;
     }
     return out;
+}
+
+/// Extract the Vec argument from a Vec_get(vec, i) call instruction.
+/// Returns -1 when `id` is not a Vec_get call.
+fn ime_get_vec_arg(f: &IrFunction, id: i64) -> i64 {
+    match peir_inst_of(f, id) {
+        Inst::Call(cn, args, _, _) => {
+            if cn == "Vec_get" && args.len() >= 2 {
+                return args.get(args.len() - 2);
+            }
+        }
+        _ => {}
+    }
+    return -1;
 }
 
 /// `inst` with its values renamed through `vm` and its block targets
@@ -5295,10 +5309,98 @@ fn ime_vec_loop_try(f: &mut IrFunction, latch: i64, header: i64, cond: i64, fall
     }
     if vc < 0 { vc = vb; } // unary or same vec
 
+    // OP26 extension: f64 reductions (s = s + a[i] pattern).
+    // Detect: an f64 accumulator loaded from a plain slot, used in
+    // BinOp(Add, s_loaded, Vec_get(a, i)) or BinOp(Add, Vec_get(a, i), s_loaded),
+    // and stored back to the same slot. When n == a.len(), replace with
+    // p_simd_sum(a); otherwise keep scalar (partial reduction deferred).
+    var red_acc_slot: i64 = -1;
+    var red_src: i64 = -1;
+    var bi3: i64 = 0;
+    while bi3 < f.blocks.len() {
+        if bi3 == header { bi3 = bi3 + 1; continue; }
+        var b3: BasicBlock = f.blocks.get(bi3);
+        var i3: i64 = 0;
+        while i3 < b3.instructions.len() {
+            var id3: i64 = b3.instructions.get(i3);
+            var inst3: Inst = peir_inst_of(f, id3);
+            match inst3 {
+                Inst::BinOp(bop, l, r, ty) => {
+                    if ir_type_eq(ty, IrType::F64) && bop == BinOp::Add {
+                        var lslot: i64 = -1;
+                        var rget: bool = false;
+                        match peir_inst_of(f, l) {
+                            Inst::Load(p, lty) => {
+                                if ir_type_eq(lty, IrType::F64) { lslot = p; }
+                            }
+                            _ => {}
+                        }
+                        match peir_inst_of(f, r) {
+                            Inst::Call(rcn, rargs, _, _) => {
+                                if rcn == "Vec_get" && rargs.len() >= 2 {
+                                    var ridx: i64 = rargs.get(rargs.len() - 1);
+                                    if ridx == left { rget = true; }
+                                }
+                            }
+                            _ => {}
+                        }
+                        if lslot >= 0 && rget && red_acc_slot < 0 {
+                            red_acc_slot = lslot;
+                            red_src = ime_get_vec_arg(f, r);
+                        }
+                        // Check swapped: Vec_get(a, i) + s_loaded
+                        var rslot: i64 = -1;
+                        var lget: bool = false;
+                        match peir_inst_of(f, r) {
+                            Inst::Load(p, rty) => {
+                                if ir_type_eq(rty, IrType::F64) { rslot = p; }
+                            }
+                            _ => {}
+                        }
+                        match peir_inst_of(f, l) {
+                            Inst::Call(lcn, largs, _, _) => {
+                                if lcn == "Vec_get" && largs.len() >= 2 {
+                                    var lidx: i64 = largs.get(largs.len() - 1);
+                                    if lidx == left { lget = true; }
+                                }
+                            }
+                            _ => {}
+                        }
+                        if rslot >= 0 && lget && red_acc_slot < 0 {
+                            red_acc_slot = rslot;
+                            red_src = ime_get_vec_arg(f, l);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            i3 = i3 + 1;
+        }
+        bi3 = bi3 + 1;
+    }
+
+    if red_acc_slot >= 0 && red_src >= 0 {
+        // Check if n == a.len() (bound is Vec_len of the source Vec)
+        var bound_is_len: bool = false;
+        match peir_inst_of(f, right) {
+            Inst::Call(cn, args, _, _) => {
+                if cn == "Vec_len" && args.len() >= 2 {
+                    if args.get(args.len() - 1) == red_src { bound_is_len = true; }
+                }
+            }
+            _ => {}
+        }
+        if bound_is_len {
+            // Replace loop with: s = p_simd_sum(a)
+            var sum_args: Vec<i64> = Vec::new();
+            sum_args.push(red_src);
+            IrFunction_emit(f, Inst::Call("p_simd_sum", sum_args, IrType::F64, EffectSet_new()));
+            changed = true;
+            return changed;
+        }
+    }
+
     // Emit: p_simd_op(va, vb) for full lanes, scalar remainder
-    // Replace the whole loop body with: p_simd_* call + remainder loop
-    // For now: replace with a single p_simd_* call processing min(n, 4) elements
-    // and leave the rest to scalar code (partial vectorization)
     var lanes: i64 = 4;
     if n < lanes { lanes = n; }
 

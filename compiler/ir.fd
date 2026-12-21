@@ -3297,6 +3297,16 @@ pub fn IrModule_fn_name(self: &IrModule, id: i64) -> str {
     return self.functions.get(id).name;
 }
 
+/// MM33 A/B switch: numeric DFE membership is the default; zero retains the
+/// former transient string-keyed set for output and memory comparisons.
+fn ir_fn_ids_on() -> bool {
+    var v: str = p_getenv("FID_IR_FN_IDS");
+    if (v as i64) == 0 {
+        return true;
+    }
+    return v != "0";
+}
+
 /// SP10: the position of `name` in `self.function_effects`, or -1, through
 /// `effects_index` — the same lazy index IrModule_fn_pos keeps for
 /// `functions` (entries pushed since the last lookup are indexed first, the
@@ -4428,18 +4438,27 @@ pub fn IrModule_dead_function_elimination(self: &mut IrModule) -> i64 {
 
     var reachable: Vec<str> = pe_ir_reachable_from(self, roots);
     // MM32-MM34: a module-local numeric function id is its current position.
-    // Convert the transient reachable names once, then scan with a dense byte-
-    // style word vector instead of retaining another table of string keys.
-    // Ids are invalidated with fn_index when new_functions replaces the list.
+    // Convert the transient reachable names once, then scan with a dense word
+    // vector instead of retaining another table of string keys. Ids are
+    // invalidated with fn_index when new_functions replaces the list.
+    var numeric_ids: bool = ir_fn_ids_on();
+    var keep_names: i64 = 0;
+    if !numeric_ids {
+        keep_names = HashMap_new();
+    }
     var keep: Vec<i64> = Vec::new();
     while keep.len() < self.functions.len() {
         keep.push(0);
     }
     i = 0;
     while i < reachable.len() {
-        var id: i64 = IrModule_fn_id(self, reachable.get(i));
-        if id >= 0 && id < keep.len() {
-            keep.set(id, 1);
+        if numeric_ids {
+            var id: i64 = IrModule_fn_id(self, reachable.get(i));
+            if id >= 0 && id < keep.len() {
+                keep.set(id, 1);
+            }
+        } else {
+            HashMap_insert(keep_names, reachable.get(i), 1);
         }
         i = i + 1;
     }
@@ -4450,7 +4469,13 @@ pub fn IrModule_dead_function_elimination(self: &mut IrModule) -> i64 {
     i = 0;
     while i < self.functions.len() {
         var entry: IrFunctionEntry = self.functions.get(i);
-        if keep.get(i) == 1 {
+        var retain: bool = false;
+        if numeric_ids {
+            retain = keep.get(i) == 1;
+        } else {
+            retain = HashMap_contains(keep_names, entry.name);
+        }
+        if retain {
             new_functions.push(entry);
         } else {
             removed = removed + 1;
@@ -4458,6 +4483,9 @@ pub fn IrModule_dead_function_elimination(self: &mut IrModule) -> i64 {
         i = i + 1;
     }
 
+    if keep_names != 0 {
+        HashMap_drop(keep_names);
+    }
     if removed > 0 {
         self.functions = new_functions;
         HashMap_clear(self.fn_index);

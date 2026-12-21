@@ -5602,6 +5602,26 @@ pub fn peir_range_ops(f: &IrFunction, nvals: i64, out: &mut Vec<i64>) {
         i = i + 1;
     }
     peir_prm_seed(f, &mut r);
+    // LF10 extension: Vec_len(v) results are always >= 0. Mark them so that
+    // when the result is passed to a callee, the callee's parameter gets
+    // [0, PEIR_I64_MAX], eliminating negative-index bounds checks.
+    var vl: i64 = 0;
+    while vl < f.insts.len() {
+        var ve: ValueIdInst = f.insts.get(vl);
+        match ve.inst {
+            Inst::Call(cn, _, _, _) => {
+                if cn == "Vec_len" {
+                    var vid: i64 = ve.id;
+                    if vid >= 0 && vid < nvals {
+                        r.lo.set(vid, 0);
+                        r.hi.set(vid, PEIR_I64_MAX);
+                    }
+                }
+            }
+            _ => {}
+        }
+        vl = vl + 1;
+    }
     peir_range_scan(f, &mut r, &single, &jpreds, joins, &index, &scan_order, out, true, &mut dom, &lf);
     // DB8: explain_checks reads the ranges to say why a check stayed
     if g_peir_keep_ranges {

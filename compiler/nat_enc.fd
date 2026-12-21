@@ -4243,12 +4243,30 @@ pub fn x64_lock_cmpxchg(e: &mut NatEnc, base: i64, r: i64) {
 }
 
 // VFP (Vector Floating Point) Thumb-2 encodings for Cortex-M4F/M7F.
-// VFP data processing F64: VADD.F64, VSUB.F64, VMUL.F64, VDIV.F64
-// op: 0=VADD, 1=VSUB, 2=VMUL, 3=VDIV
-// Encoding verified: hw1=bits 31-16, hw2=bits 15-0
+// VFP data processing F64: VADD.F64, VSUB.F64, VMUL.F64, VDIV.F64, VCMP.F64
+// op: 0=VADD, 1=VSUB, 2=VMUL, 3=VDIV, 8=VCMP
+// Encoding: 1110 1110 op op op op Dd4 Dd3 Dd2 Dd1 | Dd0 1 1 1 1 0 0 0 M4 0 0 0 M3 M2 M1 M0
 pub fn vfp_dp(e: &mut NatEnc, op: i64, d: i64, n: i64, m: i64) {
-    var hw1: i64 = 0xEE00 | ((op & 3) << 6) | ((n & 16) >> 1) | (d & 15);
-    var hw2: i64 = 0xF800 | ((d & 16) << 6) | ((n & 15) << 6) | ((m & 28) >> 1) | (m & 3);
+    var d4: i64 = (d & 16) >> 4;
+    var d3_1: i64 = (d & 14) >> 1;
+    var d0: i64 = d & 1;
+    var m4: i64 = (m & 16) >> 4;
+    var m3_0: i64 = m & 15;
+    var hw1: i64 = 0xEE00 | (op << 4) | (d4 << 3) | d3_1;
+    var hw2: i64 = (d0 << 15) | 0x7800 | (m4 << 7) | m3_0;
+    t2_word(e, hw1, hw2);
+}
+
+/// VFP compare F64: VCMP.F64 Dn, Dm — sets FPSCR flags (NZCV from comparison)
+pub fn vfp_cmp(e: &mut NatEnc, n: i64, m: i64) {
+    vfp_dp(e, 8, n, n, m);
+}
+
+/// VMRS: transfer FPSCR to ARM condition flags (APSR_nzcv)
+pub fn vfp_mrs_apsr(e: &mut NatEnc, rd: i64) {
+    // VMRS <Rd>, APSR_nzcv: 1110 1110 1001 1111 1111 1111 001 0 1 0 1 0 Rd
+    var hw1: i64 = 0xEE9F;
+    var hw2: i64 = 0xFEBA | (rd & 15);
     t2_word(e, hw1, hw2);
 }
 

@@ -36,20 +36,20 @@ use vec;
 
 /// The language part of a locale tag: "pt-BR" -> "pt", "zh_Hant" -> "zh".
 pub fn i18n_lang(locale: str) -> str {
-    var o: str = "";
+    var sb_o: StringBuilder = StringBuilder::new();
     var i: i64 = 0;
     while i < str_len(locale) {
         var c: i64 = str_byte_at(locale, i);
         if c == 45 || c == 95 {
-            return o;
+            return sb_o.to_str();
         }
         if c >= 65 && c <= 90 {
             c = c + 32;
         }
-        o = o + char_to_str(c);
+        sb_o.append_str(char_to_str(c));
         i = i + 1;
     }
-    return o;
+    return sb_o.to_str();
 }
 
 // ─── plural operands and rules ──────────────────────────────────────────
@@ -302,18 +302,18 @@ fn i18n_digits(s: str, arab: bool) -> str {
     if !arab {
         return s;
     }
-    var o: str = "";
+    var sb_o: StringBuilder = StringBuilder::new();
     var i: i64 = 0;
     while i < str_len(s) {
         val c: i64 = str_byte_at(s, i);
         if c >= 48 && c <= 57 {
-            o = o + i18n_arab_digit(c - 48);
+            sb_o.append_str(i18n_arab_digit(c - 48));
         } else {
-            o = o + char_to_str(c);
+            sb_o.append_str(char_to_str(c));
         }
         i = i + 1;
     }
-    return o;
+    return sb_o.to_str();
 }
 
 // round a decimal string to `decimals` places (half away from zero) as
@@ -545,7 +545,7 @@ fn i18n_pad2(n: i64) -> str {
 /// Apply a CLDR date pattern (y yy M MM MMMM d dd and 'quoted' text).
 pub fn i18n_format_pattern(locale: str, pattern: str, year: i64, month: i64, day: i64) -> str {
     val months: Vec<str> = str_split(i18n_months(i18n_lang(locale)), ",");
-    var o: str = "";
+    var sb_o: StringBuilder = StringBuilder::new();
     var i: i64 = 0;
     val n: i64 = str_len(pattern);
     while i < n {
@@ -553,7 +553,7 @@ pub fn i18n_format_pattern(locale: str, pattern: str, year: i64, month: i64, day
         if c == 39 {
             i = i + 1;
             while i < n && str_byte_at(pattern, i) != 39 {
-                o = o + char_to_str(str_byte_at(pattern, i));
+                sb_o.append_str(char_to_str(str_byte_at(pattern, i)));
                 i = i + 1;
             }
             i = i + 1;
@@ -565,31 +565,31 @@ pub fn i18n_format_pattern(locale: str, pattern: str, year: i64, month: i64, day
             }
             if c == 121 {
                 if run == 2 {
-                    o = o + i18n_pad2(year % 100);
+                    sb_o.append_str(i18n_pad2(year % 100));
                 } else {
-                    o = o + int_to_str(year);
+                    sb_o.append_str(int_to_str(year));
                 }
             } else if c == 77 {
                 if run >= 4 {
-                    o = o + months.get(month - 1);
+                    sb_o.append_str(months.get(month - 1));
                 } else if run == 2 {
-                    o = o + i18n_pad2(month);
+                    sb_o.append_str(i18n_pad2(month));
                 } else {
-                    o = o + int_to_str(month);
+                    sb_o.append_str(int_to_str(month));
                 }
             } else {
                 if run == 2 {
-                    o = o + i18n_pad2(day);
+                    sb_o.append_str(i18n_pad2(day));
                 } else {
-                    o = o + int_to_str(day);
+                    sb_o.append_str(int_to_str(day));
                 }
             }
         } else {
-            o = o + char_to_str(c);
+            sb_o.append_str(char_to_str(c));
             i = i + 1;
         }
     }
-    return o;
+    return sb_o.to_str();
 }
 
 /// A date in the locale's "short" or "long" style.
@@ -735,7 +735,7 @@ fn i18n_branch(body: str, want: str, exact: str) -> str {
 
 /// Format a message with arguments for a locale.
 pub fn i18n_format(locale: str, msg: str, a: &I18nArgs) -> str {
-    var o: str = "";
+    var sb_o: StringBuilder = StringBuilder::new();
     var i: i64 = 0;
     val n: i64 = str_len(msg);
     while i < n {
@@ -745,7 +745,7 @@ pub fn i18n_format(locale: str, msg: str, a: &I18nArgs) -> str {
             val inner: str = str_slice(msg, i + 1, e - 1);
             val c1: i64 = str_find(inner, ",");
             if c1 < 0 {
-                o = o + i18n_argval(a, str_trim(inner));
+                sb_o.append_str(i18n_argval(a, str_trim(inner)));
             } else {
                 val name: str = str_trim(str_slice(inner, 0, c1));
                 val rest: str = str_slice(inner, c1 + 1, str_len(inner));
@@ -758,20 +758,20 @@ pub fn i18n_format(locale: str, msg: str, a: &I18nArgs) -> str {
                     val br: str = i18n_branch(body, i18n_plural(locale, value), exact);
                     val v: i64 = i18n_operands(value).v;
                     val shown: str = i18n_number(locale, value, v);
-                    o = o + i18n_format(locale, str_replace(br, "#", shown), a);
+                    sb_o.append_str(i18n_format(locale, str_replace(br, "#", shown), a));
                 } else if kind == "select" {
-                    o = o + i18n_format(locale, i18n_branch(body, value, ""), a);
+                    sb_o.append_str(i18n_format(locale, i18n_branch(body, value, ""), a));
                 } else {
-                    o = o + value;
+                    sb_o.append_str(value);
                 }
             }
             i = e;
         } else {
-            o = o + char_to_str(c);
+            sb_o.append_str(char_to_str(c));
             i = i + 1;
         }
     }
-    return o;
+    return sb_o.to_str();
 }
 
 /// Look up `key` and format it.
