@@ -8006,7 +8006,7 @@ Fides's effect system is the foundation — effect handlers can replace async/aw
 - [x] Diagnostics: type errors, capability errors, effect errors, region errors — all in editor — `publishDiagnostics` from the checker, on their real line (release N3).
 - [>] Semantic highlighting (using PIR type info) — competitive TL4.
 - [>] Inlay hints (types, effect annotations, capability requirements) — competitive TL4.
-- [>] Integration: VS Code, Neovim, Helix, JetBrains — release N3 (VS Code LSP integration works; Marketplace publication moved to external-roadmap.md), competitive TL10 (configs in `editors/`, untested).
+- [>] Integration: VS Code, Neovim, Helix, JetBrains — release N3 (VS Code LSP integration works; Marketplace publication moved to end-roadmap.md), competitive TL10 (configs in `editors/`, untested).
 - [-] **Not built:** This is new
 - [-] **Already built:** Typechecker, sourcemap (for goto definition)
 
@@ -8336,7 +8336,7 @@ Fides's effect system is the foundation — effect handlers can replace async/aw
 - [>] "The Fides Programming Language" — like "The Rust Programming Language" — `docs/book/` (10 chapters, first program to shipping a service); competitive AD6.
 - [>] Chapters: Getting Started, Syntax, Types, Traits, Regions, Effects, Capabilities, Comptime, FFI, Concurrency, Stdlib, Deployment — competitive AD6 (the book has intro, tour, ownership, effects, errors, toolchain, concurrency, service, shipping).
 - [>] Interactive examples (run in browser via WASM backend) — the playground exists (competitive TL8); runnable book examples: AD6.
-- [>] Free online, paid print/ebook — moved to external-roadmap.md (Nov 21).
+- [>] Free online, paid print/ebook — moved to end-roadmap.md (Nov 21).
 - [-] **Overlaps with:** Existing roadmap Phase 7D
 - [-] **Not built:** This is new
 
@@ -8370,7 +8370,7 @@ Fides's effect system is the foundation — effect handlers can replace async/aw
 - [-] **Not built:** This is new
 
 ##### L10F — Community
-- [>] Community forum and Discord/Matrix chat — moved to external-roadmap.md (Nov 21).
+- [>] Community forum and Discord/Matrix chat — moved to end-roadmap.md (Nov 21).
 - [x] GitHub Discussions for Q&A
 - [x] Contributing guide (how to contribute to compiler, stdlib, docs) — `CONTRIBUTING.md`, `docs/reference/architecture.md` (competitive AD11).
 - [x] Code of conduct — `CODE_OF_CONDUCT.md`.
@@ -8378,17 +8378,17 @@ Fides's effect system is the foundation — effect handlers can replace async/aw
 - [-] **Not built:** This is new
 
 ##### L10G — Security Audit
-- [>] External security audit (compiler, region safety, capabilities, effects, FFI) and its published report — moved to external-roadmap.md (Nov 21).
+- [>] External security audit (compiler, region safety, capabilities, effects, FFI) and its published report — moved to end-roadmap.md (Nov 21).
 - [-] **Overlaps with:** Existing roadmap Phase 8A (Formal Verification)
 - [-] **Not built:** This is new
 
 ##### L10H — Production Case Studies
-- [>] Pilot companies, their documented use and published case studies — moved to external-roadmap.md (Nov 21).
+- [>] Pilot companies, their documented use and published case studies — moved to end-roadmap.md (Nov 21).
 - [-] **Overlaps with:** Existing roadmap Phase 8D (Industry Adoption)
 - [-] **Not built:** This is new
 
 ##### L10I — University Course
-- [>] University course: materials, topics, lab exercises, a partner university — moved to external-roadmap.md (Nov 21).
+- [>] University course: materials, topics, lab exercises, a partner university — moved to end-roadmap.md (Nov 21).
 - [-] **Overlaps with:** Existing roadmap Phase 8D
 - [-] **Not built:** This is new
 
@@ -8407,7 +8407,7 @@ Fides's effect system is the foundation — effect handlers can replace async/aw
 - [x] Web playground live and linked from docs — competitive TL8.
 - [x] Migration guides for C, Rust, Go, Python — C, Rust, Go, Zig done (`docs/guides/`); Python left (not code).
   Nov 22: from-python.md exists — all five guides are written.
-- [>] Active community, published external audit, 3 production case studies, a university teaching Fides — moved to external-roadmap.md (Nov 21).
+- [>] Active community, published external audit, 3 production case studies, a university teaching Fides — moved to end-roadmap.md (Nov 21).
 - [>] At least 1 killer app that demonstrates Fides's unique capabilities — competitive AD2, AD5.
 
 **Success metric:** A developer can go from "never heard of Fides" to "running their first Fides program" in under 5 minutes, find comprehensive documentation, join an active community, and see real companies using it in production.

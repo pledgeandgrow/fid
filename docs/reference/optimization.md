@@ -212,8 +212,15 @@ The default mode is the fast one. Beyond it:
   branches and blocks run (compiler/pgo.fd); `fid emit f.fd --profile-use
   <profile>` lays out the cold ones last and weighs inlining by it
   (`FID_NAT_OFF=pgolayout`, `FID_IROPT_OFF=inlinepgo` turn those off).
+  The pe_ir (Windows) backend now respects `pgo_apply()`'s ordering instead
+  of re-sorting function names alphabetically, so hot functions are placed
+  first in PE executables too.
 - **The target CPU.** `--cpu x86-64-v3|x86-64-v4` lets the machine layer
   use BMI1 and wider vectors; `--cpu cortex-m3|m4|m7` on the Thumb targets.
+  Thumb-2 VFP (Cortex-M4F/M7F) now emits native `VADD.F64`, `VSUB.F64`,
+  `VMUL.F64`, `VDIV.F64` through `nat_enc.fd`'s `vfp_dp`/`vfp_mov` instead
+  of falling back to `__aeabi_d*` EABI helpers; f64 negation flips the sign
+  bit directly.
 - **SSE2 intrinsics on the C path.** `p_simd_add/sub/mul/div/dot/sum/scale`
   use `__builtin_ia32_addpd/subpd/mulpd/divpd` under
   `#if defined(__SSE2__) && defined(__x86_64__)`, processing two f64 lanes
@@ -237,6 +244,15 @@ The default mode is the fast one. Beyond it:
   allocates a 64-byte stack buffer instead of the heap, sets
   `P_VEC_STACK_FLAG` in the cap word so `Vec_drop` skips it, and heap-allocates
   above that. Applies on the C path through `fast_core_vec_body`.
+- **Escape analysis for owned values.** `escape.fd` `escape_check_owned()`
+  tracks whether a local Box, Vec, str or HashMap escapes its function
+  (stored to a global, returned, passed to spawn/thread/async, or passed to
+  `p_vec_push`/`p_map_insert`/etc. as an element). Results are stored in
+  `g_esc_owned_escape` and consulted via `esc_owned_escapes()`; they
+  complement LF13's IR-level stack-header analysis (`lw_rc_stack_vecs_fn`,
+  `lw_rc_stack_boxes_fn`, `lw_rc_stack_strs_fn` in `lower.fd`) which rewrites
+  `Vec_new_typed`/`Vec_drop` into `Vec_init_typed`/`Vec_drop_inplace` on a
+  stack header when the header never escapes.
 - **Short string optimization (SSO) helpers.** `Vec_new_sso(data, len)`
   builds a Vec whose data word holds up to 7 inline bytes (`P_SSO_FLAG` in
   the cap word), with `Vec_is_sso`, `Vec_sso_data`, `Vec_sso_len`,
@@ -563,6 +579,23 @@ that was expected (OM114), not a wrong result at run time.
   docs/roadmap/done/optimisation-roadmap.md and remaining work in
   docs/roadmap/optimisation-roadmap.md.
 
+## 11. Hot reload (`fid run --watch`)
+
+`fid run --watch <file.fd>` keeps the interpreter alive and reloads the module on
+source change (in-process hot reload). On every change to the source file
+(default check every 500 ms, `--watch-interval N` overrides), `fid` recompiles
+the file and reloads its functions into the running interpreter, preserving
+memory, globals, and persist state. The first definition wins when functions
+with the same name appear in both old and new modules.
+
+```
+fid run example.fd --watch --watch-interval 200
+```
+
+Useful for rapid iteration: edit the source, save, and the running program
+picks up the change without restarting. Does not change program semantics;
+output is identical to running `fid run` again after each edit.
+
 ## 12. Locals on the stack (LF13)
 
 A value that never leaves its function does not need the heap. After
@@ -577,6 +610,7 @@ costs speed, never correctness). Each pass needs core's entry points in the
 |------|------|----------|------|--------|
 | Vec header (40 bytes) | `lw_rc_stack_vecs_fn` | `Vec_init_typed`, `Vec_init_filled` | `Vec_drop_inplace` | `LOWER_STACK_VECS` |
 | `Vec::filled(n, x)` buffer too | `lw_rc_vbuf_fits`, `lw_rc_stack_vbuf_rewrite` | `Vec_init_filled_at` | `Vec_drop_stackbuf` | `LOWER_STACK_VBUFS` |
+| `Vec::filled_typed` buffer, n <= 8 | `fast_core_vec_body` (codegen_c.fd) | `Vec_filled_typed` | `Vec_drop` skips stack data via `P_VEC_STACK_FLAG` | stack-data flag |
 | `a + b` string | `lw_rc_stack_strs_fn` | `Str_concat_into` | unchanged | `LOWER_STACK_STRS` |
 | Box block | `lw_rc_stack_boxes_fn` | stack area | `__p_mem_drop` | `LOWER_STACK_BOXES` |
 
@@ -592,6 +626,11 @@ costs speed, never correctness). Each pass needs core's entry points in the
   to_str/clone`, `p_vec_get/len/is_empty`) or the drop. Such a buffer never
   grows, is never shared or freed; `Vec_drop_stackbuf` wipes it when
   sensitive.
+- **`Vec::filled_typed` buffers, n <= 8.** `fast_core_vec_body` emits a
+  64-byte stack buffer (`__sbuf[64]`), writes the elements inline, and sets
+  `P_VEC_STACK_FLAG` in the cap word so `Vec_drop` skips `p_free`. Above 8
+  elements it heap-allocates as before.
+
 - **Strings.** `var s = a + b` is built in a 128-byte stack area by
   `Str_concat_into` with a literal's header; longer than 111 bytes, or with
   `a`/`b` in the same area, it is a counted heap string as before. The local
@@ -603,3 +642,14 @@ the same for `test_stack_vbuf.fd` and `Vec_init_filled_at((void`;
 `fid run tests/selfhost/test_stack_lower.fd`;
 `scripts/leak-check.sh $FID tests/leaks/stack_vbuf_str.fd`. Output never
 changes whether a value is on the stack or not.
+
+## 13. Short string optimization (SSO) helpers
+
+`Vec_new_sso(data, len)` builds a Vec whose data word holds up to 7 inline
+bytes (little-endian), with `P_SSO_FLAG` (`0x8000000000000000`) set in the
+cap word. Readers: `Vec_is_sso`, `Vec_sso_data`, `Vec_sso_len`,
+`Vec_sso_byte`, `str_len_sso`, `byte_at_sso`. Lowering does not yet emit
+`Vec_new_sso` for string literals; the helpers exist for the runtime and
+for hand-written code. Heap strings keep their `[P_STR_RC + count][len]`
+header layout; SSO strings are recognized by the flag bit and skip all
+heap allocation and refcounting.

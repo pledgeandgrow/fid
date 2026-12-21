@@ -8,6 +8,40 @@ kept entry keeps its id and a fixed one is deleted, not renumbered.
 
 ## Open bugs
 
+**Stdlib quadratic string builders — Dec 21, 2026, no goal ID yet (the
+roadmap files were under edit by another session).** `fid lint --perf`
+flags loop-concat accumulation across the 468 modules; the ratchet
+(`python3 scripts/stdlib-lint-gate.py`, nightly VF15 job) baselines the
+counts in `scripts/stdlib-lint-baseline.txt` and fails on any rise.
+Migrated and verified: `hc_chunked` (http.fd — a DoS shape on chunked
+bodies) and `json_string`/`json_unescape`/`json_pretty` (json.fd is now
+lint-clean; output byte-identical on interp and C). Worst remaining:
+graphql 45, datetime 44, markdown 38, deep_link 30, sql_builder 29, yaml
+26, xml 25; core.fd's display functions (`Vec_to_str`,
+`HashMap_to_str_k`, `Vec_to_str_k`, `ByteBuffer.to_str`) were blocked on
+an in-flight core.fd edit. Migration order and the error-model sibling
+campaign: [stdlib-error-policy.md](stdlib-error-policy.md).
+
+**features.json cites modules whose core features are missing — Dec 21,
+2026.** The comparison evidence cites `stdlib/template.fd` although
+`{% if %}`/`{% for %}` are not implemented (they render as literal text),
+and `stdlib:ecs` under "Game engine" although `ecs_dispatch_event` is a
+no-op placeholder (handlers are called directly). The modules' `///`
+docs now carry WARNINGs (template, webrtc, ui, ecs, camera, game), but
+positioning.md cannot be regenerated while it carries uncommitted edits;
+the same pass must fix the pre-existing red: features.json still cites
+`stdlib/iter.fd`, deleted in 3acf7ebf.
+
+**The stdlib error model is incoherent at scale — Dec 21, 2026.** Of
+11,697 typed public functions only 81 return `Result` and 68 `Option`;
+48 document a "0 on failure" sentinel; `_safe` variants exist in 4 of 468
+modules; 1,081 `panic(`/`assert(` calls. The convention is now written
+down with a measured deviation table
+([stdlib-error-policy.md](stdlib-error-policy.md)); converging the old
+APIs is per-module campaign work under breaking-change discipline.
+game.fd's `load_asset` was repaired Dec 21 (documented 0 sentinel,
+`p_str_free` release contract, text-only warning) — its first fix.
+
 **2g.79 — fidesc cold bootstrap works, but is too slow and memory-hungry.**
 The correctness blockers are fixed: on Dec 5 a fidesc-built stage 1 checked
 `compiler/main.fd` under `P_GC=1` in 548 seconds at about 1.7 GiB RSS, emitted
@@ -139,6 +173,20 @@ its end, the success path included.
   bindings are truncated after each arm so they do not leak into later arms.
 - Pipeline stages print progress with `p_eprint_str` (stderr `[build]`
   lines); a new stage should too, so a crash shows where it happened.
+
+**HTTP request arenas are C-backend only — Dec 21, 2026.**
+`http_request_arena_new` is a `p_arena_save` mark and
+`http_request_arena_free` a `p_arena_restore`: under `fid ccompile` the
+restore rolls the allocator back to the mark, so every allocation inside
+the window — managed strings the arena wrappers return included — is gone
+afterwards; never use or return arena-window data after the free. Under
+`fid run` the save returns 0 and the restore is a no-op, so nothing is
+bulk-freed and the program owns what `http_request_alloc` returned
+(`p_free` it). `fid emit` has no native implementation of either builtin.
+The usage examples in http.fd and arena.fd showed the dangerous
+free-then-return pattern until Dec 21; they and the `///` docs now show
+the safe one. `done/roadmap.md` still lists the arena as a finished
+feature; reconcile at the next roadmap pass.
 
 **Not bugs:** `test_sqlite` needs libsqlite3 and `examples/minimal_game.fd`
 needs SDL2.

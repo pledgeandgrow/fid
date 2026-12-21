@@ -201,12 +201,11 @@ if [ -f "$LANE_SKIPS" ]; then
 fi
 # A test's own `//@ backends:` line (scripts/verify/expect.py): a C lane
 # (not NATIVE) skips a test whose line does not name ccompile (a feature the
-# C path lacks by design: test_bg374_ct_ok's indirect call in @constant_time
-# code). A native Linux or macOS lane likewise needs its target named:
-# `emit` and `nat` are the Windows backends, not permission to run on every
-# native target. A test whose line leaves out `run` is checked against its
-# `// Expected output:` block, whatever `fid run` prints (a test the
-# interpreter cannot run by design), as scripts/wasm-test.sh does.
+# C path lacks by design). A native Linux or macOS lane likewise needs its
+# target named: `emit` and `nat` are the Windows backends, not permission to
+# run on every native target. A test whose line leaves out `run` is checked
+# against its `// Expected output:` block, whatever `fid run` prints (a test
+# the interpreter cannot run by design), as scripts/wasm-test.sh does.
 BLK_BY_LINE=$'\n'
 if [ "${#TESTS[@]}" -gt 0 ]; then
   while IFS='|' read -r bf bl; do

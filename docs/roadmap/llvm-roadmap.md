@@ -1157,12 +1157,8 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       build at 03:05. Left: about 14 minutes of the machine with no build
       of another session in them. Still partly.
 - [>] RL15. Sanitizer runs of the compiler itself through the C path (ASan, → merged into VF14 (competitive-roadmap.md), Dec 4 2026; its text is kept there.
-- [~] RL22. Two independent paths kept on purpose: our backend and the C path. A
-      release ships only when both agree on the suite (S).
-      Both paths exist (`ccompile`, `emit`). Nov 15: `AGREE=1
-      scripts/suite-all.sh` fails when a test passes on one lane and fails
-      or does not build on another; docs/reference/releasing.md step 2 now
-      requires it. Left: a release run with it.
+- [>] RL22. Two independent paths kept on purpose: our backend and the C path. A → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
+
 - [~] RL25. Every target's ABI tested against C: calls into C and callbacks from C
       (`qsort`) on every target (M).
       qsort and bsearch call Fides comparisons on the three Linux targets.
@@ -1580,107 +1576,12 @@ it replaces that file's lowering.
 
 ### Track VF — Verification, in place of years (competitive)
 
-- [~] VF2. Random programs compared with an equivalent C program, built by Clang and
-      GCC (L).
-      Done (Nov 7): `scripts/fuzz/gen_vs_c.py` writes each program twice from
-      one tree, in Fides and in C (the eight integer types with checked and
-      `@wrapping` arithmetic, casts, shifts, the §4.1 precedence printed with
-      the fewest parentheses, if/while/for/match, `if` values, structs,
-      `Vec<i64>`, helper calls); the C is built with Clang (`zig cc` -O0/-O2)
-      and GCC 15 (WSL, -O0/-O2), which must agree, then `run`, `ccompile` and
-      `emit` must match. `triage.py` groups failures, `reduce.py` shrinks one.
-      Run (seed 100, 60 programs): 47 agree, 12 differ, 1 C-oracle flake.
-      Found M1 (same-width casts are the identity in run/emit), M7 (emit
-      does not sign-extend a narrowing cast; seeds 103 and 137), M2 (nested
-      `if` value typed void), M3 (println of a u64), E1, and the unreduced V1
-      class (spurious and missed overflow panics in run/emit); see
-      docs/verification/miscompile-log.md. Nov 15: GCC is the host's own on
-      Linux and macOS (it was WSL only), and verify-nightly.yml runs 150
-      programs a night against Clang and GCC on `run`, `ccompile`,
-      `ccompile-O2` and the machine layer. Nov 17: V1 reduced (V1a-V1e
-      filed), `--ext2` (`ffix` fixed-precision floats, `str_slice`/
-      `str_byte_at`/str `==`/f-strings, a `_` arm), `--jobs`/`--log`,
-      `scripts/fuzz/vf2_long_run.sh`; long run of 1002 programs on `run`
-      against clang and gcc at -O0/-O2: 19 differ, all attributed. Left: the
-      long run on `ccompile`, `ccompile-O2`, `--nat` and
-      `emit:x86_64-linux` (docs/archive/verification/vf2-v1-long-run-2026-11-17.md).
-      Alias RL1 (llvm-roadmap.md, was [~]), merged here Dec 4 2026. Its entry, as it was:
-        RL1. Differential testing against LLVM: random programs (release VF1/VF2)
-        built by every backend and by the C path through clang must agree on output
-        and exit status (M).
-        `scripts/fuzz/gen_vs_c.py` (VF2): each random program has an equal C
-        program built by clang (`zig cc` -O0/-O2) and GCC; `run`, `ccompile`,
-        `emit` must match it. Nov 15: `--backends all` adds `ccompile-O2`,
-        `nat` (`emit --nat`), `emit:<target>` and `ccompile:<target>` for the
-        three Linux targets (run under qemu-user, or WSL on Windows). Left: a
-        recorded run with every backend (not run since this change).
-        Nov 23 audit (fid-nov22.exe): the default run — 45 seeds, backends
-        run/ccompile/emit — every seed ok serially (`CC="zig cc"`; the first
-        run's 3 "differs" were OOM build failures under parallel load, all
-        seeds' `run` output matches the C oracle). Left: the recorded
-        `--backends all` run (nat + per-target lanes).
-        Nov 29: a recorded `--backends all` run (all 11 backends, 16 seeds from
-        1129, clang oracle, build/cn-surface/fid-cn4.exe, WSL Ubuntu-24.04 for
-        the Linux lanes; build/cn-surface/rl1/rl1.log): 15 of 16 agree with C on
-        every backend. Seed 1129 does not build on any backend: fid rejects it
-        ("cannot compare i8 with i64" at `k8 >= v7 as i64`, where k8 is the
-        variable of `for k8 in 0..4`), and `run` only "agreed" because its
-        compile error and the C program both exit 1. Every fid back to 0.8.7
-        rejects it: a range loop over literals types its variable i8, against
-        the rule that a literal naming no type is an i64. Left: that typing (or
-        the generator avoiding it), and a run with no seed that fails to build.
-        Dec 4: the typing is fixed in the tree and in every compiler built since
-        (fid-cn7, build/shared4): the variable of a range over literals (`for k8
-        in 0..4`) is an `i64`, as the reference says, so seed 1129 type-checks.
-        Left: the recorded 16-seed `--backends all` run again with such a
-        compiler (stopped Dec 4 before it finished), with no seed that fails to
-        build.
-      Related, not merged (Dec 4 2026 review of overlaps): VF1 (this file).
-- [~] VF3. Coverage-guided fuzzing of the lexer, parser, typechecker and every
-      optimizer pass; no input may crash the compiler (L).
-      Done (Nov 7): `scripts/fuzz/fuzz_frontend.py` mutates the suite (token
-      edits, splices, cuts, deep nesting, odd bytes) through `fid check`; a
-      crash, internal panic or hang is a finding (re-run to confirm); with
-      `--cov-fid` (a compiler with VF8's counters) it keeps inputs that reach
-      new IR blocks. Run: 1200 inputs, mutational (no coverage compiler built
-      yet): one bug, F1 — no nesting limit in the parser, ~3000 nested
-      brackets crash `fid` with a stack overflow. Nov 15: `--mode emit
-      [--target x86_64-linux|nat]` gives the mutants to the whole native
-      pipeline (the IR optimizer's passes and the machine layer's), and
-      verify-nightly.yml runs `check` (1500) and `emit` (400) every night.
-      Left: the coverage-guided run, long runs.
-      Left: the coverage-guided run, long runs.
-      Nov 22 assessment: `vf3-cov-run.sh` needs a fid built with the
-      coverage counters (`--fuzz-cov`); SL13's note records that path
-      still panicking on a double free in ccompile --fuzz-cov — blocked on
-      that fix, not on effort. Not run today.
-- [~] VF4. Run every optimizer pass on and off over the whole suite: output must not
-      change (M).
-      Done (Nov 7–8): `scripts/verify/variants.py toggle` — the iropt passes
-      off at run time (`FID_IROPT_OFF`), the `PEIR_*` constants off in
-      compilers rebuilt by `scripts/verify/build-variant.sh`; each test is
-      built by both compilers, run when the binaries differ, and compared.
-      Run (emit): inline, fold, dce, tailcall, gvn, licm each off over 53
-      programs (the VF5 tests, 24 sampled suite tests, 20 generated): no
-      output changed (two "builds with one compiler only" were a build
-      flake under load, identical when rebuilt alone). Not run: the six
-      `PEIR_*`/`PEIR_RANGES` variants — `dump-c compiler/main.fd` with the
-      Nov 7 compiler ran out of memory each time it was tried beside the
-      other sessions' work. Nov 15: `variants.py` exits 1 when an output
-      changed (2 when a variant does not build), on Linux `emit` is the
-      machine layer (a plain `emit` there is the C path, which runs no IR
-      optimizer), and `.github/workflows/verify-weekly.yml` runs every
-      run-time switch the source reads, and the ranges constant, off over
-      120 sampled tests and 20 generated ones each week. Left: the five
-      `PEIR_*` variants (pe_ir is Windows-only, the weekly job is Linux), the
-      whole suite, a recorded run.
-      the whole suite, a recorded run.
-      Nov 22 assessment: the run-time-switch half is covered weekly; the
-      recorded-run item still wants the five `PEIR_*` variant compilers
-      (Windows-only pe_ir, so this host is the right one — one
-      build-variant.sh build each). Not run today (host memory budget
-      after the day's builds); the emit-lane suite result above
-      (1631/1791 with fid-nov22) is the current pass-matrix datapoint.
+- [>] VF2. Random programs compared with an equivalent C program, built by Clang and → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
+
+- [>] VF3. Coverage-guided fuzzing of the lexer, parser, typechecker and every → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
+
+- [>] VF4. Run every optimizer pass on and off over the whole suite: output must not → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
+
 - [~] VF6. Translation validation: a checker proves each optimized function matches
       Nov 22 audit: the Nov 21 failure is largely fixed — build/
       tv-check-rerun.out: 22 faults caught none missed, 0 rejected, SMT
@@ -1712,61 +1613,10 @@ it replaces that file's lowering.
       not validated yet. Left: catch those faults, triage the inline2
       rejection, SMT obligations, then the SUITE=1 run.
       Nov 21 (c082ee6, 2g.90): tv distinguishes a real fault from a witness out of scope (`n/a` when inline2 changed the blocks) and injects into values the output depends on (tv_live_of).
-- [~] VF7. Mutation testing of the compiler: a broken pass must fail a test (L).
-      Verified Nov 15: the tool exists, `scripts/verify/variants.py mutate`
-      (Nov 7; backend mutants added under RL11): eleven mutants (fold,
-      gvn, dce, inline, ranges; two rules, two x86-64 encodings, the
-      allocator's clobber sets), each a compiler built by
-      `scripts/verify/build-variant.sh`; a mutant no test notices is
-      reported SURVIVED. Nov 15: exit status 1 on a survivor, and
-      verify-weekly.yml runs it over the VF5 and `test_verify_*` tests and
-      20 generated programs each week. Left: a recorded run; mutants of the
-      other passes.
-      other passes.
-      Nov 22 assessment: a recorded `variants.py mutate` run needs each
-      mutant compiler built by build-variant.sh (one dump-c + C compile of
-      the whole compiler per mutant — several GB and minutes each); the
-      iropt-switch mutants need no build but the recorded run covers the
-      built mutants. Not run today (host memory budget after the day's
-      self-hosted builds); the weekly job keeps covering it.
-      Alias RL11 (llvm-roadmap.md, was [~]), merged here Dec 4 2026. Its entry, as it was:
-        RL11. Mutation testing of the backend: a deliberately broken rule or pass
-        must fail a test (L).
-        `scripts/verify/variants.py mutate` (VF7) had mid-end mutants only, two
-        of them dead since the reformat (their text no longer matched). Nov 15:
-        fixed, and five backend mutants added on the `nat` backend (`emit
-        --nat` / `--target x86_64-linux`): a wrong rule `0 - x = x`, `x < x`
-        true, x86-64 disp8 accepting 128, `cqo` as a nop, calls clobbering no
-        register; `toggle` also tries every run-time switch from the source.
-        Left: a recorded run (each mutant is a compiler build).
-- [~] VF8. Line and branch coverage of `compiler/*.fd` over 90%, reported in CI (L).
-      Verified Nov 15: `scripts/verify/cov_instrument.py` (a counter at
-      every function and IR block of the compiler's C) and
-      `scripts/verify/coverage.py` (per-module block coverage, which is
-      branch coverage at the IR level; `--goal`) exist (Nov 7, RL12).
-      Nov 15: verify-weekly.yml builds the instrumented compiler and puts
-      the per-module report in the run's summary each week. Left: a
-      recorded run, the 90%, line coverage (the generated C has no source
-      lines).
-      Nov 18: line coverage from the IR's source lines (FID_C_LINE_MARKS
-      marks or -g #line, a counter per line, cov_instrument.py/coverage.py
-      --goal-lines), the whole run in scripts/verify/vf8-run.sh with
-      results in docs/archive/verification/vf8-coverage.md, check
-      tests/tooling/vf8-coverage-check.sh. Left: the first recorded run,
-      and the tests that bring each reached module to 90%.
-      and the tests that bring each reached module to 90%.
-      Nov 22 assessment: `vf8-run.sh` needs a fid built with the
-      FID_C_LINE_MARKS instrumentation — another dedicated compiler
-      build; not run today (host memory budget).
-      Alias RL12 (llvm-roadmap.md, was [~]), merged here Dec 4 2026. Its entry, as it was:
-        RL12. Line and branch coverage of `compiler/mir*.fd` and every target over
-        90% from the suite and the fuzzers (M).
-        `scripts/verify/coverage.py` (VF8): IR-block (branch) coverage of
-        compiler/*.fd per module from an instrumented compiler. Nov 15: modes
-        `emit:<target>` and `nat`, `--gen N` (the fuzzers' programs), and
-        `--goal 90` failing below the goal for the machine layer (nat_ir.fd,
-        nat_enc.fd, rules.fd, egraph.fd; there is no mir*.fd). Left: a run;
-        the 90% itself; line coverage (the C carries no source lines).
+- [>] VF7. Mutation testing of the compiler: a broken pass must fail a test (L). → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
+
+- [>] VF8. Line and branch coverage of `compiler/*.fd` over 90%, reported in CI (L). → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
+
 - [~] VF9. A written formal semantics of the core language (XL).
       Nov 22 audit: the entry lags the tree — docs/verification/
       semantics-2.md covers floats, strings, enums, generics, closures,
@@ -1795,54 +1645,8 @@ it replaces that file's lowering.
       dup/drop insertion, thread copies, collection drops). Left:
       mechanising it, proving the lowering is that translation,
       copy-on-write, structs/enums/closures/regions/Rc.
-- [~] VF14. AddressSanitizer, UBSan and ThreadSanitizer through the C path, in CI
-      (release M8 is the start) (M).
-      `scripts/sanitize.sh` (the tests through C under ASan and UBSan; needs
-      clang with ASan, Linux or macOS) written Nov 4, not run. Nov 15:
-      `SAN=thread` runs the programs that use threads, tasks and channels
-      under ThreadSanitizer (a race report is a finding), and the
-      `sanitize` job of verify-nightly.yml runs both every night. Left: the
-      first runs and what they find.
-      Nov 17: the first whole-suite run (1,118 programs under ASan + UBSan,
-      90 under ThreadSanitizer: every program with threads, tasks, channels
-      or atomics), with a one-stage build of the Nov 16 tree in WSL:
-      docs/archive/verification/sanitizers-2026-11-17.md (findings, what was fixed,
-      what is left).
-      Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
-      validated — sanitize-wsl.sh (gcc ASan + UBSan, JOBS=2) on the 18
-      targeted tests: 16 clean; test_deref_minimal fails by design (a
-      deliberate null store); test_fix_fnval_c_ptr prints the expected
-      7/12/5 through C, but `fid run` prints nothing. Left: the whole-suite
-      ASan and TSan runs were not repeated with this compiler.
-      Alias RL15 (llvm-roadmap.md, was [~]), merged here Dec 4 2026. Its entry, as it was:
-        RL15. Sanitizer runs of the compiler itself through the C path (ASan,
-        UBSan), finding its own memory errors (M).
-        Done (Nov 15): `COMPILER=1 scripts/sanitize.sh` builds fid's C with
-        the sanitizers (build-variant.sh `EXTRA_CFLAGS`), then has it check,
-        lower to C and interpret each test (`SELF=1`: compile itself); a
-        report, or C text different from the plain compiler's, fails. Left: a
-        run (Linux or macOS clang).
-      Dec 18: the nightly run 50012410373 (Dec 17, becefc4c): sanitize-thread
-      passes and fuzz passes; sanitize-asan shard 0 fails and shards 1 to 3
-      are cancelled. The whole-suite sanitizer run has happened with a current
-      compiler; the run's report tells whether shard 0 found something or its
-      tooling failed.
-      Dec 18: the nightly run 50257846974 (Dec 18, 7ecb4894): all
-      four sanitize-asan shards ran to their end; 1,628 clean, 74
-      failed, 903 skipped. The tooling worked. Of the 74: 64 differ
-      from `fid run` in a plain C build as well (the interpreter is
-      the reference: task order, and the native-only tests); 4 are
-      sanitizer reports, three by design of the test (test_deref_minimal
-      stores through a null pointer on purpose, test_span_double_free
-      frees twice on purpose, test_alloc_oom_panic asks for
-      0x4000000000000018 bytes) and one real, filed as BG513 (a string
-      literal written without its header); 6 differ only under the
-      sanitizers (test_alloc_owner_return, test_pe_alloc_owner_return
-      and test_alloc_thread_heaps: the allocator under ASan's;
-      test_async_caller_before_resume, test_mem_return and test_gat:
-      not read). sanitize-thread, fuzz and soak pass; the gates job
-      fails (FC17). Left: the three tests not read, and the reports
-      the tests ask for on purpose listed as expected.
+- [>] VF14. AddressSanitizer, UBSan and ThreadSanitizer through the C path, in CI → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
+
 - [~] VF17. Chaos tests: dropped connections, full disks, out of memory, clock jumps
       (L).
       Done (Nov 7): `scripts/verify/chaos.py` + `tests/verify/chaos.fd`.
@@ -1886,23 +1690,7 @@ it replaces that file's lowering.
       the chaos check accepts any order of the
       three lines for the all-at-once case. The two
       partition cases without a timeout stay.
-- [~] VF18. Sharded tests on thousands of task and thread interleavings (L).
-      Done (Nov 7): `scripts/verify/interleave.py` runs
-      `tests/verify/interleave.fd` (atomics, a mutex, a channel pipeline,
-      parallel branches) on random CPU sets, with and without load, sharded
-      over workers. Run: 300 runs each on ccompile and emit, one result, all
-      totals right. Nov 15: the `interleave` job of verify-weekly.yml runs
-      3000 runs on 4 shards each week. Left: that run recorded, async
-      tasks, a controlled scheduler (it perturbs the OS scheduler; it does
-      not choose switches).
-      Nov 22 (run of record, build/interleave-linux/record-nov22.md):
-      3000 runs on 4 shards each on ccompile and emit in WSL (kali,
-      fid-nov22-linux): one distinct result each, PASS — 465 s and 422 s.
-      The earlier Windows attempt's four "divergent" seeds were the
-      host's page-file exhaustion (`Panic: could not start a thread`,
-      WinError 1455 while spawning), not schedule faults; under WSL's
-      memory budget none recurred. Left as before: async tasks, a
-      controlled scheduler.
+- [>] VF18. Sharded tests on thousands of task and thread interleavings (L). → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
 
 ### Track TL — Tooling (competitive)
 
@@ -1981,113 +1769,13 @@ it replaces that file's lowering.
 
 ### B. Test truth: conformance, platforms, oracles (CN11–CN20) (cons)
 
-- [~] CN11. Conformance on every backend, in CI (M).
-      Today: 1,618 of 1,618 conformance programs pass on `run` (Nov 28,
-      the Nov 27 binary, 10 minutes at `-j 2`); 162 of 162 sampled programs
-      on `emit`. The whole suite has no recorded run on `ccompile`, `emit`,
-      `nat` or a Linux target, and the documents report `run` only.
-      Done when: `python scripts/verify/expect.py --fid <release> --backends
-      run,ccompile,emit,nat tests/conformance` reports 1,618 of 1,618 on
-      each backend; it runs in `suite-all.yml` on every push; the four
-      counts are in status.md.
-      Dec 4 (written, not run): suite-all.yml has a `conformance` job on
-      windows-latest (nat is `emit --nat`, Windows only, so the four
-      backends run on one host): fid built in one stage, then
-      `expect.py --backends run,ccompile,emit,nat -j 4 -q --summary`,
-      the table in the run's summary and as an artifact; a failure fails
-      the job. Wired in scripts/ci-wiring-check.sh. Left: the first run,
-      and the four counts in status.md.
-      Dec 18 (fid-patch/fid-29.exe; the tree of the moment, 1,930
-      files): the `run` leg, `expect.py --backends run -j 4
-      tests/conformance`, 1,897 of 1,930 in 136 s. The 18 are
-      12 untracked files of other sessions (s3_2_shape_*,
-      s4_2_tensor_*, s5_6_grad_of, s8_2_panic_confined_to_task,
-      s10_1_spawn_closure_nonsend, s11_jni_annotation,
-      ra_graphcolor), 5 files other sessions modified in the
-      tree (the four i128 and u128 files and
-      s10_1_spawn_closure_value_rejected) and
-      s6_match_int_partial_rejected (FC39, a known gap: the
-      same with release/stage0/fid.exe and fid-1308). Left: the
-      ccompile, emit and nat legs on a quiet machine, then the
-      four counts in status.md.
-- [ ] CN16. The backends agree on every program of the suite (M).
-      Today: each suite program is compared with its expected text on each
-      backend; no run compares the backends' outputs program by program.
-      MI5's whole-suite comparison (Nov 27): 1,287 same, pe_ir wrong on 6,
-      `--nat` wrong on 6, neither builds 21. On Nov 23 the interpreter was
-      the wrong one on 10 of 44 known gaps.
-      Done when: `fidesc test --compiler <fid>` (or `suite-all.sh`) prints,
-      for every program, which backends disagree; on the release compiler
-      the count outside `tests/conformance/known-gaps.txt` is zero; the
-      table is kept with the release.
-- [~] CN18. The miscompile log has no open row (M).
-      Today: `docs/verification/miscompile-log.md` lists 14 of its 22
-      wrong-code rows as open (M1, M3, M4, M7, E1, M12 to M14, M20 to M25),
-      several "fix written" and none of those in a built compiler; 3 of 5
-      wrong rejections, 5 of 6 rows where the reference and the compiler
-      disagree, 6 of 7 under failure, and one compiler crash. VF10 lists
-      D21 and D22 as open, and both tests pass on `run` and `emit` on Nov
-      28, while reference.md still says the compiler "does not do this
-      yet" (§4.6) and sorts string keys "as words for now" (§13.3).
-      Done when: every row has a test that passes on every backend or is
-      reclassified with the reason; no row says open; VF10, VF19 and RL18
-      close; the two sentences of the reference are corrected (CN83).
-      Dec 3: partly. One row stays open: D20, `i128`/`u128` computed on
-      64 bits (`compiler/ir.fd` maps them to `IrType::I64`, known-bugs
-      2c.10; every backend works on one word), a redesign. Every other row
-      is fixed with a named test or closed with the reason; the RL4 gate
-      checks 90 fixed entries, 0 without a test. With build/tf-fix the
-      repros of all rows and the 111 conformance/bootstrap tests the log
-      names were run on run, ccompile, emit and `--nat` first; the rows
-      that still failed were fixed: M20 (`as dyn` copies the struct,
-      lower.fd), OW4 (a bare `{ }` block drops its variables, lower.fd), N1
-      (a shadowed module function read as a value is renamed too,
-      compiler.fd/mono.fd), `for` over a `str` (ran no iteration; now a
-      type error, typechecker.fd; M13's repro used one), C5 (region
-      arena out of memory: panic, exit 1, codegen_c.fd), C7 (pe_runtime
-      connect cut by a timeout block; https.fd bounds its connect).
-      Checked with build/shared/fid-dev.exe (tree of Dec 3 20:47):
-      tests/verify/bugs plus the five test_cn18_* tests 48 of 49 on the
-      four backends (d20 fails); c7_connect_blackhole.fd on ccompile, emit
-      and nat (cut at 2.0 s; emit took 21 s before); leak gate 21 of 22
-      (rc_auto fails the same with build/tf-fix; ow2, ow3, ow4, ow6 new and
-      pass); conformance on run 1,853 of 1,856 (no new failure);
-      tests/bootstrap on run 2,571 of 2,648, 14 fixed and 1 new failure
-      (test_lang_features walked a str, changed to `str_bytes`); `fid
-      check` of tests/bootstrap: no test newly rejected but
-      test_cn18_for_str_fail and test_sandbox_crypto_fail (another goal's
-      capability check); `check compiler/main.fd` clean. VF10 closed, VF19
-      and RL18 notes; reference §4.6 and §13.3 corrected (D21, D22), §5.4,
-      §5.1 and the dyn bullet of §2 updated. Not run: C6's clock jump and
-      C7's Linux partition (no C compiler in WSL here). Left: D20; dyn
-      values are not freed (proposal 0009: test_trait_object --leaks 4
-      blocks, was 2).
-      Dec 4 (build/shared4): dyn values are freed (proposal 0009): `RC_DYN` in
-      lower.fd gives a `dyn` variable an owner that is dropped at its scope's
-      end (core `Dyn_drop_box`, the interpreter's no-op replaced), and a `dyn`
-      method's owned result is dropped at the end of its statement.
-      `test_trait_object --leaks` frees every block; tests/leaks/dyn_values is
-      new; leak gate 23 of 23 (rc_auto passes now too); s8_3_dyn_value_owned
-      on the four backends. Two older miscompiles found by CN51 are fixed
-      (miscompile log M27, M28) and one on `--nat` written (M29, not yet
-      built). Left: D20 (`i128`/`u128` on 64 bits), a redesign.
-      Dec 4 (written, not yet built or run): D20's runtime half,
-      `stdlib/wide.fd` (a two-word `W128`; checked, wrapping, division,
-      shifts, compares, decimal text) with `test_d20_wide_lib.fd`, and the
-      lowering design in docs/proposals/0010-wide-integers.md (lower a
-      128-bit value to that struct and each operator to a core call, so
-      the four backends need no change). The lowering itself is not
-      written; D20 stays open.
-- [ ] CN20. Twenty-four hours of fuzzing, nothing found (M).
-      Today: VF1 to VF7, VF15, VF17 and VF18 are partly done; VF3:
-      coverage-guided fuzzing is blocked by a double free in
-      `ccompile --fuzz-cov`; RL11 has no recorded run. `fid fuzz`, `fid
-      reduce` and `fid ir-fuzz` exist.
-      Done when: `tools/fuzz_nightly` runs 24 hours against the release
-      compiler on the three backends with zero crashes, zero programs whose
-      output differs between backends and zero accepted programs that then
-      fault; the corpus is kept under `tests/fuzz/`; a reduced case of
-      every finding is a bug entry; RL11 and VF3 close.
+- [>] CN11. Conformance on every backend, in CI (M). → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
+
+- [>] CN16. The backends agree on every program of the suite (M). → moved to end-roadmap.md (open; continuing obligation), Dec 20 2026.
+
+- [>] CN18. The miscompile log has no open row (M). → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
+
+- [>] CN20. Twenty-four hours of fuzzing, nothing found (M). → moved to end-roadmap.md (open; strict-end evidence), Dec 20 2026.
 
 ### D. Compile speed and memory (CN33–CN42) (cons)
 
@@ -2125,35 +1813,8 @@ it replaces that file's lowering.
       `use crypto;` in compiler/ark.fd on the morning of Dec 2, gone by the
       afternoon, made `check compiler/main.fd` spend 45 s there in another
       session's run: whole-program rounds over every function).
-- [~] CN39. Compile memory is measured and bounded (M).
-      Today: no goal measures it. `fid check` about 550 MB (SP17); the
-      arena build peaks at about 14.3 GB against 6.5 GB plain (SP11); the
-      function-cache writer holds a 1 GiB vector (RL14); a `fid` built by
-      `fidesc` needs more than 16 GB to self-compile (CB8).
-      Done when: the peak commit of `check`, `dump-c` and `emit` on
-      `compiler/main.fd` and on the 1M-line program is in `docs/perf/`,
-      each under 8 GB; a check fails CI when one grows by more than 25%.
-      Dec 2: partly (docs/archive/perf/compile-speed-2026-12-02.md). New
-      `bench/compile-mem.sh` (peak commit on Windows through `bench/peakmem.py
-      --commit`, peak resident size elsewhere; fails over CAP_MB, default
-      8192, or on growth over LIMIT_PCT, default 25, against
-      bench/compile-mem-baseline.txt or, with `--ab`, against BASE_FID on
-      the same machine); bench.yml runs it `--ab` (base and head fid in
-      turn). Two causes fixed: `fid check` no longer lowers a program that
-      cannot take a lock (CN34), and ICF (iropt.fd iro_fold_identical) no
-      longer keeps every candidate's serialized IR, one i64 per byte. Peak
-      commit, HEAD snapshot, before (release/fid.exe) -> after: `check
-      compiler/main.fd` 2,708 -> 1,150 MB; `dump-c compiler/main.fd` 3,220
-      MB; `emit compiler/main.fd` 4,190 MB; `emit` 25k lines 1,606 -> 711
-      MB; 100k lines: check 664 -> 556, dump-c 755, emit 5,371 -> 1,723 MB;
-      1M lines: check 2,922 -> 2,915 MB, dump-c 4,451 MB. Left: `emit` of the
-      1M-line program, not measured: at 13.5 MB per 1,000 lines it would
-      take about 14 GB, more than this machine had free (47 GB limit, 36 GB
-      committed by other sessions) and over the 8 GB bound; what holds it is
-      the lowered IR of the whole program through iropt and pe_ir, and the
-      checked AST, which cmd_build keeps alive to the end (main.fd: the PE88
-      fallback lowers `program` again). The `--ab` step has not run in CI
-      yet.
+- [>] CN39. Compile memory is measured and bounded (M). → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
+
 - [ ] CN41. Stage 1 fits the CI runner (M).
       Today: `scripts/build-units.sh` orders the units under 24 GB of
       memory; about 30 minutes a stage on a 16 GB runner; a unit over the

@@ -161,22 +161,7 @@ without a documented reason is also not done.
       documented whole-program escape hatch remains for genuinely dynamic
       names.
 
-- [~] OM10. Optimization performance is measured, not assumed (M).
-      Dec 4, sixth batch (written, not yet built or run):
-      tests/tooling/om10-c-modes-bench.sh builds arithmetic, allocation,
-      string, vector, map, closure, dispatch and I/O programs (bench/ and
-      tests/opt/corpus) in five C modes (whole, pruned, FID_C_IROPT=1, --size,
-      both) and records compile ms, the C compiler's peak memory
-      (bench/peakmem.py around $CC -c of the program's C), best-of-RUNS run ms
-      and bytes, marking output that differs from the whole build; against
-      bench/om10-baseline.txt (SAVE=1 writes it) more than 5% worse (compile
-      10%) fails unless the baseline line carries a dated `#` note. Left: the
-      baseline, a quiet-machine run; zig cc's clang child is not measured.
-      Today: no gate compares size and speed across pruning, mid-end,
-      linker-GC and combined modes.
-      Done when: arithmetic, allocation, string, vector, closure, dispatch and
-      I/O benchmarks record runtime, compile time, C-compiler memory and size;
-      regressions over 5% require a dated explanation.
+- [>] OM10. Optimization performance is measured, not assumed (M). → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
 
 ## B. Precise reachability (OM11–OM20)
 
@@ -828,48 +813,13 @@ without a documented reason is also not done.
 
 ## J. Verification, architecture and end state (OM91–OM100)
 
-- [~] OM91. Optimization correctness tests are first-class (M).
-      Dec 4, opt-tooling batch: tests/tooling/om91-opt-suite.py discovers the
-      existing optimization tests into layer/kind lanes (17 c-backend positive,
-      16 midend mode-matrix, 4 reachability structural); `--check` passes over
-      37 tests, and a one-file interpreter smoke passed on build/r14/fid.exe.
-      Left: negative corpus coverage, CI/`fid test` wiring and a full run.
-      Today: many optimizer tests are scattered across bootstrap, tooling and
-      backend-specific harnesses.
-      Done when: `tests/opt/` contains positive, negative and mode-matrix
-      tests grouped by optimization layer; `fid test` or CI runs them without
-      relying on manual shell archaeology.
-      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
-      tree): tests/tooling/om91-opt-suite.py --run --modes run,emit: 110 ok,
-      0 failed. The first run had 3 failures, both in the tooling: the runner
-      did not honour `// Expected exit:` (om2_panic.fd ends in its panic, exit
-      1) and had no way to keep a test off the interpreter (om2_sockets.fd:
-      `fid run` opens no TCP socket since FC77). It now does (`//@
-      needs-native: yes`). Wired as the `opt` job of
-      .github/workflows/verify-nightly.yml; scripts/ci-wiring-check.sh: every
-      gate is wired. Left: the first nightly run after a push, then [x].
+- [>] OM91. Optimization correctness tests are first-class (M). → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
 
-- [ ] OM92. Differential fuzzing covers optimized C output (L).
-      Today: fuzzing exists elsewhere, but optimized/unoptimized C-output
-      equivalence is not continuously fuzzed.
-      Done when: generated or mutated programs compare whole versus optimized
-      C behavior for a fixed large seed corpus, minimize failures, and file
-      miscompile rows with reproducing pass modes.
+- [>] OM92. Differential fuzzing covers optimized C output (L). → moved to end-roadmap.md (open; continuing obligation), Dec 20 2026.
 
-- [ ] OM93. Every optimization has a proof or validator story (L).
-      Today: some native passes have translation validation, rules or SMT
-      evidence, but the C-path composition does not.
-      Done when: each enabled pass has at least one of targeted semantic tests,
-      IR verification, translation validation, rule proof or documented manual
-      reasoning; the matrix is visible in docs.
+- [>] OM93. Every optimization has a proof or validator story (L). → moved to end-roadmap.md (open; continuing obligation), Dec 20 2026.
 
-- [ ] OM95. Optimization does not explode compile time or memory (M).
-      Today: C compilation of very large units already forces `-O0` fallbacks;
-      extra analysis can make self-hosting worse.
-      Done when: compile-time/memory budgets exist for the corpus and compiler
-      itself; optimized small-program builds stay within 20% of baseline unless
-      a measured runtime/size win justifies them; large-program fallback is
-      explicit.
+- [>] OM95. Optimization does not explode compile time or memory (M). → moved to end-roadmap.md (open; continuing obligation), Dec 20 2026.
 
 - [ ] OM96. Self-hosting uses the optimized pipeline safely (L).
       Today: the compiler itself is the largest and most important C-path
@@ -1012,38 +962,7 @@ These goals come from the shape of `compiler/iropt.fd`, `compiler/ssa.fd`, `comp
       Today: profitability heuristics are spread across inline-related passes and backend assumptions.
       Done when: one cost model accounts for size, panic fidelity, checked operations, ownership traffic, coldness and target; its decisions are explainable and regression-tested.
 
-- [~] OM130. Pass-order interactions are matrix-tested (M).
-      Dec 4, opt-tooling batch: tests/tooling/om130-pass-order-matrix.py runs
-      native-emitter behavior matrices with single-pass disables and pairwise
-      written-order disable combinations. Smoke: PASS on tests/midend/fold.fd
-      with `--passes fold,dce` (5 configurations). Left: a real pass-pair
-      reordering control and the full semantic corpus matrix.
-      Today: kill switches prove some passes optional, but pairwise order interactions are mostly unknown.
-      Done when: a scripted matrix flips selected pass pairs and individually disables passes on a semantic corpus; unexpected output differences are blocking failures.
-      Dec 4 (written; one small real run): scripts/pass-pairs.py
-      (standard-library Python) builds a semantic corpus
-      (tests/midend/*.fd and 35 bootstrap programs with Expected blocks:
-      loops, both inliners, closures, floats, strings, match, tail
-      calls) with each default-on mid-end pass off, with 35 interacting
-      pass pairs off together (each pair's reason in the script; PAIRS=
-      overrides), and with each opt-in pass on alone and with its
-      partners off; every run's output and exit code is compared with
-      the program's own Expected block on BACKEND=emit|nat|ccompile
-      (FID_C_IROPT=1)|run, and any difference not in KNOWN exits 1; a
-      failure only when both passes are off is marked "pair only". Pass
-      names are read from the compiler's source (47 default-on, 9
-      opt-in) and a name the compiler does not read stops the script. It
-      writes results.tsv, matrix.tsv (program x configuration) and
-      summary.txt under build/pass-pairs/<backend>/; documented in
-      docs/verification/kill-switches.md. The compiler has no pass-order
-      switch, so order is exercised by removing what runs between passes
-      and adding opt-in ones. Checked with a fake compiler (pair-only
-      miscompiles, wrong exit codes, build failures, KNOWN) and once
-      with build/r11/fid.exe on emit (LIMIT=2, base and inline+sccp: 4
-      of 4 runs as expected, after a fix so a relative FID path works
-      from the per-run folders). Still needed: a full run (about 5,600
-      builds by default) or a LIMIT/ROUNDS subset as a gate, triage of
-      its first failures, and a subset in verify-nightly; then [x].
+- [>] OM130. Pass-order interactions are matrix-tested (M). → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
 
 ## M. Scalar, memory and dataflow optimization (OM133–OM145)
 
@@ -1223,32 +1142,7 @@ Generated C still uses generic word representations in many places because the r
 
 The handwritten runtime is correct but conservative. These goals reduce fixed per-program and per-operation cost only after runtime ownership/layout invariants are explicit.
 
-- [~] OM179. Every hot runtime helper has an inline-versus-call audit (S).
-      Dec 4, seventh batch (written, not yet built or run):
-      tests/tooling/om179-inline-audit.py gives each hot helper (allocation,
-      ownership, strings, Vec, HashMap, printing, trace frames; or `--hot
-      FILE`) its class from the source: always-inline, compiler-inline (C
-      `static inline`, or a core function codegen_c.fd special-cases by name),
-      runtime-call, cold (P_COLD, P_ALLOC_COLD, the noinline macros); with
-      `--profile FILE` it adds samples and flags runtime-call helpers in the
-      top 20. `--check` passes: 41 helpers, 16 compiler-inline, 25
-      runtime-call. Left: the measurements (a profile of the corpus) that
-      justify each class.
-      Today: some helpers are handwritten C, some are Fides functions, and some are special-cased by codegen without a unified cost rationale.
-      Done when: hot helpers are classified as always-inline, compiler-inline, runtime-call or cold; measurements justify each class.
-      Dec 18 (the same build; `fid profile` of bench/fides: fib,
-      loop and sieve, 2,349 samples; hashmap and tmpstr ran under a
-      millisecond and gave none): the samples sit in main (1,973),
-      fib (360), vec_fill_at (15) and Vec_drop_inplace (1);
-      counting a sample for every frame of its stack adds only
-      Vec_init_filled (15). No runtime-call helper of the hot list
-      is in the samples: the hot helpers are folded into their
-      callers (Vec_get, Vec_push and the rest the C generator
-      writes inline), and the runtime-call class of HashMap_get,
-      HashMap_insert, HashMap_contains, p_print_* and p_to_str has
-      nothing to answer to in this corpus. Left: a profile of a
-      program that calls them (a HashMap or string bench long
-      enough to sample).
+- [>] OM179. Every hot runtime helper has an inline-versus-call audit (S). → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
 
 - [~] OM181. Print locking is conditional and composable (M).
       Dec 4, fourth batch (written, not yet built or run):
@@ -1399,13 +1293,9 @@ The native backends already run stronger machine-level passes. These goals make 
 
 Optimization must not make the self-hosted compiler too slow or memory-hungry to build itself. These goals protect the development loop.
 
-- [ ] OM195. Whole-program compile time has a hard regression budget (M).
-      Today: compile speed is measured in pieces, but optimization additions can regress end-to-end time unnoticed.
-      Done when: a fixed source corpus records parse/check/lower/optimize/codegen/link time; CI fails beyond documented percentage budgets per stage.
+- [>] OM195. Whole-program compile time has a hard regression budget (M). → moved to end-roadmap.md (open; continuing obligation), Dec 20 2026.
 
-- [ ] OM196. Optimization memory has a hard budget (M).
-      Today: memory pressure is discovered through failed self-hosted builds.
-      Done when: pass-level and total peak memory are recorded on compiler-sized input; budgets protect a 16 GB runner and this machine's commit-charge constraint.
+- [>] OM196. Optimization memory has a hard budget (M). → moved to end-roadmap.md (open; continuing obligation), Dec 20 2026.
 
 - [ ] OM197. Optimization results participate safely in incremental caching (L).
       Today: cache keys and unit splitting are sensitive to pipeline choice but do not model pass-level invalidation precisely.
@@ -1513,9 +1403,7 @@ Fides' differentiators are effects, capabilities, regions, constant-time/secret 
       Today: whole-program optimization is easiest inside one compilation unit; packages and libraries can hide optimization facts.
       Done when: package artifacts carry enough typed IR/metadata for legal inlining, devirtualization and pruning without exposing unnecessary source; compatibility/versioning rules are defined.
 
-- [ ] OM220. Optimized Fides has public end-state evidence (L).
-      Today: performance and size evidence is spread across changelogs, benchmark notes and partial measurements.
-      Done when: one reproducible report compares Fides unoptimized, Fides optimized, C, Rust and Zig on fixed semantic benchmarks across tier-one targets, including binary size, runtime, compile time, memory and correctness evidence; the roadmap is updated from that report.
+- [>] OM220. Optimized Fides has public end-state evidence (L). → moved to end-roadmap.md (open; strict-end evidence), Dec 20 2026.
 
 ## Measurement table: the minimal hello executable (OM116, OM60)
 

@@ -27,8 +27,7 @@ subject. Goals moved in from other files keep their IDs (CN, VF, CS, PL, BG,
 | Targets and platforms, hardware | [target-roadmap.md](target-roadmap.md) | **XT101** |
 | AI and ML | [aiml-roadmap.md](aiml-roadmap.md) | **AI101** |
 | Language evolution and editions | [evolution-roadmap.md](evolution-roadmap.md) | **EV32** |
-| Outside parties: users, reviews, money, launch | [external-roadmap.md](external-roadmap.md) | **AD25** |
-| Final gate: release, CI truth, soak, published docs and numbers | [end-roadmap.md](end-roadmap.md) | **ST11** |
+| Final gate, continuing obligations, and outside parties | [end-roadmap.md](end-roadmap.md) | **ST11**, **AD25** |
 
 **The order of work** is [cons-roadmap.md](cons-roadmap.md): the weaknesses
 the Nov 28 analysis found, section by section, each line a `[>]` to the goal
@@ -39,8 +38,13 @@ in its subject file (with its status when it moved). It holds no goals.
 [complaint-roadmap.md](complaint-roadmap.md) (Nov 2),
 [release-roadmap.md](release-roadmap.md) (Oct 23),
 [inc-roadmap.md](inc-roadmap.md), [bugs-roadmap.md](bugs-roadmap.md) (new bugs
-go to compiler-roadmap.md with a BG ID), [pe-roadmap.md](pe-roadmap.md) and
-cons-roadmap.md. Their intros, scoreboards and notes stay for history.
+go to compiler-roadmap.md with a BG ID) and cons-roadmap.md. Their intros,
+scoreboards and notes stay for history. pe-roadmap.md held no goal or
+pointer left, so on Dec 20 2026 its narrative moved to
+[done/pe-roadmap.md](done/pe-roadmap.md) and the live file is gone.
+external-roadmap.md's live and archived goals were merged into
+[end-roadmap.md](end-roadmap.md) and [done/end-roadmap.md](done/end-roadmap.md)
+on Dec 20 2026, and both external files were removed.
 
 **Checks:** `python3 scripts/roadmap-check.py` (CI) fails on a goal in a
 closed file, an ID used twice, a `[>]` to nothing, or a stale next-free ID in
@@ -104,8 +108,8 @@ lives now, after the moves to subject files.
 | CN38 (optimisation) smaller generated C | OM40 (optimisation) |
 | OM69 (optimisation) jump tables, switch lowering | FC99 (compiler) |
 | CN27 (optimisation) sorting | FC129 (compiler) |
-| AD14 (external) ten outside projects | CN96 (cons) |
-| AD12 (external) launch | CN98 (cons) |
+| AD14 (end) ten outside projects | CN96 (cons) |
+| AD12 (end) launch | CN98 (cons) |
 | SL19 (end) documentation examples | CN86 (cons) |
 | ST10 (end) signed downloads | CN8 (cons) |
 | EV12 (evolution) slices | CN65 (cons) |

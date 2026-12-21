@@ -7,7 +7,7 @@ overflow panics where it would without the annotation.
 | Path | What `@simd` does |
 |------|-------------------|
 | `fid run` (interpreter) | nothing: the loops run as written |
-| C (`ccompile`, `dump-c`) | the definition gets `P_SIMD_FN`: under GCC `__attribute__((optimize("tree-vectorize","vect-cost-model=unlimited")))`; nothing under clang, `zig cc`, tcc or MSVC (codegen_c.fd) |
+| C (`ccompile`, `dump-c`) | `p_simd_add/sub/mul/div/dot/sum/scale` emit `__builtin_ia32_addpd/subpd/mulpd/divpd` under `#if defined(__SSE2__) && defined(__x86_64__)`, two f64 lanes per instruction, with a scalar `#else` fallback; `P_SIMD_FN` attribute also set under GCC (codegen_c.fd) |
 | machine layer (`fid emit` for Linux x86-64, AArch64, RISC-V with V, `--nat` Windows, macOS) | the loop vectorizer ([optimization.md](optimization.md#8-loop-vectorization)) takes more loops and unrolls them, below |
 | WASM | the loops the machine layer would take get a SIMD128 loop (two i64 or f64 lanes) in front (wasm.fd, "Vector loops") |
 | pe_ir (the default Windows `emit`) | nothing: pe_ir does not vectorize |

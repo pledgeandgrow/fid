@@ -1104,7 +1104,7 @@ get the result without a copy.
       yet.
 
       Open clauses Nov 29: rendering in the kernel (AI54) and the loss curves of AI86 in docs — both dependencies are themselves open.
-      Dec 7: the AI86 curves/numbers are in docs (docs/ml-training-mnist.md); kernel rendering still waits on AI54.
+      Dec 7: the AI86 curves/numbers are in docs (docs/perf/ml-training-mnist.md); kernel rendering still waits on AI54.
 
 - [~] AI57. `fid profile` for operations (M).
       The time, the calls and the peak memory of each operation of a model

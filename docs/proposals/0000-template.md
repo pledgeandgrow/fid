@@ -14,7 +14,7 @@ The new syntax, meaning or API, with examples.
 ## What it breaks
 
 Programs that compile today and would not, or would mean something else.
-If it breaks anything, it needs an edition (docs/reference/stability.md).
+If it breaks anything, it needs an edition (docs/reference/releases.md).
 
 ## Alternatives
 

@@ -124,7 +124,7 @@ documents agree.
 
 - [>] CN1. A stage 0 that builds the current source, on every host (M). → moved to end-roadmap.md (partly done), Dec 4 2026.
 
-- [>] CN3. Every workflow green on one commit (M). → moved to end-roadmap.md (open), Dec 4 2026.
+- [>] CN3. Every workflow green on one commit (M). → moved to end-roadmap.md (open; continuing obligation), Dec 4 2026.
 
 - [>] CN4. The suite completes on every lane, with the release compiler (L). → moved to end-roadmap.md (open), Dec 4 2026.
 
@@ -301,13 +301,13 @@ Proof at the end: ten packages, five examples that run end to end, a
 contributor who is not the author, and `scripts/cons-check.sh` printing
 zero open lines.
 
-- [>] CN96. Ten packages that are not the author's demos (M). → merged into AD14 (external-roadmap.md), Dec 4 2026; its text is kept there.
+- [>] CN96. Ten packages that are not the author's demos (M). → merged into AD14 (end-roadmap.md), Dec 4 2026; its text is kept there.
 
 - [>] CN97. Five examples a newcomer can read and run end to end (M). → moved to end-roadmap.md (open), Dec 4 2026.
 
-- [>] CN98. A launch that can be checked (M). Part of AD12. → merged into AD12 (external-roadmap.md), Dec 4 2026; its text is kept there.
+- [>] CN98. A launch that can be checked (M). Part of AD12. → merged into AD12 (end-roadmap.md), Dec 4 2026; its text is kept there.
 
-- [>] CN99. A contributor who is not the author gets a patch merged (M). → moved to external-roadmap.md (open), Dec 4 2026.
+- [>] CN99. A contributor who is not the author gets a patch merged (M). → moved to end-roadmap.md (open), Dec 4 2026.
 
 - [>] CN100. The weaknesses are measured gone (S). → moved to end-roadmap.md (open), Dec 4 2026.
 
@@ -336,6 +336,6 @@ PL7, BM5 to BM10, CS1 to CS8, LG3, LG4, TL3, TL5, VF3 to VF10, VF12, VF19
 BM9, SL19, VF16, N9 and real hardware (end); EV0, EV3, EV4, EV5, EV12,
 EV25 (evolution); BG183, BG203, BG204, BG228, BG229, BG230, BG235, BG241,
 BG243 to BG245, BG256, BG359, BG366, BG369, BG384, BG431, BG484, BG485
-(bugs); AD12, AD14, J9 (external).
+(bugs); AD12, AD14, J9 (end).
 
 Count on Nov 28 2026: 100 goals, CN1 to CN100, all open.

@@ -165,7 +165,7 @@ type-level:
    inspect with `task_panicked` after `task_run` and exit nonzero, or
    keep the handles and `await` them.
 
-Whether this needs an edition (docs/reference/stability.md): argued no.
+Whether this needs an edition (docs/reference/releases.md): argued no.
 The type system is untouched; no program that compiles today fails to
 compile. The behavioral delta is confined to panics nobody observes,
 and the direction is the one CN74 mandates. If the maintainers decide

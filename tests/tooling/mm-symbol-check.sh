@@ -8,6 +8,8 @@ OUT="${MM_OUT:-build/mm-goals}/symbols"
 mkdir -p "$OUT"
 CC="${CC:-zig cc}"
 export CC
+# MM5: every applicable compiler path runs with IR verification enabled.
+export FID_VERIFY=1
 EXT=""
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXT=.exe ;; esac
 fails=0

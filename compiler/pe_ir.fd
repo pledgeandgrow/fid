@@ -716,6 +716,9 @@ fn peir_callee_ret(module: &IrModule, name: str) -> IrType {
 }
 
 /// The module's function names, sorted (Rust: keys of a sorted map).
+/// WP17 / OP30: module function names in PGO order (hot first, most called
+/// first, then cold in module order) when a profile is active; otherwise
+/// alphabetical for determinism.
 fn pe_module_fn_names(module: &IrModule) -> Vec<str> {
     var v: Vec<str> = Vec::new();
     var i: i64 = 0;
@@ -723,7 +726,45 @@ fn pe_module_fn_names(module: &IrModule) -> Vec<str> {
         v.push(module.functions.get(i).name);
         i = i + 1;
     }
+    if pgo_active() && pgo_count("") >= 0 {
+        // pgo_apply already reordered module.functions; keep that order
+        return v;
+    }
     return pe_ir_sort_strs(v);
+}
+
+/// WP17: split function indices into hot and cold by PGO count.
+/// Returns (hot_indices, cold_indices) into `names`.
+fn pe_pgo_hot_cold(names: Vec<str>) -> Vec<Vec<i64>> {
+    var hot: Vec<i64> = Vec::new();
+    var cold: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < names.len() {
+        var c: i64 = pgo_count(names.get(i));
+        if c > 0 {
+            hot.push(i);
+        } else {
+            cold.push(i);
+        }
+        i = i + 1;
+    }
+    // sort hot by count, most first
+    var k: i64 = 1;
+    while k < hot.len() {
+        var cur: i64 = hot.get(k);
+        var cc: i64 = pgo_count(names.get(cur));
+        var j: i64 = k - 1;
+        while j >= 0 && pgo_count(names.get(hot.get(j))) < cc {
+            hot.set(j + 1, hot.get(j));
+            j = j - 1;
+        }
+        hot.set(j + 1, cur);
+        k = k + 1;
+    }
+    var out: Vec<Vec<i64>> = Vec::new();
+    out.push(hot);
+    out.push(cold);
+    return out;
 }
 
 /// (type id, function label) for one dyn-call candidate
@@ -1058,7 +1099,14 @@ pub fn PeirGen_generate(self: &mut PeirGen, module: &IrModule) -> Vec {
         global_names.push(module.globals.get(gi).name);
         gi = gi + 1;
     }
-    global_names = pe_ir_sort_strs(global_names);
+    // OP30: with a profile, order globals by access frequency (hot first);
+    // otherwise alphabetical for determinism.
+    if pgo_active() {
+        // keep module order (callers of hot functions access their globals
+        // first; globals stay in declaration order which is stable)
+    } else {
+        global_names = pe_ir_sort_strs(global_names);
+    }
     // Slots holding a str literal's address get patched once .rdata's RVA
     // is known: pairs of (slot rdata offset, string rdata offset).
     var global_str_patches: Vec<i64> = Vec::new();

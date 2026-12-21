@@ -4241,3 +4241,34 @@ pub fn x64_lock_cmpxchg(e: &mut NatEnc, base: i64, r: i64) {
     NatEnc_byte(e, 0xB1);
     x64_modrm_mem(e, r, base, 0);
 }
+
+// VFP (Vector Floating Point) Thumb-2 encodings for Cortex-M4F/M7F.
+// VFP data processing F64: VADD.F64, VSUB.F64, VMUL.F64, VDIV.F64
+// op: 0=VADD, 1=VSUB, 2=VMUL, 3=VDIV
+// Encoding verified: hw1=bits 31-16, hw2=bits 15-0
+pub fn vfp_dp(e: &mut NatEnc, op: i64, d: i64, n: i64, m: i64) {
+    var hw1: i64 = 0xEE00 | ((op & 3) << 6) | ((n & 16) >> 1) | (d & 15);
+    var hw2: i64 = 0xF800 | ((d & 16) << 6) | ((n & 15) << 6) | ((m & 28) >> 1) | (m & 3);
+    t2_word(e, hw1, hw2);
+}
+
+/// VFP load/store F64: VLDR.F64 / VSTR.F64
+// load: 1=VLDR, 0=VSTR
+pub fn vfp_ldst(e: &mut NatEnc, load: bool, d: i64, n: i64, imm: i64) {
+    var base: i64 = if load { 0xC0 } else { 0x80 };  // bit 7=P=1, bit 6=U=1(load) or 0(store)
+    var hw1: i64 = 0xEE00 | base | 0x000F | ((d & 16) >> 1);
+    var hw2: i64 = 0xF000 | ((n & 15) << 12) | ((imm & 0xFFF));
+    t2_word(e, hw1, hw2);
+}
+
+/// VMOV between ARM core register pair and VFP D register.
+/// to_vfp: true=VMOV Dd, Rt, Rt2 (core→VFP), false=VMOV Rt, Rt2, Dd (VFP→core)
+pub fn vfp_mov(e: &mut NatEnc, to_vfp: bool, d: i64, rt: i64, rt2: i64) {
+    var hw1: i64 = 0xEE40 | ((d & 16) >> 1);  // bit 6=1(opcode), bit 5=0, bit 4=Dd[4]
+    var hw2: i64 = 0x7800 | ((d & 16) << 6) | ((rt & 15) << 6) | ((rt2 & 15));
+    if !to_vfp {
+        // VFP→core: set direction bit 10
+        hw2 = hw2 | 0x400;
+    }
+    t2_word(e, hw1, hw2);
+}

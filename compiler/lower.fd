@@ -7138,6 +7138,162 @@ fn Lowerer_lower_func_uncached(self: &mut Lowerer, func: Func) {
     self.own_raw_ret = saved_raw;
 }
 
+// --- 0015: runtime gas metering ---------------------------------------------
+
+/// 0015: is this IR function one the typechecker accepted as metered? The
+/// checker names free functions func.name and impl methods Type_method; a
+/// monomorphized or specialized instance carries a "__" suffix on the
+/// checked name.
+fn lw_gas_is_metered(fname: str) -> bool {
+    var gi: i64 = 0;
+    while gi < g_gas_metered.len() {
+        var mn: str = g_gas_metered.get(gi);
+        if fname == mn {
+            return true;
+        }
+        if str_len(fname) > str_len(mn) + 2 && str_starts_with(fname, mn) && str_byte_at(fname, str_len(mn)) == 95 && str_byte_at(fname, str_len(mn) + 1) == 95 {
+            return true;
+        }
+        gi = gi + 1;
+    }
+    return false;
+}
+
+/// 0015: runtime gas metering. A @gas(N) function the typechecker accepted
+/// as metered (g_gas_metered: an own-body unbounded loop, nothing recursive
+/// in the call graph, no hard annotation, FID_GAS_METER on) gets a frame
+/// counter: every loop backedge burns one gas and the function panics
+/// ("gas budget exhausted in <fn>") when the budget runs out. Calls are not
+/// metered: every callee is statically bounded (the typechecker rejects
+/// recursion and unbounded callees), so the loops are the only unbounded
+/// work. Pure IR — the interpreter and every backend get it with no backend
+/// change; a `break` skips the burn of its last iteration and a nested loop
+/// burns at each of its levels.
+fn lw_gas_meter(f: &mut IrFunction) {
+    match f.gas_limit {
+        OptU64::None => {
+            return;
+        }
+        OptU64::Some(_) => {
+        }
+    }
+    if !gas_meter_on() || !lw_gas_is_metered(f.name) {
+        return;
+    }
+    var n: i64 = 0;
+    match f.gas_limit {
+        OptU64::Some(v) => {
+            n = v as i64;
+        }
+        OptU64::None => {
+        }
+    }
+    var saved_cb: i64 = f.current_block_idx;
+    // the counter, initialized to N at the top of the entry block
+    f.current_block_idx = f.entry;
+    var n_val: i64 = IrFunction_emit(f, Inst::ConstInt(n, IrType::I64));
+    var slot: i64 = IrFunction_emit(f, Inst::Alloca(IrType::I64, Region::Stack));
+    var st: i64 = IrFunction_emit(f, Inst::Store(slot, n_val, OptIrType::None));
+    var eblk: BasicBlock = f.blocks.get(f.entry);
+    var elen: i64 = eblk.instructions.len();
+    var ehead: Vec<i64> = Vec::new();
+    ehead.push(n_val);
+    ehead.push(slot);
+    ehead.push(st);
+    var ei: i64 = 0;
+    while ei < elen - 3 {
+        ehead.push(eblk.instructions.get(ei));
+        ei = ei + 1;
+    }
+    eblk.instructions = ehead;
+    f.blocks.set(f.entry, eblk);
+    // burn one gas at every loop backedge: a terminator jumping to its own
+    // block or an earlier one. The original terminator moves to a new block
+    // the exhaustion branch falls through to, and a panic block prints the
+    // budget message and joins that continuation (p_panic does not return;
+    // the trailing Jump keeps the block well-formed, as the bounds checks
+    // do). New blocks are past nblocks, so they are never walked as
+    // backedges themselves.
+    var nblocks: i64 = f.blocks.len();
+    var bi: i64 = 0;
+    while bi < nblocks {
+        var blk: BasicBlock = f.blocks.get(bi);
+        var ilen: i64 = blk.instructions.len();
+        if ilen > 0 {
+            var term_id: i64 = blk.instructions.get(ilen - 1);
+            var tpos: i64 = lw_inst_pos(f, term_id);
+            if tpos >= 0 {
+                var tinst: Inst = f.insts.get(tpos).inst;
+                var backward: bool = false;
+                match tinst {
+                    Inst::Jump(t) => {
+                        if t <= bi {
+                            backward = true;
+                        }
+                    }
+                    Inst::Branch(_, t1, t2) => {
+                        if t1 <= bi || t2 <= bi {
+                            backward = true;
+                        }
+                    }
+                    _ => {
+                    }
+                }
+                if backward {
+                    // the loop's terminator line, for the burn's debug rows
+                    var tline: OptU64 = OptU64::None;
+                    match IrFunction_get_meta(f, term_id) {
+                        OptValueMeta::Some(m) => {
+                            tline = m.source_line;
+                        }
+                        OptValueMeta::None => {
+                        }
+                    }
+                    f.current_block_idx = bi;
+                    var c_val: i64 = IrFunction_emit_line(f, Inst::Load(slot, IrType::I64), tline);
+                    var zero: i64 = IrFunction_emit_line(f, Inst::ConstInt(0, IrType::I64), tline);
+                    var one: i64 = IrFunction_emit_line(f, Inst::ConstInt(1, IrType::I64), tline);
+                    var next: i64 = IrFunction_emit_line(f, Inst::BinOp(BinOp::Sub, c_val, one, IrType::I64), tline);
+                    var over: i64 = IrFunction_emit_line(f, Inst::BinOp(BinOp::LtEq, c_val, zero, IrType::Bool), tline);
+                    var st2: i64 = IrFunction_emit_line(f, Inst::Store(slot, next, OptIrType::None), tline);
+                    var cont_bb: i64 = IrFunction_new_block(f);
+                    f.current_block_idx = cont_bb;
+                    IrFunction_emit_line(f, tinst, tline);
+                    var panic_bb: i64 = IrFunction_new_block(f);
+                    f.current_block_idx = panic_bb;
+                    var msg: i64 = IrFunction_emit_line(f, Inst::ConstStr("gas budget exhausted in " + f.name), tline);
+                    var pargs: Vec<i64> = Vec::new();
+                    pargs.push(msg);
+                    var peff: EffectSet = EffectSet_new();
+                    EffectSet_add(&mut peff, Effect::IO);
+                    var _pc: i64 = IrFunction_emit_line(f, Inst::Call("p_panic", pargs, IrType::Void, peff), tline);
+                    IrFunction_emit_line(f, Inst::Jump(cont_bb), tline);
+                    f.current_block_idx = bi;
+                    var br: i64 = IrFunction_emit_line(f, Inst::Branch(over, panic_bb, cont_bb), tline);
+                    var nblk: BasicBlock = f.blocks.get(bi);
+                    var nhead: Vec<i64> = Vec::new();
+                    var ni: i64 = 0;
+                    while ni < ilen - 1 {
+                        nhead.push(nblk.instructions.get(ni));
+                        ni = ni + 1;
+                    }
+                    nhead.push(c_val);
+                    nhead.push(zero);
+                    nhead.push(one);
+                    nhead.push(next);
+                    nhead.push(over);
+                    nhead.push(st2);
+                    nhead.push(br);
+                    nblk.instructions = nhead;
+                    f.blocks.set(bi, nblk);
+                }
+            }
+        }
+        bi = bi + 1;
+    }
+    f.current_block_idx = saved_cb;
+}
+
 fn Lowerer_lower_func_body(self: &mut Lowerer, func: Func) {
     Lowerer_register_ret_tuple(self, func.ret_ty);
     var ret_ty: IrType = Lowerer_lower_type_sret(self, lw_body_ret_type(func));
@@ -7853,6 +8009,14 @@ fn Lowerer_lower_func_body(self: &mut Lowerer, func: Func) {
             }
         }
     }
+
+    // 0015: runtime gas metering — the IR is complete here; the pass edits
+    // it in place (entry counter, backedge burns, panic blocks) before the
+    // effect recomputation below (the p_panic IO effect must land in
+    // f.effects) and before the module stores its own copy of the function
+    // (IrModule_replace_function_named takes the value: editing
+    // self.current_func after that point edits a copy nothing reads)
+    lw_gas_meter(&mut self.current_func);
 
     // Compute function effects from all instructions
     var func_effects: EffectSet = EffectSet_new();

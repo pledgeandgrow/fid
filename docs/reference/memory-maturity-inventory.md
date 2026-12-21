@@ -4,7 +4,10 @@ Baseline written Dec 5, 2026. This is an inventory of what exists, what owns
 it, what it costs and where memory is still spent. It is not proof that the
 mechanisms themselves are mature: those are the design, prototype and
 integration steps that follow each inventory (MM2+, MM12+, MM22+, MM32+,
-MM52+, MM62+, MM72+, MM82+, MM42+ and MM92+).
+MM52+, MM62+, MM72+, MM82+, MM42+ and MM92+). The compiler's own peak memory
+on big programs — `fid emit compiler/main.fd` at about 5.4 GiB of commit —
+is designed in proposal
+[0011](../proposals/0011-compiler-peak-memory.md).
 
 Method: source inspection of `compiler/*.fd`, the existing inventory scripts
 in `tests/tooling/`, `bench/compile-mem-baseline.txt`, and small probes with

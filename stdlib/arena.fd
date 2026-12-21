@@ -419,30 +419,43 @@ pub fn frame_alloc_count(fa: FrameArena) -> i64 {
 // allocations go into it. Freed at response time. This is how nginx and
 // Tempeh (Rust web framework) achieve GC-like ergonomics without GC.
 //
+// WARNING: C backend only — the arena is a p_arena_save/restore mark and
+// only `fid ccompile` implements it. Under `fid run` the save returns 0 and
+// the restore is a no-op (the program owns what it allocates); `fid emit`
+// has no native implementation. http_request_arena_free rolls the C
+// allocator back to the mark, so EVERY allocation inside the window — the
+// managed strings http_parse_request_arena and http_build_response_arena
+// return included — is gone afterwards: never use or return arena-window
+// data after the free. Build what you return after freeing, or keep the
+// response path out of a window (http.fd's Phase 15.1 notes show both
+// patterns). http.fd defines this same API; use one module, not both.
+//
 // Usage:
 //   use arena;
 //   use http;
 //
 //   pub fn handle_request(raw: str) -> str {
-//     var ra = http_request_arena_new();
-//     var req = http_parse_request_arena(ra, raw);
-//     var resp = http_build_response_arena(ra, 200, "text/plain", "Hello!");
-//     http_request_arena_free(ra);
-//     return resp;
+//     // No window around the response path: a managed value has to
+//     // outlive the handler, and a rollback would dangle it.
+//     var req = parse_request(raw);
+//     return build_response(200, "text/plain", "Hello!");
 //   }
 
 /// HTTP request arena handle — an arena mark for save/restore.
-/// All allocations within a request use this arena.
+/// WARNING: C backend only; nothing allocated inside the window survives
+/// http_request_arena_free, managed values included (see above).
 type http_request_arena = i64;
 /// Create a new HTTP request arena. Returns a mark for later restore.
-/// All allocations made via http_request_alloc will be freed when
-/// http_request_arena_free is called.
+/// On the C backend, http_request_arena_free rolls back everything
+/// allocated after this mark. Under `fid run` the mark is a no-op;
+/// `fid emit` has no implementation.
 pub fn http_request_arena_new() -> http_request_arena {
     return p_arena_save();
 }
 
 /// Allocate `size` bytes within an HTTP request arena.
-/// The memory is freed when http_request_arena_free is called.
+/// On the C backend the block is rolled back by http_request_arena_free;
+/// under `fid run` the program owns the block and must p_free it.
 pub fn http_request_alloc(_arena: http_request_arena, size: i64) -> i64 {
     // SAFETY: p_malloc only allocates a fresh size-byte block and returns
     // its address as a plain i64; nothing is read or written through it.
@@ -451,8 +464,10 @@ pub fn http_request_alloc(_arena: http_request_arena, size: i64) -> i64 {
     }
 }
 
-/// Free an HTTP request arena. All allocations made via http_request_alloc
-/// are freed at once. Call this after the response has been sent.
+/// Free an HTTP request arena. On the C backend this rolls the allocator
+/// back to the mark: every allocation since http_request_arena_new is gone,
+/// managed strings returned inside the window included. Under `fid run` it
+/// is a no-op. Call this after the last use of arena-window data.
 pub fn http_request_arena_free(arena: http_request_arena) -> void {
     p_arena_restore(arena);
 }

@@ -1,7 +1,7 @@
 #!/bin/bash
 # rl22-release-run.sh — the RL22 release run and its record (own-backend
 # roadmap RL22: a release ships only when the C path and our own backend
-# agree on the suite; docs/reference/releasing.md step 2).
+# agree on the suite; docs/reference/releases.md step 2).
 #
 # 1. `AGREE=1 scripts/suite-all.sh` with $FID on every lane this host runs
 #    (or the lanes given), the whole suite unless TESTS is set;

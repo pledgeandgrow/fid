@@ -1270,7 +1270,9 @@ guard  = "guard" expr "=>" (block | statement)
   `Vec` (elements), an array (elements) or a `HashMap` (keys).
   `for i, x in v` also gives `i` the iteration count from 0 (an i64).
   A `str` is none of these: `for c in s` is a type error; its bytes are
-  `for b in str_bytes(s)` (`test_cn18_for_str_fail.fd`).
+  `for b in str_bytes(s)` (`test_cn18_for_str_fail.fd`). `str_bytes` returns
+  the bytes as `Vec<i64>`; `str_bytes_u8` the same bytes packed as `Vec<u8>`,
+  one per element — for scanning a large text (`test_str_bytes_bulk.fd`).
 - Changing the `Vec` a `for` loop walks is an error
   (`test_iter_invalidation_fail.fd`).
 - A loop can carry a label, `'outer: loop`, `'outer: while` or `'outer: for`;
@@ -1543,6 +1545,10 @@ before):
   |---|---|---|
   | `fid run` | 20,000 nested calls by default; `--max-recursion N` sets it, `0` removes it | `Panic: Recursion depth limit (N) exceeded ...`, then (with `0`) the host stack: `Panic: Stack overflow` |
   | `ccompile`, `emit`, `--nat`, Linux targets | as deep as the thread's stack holds (10,000 frames of a small function fit, the test below) | `Panic: Stack overflow` |
+| `fid run --fast` | skips 21 heavy iropt passes (`inline`,`fold`,`dce`,`tailcall`,`gvn`,`licm`,`iv`,`promote`,`sccp`,`spec`,`devirt`,`gconst`,`dse`,`dalloca`,`tagcse`,`simplify`,`branchfold`,`branchfacts`,`ipcp`,`closuredevirt`,`hofspec`,`dynspec`,`fielddevirt`,`soleown`,`vecsroa`) | same as without `--fast`; builds 2-3x faster; meant for iterative editing |
+| `fid run --watch` | recompiles and reloads the module on every source change (in-process hot reload) | same as without `--watch`; `--watch-interval N` sets the poll interval in ms (default 500) |
+
+
 
   `tests/bootstrap/test_cn80_deep_recursion.fd` recurses 10,000 deep with the
   same result on every backend. A memory fault in
@@ -2481,7 +2487,7 @@ A `str`'s methods are these functions with the string first (`s.trim()` is
 `str_contains`, `str_starts_with`, `str_ends_with`, `str_trim`,
 `str_trim_start`, `str_trim_end`, `str_split`, `str_split_char`, `str_lines`,
 `str_replace`, `str_repeat`, `str_to_upper`, `str_to_lower`, `str_parse_int`,
-`str_parse_hex`, `str_parse_float`, `str_bytes`, `str_from_bytes`, and others;
+`str_parse_hex`, `str_parse_float`, `str_bytes`, `str_bytes_u8`, `str_from_bytes`, and others;
 the module `string` adds `str_join` and more. `StringBuilder` builds strings
 (`StringBuilder::new()`, `append_str`, `to_str`; `test_method_concat.fd`).
 

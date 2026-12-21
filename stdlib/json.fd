@@ -674,26 +674,28 @@ fn j_hex4(c: i64) -> str {
 ///   println(lit);
 ///   assert_eq(lit, "\"say \\\"hi\\\"\"");
 pub fn json_string(s: str) -> str {
-    var out: str = "\"";
+    var sb: StringBuilder = StringBuilder::new();
+    sb.append_str("\"");
     var i: i64 = 0;
     while i < str_len(s) {
         var c: i64 = str_byte_at(s, i);
         if c == 34 || c == 92 {
-            out = out + "\\" + str_slice(s, i, i + 1);
+            sb.append_str("\\" + str_slice(s, i, i + 1));
         } else if c == 10 {
-            out = out + "\\n";
+            sb.append_str("\\n");
         } else if c == 13 {
-            out = out + "\\r";
+            sb.append_str("\\r");
         } else if c == 9 {
-            out = out + "\\t";
+            sb.append_str("\\t");
         } else if c < 32 {
-            out = out + j_hex4(c);
+            sb.append_str(j_hex4(c));
         } else {
-            out = out + str_slice(s, i, i + 1);
+            sb.append_str(str_slice(s, i, i + 1));
         }
         i = i + 1;
     }
-    return out + "\"";
+    sb.append_str("\"");
+    return sb.to_str();
 }
 
 /// Decode a JSON string literal (with surrounding quotes) to plain text.
@@ -707,12 +709,12 @@ pub fn json_unescape(lit: str) -> str {
     if n < 2 || str_byte_at(lit, 0) != 34 || str_byte_at(lit, n - 1) != 34 {
         return lit;
     }
-    var out: str = "";
+    var sb: StringBuilder = StringBuilder::new();
     var i: i64 = 1;
     while i < n - 1 {
         var c: i64 = str_byte_at(lit, i);
         if c != 92 {
-            out = out + str_slice(lit, i, i + 1);
+            sb.append_str(str_slice(lit, i, i + 1));
             i = i + 1;
             continue;
         }
@@ -722,15 +724,15 @@ pub fn json_unescape(lit: str) -> str {
         }
         var e: i64 = str_byte_at(lit, i);
         if e == 110 {
-            out = out + "\n";
+            sb.append_str("\n");
         } else if e == 116 {
-            out = out + "\t";
+            sb.append_str("\t");
         } else if e == 114 {
-            out = out + "\r";
+            sb.append_str("\r");
         } else if e == 98 {
-            out = out + char_to_str(8);
+            sb.append_char(8);
         } else if e == 102 {
-            out = out + char_to_str(12);
+            sb.append_char(12);
         } else if e == 117 {
             // \uXXXX — hex codepoint, encode as UTF-8
             var cp: i64 = 0;
@@ -793,13 +795,13 @@ pub fn json_unescape(lit: str) -> str {
             }
             // byte-exact on every backend (utf8_encode goes through
             // char_to_str for cp < 256, which is one raw byte on C/PE)
-            out = out + enc_bytes_to_str(utf8_encode_bytes(cp));
+            sb.append_str(enc_bytes_to_str(utf8_encode_bytes(cp)));
         } else {
-            out = out + str_slice(lit, i, i + 1);
+            sb.append_str(str_slice(lit, i, i + 1));
         }
         i = i + 1;
     }
-    return out;
+    return sb.to_str();
 }
 
 // ─── Accessors (panic on invalid input, like the old builtins) ──────────
@@ -921,7 +923,7 @@ pub fn json_pretty(s: str) -> str {
         panic("json_pretty: invalid JSON");
     }
     var src: str = j_canon(s, 0);
-    var out: str = "";
+    var sb: StringBuilder = StringBuilder::new();
     var ind: i64 = 0;
     var in_str: bool = false;
     var i: i64 = 0;
@@ -930,7 +932,7 @@ pub fn json_pretty(s: str) -> str {
         if in_str && c == 92 {
             // copy an escape pair whole, so "\\" before a quote is not
             // mistaken for an escaped quote
-            out = out + str_slice(src, i, i + 2);
+            sb.append_str(str_slice(src, i, i + 2));
             i = i + 2;
             continue;
         }
@@ -940,37 +942,42 @@ pub fn json_pretty(s: str) -> str {
         if !in_str {
             if (c == 123 || c == 91) && i + 1 < str_len(src) && (str_byte_at(src, i + 1) == 125 || str_byte_at(src, i + 1) == 93) {
                 // empty {} / []
-                out = out + str_slice(src, i, i + 2);
+                sb.append_str(str_slice(src, i, i + 2));
                 i = i + 2;
                 continue;
             }
             if c == 123 || c == 91 {
                 ind = ind + 1;
-                out = out + str_slice(src, i, i + 1) + "\n" + j_ind(ind);
+                sb.append_str(str_slice(src, i, i + 1));
+                sb.append_str("\n");
+                sb.append_str(j_ind(ind));
                 i = i + 1;
                 continue;
             }
             if c == 125 || c == 93 {
                 ind = ind - 1;
-                out = out + "\n" + j_ind(ind) + str_slice(src, i, i + 1);
+                sb.append_str("\n");
+                sb.append_str(j_ind(ind));
+                sb.append_str(str_slice(src, i, i + 1));
                 i = i + 1;
                 continue;
             }
             if c == 44 {
-                out = out + ",\n" + j_ind(ind);
+                sb.append_str(",\n");
+                sb.append_str(j_ind(ind));
                 i = i + 1;
                 continue;
             }
             if c == 58 {
-                out = out + ": ";
+                sb.append_str(": ");
                 i = i + 1;
                 continue;
             }
         }
-        out = out + str_slice(src, i, i + 1);
+        sb.append_str(str_slice(src, i, i + 1));
         i = i + 1;
     }
-    return out;
+    return sb.to_str();
 }
 
 /// Build a JSON object from a key and raw JSON value. Returns {"key":value}.

@@ -808,38 +808,8 @@ tier 1) is the one worth having before 1.0.
 
 ### Track PL — Platforms (competitive)
 
-- [~] PL2. Tier 1: Windows x64, Linux x64, macOS ARM64, Linux ARM64 (release F4–F8)
-      Nov 22 audit: the three Nov 22 blocker fixes are in the tree
-      (cross-test HOST_ARCH; native_debugger PTRACE_GETREGSET;
-      pe_win_stat st_dev/st_ino). Precise gap: a green tier1.yml run has
-      never happened (33 runs: 30 cancelled, 2 failed, 0 success) and
-      macOS ARM64's self-hosted fid dies in the 3-stage fixpoint
-      (CB8/2g.79) — the single blocker also behind PL7 and PL6's iOS.
-      (XL).
-      Nov 17: scripts/tier1.sh (lanes, expected-fail, binaries) per
-      platform; .github/workflows/tier1.yml on windows-latest,
-      ubuntu-latest, ubuntu-24.04-arm, macos-15; scripts/lane-skips.txt
-      for tests a target cannot run; dynamic binaries without a qemu
-      loader are SKIP; bin-target-check.py fails runtime names imported
-      from a shared library (docs/reference/tier-checks.md). Left: green
-      full runs on all four (validation run and CI).
-      Nov 22: two blockers fixed on this machine. pl2-lane-skips-check
-      failed on a real aarch64 host (ubuntu-24.04-arm): cross-test.sh
-      dropped the qemu runner on `uname -m`, ignoring HOST_ARCH, so the
-      stand-in ELFs were exec'd directly (rc 126); the runner now follows
-      HOST_ARCH and the check forces x86_64 — PASS in WSL. A smoke tier1
-      (c and pe lanes PASS on Windows) exposed an `--nat` lane bug:
-      fs_copy_file onto itself returned 0 and emptied the file —
-      pe_win_stat never filled st_dev/st_ino, so pe_zc_same_file always
-      said different files; pe_win_stat now fills them through
-      GetFileInformationByHandle (import slot 80); `self: 27 true` on
-      the --nat lane with a fid-dev rebuilt with the new import, and
-      the focused tier1 lane passes. Third blocker: the arm64 runner
-      itself failed cargo build — src/native_debugger.rs used the
-      x86-only PTRACE_GETREGS; it now uses PTRACE_GETREGSET/NT_PRSTATUS
-      on aarch64 (cargo check --target aarch64-unknown-linux-gnu PASS,
-      in the worktree). Left: green full runs
-      on all four; macos-arm64 has no machine here (CI's macos-15).
+- [>] PL2. Tier 1: Windows x64, Linux x64, macOS ARM64, Linux ARM64 (release F4–F8) → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
+
 - [~] PL3. Tier 2: Windows ARM64, macOS x64, FreeBSD, RISC-V (L).
       Nov 22 audit: all four targets build and pass bin-target-check; 7
       riscv64 binaries ran under qemu matching `fid run` (Nov 21).

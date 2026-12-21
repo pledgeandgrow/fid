@@ -15,31 +15,31 @@ bound; whether the tests pass on each backend is
 
 | | |
 |---|---|
-| Modules (`stdlib/*.fd`) | 459 |
-| Imported by at least one test | 454 |
-| Imported by no test | 5 |
-| Public functions | 12008 |
-| Called by a test that imports the module | 8252 (68.7%) |
-| Modules where tests call under half the public functions | 66 |
+| Modules (`stdlib/*.fd`) | 468 |
+| Imported by at least one test | 464 |
+| Imported by no test | 4 |
+| Public functions | 12409 |
+| Called by a test that imports the module | 8488 (68.4%) |
+| Modules where tests call under half the public functions | 63 |
 
 ## Largest modules where no test calls half of the public functions
 
 | Module | Tests | Pub fns | Called | Percent |
 |---|---:|---:|---:|---:|
-| core | 5213 | 335 | 152 | 45.4% |
+| core | 5461 | 355 | 155 | 43.7% |
 | units | 6 | 141 | 18 | 12.8% |
-| ros2_msg | 1 | 83 | 27 | 32.5% |
+| wide | 1 | 124 | 26 | 21.0% |
+| ros2_msg | 2 | 83 | 27 | 32.5% |
 | aarch64_sys | 1 | 78 | 36 | 46.2% |
 | exi | 2 | 74 | 33 | 44.6% |
+| vec | 324 | 59 | 8 | 13.6% |
 | ext4 | 1 | 53 | 26 | 49.1% |
-| nn_module | 7 | 48 | 21 | 43.8% |
-| python | 1 | 47 | 16 | 34.0% |
+| nn_module | 10 | 48 | 23 | 47.9% |
 | fat32 | 1 | 45 | 17 | 37.8% |
-| rsa | 3 | 45 | 16 | 35.6% |
 
-## Modules no test imports (5), largest first
+## Modules no test imports (4), largest first
 
-png (6), jpeg (4), unicode_data (4), brotli_dict (3), blas_cblas (0)
+onnx_gen (14), unicode_data (4), brotli_dict (3), blas_cblas (0)
 
 ## Every module
 
@@ -48,7 +48,8 @@ png (6), jpeg (4), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | aarch64_sys | 1 | 78 | 36 | 46.2% |
 | acme | 1 | 24 | 9 | 37.5% |
 | acpi | 3 | 16 | 7 | 43.8% |
-| activations | 18 | 42 | 33 | 78.6% |
+| act_checkpoint | 1 | 18 | 6 | 33.3% |
+| activations | 20 | 42 | 33 | 78.6% |
 | adc | 1 | 29 | 25 | 86.2% |
 | aes_gcm | 2 | 5 | 5 | 100.0% |
 | ahci | 1 | 37 | 24 | 64.9% |
@@ -60,9 +61,11 @@ png (6), jpeg (4), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | apic | 2 | 37 | 32 | 86.5% |
 | app_lifecycle | 1 | 18 | 13 | 72.2% |
 | apriltag | 1 | 13 | 9 | 69.2% |
-| arena | 2 | 26 | 6 | 23.1% |
+| arc_str | 1 | 4 | 4 | 100.0% |
+| arc_vec | 2 | 9 | 4 | 44.4% |
+| arena | 3 | 26 | 6 | 23.1% |
 | argon2 | 1 | 7 | 6 | 85.7% |
-| args | 18 | 26 | 13 | 50.0% |
+| args | 20 | 26 | 13 | 50.0% |
 | arinc | 3 | 37 | 35 | 94.6% |
 | arrow | 1 | 7 | 3 | 42.9% |
 | asn1 | 5 | 48 | 27 | 56.2% |
@@ -82,7 +85,7 @@ png (6), jpeg (4), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | bits | 3 | 24 | 9 | 37.5% |
 | bitset | 1 | 26 | 23 | 88.5% |
 | blake3 | 3 | 8 | 7 | 87.5% |
-| blas | 2 | 20 | 11 | 55.0% |
+| blas | 6 | 24 | 17 | 70.8% |
 | blas_cblas | 0 | 0 | 0 | - |
 | ble | 1 | 63 | 42 | 66.7% |
 | bms | 1 | 24 | 24 | 100.0% |
@@ -106,18 +109,18 @@ png (6), jpeg (4), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | clinical | 1 | 20 | 19 | 95.0% |
 | coap | 4 | 56 | 39 | 69.6% |
 | cobol | 1 | 22 | 15 | 68.2% |
-| collections | 2 | 102 | 59 | 57.8% |
+| collections | 3 | 102 | 59 | 57.8% |
 | collision_broad | 1 | 12 | 12 | 100.0% |
 | complex | 4 | 28 | 26 | 92.9% |
 | compress | 15 | 19 | 18 | 94.7% |
 | config | 4 | 10 | 8 | 80.0% |
-| conv | 2 | 26 | 26 | 100.0% |
+| conv | 3 | 26 | 26 | 100.0% |
 | cookie | 2 | 24 | 21 | 87.5% |
-| core | 5213 | 335 | 152 | 45.4% |
+| core | 5461 | 355 | 155 | 43.7% |
 | cortex_m | 1 | 50 | 28 | 56.0% |
 | crc | 1 | 27 | 20 | 74.1% |
 | crdt | 1 | 47 | 42 | 89.4% |
-| crypto | 22 | 11 | 8 | 72.7% |
+| crypto | 23 | 11 | 8 | 72.7% |
 | crypto_bind | 3 | 14 | 14 | 100.0% |
 | crypto_bind_rsa | 1 | 11 | 8 | 72.7% |
 | crypto_bind_unix | 3 | 14 | 14 | 100.0% |
@@ -125,13 +128,14 @@ png (6), jpeg (4), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | csv | 4 | 17 | 16 | 94.1% |
 | d3d12 | 1 | 45 | 26 | 57.8% |
 | data | 1 | 14 | 7 | 50.0% |
+| dataset | 2 | 51 | 34 | 66.7% |
 | datetime | 9 | 46 | 27 | 58.7% |
 | db | 8 | 23 | 12 | 52.2% |
-| dds | 2 | 36 | 34 | 94.4% |
+| dds | 3 | 36 | 34 | 94.4% |
 | decimal | 4 | 20 | 12 | 60.0% |
 | deep_link | 1 | 15 | 11 | 73.3% |
 | derive_json | 1 | 13 | 13 | 100.0% |
-| determinism | 2 | 16 | 5 | 31.2% |
+| determinism | 4 | 16 | 8 | 50.0% |
 | dhcp | 1 | 26 | 20 | 76.9% |
 | dialogue | 1 | 20 | 14 | 70.0% |
 | diff | 1 | 6 | 6 | 100.0% |
@@ -160,27 +164,30 @@ png (6), jpeg (4), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | ext4 | 1 | 53 | 26 | 49.1% |
 | fat32 | 1 | 45 | 17 | 37.8% |
 | fdt | 1 | 12 | 4 | 33.3% |
-| file | 19 | 16 | 9 | 56.2% |
+| file | 20 | 16 | 9 | 56.2% |
 | fixed_point | 2 | 44 | 23 | 52.3% |
 | flash | 1 | 18 | 14 | 77.8% |
+| flash_attn | 1 | 9 | 7 | 77.8% |
 | flowfield | 1 | 13 | 7 | 53.8% |
 | fmt | 3 | 23 | 8 | 34.8% |
 | font | 1 | 11 | 2 | 18.2% |
 | forecast | 1 | 19 | 15 | 78.9% |
 | framebuffer | 1 | 26 | 18 | 69.2% |
 | framing | 1 | 12 | 10 | 83.3% |
-| fs | 57 | 67 | 63 | 94.0% |
+| fs | 66 | 67 | 63 | 94.0% |
+| fused | 2 | 11 | 11 | 100.0% |
 | fuzz | 1 | 28 | 16 | 57.1% |
-| game | 2 | 25 | 16 | 64.0% |
+| game | 3 | 25 | 17 | 68.0% |
 | gameloop | 1 | 10 | 10 | 100.0% |
 | gamepad | 1 | 25 | 20 | 80.0% |
 | gcode | 1 | 18 | 12 | 66.7% |
 | geolocation | 1 | 27 | 22 | 81.5% |
-| gguf | 2 | 24 | 10 | 41.7% |
+| gguf | 4 | 24 | 14 | 58.3% |
 | gl | 1 | 23 | 1 | 4.3% |
 | gltf | 2 | 12 | 7 | 58.3% |
 | goap | 1 | 16 | 12 | 75.0% |
 | gpio | 1 | 43 | 23 | 53.5% |
+| grad_rules | 1 | 59 | 52 | 88.1% |
 | graphql | 1 | 8 | 7 | 87.5% |
 | grid | 2 | 28 | 28 | 100.0% |
 | grpc | 2 | 28 | 26 | 92.9% |
@@ -195,11 +202,11 @@ png (6), jpeg (4), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | hpke | 1 | 23 | 14 | 60.9% |
 | html | 2 | 23 | 17 | 73.9% |
 | http | 26 | 43 | 20 | 46.5% |
-| http2 | 8 | 72 | 50 | 69.4% |
+| http2 | 9 | 72 | 50 | 69.4% |
 | http2_tls | 1 | 9 | 2 | 22.2% |
 | http3 | 4 | 24 | 17 | 70.8% |
 | http3_udp | 3 | 8 | 7 | 87.5% |
-| http_client | 9 | 9 | 6 | 66.7% |
+| http_client | 8 | 9 | 6 | 66.7% |
 | https | 1 | 5 | 3 | 60.0% |
 | i18n | 1 | 16 | 11 | 68.8% |
 | i2c | 2 | 45 | 30 | 66.7% |
@@ -210,39 +217,38 @@ png (6), jpeg (4), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | image | 5 | 21 | 14 | 66.7% |
 | imap | 1 | 38 | 21 | 55.3% |
 | imu | 1 | 21 | 18 | 85.7% |
-| infer | 2 | 9 | 7 | 77.8% |
+| infer | 4 | 9 | 7 | 77.8% |
 | ini | 2 | 12 | 9 | 75.0% |
 | initrd | 1 | 12 | 7 | 58.3% |
 | input | 1 | 33 | 21 | 63.6% |
 | io | 12 | 59 | 37 | 62.7% |
 | ipc | 1 | 28 | 23 | 82.1% |
 | iso15118 | 1 | 65 | 54 | 83.1% |
-| iter | 2 | 38 | 5 | 13.2% |
 | jinja | 12 | 11 | 7 | 63.6% |
-| jni | 1 | 46 | 36 | 78.3% |
+| jni | 3 | 46 | 37 | 80.4% |
 | jobs | 1 | 25 | 24 | 96.0% |
 | jose | 5 | 50 | 32 | 64.0% |
-| jpeg | 0 | 4 | 0 | 0.0% |
-| json | 138 | 51 | 51 | 100.0% |
+| jpeg | 2 | 4 | 2 | 50.0% |
+| json | 142 | 51 | 51 | 100.0% |
 | jsonschema | 2 | 2 | 2 | 100.0% |
-| kalman | 1 | 13 | 10 | 76.9% |
+| kalman | 2 | 13 | 12 | 92.3% |
 | kdf | 6 | 14 | 10 | 71.4% |
 | kinematics | 1 | 17 | 12 | 70.6% |
 | kv_cache | 5 | 22 | 19 | 86.4% |
 | learn | 1 | 41 | 33 | 80.5% |
 | lidar | 2 | 15 | 9 | 60.0% |
-| llm | 14 | 21 | 14 | 66.7% |
+| llm | 19 | 28 | 24 | 85.7% |
 | log | 4 | 28 | 19 | 67.9% |
 | log_compact | 1 | 17 | 10 | 58.8% |
 | lorawan | 2 | 37 | 29 | 78.4% |
 | losses | 13 | 22 | 22 | 100.0% |
 | lp_solver | 2 | 12 | 10 | 83.3% |
-| lqr | 4 | 34 | 21 | 61.8% |
+| lqr | 5 | 34 | 23 | 67.6% |
 | lr_schedule | 4 | 18 | 16 | 88.9% |
 | lwm2m | 2 | 43 | 24 | 55.8% |
 | markdown | 2 | 6 | 3 | 50.0% |
 | matchmaking | 1 | 48 | 38 | 79.2% |
-| math | 68 | 65 | 53 | 81.5% |
+| math | 77 | 65 | 53 | 81.5% |
 | matter | 1 | 50 | 40 | 80.0% |
 | mavlink | 2 | 32 | 21 | 65.6% |
 | md5 | 1 | 3 | 3 | 100.0% |
@@ -256,7 +262,7 @@ png (6), jpeg (4), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | middleware | 1 | 32 | 30 | 93.8% |
 | migrate | 1 | 11 | 9 | 81.8% |
 | mime | 2 | 12 | 11 | 91.7% |
-| ml_oracle | 124 | 33 | 30 | 90.9% |
+| ml_oracle | 135 | 33 | 30 | 90.9% |
 | mmap | 1 | 16 | 15 | 93.8% |
 | modbus | 3 | 26 | 18 | 69.2% |
 | model_audit | 1 | 13 | 7 | 53.8% |
@@ -272,16 +278,16 @@ png (6), jpeg (4), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | mysql | 5 | 55 | 38 | 69.1% |
 | mysql_db | 2 | 13 | 8 | 61.5% |
 | navmesh | 1 | 14 | 14 | 100.0% |
-| net | 9 | 42 | 33 | 78.6% |
+| net | 10 | 42 | 33 | 78.6% |
 | netcode | 1 | 26 | 23 | 88.5% |
 | nfc | 1 | 21 | 18 | 85.7% |
 | nmea | 1 | 20 | 14 | 70.0% |
 | nn_attention | 5 | 32 | 22 | 68.8% |
-| nn_init | 15 | 31 | 26 | 83.9% |
-| nn_layers | 3 | 182 | 156 | 85.7% |
-| nn_module | 7 | 48 | 21 | 43.8% |
+| nn_init | 16 | 31 | 26 | 83.9% |
+| nn_layers | 6 | 182 | 156 | 85.7% |
+| nn_module | 10 | 48 | 23 | 47.9% |
 | nn_reg | 4 | 17 | 15 | 88.2% |
-| nn_transformer | 1 | 30 | 26 | 86.7% |
+| nn_transformer | 2 | 30 | 26 | 86.7% |
 | noise | 1 | 5 | 2 | 40.0% |
 | noise_proto | 2 | 22 | 11 | 50.0% |
 | npy | 5 | 24 | 18 | 75.0% |
@@ -292,8 +298,9 @@ png (6), jpeg (4), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | ocpp | 1 | 27 | 18 | 66.7% |
 | odometry | 1 | 21 | 18 | 85.7% |
 | onewire | 1 | 40 | 28 | 70.0% |
-| onnx | 3 | 14 | 9 | 64.3% |
-| onnx_run | 2 | 2 | 1 | 50.0% |
+| onnx | 4 | 14 | 11 | 78.6% |
+| onnx_gen | 0 | 14 | 0 | 0.0% |
+| onnx_run | 3 | 2 | 1 | 50.0% |
 | op_profile | 2 | 24 | 18 | 75.0% |
 | opcua | 2 | 127 | 82 | 64.6% |
 | openadr | 1 | 16 | 13 | 81.2% |
@@ -307,9 +314,9 @@ png (6), jpeg (4), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | ota | 1 | 24 | 23 | 95.8% |
 | packet | 1 | 49 | 30 | 61.2% |
 | pagetable | 1 | 25 | 14 | 56.0% |
-| parallel | 3 | 10 | 9 | 90.0% |
-| parquet | 1 | 19 | 7 | 36.8% |
-| particle_filter | 1 | 25 | 16 | 64.0% |
+| parallel | 6 | 17 | 15 | 88.2% |
+| parquet | 2 | 19 | 10 | 52.6% |
+| particle_filter | 2 | 25 | 16 | 64.0% |
 | particles | 1 | 9 | 8 | 88.9% |
 | path | 6 | 17 | 17 | 100.0% |
 | pcap | 1 | 16 | 10 | 62.5% |
@@ -319,11 +326,11 @@ png (6), jpeg (4), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | physics | 2 | 25 | 14 | 56.0% |
 | physics3d | 1 | 16 | 16 | 100.0% |
 | pid | 1 | 15 | 13 | 86.7% |
-| planner | 1 | 37 | 22 | 59.5% |
+| planner | 2 | 37 | 23 | 62.2% |
 | plc | 1 | 14 | 13 | 92.9% |
 | plot | 8 | 39 | 29 | 74.4% |
 | pmm | 1 | 24 | 9 | 37.5% |
-| png | 0 | 6 | 0 | 0.0% |
+| png | 2 | 6 | 4 | 66.7% |
 | pointcloud | 3 | 15 | 12 | 80.0% |
 | postgres | 7 | 48 | 27 | 56.2% |
 | postgres_db | 2 | 3 | 2 | 66.7% |
@@ -340,7 +347,9 @@ png (6), jpeg (4), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | push | 1 | 25 | 22 | 88.0% |
 | pv_model | 1 | 23 | 19 | 82.6% |
 | pwm | 1 | 24 | 20 | 83.3% |
-| python | 1 | 47 | 16 | 34.0% |
+| python | 2 | 79 | 47 | 59.5% |
+| qinfer | 3 | 21 | 13 | 61.9% |
+| qmatmul | 2 | 16 | 10 | 62.5% |
 | qpack | 2 | 11 | 7 | 63.6% |
 | qr | 1 | 31 | 17 | 54.8% |
 | quant | 4 | 4 | 4 | 100.0% |
@@ -348,22 +357,21 @@ png (6), jpeg (4), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | queue | 2 | 12 | 9 | 75.0% |
 | quic | 12 | 33 | 25 | 75.8% |
 | quic_conn | 9 | 48 | 41 | 85.4% |
-| quic_frame | 11 | 14 | 12 | 85.7% |
+| quic_frame | 12 | 14 | 12 | 85.7% |
 | quic_tls | 10 | 11 | 6 | 54.5% |
 | quic_udp | 6 | 9 | 9 | 100.0% |
 | ramfs | 5 | 18 | 18 | 100.0% |
-| random | 4 | 21 | 6 | 28.6% |
+| random | 6 | 21 | 10 | 47.6% |
 | raycast | 1 | 11 | 11 | 100.0% |
 | rc | 1 | 10 | 10 | 100.0% |
 | redis | 3 | 57 | 29 | 50.9% |
 | regex | 13 | 20 | 20 | 100.0% |
 | regmap | 6 | 40 | 26 | 65.0% |
 | replay | 1 | 21 | 7 | 33.3% |
-| result | 1 | 18 | 6 | 33.3% |
 | retrieval | 1 | 8 | 8 | 100.0% |
 | ringbuf | 1 | 20 | 18 | 90.0% |
 | riscv_csr | 1 | 72 | 51 | 70.8% |
-| ros2_msg | 1 | 83 | 27 | 32.5% |
+| ros2_msg | 2 | 83 | 27 | 32.5% |
 | router | 1 | 23 | 16 | 69.6% |
 | rsa | 3 | 45 | 16 | 35.6% |
 | rtc | 1 | 28 | 23 | 82.1% |
@@ -394,13 +402,13 @@ png (6), jpeg (4), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | share | 1 | 18 | 17 | 94.4% |
 | sigmatch | 1 | 6 | 4 | 66.7% |
 | signal | 1 | 5 | 4 | 80.0% |
-| simd | 8 | 56 | 39 | 69.6% |
+| simd | 11 | 79 | 40 | 50.6% |
 | skel | 1 | 15 | 2 | 13.3% |
 | slab | 1 | 5 | 3 | 60.0% |
-| slice | 1 | 9 | 9 | 100.0% |
+| slice | 2 | 9 | 9 | 100.0% |
 | smp | 1 | 21 | 18 | 85.7% |
 | smtp | 3 | 26 | 23 | 88.5% |
-| sort | 2 | 17 | 5 | 29.4% |
+| sort | 2 | 16 | 4 | 25.0% |
 | spatial_audio | 1 | 25 | 20 | 80.0% |
 | special | 7 | 86 | 86 | 100.0% |
 | spi | 2 | 45 | 32 | 71.1% |
@@ -417,7 +425,7 @@ png (6), jpeg (4), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | steering | 1 | 24 | 21 | 87.5% |
 | storage | 1 | 14 | 14 | 100.0% |
 | streaming | 2 | 15 | 10 | 66.7% |
-| string | 342 | 56 | 33 | 58.9% |
+| string | 351 | 59 | 33 | 55.9% |
 | sunspec | 2 | 16 | 8 | 50.0% |
 | svd | 1 | 6 | 4 | 66.7% |
 | swift | 1 | 20 | 20 | 100.0% |
@@ -427,20 +435,21 @@ png (6), jpeg (4), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | syscall_abi | 1 | 28 | 20 | 71.4% |
 | tar | 2 | 16 | 12 | 75.0% |
 | tariff | 1 | 15 | 14 | 93.3% |
-| task | 82 | 31 | 18 | 58.1% |
+| task | 91 | 32 | 19 | 59.4% |
 | tcp_local | 3 | 2 | 2 | 100.0% |
 | tcpip | 2 | 39 | 24 | 61.5% |
 | template | 2 | 8 | 2 | 25.0% |
-| tensor | 85 | 34 | 34 | 100.0% |
+| tensor | 132 | 59 | 43 | 72.9% |
 | tensor_index | 13 | 40 | 38 | 95.0% |
 | tensorcore | 5 | 96 | 60 | 62.5% |
 | term | 1 | 58 | 53 | 91.4% |
 | terrain | 1 | 17 | 3 | 17.6% |
 | test | 3 | 41 | 36 | 87.8% |
+| tflite | 1 | 16 | 5 | 31.2% |
 | thermal | 1 | 30 | 27 | 90.0% |
 | tiled | 2 | 16 | 14 | 87.5% |
 | tilemap | 3 | 20 | 13 | 65.0% |
-| time | 22 | 32 | 32 | 100.0% |
+| time | 25 | 32 | 32 | 100.0% |
 | timeline | 1 | 15 | 13 | 86.7% |
 | timeseries | 2 | 21 | 15 | 71.4% |
 | tls13 | 1 | 15 | 7 | 46.7% |
@@ -474,7 +483,7 @@ png (6), jpeg (4), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | usb_hid | 1 | 20 | 15 | 75.0% |
 | utility_ai | 1 | 16 | 14 | 87.5% |
 | uuid | 2 | 19 | 6 | 31.6% |
-| vec | 320 | 27 | 4 | 14.8% |
+| vec | 324 | 59 | 8 | 13.6% |
 | vfs | 7 | 46 | 35 | 76.1% |
 | virtio | 1 | 17 | 9 | 52.9% |
 | vision | 2 | 43 | 28 | 65.1% |
@@ -489,7 +498,7 @@ png (6), jpeg (4), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | webrtc | 1 | 60 | 55 | 91.7% |
 | webview | 1 | 18 | 14 | 77.8% |
 | wfc | 1 | 22 | 12 | 54.5% |
-| wide | 1 | 48 | 26 | 54.2% |
+| wide | 1 | 124 | 26 | 21.0% |
 | wind_model | 1 | 24 | 20 | 83.3% |
 | wireguard | 1 | 25 | 19 | 76.0% |
 | world | 14 | 83 | 44 | 53.0% |
@@ -500,7 +509,7 @@ png (6), jpeg (4), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | x86_cpu | 1 | 54 | 39 | 72.2% |
 | xhci | 1 | 62 | 43 | 69.4% |
 | xml | 10 | 21 | 21 | 100.0% |
-| yaml | 4 | 11 | 11 | 100.0% |
+| yaml | 5 | 11 | 11 | 100.0% |
 | zigbee | 1 | 35 | 30 | 85.7% |
 | zip | 5 | 8 | 5 | 62.5% |
 | zstd | 2 | 12 | 8 | 66.7% |

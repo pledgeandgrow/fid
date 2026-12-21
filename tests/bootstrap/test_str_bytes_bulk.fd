@@ -1,0 +1,101 @@
+// str_bytes bulk rewrite (perf batch, Dec 20 2026): the exact-size
+// Vec::filled + set version of str_bytes, and the packed str_bytes_u8,
+// must give the values the push-per-byte version gave — empty, ASCII, a
+// round trip through str_from_bytes, the length the string reports, and the
+// same bytes in both forms. tests/bootstrap/test_verify_bm_fileread.fd
+// covers the 50 MB scan end to end.
+//
+// Expected output:
+// ok str_bytes_empty
+// ok str_bytes_ascii
+// ok str_bytes_len_matches
+// ok str_bytes_round_trip
+// ok str_bytes_high_bytes
+// ok str_bytes_u8_empty
+// ok str_bytes_u8_values
+// ok str_bytes_u8_matches
+
+fn test_str_bytes_empty() {
+    val b: Vec<i64> = str_bytes("");
+    assert_eq(b.len(), 0);
+}
+
+fn test_str_bytes_ascii() {
+    val b: Vec<i64> = str_bytes("abc");
+    assert_eq(b.len(), 3);
+    assert_eq(b.get(0), 97);
+    assert_eq(b.get(1), 98);
+    assert_eq(b.get(2), 99);
+}
+
+fn test_str_bytes_len_matches() {
+    val s: str = "hello, world!";
+    assert_eq(str_bytes(s).len(), str_len(s));
+}
+
+fn test_str_bytes_round_trip() {
+    val s: str = "rec42 x1234\nmore text\n";
+    val back: str = str_from_bytes(str_bytes(s));
+    assert_eq(str_len(back), str_len(s));
+    var i: i64 = 0;
+    while i < str_len(s) {
+        assert_eq(str_byte_at(s, i), str_byte_at(back, i));
+        i = i + 1;
+    }
+}
+
+fn test_str_bytes_high_bytes() {
+    // bytes above 127 survive: char_to_str gives their UTF-8 encoding, and
+    // str_bytes returns every byte of it
+    val s: str = "é";
+    val b: Vec<i64> = str_bytes(s);
+    assert_eq(b.len(), 2);
+    assert_eq(b.get(0), 195);
+    assert_eq(b.get(1), 169);
+}
+
+fn test_str_bytes_u8_empty() {
+    val b: Vec<u8> = str_bytes_u8("");
+    assert_eq(b.len(), 0);
+}
+
+fn test_str_bytes_u8_values() {
+    val b: Vec<u8> = str_bytes_u8("abc");
+    assert_eq(b.len(), 3);
+    assert_eq(b.get(0), 97);
+    assert_eq(b.get(1), 98);
+    assert_eq(b.get(2), 99);
+}
+
+fn test_str_bytes_u8_matches_str_bytes() {
+    // the packed form carries the same bytes as the word form
+    val s: str = "rec42 x1234\né and more\n";
+    val w: Vec<i64> = str_bytes(s);
+    val b: Vec<u8> = str_bytes_u8(s);
+    assert_eq(b.len(), w.len());
+    var i: i64 = 0;
+    while i < w.len() {
+        assert_eq(b.get(i), w.get(i));
+        i = i + 1;
+    }
+}
+
+fn main() -> i64 {
+    test_str_bytes_empty();
+    println("ok str_bytes_empty");
+    test_str_bytes_ascii();
+    println("ok str_bytes_ascii");
+    test_str_bytes_len_matches();
+    println("ok str_bytes_len_matches");
+    test_str_bytes_round_trip();
+    println("ok str_bytes_round_trip");
+    test_str_bytes_high_bytes();
+    println("ok str_bytes_high_bytes");
+    test_str_bytes_u8_empty();
+    println("ok str_bytes_u8_empty");
+    test_str_bytes_u8_values();
+    println("ok str_bytes_u8_values");
+    test_str_bytes_u8_matches_str_bytes();
+    println("ok str_bytes_u8_matches");
+    return 0;
+}

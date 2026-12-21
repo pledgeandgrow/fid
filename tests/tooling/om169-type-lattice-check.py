@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # OM169 (docs/roadmap/optimisation-roadmap.md): the generated-C type lattice is
-# written down in docs/reference/codegen-c-types.md and the compiler follows it.
+# written down in docs/reference/c-backend.md and the compiler follows it.
 #
 #   FID=<fid> CC="zig cc" python3 tests/tooling/om169-type-lattice-check.py
 #

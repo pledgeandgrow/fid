@@ -6871,10 +6871,56 @@ fn tc_types_contain_float(types: Vec<Type>) -> bool {
     return false;
 }
 
+/// 0015: runtime gas metering. OFF unless FID_GAS_METER=1: a @gas(N)
+/// function whose cost has no static bound only because of an unbounded
+/// loop in its own body is accepted as metered — lower.fd's lw_gas_meter
+/// burns one gas at every loop backedge and panics when the budget runs
+/// out. Recursion and unbounded callees stay errors: a per-invocation
+/// budget cannot bound a recursive tree, and a callee's loop would run
+/// outside the caller's counter. Default OFF until proposal 0015 is
+/// adopted: conformance s11_gas_nonliteral_loop_rejected.fd codifies the
+/// FC41 rejection as a rule, and flipping it is part of the adoption
+/// (reference.md's @gas entry with it).
+pub fn gas_meter_on() -> bool {
+    var v: str = p_getenv("FID_GAS_METER");
+    if (v as i64) == 0 {
+        return false;
+    }
+    return v == "1";
+}
+
+/// 0015: the functions accepted as runtime-metered, named as gas_collect
+/// names them (free functions func.name, impl methods Type_method).
+pub var g_gas_metered: Vec<str> = Vec::new();
+
+/// 0015: @gas functions carrying an annotation runtime metering cannot
+/// combine with (it panics when the budget runs out).
+var g_gas_hard_names: Vec<str> = Vec::new();
+
+/// 0015: the relaxation's re-walk ignores unbounded loops: the first walk
+/// stops at the first problem, and an own-body loop can hide a recursion
+/// below it.
+var g_gas_skip_unb: bool = false;
+
+fn gas_hard_annotation(func: Func) -> bool {
+    var ai: i64 = 0;
+    while ai < func.annotations.len() {
+        var an: str = func.annotations.get(ai).name;
+        if an == "crashfree" || an == "medical" || an == "safety-critical" || an == "autosar" || an == "dal-a" || an == "constant_time" || an == "no-panic" {
+            return true;
+        }
+        ai = ai + 1;
+    }
+    return false;
+}
+
 pub fn TypeChecker_verify_gas(self: &mut TypeChecker, program: Program) {
     // @gas(N): the function's cost (AST node count of its body) plus the
     // cost of everything it calls must not exceed N (src/typechecker.rs
     // verify_gas). Impl methods are named Type_method.
+    // 0015: the metered and hard lists are rebuilt on every check
+    g_gas_metered = Vec::new();
+    g_gas_hard_names = Vec::new();
     var names: Vec<str> = Vec::new();
     var bodies: Vec<StmtList> = Vec::new();
     var limit_names: Vec<str> = Vec::new();
@@ -6925,6 +6971,28 @@ pub fn TypeChecker_verify_gas(self: &mut TypeChecker, program: Program) {
         g_gas_unb_line = 0;
         var problem: str = gas_bound_problem(lname, names, bodies, &mut gas_path, &mut gas_clean);
         if problem != "" {
+            // 0015: the runtime-metering relaxation — an own-body unbounded
+            // loop (g_gas_unb_line > 0), nothing recursive anywhere in the
+            // call graph, and no hard annotation: accepted, and lower.fd
+            // meters it. The re-walk ignores loops because the first walk
+            // stops at the first problem and an own-body loop can hide a
+            // recursion below it.
+            if gas_meter_on() && g_gas_unb_line > 0 {
+                var gas_path2: Vec<str> = Vec::new();
+                var gas_clean2: Vec<str> = Vec::new();
+                g_gas_skip_unb = true;
+                var recur: str = gas_bound_problem(lname, names, bodies, &mut gas_path2, &mut gas_clean2);
+                g_gas_skip_unb = false;
+                if recur == "" {
+                    if gas_index(lname, g_gas_hard_names) >= 0 {
+                        self.errors.push("Gas error: function '" + lname + "' has @gas(" + int_to_str(limits.get(li)) + ") and an unbounded loop, which runtime metering (0015) enforces with a panic when the budget runs out — it cannot combine with @crashfree, @medical, @safety-critical, @autosar, @dal-a, @constant_time or @no-panic.\n    Fix: count the loop to a literal (the static bound then needs no metering), or remove the hard annotation.");
+                    } else {
+                        g_gas_metered.push(lname);
+                    }
+                    li = li + 1;
+                    continue;
+                }
+            }
             var at: str = "";
             if g_gas_unb_line > 0 {
                 at = " (line " + int_to_str(g_gas_unb_line) + ")";
@@ -6946,6 +7014,11 @@ pub fn TypeChecker_verify_gas(self: &mut TypeChecker, program: Program) {
 fn gas_collect(func: Func, name: str, names: &mut Vec<str>, bodies: &mut Vec<StmtList>, limit_names: &mut Vec<str>, limits: &mut Vec<i64>) {
     names.push(name);
     bodies.push(func.body);
+    // 0015: hard annotations recorded alongside; the metering relaxation
+    // refuses functions that carry them
+    if gas_hard_annotation(func) {
+        g_gas_hard_names.push(name);
+    }
     var ai: i64 = 0;
     while ai < func.annotations.len() {
         var ann: Annotation = func.annotations.get(ai);
@@ -7050,7 +7123,9 @@ fn gas_bound_problem(name: str, names: Vec<str>, bodies: Vec<StmtList>, path: &m
     g_gas_unb = "";
     g_gas_unb_at = 0;
     gas_cost_stmts(bodies.get(idx));
-    if g_gas_unb != "" {
+    // 0015: the relaxation's re-walk skips the loop check (it is only after
+    // a recursion, which the path check above still catches)
+    if g_gas_unb != "" && !g_gas_skip_unb {
         if path.len() == 0 {
             g_gas_unb_line = g_gas_unb_at;
             return "it has " + g_gas_unb;

@@ -91,7 +91,7 @@ $ fid run route_check.fd
 ```
 
 This is the test to run on every change (`fid run`, or as a `fid test`
-file, chapter 7); `docs/guides/testing-without-mocks.md` has more of the
+file, chapter 7); `docs/reference/testing.md` (Testing without mocks) has more of the
 pattern.
 
 ## Serving, configuration and background work

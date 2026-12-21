@@ -258,8 +258,10 @@ What changed:
   `bigint_add_in`, `bigint_sub_in`), which the benchmark now uses as the
   rivals update theirs in place.
 - **knucleotide** (`stdlib/core.fd`): integer-key maps probe in one function
-  (`hm_int_fast_find`, `hm_int_fast_put`). Two lookups per k-mer remain
-  (`m.insert(key, m.get_or(key, 0) + 1)`; Rust uses `entry`).
+  (`hm_int_fast_find`, `hm_int_fast_put`). At that date `m.insert(key,
+  m.get_or(key, 0) + 1)` still probed twice (Rust uses `entry`); the FC119
+  lowering now merges that pair into one `HashMap_upsert_slot_i` call
+  (`compiler/lower.fd`).
 - **sort** (`vec_raw_sort`): a radix sort from 512 elements, 8 bits a pass
   over only the bytes in which the words differ; heapsort below.
 - **strings** (`StringBuilder`): `append_int` and `append_char` write into
@@ -475,7 +477,9 @@ Losses are part of the results (Dec 2 numbers, pe_ir, against Rust):
   addition for overflow and keeps a full frame per call.
 - Native output is still slower than through C on the work programs
   (1.3–4x; `fileread` 4x: a call per byte).
-- `knucleotide` 1.5–3.5x: two map lookups per k-mer where Rust uses `entry`.
+- `knucleotide` 1.5–3.5x: two map lookups per k-mer where Rust uses `entry`
+  (FC119 later merges `insert(get_or(k, d) + x)` into one
+  `HashMap_upsert_slot_i` probe).
 - Compile speed: a native build of 100k lines is 3–10x the rivals' debug
   builds, and 1M lines does not fit in memory.
 

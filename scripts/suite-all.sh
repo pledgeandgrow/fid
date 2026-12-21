@@ -21,7 +21,7 @@
 #            on every change: .github/workflows/suite-all.yml, tier1.yml,
 #            checked by scripts/suite-lanes-check.sh)
 #   AGREE=1  also fail when a test passes on one lane and fails or does not
-#            build on another (the release check, docs/reference/releasing.md)
+#            build on another (the release check, docs/reference/releases.md)
 #
 # Output: one line per lane (passed, failed, did not build), then each test
 # whose verdict differs between lanes. Exit status: the number of failing

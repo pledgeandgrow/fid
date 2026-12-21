@@ -48,7 +48,7 @@ here instead of repeating it. Updated Dec 10, 2026.
 | Conformance (one program per rule of [reference.md](reference.md)) | 0.8.9 candidate, C-built Windows | 1,892 of 1,893 on each of `run`, `ccompile`, `emit` and `nat`; the one exception is documented FC39 |
 | Leak gate (`scripts/leak-check.sh`) | Dec 7 tree, C-built Windows | 23 of 23 |
 | Broad C-to-WASI comparison | 0.8.9 candidate, batched local run | 1,626 passed; no build or runtime failures |
-| Suite, Windows, native backend | 0.8.9 candidate | 1,600 passed; only the pre-existing `test_bg374_ct_ok` constant-time indirect-call rejection |
+| Suite, Windows, native backend | 0.8.9 candidate | 1,600 passed; the one failure, `test_bg374_ct_ok`'s constant-time indirect-call rejection, passes on the Dec 20 tree (`run`, `ccompile`, `emit`, `nat`) |
 | Suite, Windows, through C | 0.8.9 candidate | 1,637 passed; only local SDL2 and SQLite missing-library builds excluded |
 | Suite, Linux x86-64, native backend | 0.8.9 candidate, WSL | 1,580 passed; `test_unix_socket` also passed on a native Linux filesystem after the `/mnt/c` socket limitation was isolated |
 | Suite, Linux x86-64, through C | 0.8.9 candidate, WSL | 1,618 passed after the three filesystem-sensitive cases passed on a native Linux filesystem |
@@ -132,16 +132,26 @@ suite but have never gone green.
   machine, pe_ir), fib took 0.55 s with v0.8.8 and 0.25 s with the Dec 2
   tree, against 0.18 s for Rust. Across the measured programs the tree is
   1.0 to 7x Rust's time. Details: [benchmarks.md](../benchmarks.md).
+  The Dec 20 tree added SSE2 `p_simd_*` intrinsics on the C path,
+  stack allocation for `Vec::filled_typed` with `n <= 8`, and `--fast`
+  dev builds; generated numeric and small-Vec code is measurably faster,
+  though the fib gap remains.
 - **Building is slow and memory-hungry.** Self-compiling to C takes about
   45 s with an -O2 build of `fid`. The Dec 5 compile-memory baseline peaks
   at 1,150 / 3,220 / 4,190 MB for `check` / `dump-c` / `emit` of
   `compiler/main.fd`; the Dec 4 native self-emit took 499 s and peaked at
-  5.41 GiB of commit. An opt-in lowered-IR serialization probe of `dump-c`
-  peaked at 13,251 MiB, so cache artifacts are not memory-neutral. Cache
-  composition is also not yet transparent: a warm hello emit was slower than
-  cold in the Dec 5 measurement, `fid serve` memory-cache reuse is not
-  byte-stable, and repeated C generation can still leak panic-table ordering
-  state (OM112). Two iropt passes (`soleown`, `vecsroa`) are still opt-in.
+  5.41 GiB of commit. `fid run --fast` disables 21 heavy iropt passes and
+  builds in about a third of the time for iterative editing. An opt-in
+  lowered-IR serialization probe of `dump-c` peaked at 13,251 MiB, so cache
+  artifacts are not memory-neutral. Cache composition is also not yet
+  transparent: a warm hello emit was slower than cold in the Dec 5
+  measurement, `fid serve` memory-cache reuse is not byte-stable, and
+  repeated C generation can still leak panic-table ordering state (OM112).
+  Two iropt passes (`soleown`, `vecsroa`) are still opt-in.
+- **Hot reload (`fid run --watch`).** `fid run --watch <file.fd>` keeps the
+  interpreter alive and recompiles/reloads the module on every source change
+  (in-process code swap). Useful for rapid iteration; `--watch-interval N`
+  sets the poll interval in ms (default 500).
 - **Leaks where ownership is not proven.** What the compiler cannot prove
   dead lives until exit. Long-running services should measure with `fid run
   --leaks`.

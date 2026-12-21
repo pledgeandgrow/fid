@@ -489,7 +489,7 @@ and a large community. Fides has no runtime or GC, compile-time safety and
 security checks, `comptime`, inline assembly, bare metal and a SPIR-V
 backend, and makes far smaller binaries than Go's runtime allows. Its green
 tasks and channels cover Go's model in kind, not in maturity; there is no
-stability promise before 1.0 ([stability.md](stability.md)).
+stability promise before 1.0 ([releases.md](releases.md)).
 
 ## Fides vs Python
 

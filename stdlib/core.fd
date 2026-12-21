@@ -9884,9 +9884,14 @@ impl ByteBuffer {
 
 /// Iterate over the bytes of a string, returning a Vec of byte values.
 /// Usage: `value bytes = str_bytes("hello");  // [104, 101, 108, 108, 111]`
+/// Bulk (perf batch Dec 20): one exact-size allocation (Vec::filled's buffer
+/// is uninit for word elements) and a checked write per byte, instead of a
+/// push per byte that re-checks capacity and regrows. fileread scans 50 MB
+/// of text through this; the caller's counted loop over the result then has
+/// its bounds checks removed (LF7) where a str_byte_at per byte could not.
 pub fn str_bytes(s: str) -> Vec<i64> {
-    var result: Vec<i64> = Vec::new();
     var slen: i64 = String_len(s);
+    var result: Vec<i64> = Vec::filled(slen, 0);
     var i: i64 = 0;
     while i < slen {
         var addr: i64 = s + i;
@@ -9896,7 +9901,32 @@ pub fn str_bytes(s: str) -> Vec<i64> {
         unsafe {
             b = *ptr;
         }
-        result.push(b);
+        result.set(i, b);
+        i = i + 1;
+    }
+    return result;
+}
+
+/// The bytes of `s` as a packed `Vec<u8>`: the same values `str_bytes`
+/// returns, one byte per element (element code 1) instead of one word, so a
+/// large text costs an eighth of the memory traffic. For scanning big texts
+/// (fileread reads 50 MB through this); the caller's counted loop over the
+/// result has its bounds checks removed (LF7). Bulk: one exact-size
+/// allocation (uninit for byte elements) and a checked write per byte, the
+/// loop in the `i < result.len()` form the counted-loop analysis reads.
+pub fn str_bytes_u8(s: str) -> Vec<u8> {
+    var slen: i64 = String_len(s);
+    var result: Vec<u8> = Vec::filled(slen, 0);
+    var i: i64 = 0;
+    while i < result.len() {
+        var addr: i64 = s + i;
+        var ptr: *mut u8 = addr;
+        var b: u8 = 0;
+        // SAFETY: i < result.len() = slen = String_len(s): a byte of s.
+        unsafe {
+            b = *ptr;
+        }
+        result.set(i, b as i64);
         i = i + 1;
     }
     return result;

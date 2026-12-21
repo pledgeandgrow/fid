@@ -8,6 +8,8 @@ OUT="${MM_OUT:-build/mm-goals}/types"
 mkdir -p "$OUT"
 CC="${CC:-zig cc}"
 export CC
+# MM15: every applicable compiler path runs with IR verification enabled.
+export FID_VERIFY=1
 EXT=""
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXT=.exe ;; esac
 fails=0
@@ -105,9 +107,14 @@ if build_c mm_type_unit; then
     check_type_off type-c-off
 fi
 if build_c mm_mono_unit; then
-    FID_TYPE_INTERN=1 run_case mono-c-on "$OUT/mm_mono_unit$EXT"
+    FID_TYPE_INTERN=1 FID_FN_ARENA=1 run_case mono-c-on "$OUT/mm_mono_unit$EXT"
     check_mono_unit mono-c-on on
-    FID_TYPE_INTERN=0 run_case mono-c-off "$OUT/mm_mono_unit$EXT"
+    if grep -Eq '^mono key arenas: [1-9][0-9]* windows, 0 missed$' "$OUT/mono-c-on.err"; then
+        ok "mono-c-on arena: structural-key windows used and restored"
+    else
+        bad "mono-c-on arena: $(tail -c 250 "$OUT/mono-c-on.err")"
+    fi
+    FID_TYPE_INTERN=0 FID_FN_ARENA=0 run_case mono-c-off "$OUT/mm_mono_unit$EXT"
     check_mono_unit mono-c-off off
 fi
 if build_c mm_type_race; then

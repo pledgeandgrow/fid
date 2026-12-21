@@ -2,7 +2,10 @@
 
 What one thread may see of another's writes, how values cross threads, and
 the one-word `str`. Fides uses the C++11 model, as C, Rust, Swift and Zig do
-(proposal 0003). Ownership and the heap layouts are proposal 0004.
+(proposal 0003). Ownership and the heap layouts are proposal 0004. That every
+managed allocation is released when its owner, scope, task or region ends —
+the no-structural-leaks contract — is proposal
+[0009](../proposals/0009-no-structural-leaks.md).
 
 ## What the compiler checks against data races
 

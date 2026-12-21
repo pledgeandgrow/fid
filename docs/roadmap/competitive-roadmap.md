@@ -323,9 +323,9 @@ Every platform gets a tier, and a tier means CI, not a hope.
 
 Trust is built by what we do not break.
 
-- [>] ST4. A release every six weeks, on a date, whatever is ready (M).: moved to end-roadmap.md (Nov 22 — final-gate work, do when the code stops moving).
+- [>] ST4. A release every six weeks, on a date, whatever is ready (M).: moved to end-roadmap.md (Nov 22 — continuing obligation).
 
-- [>] ST5. Long-term support releases with security fixes (M).: moved to end-roadmap.md (Nov 22 — final-gate work, do when the code stops moving).
+- [>] ST5. Long-term support releases with security fixes (M).: moved to end-roadmap.md (Nov 22 — continuing obligation).
 
 - [>] ST6. Before each release, build every known public Fides project, as Rust's: moved to end-roadmap.md (Nov 22 — final-gate work, do when the code stops moving).
 
@@ -333,18 +333,18 @@ Trust is built by what we do not break.
 
 - [>] AD3. `fides-os` as a standing test of bare-metal work (release G4) (M). → moved to end-roadmap.md (partly done), Dec 4 2026.
 - [>] AD4. Every internal tool that can be in Fides is (M). → moved to end-roadmap.md (partly done), Dec 4 2026.
-- [>] AD5. A real production service of ours, with its incidents written up: moved to external-roadmap.md (Nov 21).
+- [>] AD5. A real production service of ours, with its incidents written up: moved to end-roadmap.md (Nov 21).
 
 **Being reachable**
 
 **Earning users**
 
-- [>] AD12. A public launch once the beta gate is met: moved to external-roadmap.md (Nov 21).
+- [>] AD12. A public launch once the beta gate is met: moved to end-roadmap.md (Nov 21).
 - [>] AD13. Publish the benchmarks (BM10), and invite corrections (S).: moved to end-roadmap.md (Nov 22 — final-gate work, do when the code stops moving).
 
-- [>] AD14. Ten external projects built on Fides: moved to external-roadmap.md (Nov 21).
-- [>] AD15. Ten contributors outside the core: moved to external-roadmap.md (Nov 21).
-- [>] AD16. A first company running Fides in production: moved to external-roadmap.md (Nov 21).
+- [>] AD14. Ten external projects built on Fides: moved to end-roadmap.md (Nov 21).
+- [>] AD15. Ten contributors outside the core: moved to end-roadmap.md (Nov 21).
+- [>] AD16. A first company running Fides in production: moved to end-roadmap.md (Nov 21).
 
 **Acceptance:** real incidents from real users, handled in public.
 
@@ -367,7 +367,7 @@ Trust is built by what we do not break.
 These cost money and do not block anything above.
 
 - [>] Paid security audits, toolchain certification, a bug bounty, a foundation,
-      full-time staff, conferences: moved to external-roadmap.md (Nov 21).
-- [>] Dedicated benchmark and fuzzing machines: moved to external-roadmap.md
+      full-time staff, conferences: moved to end-roadmap.md (Nov 21).
+- [>] Dedicated benchmark and fuzzing machines: moved to end-roadmap.md
       (Nov 22); provisioning requires funded, dedicated runners outside this
       code-only work.

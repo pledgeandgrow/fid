@@ -481,7 +481,7 @@ fn main() -> i64 {
 Training itself also runs in Fid: `use train; use idx;` (the MNIST IDX
 reader) trains an MLP or a small CNN on MNIST and logs the metrics as
 JSONL lines — see `tests/ml/test_train.fd` for the loops, and the measured
-bars on MNIST are in [docs/ml-training-mnist.md](../ml-training-mnist.md).
+bars on MNIST are in [docs/perf/ml-training-mnist.md](../perf/ml-training-mnist.md).
 
 **3. Serve it** — `stdlib/openai_server.fd` is an OpenAI-compatible server
 (`POST /v1/chat/completions`, `/v1/completions`, `/v1/embeddings`,

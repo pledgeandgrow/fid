@@ -44,6 +44,6 @@ only a trim released dead threads' chunks) and is fixed —
 `pert_alloc_thread_end` now runs the release pass itself. The numbers
 above are from after that fix.
 
-Related: [Coming from Python](guides/from-python.md#train-in-pytorch-serve-in-fides-ten-minutes)
+Related: [Coming from Python](../guides/from-python.md#train-in-pytorch-serve-in-fides-ten-minutes)
 for the PyTorch-export → serve path, and the aiml roadmap
 (`docs/roadmap/aiml-roadmap.md`, AI55/AI86) for what is still open.

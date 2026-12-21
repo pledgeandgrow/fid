@@ -8,6 +8,8 @@ OUT="${MM_OUT:-build/mm-goals}/arena"
 mkdir -p "$OUT"
 CC="${CC:-zig cc}"
 export CC
+# MM25: every applicable compiler path runs with IR verification enabled.
+export FID_VERIFY=1
 EXT=""
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXT=.exe ;; esac
 fails=0
@@ -78,11 +80,16 @@ mkdir -p "$WARM/import"
 if FID_IMPCACHE_DIR="$WARM/import" FID_IRCACHE="$WARM/lowered.bin" FID_IRCACHE_STATS=1 FID_FN_ARENA=1 "$FID" dump-c tests/selfhost/test_mono.fd --time > "$WARM/cold.c" 2> "$WARM/cold.err" \
     && FID_IMPCACHE_DIR="$WARM/import" FID_IRCACHE="$WARM/lowered.bin" FID_IRCACHE_STATS=1 FID_FN_ARENA=1 "$FID" dump-c tests/selfhost/test_mono.fd --time > "$WARM/warm.c" 2> "$WARM/warm.err" \
     && FID_IMPCACHE_DIR="$WARM/import" FID_IRCACHE="$WARM/lowered.bin" FID_IRCACHE_STATS=1 FID_FN_ARENA=0 "$FID" dump-c tests/selfhost/test_mono.fd --time > "$WARM/off.c" 2> "$WARM/off.err"; then
+    far=$(grep -a '^\[time\] fn arenas:' "$WARM/cold.err" | tr -d '\r' | head -1)
+    nw=$(echo "$far" | sed -n 's/.*fn arenas: \([0-9][0-9]*\) windows.*/\1/p')
+    miss=$(echo "$far" | sed -n 's/.* \([0-9][0-9]*\) not back at their mark.*/\1/p')
     if cmp -s "$WARM/cold.c" "$WARM/warm.c" && cmp -s "$WARM/cold.c" "$WARM/off.c" \
+        && [ -n "$nw" ] && [ "$nw" -gt 0 ] && [ "$miss" = 0 ] \
+        && ! grep -aq '^\[time\] fn arenas:' "$WARM/off.err" \
         && grep -Eq '^\[ircache\] [1-9][0-9]* hits,' "$WARM/warm.err" \
         && grep -Eq '^\[ircache\] [1-9][0-9]* hits,' "$WARM/off.err" \
         && grep -Eq 'import cache: [1-9][0-9]* hit\(s\), 0 parsed' "$WARM/off.err"; then
-        ok "warm import/IR caches: arena on/on/off replay, byte-identical C"
+        ok "mono keys and warm import/IR caches: $nw arena windows, on/on/off replay, byte-identical C"
     else
         bad "arena warm-cache hit evidence or output parity"
     fi

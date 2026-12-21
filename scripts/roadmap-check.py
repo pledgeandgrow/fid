@@ -23,7 +23,7 @@ import sys
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "roadmap")
 INDEX = "roadmap.md"
 CLOSED = {"competitive-roadmap.md", "complaint-roadmap.md", "inc-roadmap.md",
-          "release-roadmap.md", "bugs-roadmap.md", "pe-roadmap.md", "cons-roadmap.md"}
+          "release-roadmap.md", "bugs-roadmap.md", "cons-roadmap.md"}
 ENTRY = re.compile(r"^- \[([ x~>])\]\s*(?:\*\*)?([A-Z][A-Z]*\d+)\b")
 POINTER_TARGET = re.compile(r"(?:merged into|moved to)\s+(?:([A-Z][A-Z]*\d+)\s+\()?([a-z0-9-]+\.md)")
 

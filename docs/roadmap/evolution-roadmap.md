@@ -195,7 +195,9 @@ Two costs come on top of every entry:
       supervisor's interface exists (`task_panicked`); what a
       supervision tree still needs is the C/native legs of 0012, then
       restart policy as a library (no new syntax: a supervisor is a
-      task that observes and re-spawns).
+      task that observes and re-spawns). The design is proposal
+      [0012-task-panic-containment.md](../proposals/0012-task-panic-containment.md),
+      the CN74 decision record.
 
 - [ ] EV11. Generational references (L). From Vale.
       A reference that can be stored, checked cheaply on each use: an
@@ -447,7 +449,7 @@ done, some are half there.
 
 - [ ] EV24. Deterministic simulation of whole systems (M).
       The pieces exist: fakes for files, the clock and HTTP (stdlib/
-      world.fd, `@hermetic`, docs/guides/testing-without-mocks.md), the
+      world.fd, `@hermetic`, docs/reference/testing.md), the
       random scheduler (`FIDES_SCHED_RANDOM`) and record/replay (`fid run
       --record`, `fid replay`). Joined: one seed drives the scheduler and
       every fake (sockets and threads included), so any concurrency or

@@ -42,12 +42,13 @@ Read [AGENTS.md](AGENTS.md) and [architecture.md](docs/reference/architecture.md
 | [reference/counts.md](docs/reference/counts.md) | Generated file, line, test and roadmap counts (`scripts/counts.py`). |
 | [reference/changelog.md](docs/reference/changelog.md) | History, one section per release, newest first. |
 | [benchmarks.md](docs/benchmarks.md) | What is measured, how to reproduce it, every result, losses included. |
+| [perf/](docs/perf/) | Dated measurement reports behind in-flight roadmap goals (the AI numbers); historical evidence is in [archive/perf/](docs/archive/perf/). |
 | [reference/features.md](docs/reference/features.md) | Feature support and implementation notes by area. Comparison tables are generated in `reference/positioning.md`. |
 | [reference/platforms.md](docs/reference/platforms.md) | Platforms by tier: what runs where and how it is tested. |
 | [reference/vision.md](docs/reference/vision.md) | Design principles, decisions and lessons. |
 | [reference/positioning.md](docs/reference/positioning.md) | Fid against Rust, Zig, Go, C++ and others; adoption. |
-| [reference/stability.md](docs/reference/stability.md) | Stability promise, releases, language-change rules. |
-| [reference/releasing.md](docs/reference/releasing.md) | How to cut a release. |
+| [reference/releases.md](docs/reference/releases.md) | Stability promise, releases, language-change rules, and how to cut a release. |
+| [reference/stdlib-error-policy.md](docs/reference/stdlib-error-policy.md) | How stdlib functions signal failure: Option vs sentinel vs documented panic, raw-word handle contracts, and the cleanup order. |
 | [roadmap/roadmap.md](docs/roadmap/roadmap.md) | Roadmap index: open goals per subject file, next free IDs. Finished goals are in [roadmap/done/](docs/roadmap/done/). |
 | [roadmap/optional-roadmap.md](docs/roadmap/optional-roadmap.md) | The 50-language feature scan with verdicts; holds no goals — adopted items are promoted into the subject files. |
 | [reference/goal-workflow.md](docs/reference/goal-workflow.md) | How a roadmap goal is worked and closed. |
@@ -78,18 +79,18 @@ Read [AGENTS.md](AGENTS.md) and [architecture.md](docs/reference/architecture.md
 | [reference/machine-layer.md](docs/reference/machine-layer.md) | The machine layer (nat_ir): MIR, encoders, jump tables, RVC, post-allocation rules. |
 | [reference/register-allocation.md](docs/reference/register-allocation.md) | Register allocators: linear scan, greedy, fast; splitting; argument and float registers. |
 | [reference/calling-conventions.md](docs/reference/calling-conventions.md) | ABIs per backend, layouts, tail calls. |
-| [reference/codegen-c-types.md](docs/reference/codegen-c-types.md) | The C backend's type lattice: every IR type mapped to its C representation, storage and conversion rule (OM169). |
-| [reference/ccompile-modes.md](docs/reference/ccompile-modes.md) | `ccompile` mode conflict matrix: which mode wins each combination and the expected artifact shape (OM203). |
+| [reference/c-backend.md](docs/reference/c-backend.md) | The C backend: its type lattice (every IR type mapped to its C representation, storage and conversion rule, OM169) and the `ccompile` mode conflict matrix (OM203). |
 | [reference/image-writer.md](docs/reference/image-writer.md) | ELF, PE/COFF and Mach-O writers; object files; `fid disasm`. |
 | [reference/incremental.md](docs/reference/incremental.md) | Caches, `fid serve`, what names a build of `fid`. |
 | [reference/memory-maturity-inventory.md](docs/reference/memory-maturity-inventory.md) | MM81/MM51/MM61/MM31/MM71 baseline: generated-C composition, serialization boundaries, incremental layers, IR ids, duplicate instances; ownership, costs, gaps. |
+| [reference/compiler-arenas.md](docs/reference/compiler-arenas.md) | MM22 compiler temporary arenas: marks, retained-result copies, ownership rules and phase boundaries. |
 | [reference/compiler-speed.md](docs/reference/compiler-speed.md) | Compile time and parallel checking. |
 | [reference/compiler-crash-reports.md](docs/reference/compiler-crash-reports.md) | `--crash-report`, `fid reduce`, `explain --stages`; the retired PIR path. |
 | [reference/cross-compilation.md](docs/reference/cross-compilation.md) | Targets through C and native: Linux, macOS, WASI, Cortex-M. |
 | [reference/netbsd-port.md](docs/reference/netbsd-port.md) | Unverified XT59–XT61 implementation design; not current platform support. |
 | [reference/uefi.md](docs/reference/uefi.md), [tier-checks.md](docs/reference/tier-checks.md) | UEFI images; the tier-check scripts. |
 | [reference/known-bugs.md](docs/reference/known-bugs.md) | Open known bugs and the traps developers must know. |
-| [reference/testing.md](docs/reference/testing.md) | Test suites, how to run them, how to add a test. |
+| [reference/testing.md](docs/reference/testing.md) | Test suites, how to run them, how to add a test; testing without mocks. |
 
 ### Tools
 | File | What it holds |
@@ -116,7 +117,7 @@ Read [AGENTS.md](AGENTS.md) and [architecture.md](docs/reference/architecture.md
 |------|---------------|
 | [book/](docs/book/README.md) | The Fid Book: first program to a network service (code samples checked by `tests/book/check_book.py`). |
 | [course/](docs/course/README.md) | University course: 13 weeks of notes and a lab per week. |
-| [guides/](docs/guides/) | Coming from Rust, Go, Zig, C or Python; cookbook; debugging and profiling; fuzzing; C++ interop; host builds; testing without mocks. |
+| [guides/](docs/guides/) | Coming from Rust, Go, Zig, C or Python; cookbook; debugging and profiling; fuzzing; C++ interop. |
 | [playground/](docs/playground/README.md) | The browser playground and its embed script. |
 | [stdlib/README.md](docs/stdlib/README.md) | Curated index of the standard library ([coverage](docs/stdlib/coverage.md) is generated). |
 

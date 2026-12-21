@@ -1,0 +1,55 @@
+// The small pure surface of png/jpeg: signature checks, channel counts for
+// the defined color types, and garbage refusal. The decode paths against
+// the PIL oracle live in tests/ml/test_png.fd and tests/ml/test_jpeg.fd;
+// this pins the helper functions the coverage scan saw no test calling.
+use png;
+use jpeg;
+
+fn test_png_is_png() {
+    var sig: Vec<i64> = Vec::new();
+    // the PNG signature bytes: 89 50 4E 47 0D 0A 1A 0A
+    sig.push(137); sig.push(80); sig.push(78); sig.push(71);
+    sig.push(13); sig.push(10); sig.push(26); sig.push(10);
+    assert(png_is_png(&sig));
+    var junk: Vec<i64> = Vec::new();
+    junk.push(1); junk.push(2); junk.push(3);
+    assert(!png_is_png(&junk));
+    var empty: Vec<i64> = Vec::new();
+    assert(!png_is_png(&empty));
+}
+
+fn test_png_channels_of() {
+    assert(png_channels_of(PNG_GRAY) == 1);
+    assert(png_channels_of(PNG_PALETTE) == 1);
+    assert(png_channels_of(PNG_GRAY_ALPHA) == 2);
+    assert(png_channels_of(PNG_RGB) == 3);
+    assert(png_channels_of(PNG_RGBA) == 4);
+}
+
+fn test_png_garbage_refused() {
+    var junk: Vec<i64> = Vec::new();
+    junk.push(1); junk.push(2); junk.push(3);
+    var im: PngImage = png_decode(junk);
+    assert(!im.ok);
+    assert(str_len(im.err) > 0);
+}
+
+fn test_jpeg_is_jpeg() {
+    var soi: Vec<i64> = Vec::new();
+    soi.push(255); soi.push(216); soi.push(255);
+    assert(jpeg_is_jpeg(&soi));
+    var two: Vec<i64> = Vec::new();
+    two.push(255); two.push(216);
+    assert(!jpeg_is_jpeg(&two));
+    var empty: Vec<i64> = Vec::new();
+    assert(!jpeg_is_jpeg(&empty));
+}
+
+fn test_jpeg_garbage_refused() {
+    // a valid SOI and then truncation: refused with an error, not a crash
+    var junk: Vec<i64> = Vec::new();
+    junk.push(255); junk.push(216); junk.push(255); junk.push(0);
+    var im: JpegImage = jpeg_decode(junk);
+    assert(!im.ok);
+    assert(str_len(im.err) > 0);
+}

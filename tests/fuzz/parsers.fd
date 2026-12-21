@@ -11,14 +11,17 @@
 use json;
 use regex;
 use http;
+use http2;
 use csv;
 use toml;
 use xml;
+use yaml;
 use url;
 use uuid;
 use fs;
 use tls_record;
 use torch_pt;
+use quic_frame;
 
 fn xml_count(n: XmlNode) -> i64 {
     var total: i64 = 1;
@@ -106,6 +109,23 @@ fn main() -> i64 {
     } else if which == "uuid" {
         val id = uuid_parse(text);
         println(id.bytes.len());
+    } else if which == "yaml" {
+        // the lenient entry (yaml.fd's module header): untrusted text must
+        // come back as entries, never a panic
+        val es = yaml_parse(text);
+        println(es.len());
+    } else if which == "http2" {
+        // the file's bytes as a frame stream: h2_frames_decode stops at an
+        // incomplete frame, so a truncated or garbage stream is a summary
+        val bytes: Vec<i64> = fs_read_bytes(path);
+        val frames = h2_frames_decode(bytes, 0);
+        println(frames.len());
+    } else if which == "quic" {
+        // the file's bytes as the frames of a decrypted INITIAL-level
+        // payload; an empty payload is a PROTOCOL_VIOLATION, not a panic
+        val bytes: Vec<i64> = fs_read_bytes(path);
+        val qf: QuicFrames = quic_frames_parse(bytes, QL_INITIAL);
+        println(qf.frames.len() + qf.error);
     } else {
         println("unknown parser");
         return 2;

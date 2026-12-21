@@ -3282,6 +3282,21 @@ pub fn IrModule_fn_pos(self: &IrModule, name: str) -> i64 {
     return at2 - 1;
 }
 
+/// MM32: canonical process-local function identity. The id is the current
+/// zero-based position in module.functions; it never crosses a serialization
+/// boundary. Replacing/reordering that vector invalidates both id and fn_index.
+pub fn IrModule_fn_id(self: &IrModule, name: str) -> i64 {
+    return IrModule_fn_pos(self, name);
+}
+
+/// Resolve a live numeric function id. Empty string denotes an invalid id.
+pub fn IrModule_fn_name(self: &IrModule, id: i64) -> str {
+    if id < 0 || id >= self.functions.len() {
+        return "";
+    }
+    return self.functions.get(id).name;
+}
+
 /// SP10: the position of `name` in `self.function_effects`, or -1, through
 /// `effects_index` — the same lazy index IrModule_fn_pos keeps for
 /// `functions` (entries pushed since the last lookup are indexed first, the
@@ -4412,11 +4427,20 @@ pub fn IrModule_dead_function_elimination(self: &mut IrModule) -> i64 {
     }
 
     var reachable: Vec<str> = pe_ir_reachable_from(self, roots);
-    // WP15 (Nov 17): a table, not a list scan per function
-    var keep: i64 = HashMap_new();
+    // MM32-MM34: a module-local numeric function id is its current position.
+    // Convert the transient reachable names once, then scan with a dense byte-
+    // style word vector instead of retaining another table of string keys.
+    // Ids are invalidated with fn_index when new_functions replaces the list.
+    var keep: Vec<i64> = Vec::new();
+    while keep.len() < self.functions.len() {
+        keep.push(0);
+    }
     i = 0;
     while i < reachable.len() {
-        HashMap_insert(keep, reachable.get(i), 1);
+        var id: i64 = IrModule_fn_id(self, reachable.get(i));
+        if id >= 0 && id < keep.len() {
+            keep.set(id, 1);
+        }
         i = i + 1;
     }
 
@@ -4426,14 +4450,13 @@ pub fn IrModule_dead_function_elimination(self: &mut IrModule) -> i64 {
     i = 0;
     while i < self.functions.len() {
         var entry: IrFunctionEntry = self.functions.get(i);
-        if HashMap_contains(keep, entry.name) {
+        if keep.get(i) == 1 {
             new_functions.push(entry);
         } else {
             removed = removed + 1;
         }
         i = i + 1;
     }
-    HashMap_drop(keep);
 
     if removed > 0 {
         self.functions = new_functions;

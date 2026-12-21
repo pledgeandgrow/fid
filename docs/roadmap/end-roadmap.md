@@ -12,29 +12,19 @@
 > immediately.
 >
 > Each entry names the roadmap it came from; the source keeps a `[>]`
-> pointer. When the tree freezes for a stable release, work this file top
-> to bottom.
+> pointer. When the tree freezes for a stable release, work the final-gate
+> entries top to bottom. Continuing obligations run throughout development
+> and across releases.
 
-## Release commitment: 0.9.0, then stable 1.0
+## Continuing obligations
 
-The next release, **0.9.0**, is the hardening release for the gaps identified
-in the December 1.0-readiness review. Its scope is: all required hosted CI
-and release-candidate gates green; deterministic bootstrap and caches;
-24-hour and week-long service soaks; independent-project compatibility runs;
-compiler memory and incremental-build improvements; generated-code
-performance with published comparisons; real platform validation for every
-platform advertised as supported; signed and verifiable release artifacts;
-complete public documentation examples; and external pilots with their
-resulting correctness and usability fixes.
-
-**Stable 1.0 does not ship with silently unresolved open or partial goals.**
-Every open and partial goal in this final gate and every other roadmap included
-in the 1.0 contract must be completed with its acceptance evidence, or be
-explicitly and publicly descoped from 1.0 with the reason and the release that
-will own it. This file remains the checklist; moving an item to `done/` needs
-the evidence its own Done-when clause requires, not merely an implementation.
-
-## From competitive-roadmap.md
+These goals concern practices that must continue rather than features that can
+be delivered once. ST4 and ST5 came from `competitive-roadmap.md`; CN3 came
+from `cons-roadmap.md`. Their source roadmaps keep `[>]` pointers. The first
+dated release, first LTS release or one all-green commit supplies the initial
+evidence; the obligation then continues from release to release and commit to
+commit. Keep their status and evidence here rather than duplicating them in
+subject roadmaps.
 
 - [~] ST4. A release every six weeks, on a date, whatever is ready (M).
       Nov 22 audit: PROCESS/FUTURE — the policy is written
@@ -49,6 +39,917 @@ the evidence its own Done-when clause requires, not merely an implementation.
       (stability.md:103) but no LTS release can exist until releases
       accumulate; nothing to verify yet.
       Done: the policy. Left: the first LTS release.
+
+- [ ] CN3. Every workflow green on one commit (M).
+      Today: on e1115799 (Nov 28) `CI`, `Tier 1`, `Suite on every lane`,
+      `Bare metal`, `Pages` and `Editors` failed, and `Tier 2`, `Cross` and
+      `macOS native` had no result; only the `rust` job of `CI` passed.
+      The runs started on 95f10537 had no result when this was written.
+      PL2: 33 runs of `tier1.yml`, 0 success. PL3: 31 runs, 0 success. A3,
+      N1, N2, N4 and N11 are marked done with "Left: a green CI run". After
+      CN1 the steps known to be red are the formatter, the lint gate's
+      baseline and the doc examples (CN86, CN89); `gates` fails on
+      "Kill switches documented (RL19)" (CN17).
+      Done when: `gh run list` shows every workflow in `.github/workflows/`
+      green on one commit; the hash and the date are in this entry; PL2,
+      PL3, A3, N1, N2, N4 and N11 close by it.
+
+      Dec 1-2: every failing job of 53c6e0cf was traced to five causes:
+      `stage0-check.sh` checked every host's seed against the Windows pin
+      (fixed in the tree: per-host pin files); the seeds were too old to
+      type-check the tree (re-pinned, CN1); `stdlib/optim.fd` named a
+      variable `grad`, which fidesc cannot parse (renamed); `FID_NAT_OFF=
+      dbginl` was missing from kill-switches.md (added); the `macos` job of
+      `cross.yml` had no GNU `timeout` ("1560 did not build"; coreutils
+      step added). The rest of the red jobs followed from `fid` not
+      building. None of this is pushed yet; the next layer (suite failures,
+      runner memory) shows only once `fid` builds in CI.
+
+      Dec 5: the next layer is named. The committed tree does not pass
+      its own secrecy analysis under ANY compiler (reproduced with the
+      Nov 30 stage0 and with build/shared4 of Dec 3-4): since 095e215c
+      ed25519_public_key (@declassify) passes its @secret seed by reference
+      to ed_check_seed/ed_expand, and E059 forbids a secret reaching a
+      reference parameter — `@declassify` declassifies the return edge only,
+      it does not relax flows INSIDE the audited function, yet the E059 fix
+      line itself says 'call X from a function marked @declassify'.
+      Annotating the helpers is impossible: the taint then cascades through
+      sha512_bytes, ed_slice and even Vec.get/set (verified). The fix is in
+      compiler/secrecy.fd: a @declassify function must be an audited zone
+      whose internal secret flows are unreported, with only the return edge
+      declassified — or the ed25519/x25519 restructure the analysis demands.
+      Until then every workflow fails at the same step: Build fid (one stage),
+      E059 in ed25519_public_key lines 424-425. The qemu-kvm ubuntu-24.04
+      failure of android.yml was fixed the same day (qemu-system-x86).
+      Dec 5 addition — THE BOOTSTRAP PARADOX: the audited-zone fix was
+      applied to compiler/secrecy.fd (the missing `!self.declassify` guard
+      in sec_apply_summary, matching the guards sec_ret and the
+      write-through-reference check already had) — and the verification
+      build still failed with the same E059s. Reason: the secrecy analysis
+      is frozen INTO the stage0 binary; the fixed secrecy.fd only takes
+      effect in a compiler built FROM it, which stage0 can never produce
+      because its own frozen analysis rejects the tree first. The fix
+      cannot bootstrap itself. Escape paths, in order of preference:
+      (1) strip the @secret/@declassify annotations from stdlib crypto
+      LOCALLY (uncommitted), build stage1 with stage0 — no annotations, no
+      analysis — then restore them and let the fixed stage1 build the real
+      tree; annotations affect checking only, not codegen;
+      (2) pin an older stage0 from before the secrecy analysis existed, if
+      the tree still compiles under it (unlikely, the tree moves fast);
+      (3) a compiler flag/env switch that disables secrecy analysis, if
+      one is ever added — worth adding now exactly for this.
+      The verification script is build/cnfix/sweep-native.sh; the failed
+      build log is build/cnfix/verify-build.log.
+      Dec 5 evening — PARADOX ESCAPED LOCALLY: escape path (1) works.
+      A snapshot of compiler/+stdlib/ with every annotation token stripped
+      (build/cnfix/snap) compiles under the pinned stage0 (EMIT_EXIT=0),
+      giving build/cnfix/fid-fixed.exe — a binary whose secrecy analysis
+      is the fixed audited-zone one. Gate result: `fid-fixed.exe check
+      compiler/main.fd` on the REAL annotated tree prints `no errors`,
+      zero E059 — the tree compiles for the first time since 095e215c.
+      What remains is mechanical and cross-compilable from one machine
+      (scripted in build/cnfix/verify-and-repin.sh): dump-c the real tree
+      with fid-fixed, wrap, stage0-build-all.sh -> all six seeds (the
+      macOS pair CN1 lacks included), upload to the `stage0` release,
+      update the sha256 pins. CI then compiles the tree again.
+
+
+### From compiler-roadmap.md
+
+- [~] FC17. Run the machine-layer gate scripts in CI (M, test).
+      tests/nattools has 105 gate scripts; only 8 are named by a workflow or script, so the allocator, splitting, argument-register and relink gates run by hand.
+      Done when: a (nightly) workflow job runs every Linux-hostable gate, prints skips, and fails on any failure. Related: RL7, RL16.
+      Dec 4 (written, not run): scripts/nattools-gates.sh runs every tests/nattools/*_check.sh, *_parity.sh and *_time.sh as `bash <gate> <fid>`, with a time limit each, prints PASS/FAIL/SKIP/TIMEOUT per gate and the totals, keeps each log, and exits 1 on a failure or timeout; tests/nattools/linux-skips.txt lists the 27 Windows, macOS/iOS and VM-only gates with the reason. verify-nightly.yml's `gates` job runs it on ubuntu with qemu-user and qemu-system, and uploads the logs; scripts/ci-wiring-check.sh requires it. Left: the first nightly run, and fixing or listing what it finds (gates written for a Windows host may assume WSL paths).
+      Dec 18: the nightly `gates` job (scripts/nattools-gates.sh) failed on
+      run 50012410373 (Dec 17) and 49809596591 (Dec 16). Its first runs exist;
+      which gate fails is in the run's log.
+      Dec 18: the nightly run 50257846974 (7ecb4894) names them: 36
+      gates pass, 24 are skipped by the list, 2 time out and 43
+      fail (argreg_dead_def, cb9_native_link, db6_eh, dbg_ct6,
+      dbg_gdb, dbg_scopes, fc100_relax, fc95_aslr,
+      fncache_hit_order, frame_values, image_same, isel_rules,
+      isel_table, isel_tg1b, machine_batch4, 5, 7, 9 and 12,
+      machine_bparams, machine_fcallee, machine_fncache,
+      machine_fregs, machine_goals, machine_jtab, machine_mi14,
+      machine_ra3, machine_ra7, machine_ra12_ra19, machine_sel,
+      machine_sp16, machine_split, machine_switch_narrow,
+      machine_tg17, par_emit, rl9_writer, rl9_writer_fixes,
+      simd, simd_i64, simd_native, vectorize, vectorize_spill
+      and wp6_args). Three were the runner's: fc100_relax and
+      fc95_aslr need a Windows host and are now in
+      tests/nattools/linux-skips.txt; dbg_gdb took the compiler
+      the runner hands it for a target name (fixed), and a gate
+      that prints a SKIP line and exits 2 is now skipped, not
+      failed. Checked here with the Linux list: 3 skipped, 0
+      failed. Left: the other 40 on a Linux fid (several stop in
+      the C build under the runner's zig 0.16).
+
+- [ ] CN89. The formatter and the linter are clean on the tree (M).
+      Finishes BG484.
+      Today: CI's formatter step flags 9 to 17 files that sessions edit;
+      BG484's new formatter style flags 67 existing lines; the lint gate
+      needs a baseline of 62 modules to pass.
+      Done when: `fid fmt --check` on `compiler`, `stdlib`, `tools`,
+      `tests` and `examples` prints nothing; `fid lint` on the tree reports
+      nothing without a baseline file; both steps are green on three pushes
+      in a row.
+      Nov 28 (measured with the tree's `fid emit` build, LIMIT=0): worse
+      than the entry's "9 to 17" — 55 of 502 files would reformat, most of
+      them files sessions are editing right now (reformatting them is
+      merge noise; sequence after the in-flight batches land). Two
+      findings beyond churn: tests/fmt/deref_after_block.fd — the
+      formatter's own fixture — is NOT STABLE (formats differently from
+      its _in file, and the two print different things), a formatter bug
+      independent of the tree; and lint of stdlib completed at 247
+      clean / 185 warnings / 5 unchecked of 437 modules — the gate's FAILs
+      dominated by "new module" entries, because the baseline file has
+      201 lines against a stdlib that has since more than doubled: the
+      redness is a stale baseline more than a regression. Re-baselining
+      accepts the warnings wholesale (the script warns: only after
+      fixing, or as the state a release starts from); the honest order is
+      fix first, baseline what remains deliberately.
+      Nov 28 (late): the deref_after_block "formatter bug" was no bug —
+      the fixture's expected file was never written (the BG494 session
+      stopped mid-fixture); the input formats to itself and runs right,
+      so the expected file is the input, now created — that cluster of
+      fmt-check failures is gone. And the lint warnings turned out to be
+      dominated by one honest pattern: redundant `use string;` / `use
+      vec;` (auto-imported modules; the linter verifies the module still
+      compiles without them) — 82 modules swept of them, each verified
+      warning-free after removal (build/lint-sweep.log). What remains is
+      the harder class: unused private functions (e.g. acme_cat), which
+      are per-module judgment calls, not a sweep.
+
+      Nov 29 sweep, second round: the gate-failing modules are fixed in
+      the tree. vec is checked again — its standalone-check failure was a
+      name collision: vec.fd's private vec_sift_down shadowed nothing
+      because the resolver preferred core's private same-named helper
+      (renamed to vec_sort_sift; the resolution-order bug is real and
+      unfixed — a module's own private function should win over every
+      import, and core's private names should not be visible at all).
+      vfs's 23 warnings were interface-stub parameters (now underscored,
+      the lint's own prescription), x509 and ~60 more modules were
+      import ordering (the rule: core/vec/string first in that order,
+      then alphabetical), dead private helpers removed (audio, jni),
+      unused locals removed (haptics, iec61850). Two judgment calls
+      stay warning-carrying by design: blas_cblas's CblasRowMajor-style
+      constants and openadr's camelCase parameters mirror the external
+      APIs those modules implement — renaming them would make the
+      bindings lie about the spec they bind. The mechanical fixes are
+      verify-checked per module; no reverts needed.
+      Result: 392 clean / 41 warnings / 4 unchecked of 437 (was
+      247/185/5 before the sweeps), and the gate's own comparison shows
+      no module worse than the baseline — the gate passes without
+      re-baselining. The 41 remaining warnings are the grandfathered
+      baseline state; the 4 unchecked fail `fid check` standalone for real per-module
+      reasons. Nov 29: two are fixed — math (the free vec3_sub was a
+      real soundness hole of the stdlib-agent-bugs-1 class: the method
+      vec3.sub mangles to the same name, so one silently replaced the
+      other; the method covers the operation, the free function is gone,
+      look_at uses it) and crypto_bind_unix (i32-vs-i64 comparisons of
+      the BN_bn2binpad result, real type errors in dead-path code, now
+      converted). train and nn_module are not small fixes: their E058s
+      are trait-method calls through a type parameter (`m.logits(&x)`,
+      `m.visit(&x)`), the generic-dispatch escape problem — the same
+      epic as EV12's general case, and they compile fine in real
+      programs because instantiation is monomorphic enough for the
+      checker there. They stay unchecked, which the gate accepts.
+
+- [~] CN91. Every standard-library module is tested on every backend (M).
+      Finishes LG3.
+      Today: B11 (CI imports every module) and B12 (a test and a docs page
+      per module) are marked done; LG3 records `check-stdlib.sh` at 390 of
+      403 modules building; status.md: coverage is Windows x64 and Linux
+      through C. The depth of the 403 modules was never measured.
+      Done when: `scripts/check-stdlib.sh` reports 403 of 403 importable;
+      each module's test file runs on `run`, `ccompile` and `emit` in CI;
+      `veil` prints function coverage per module and the pages are
+      published; this entry names the ten largest modules where no test
+      calls half of the public functions.
+      Dec 4 (written; run on `fid run` only): scripts/stdlib-coverage.py
+      measures by a static scan (calls matched by name, so an upper
+      bound; direct imports only) how many of each stdlib module's
+      public functions the tests importing it call, and writes
+      docs/stdlib/coverage.md (and build/stdlib-coverage.json). On the
+      tree of Dec 4: 454 of 459 modules imported by a test, 8,252 of
+      12,008 public functions (68.7%) called, 66 modules under half; the
+      largest of those are core, units, ros2_msg, aarch64_sys, exi,
+      ext4, nn_module, python, fat32 and rsa. The ten largest modules no
+      test imported (term, conv, mmap, derive_json, async, slice, diff,
+      https, wss, sha256) got tests/bootstrap/test_cn91_*.fd (136 of
+      their 153 public functions called); 9 match their Expected block
+      on `run` with build/r11/fid.exe, mmap is for the compiled backends
+      only and not yet run. scripts/stdlib-backend-check.sh runs every
+      test that imports a module on run/ccompile/emit/nat and writes
+      build/stdlib-backends/results.tsv per module and backend; only a
+      3-test smoke run on `run` was done (3/3). The scan found BG508.
+      Still needed: the full backend run and its CI lane, the mmap test
+      on the compiled backends, tests for png, jpeg, unicode_data and
+      brotli_dict, veil per-module pages, `check-stdlib.sh` at every
+      module; then [x].
+
+### From llvm-roadmap.md
+
+- [~] RL22. Two independent paths kept on purpose: our backend and the C path. A
+      release ships only when both agree on the suite (S).
+      Both paths exist (`ccompile`, `emit`). Nov 15: `AGREE=1
+      scripts/suite-all.sh` fails when a test passes on one lane and fails
+      or does not build on another; docs/reference/releasing.md step 2 now
+      requires it. Left: a release run with it.
+
+- [~] VF2. Random programs compared with an equivalent C program, built by Clang and
+      GCC (L).
+      Done (Nov 7): `scripts/fuzz/gen_vs_c.py` writes each program twice from
+      one tree, in Fides and in C (the eight integer types with checked and
+      `@wrapping` arithmetic, casts, shifts, the §4.1 precedence printed with
+      the fewest parentheses, if/while/for/match, `if` values, structs,
+      `Vec<i64>`, helper calls); the C is built with Clang (`zig cc` -O0/-O2)
+      and GCC 15 (WSL, -O0/-O2), which must agree, then `run`, `ccompile` and
+      `emit` must match. `triage.py` groups failures, `reduce.py` shrinks one.
+      Run (seed 100, 60 programs): 47 agree, 12 differ, 1 C-oracle flake.
+      Found M1 (same-width casts are the identity in run/emit), M7 (emit
+      does not sign-extend a narrowing cast; seeds 103 and 137), M2 (nested
+      `if` value typed void), M3 (println of a u64), E1, and the unreduced V1
+      class (spurious and missed overflow panics in run/emit); see
+      docs/verification/miscompile-log.md. Nov 15: GCC is the host's own on
+      Linux and macOS (it was WSL only), and verify-nightly.yml runs 150
+      programs a night against Clang and GCC on `run`, `ccompile`,
+      `ccompile-O2` and the machine layer. Nov 17: V1 reduced (V1a-V1e
+      filed), `--ext2` (`ffix` fixed-precision floats, `str_slice`/
+      `str_byte_at`/str `==`/f-strings, a `_` arm), `--jobs`/`--log`,
+      `scripts/fuzz/vf2_long_run.sh`; long run of 1002 programs on `run`
+      against clang and gcc at -O0/-O2: 19 differ, all attributed. Left: the
+      long run on `ccompile`, `ccompile-O2`, `--nat` and
+      `emit:x86_64-linux` (docs/archive/verification/vf2-v1-long-run-2026-11-17.md).
+      Alias RL1 (llvm-roadmap.md, was [~]), merged here Dec 4 2026. Its entry, as it was:
+        RL1. Differential testing against LLVM: random programs (release VF1/VF2)
+        built by every backend and by the C path through clang must agree on output
+        and exit status (M).
+        `scripts/fuzz/gen_vs_c.py` (VF2): each random program has an equal C
+        program built by clang (`zig cc` -O0/-O2) and GCC; `run`, `ccompile`,
+        `emit` must match it. Nov 15: `--backends all` adds `ccompile-O2`,
+        `nat` (`emit --nat`), `emit:<target>` and `ccompile:<target>` for the
+        three Linux targets (run under qemu-user, or WSL on Windows). Left: a
+        recorded run with every backend (not run since this change).
+        Nov 23 audit (fid-nov22.exe): the default run — 45 seeds, backends
+        run/ccompile/emit — every seed ok serially (`CC="zig cc"`; the first
+        run's 3 "differs" were OOM build failures under parallel load, all
+        seeds' `run` output matches the C oracle). Left: the recorded
+        `--backends all` run (nat + per-target lanes).
+        Nov 29: a recorded `--backends all` run (all 11 backends, 16 seeds from
+        1129, clang oracle, build/cn-surface/fid-cn4.exe, WSL Ubuntu-24.04 for
+        the Linux lanes; build/cn-surface/rl1/rl1.log): 15 of 16 agree with C on
+        every backend. Seed 1129 does not build on any backend: fid rejects it
+        ("cannot compare i8 with i64" at `k8 >= v7 as i64`, where k8 is the
+        variable of `for k8 in 0..4`), and `run` only "agreed" because its
+        compile error and the C program both exit 1. Every fid back to 0.8.7
+        rejects it: a range loop over literals types its variable i8, against
+        the rule that a literal naming no type is an i64. Left: that typing (or
+        the generator avoiding it), and a run with no seed that fails to build.
+        Dec 4: the typing is fixed in the tree and in every compiler built since
+        (fid-cn7, build/shared4): the variable of a range over literals (`for k8
+        in 0..4`) is an `i64`, as the reference says, so seed 1129 type-checks.
+        Left: the recorded 16-seed `--backends all` run again with such a
+        compiler (stopped Dec 4 before it finished), with no seed that fails to
+        build.
+      Related, not merged (Dec 4 2026 review of overlaps): VF1 (this file).
+
+- [~] VF3. Coverage-guided fuzzing of the lexer, parser, typechecker and every
+      optimizer pass; no input may crash the compiler (L).
+      Done (Nov 7): `scripts/fuzz/fuzz_frontend.py` mutates the suite (token
+      edits, splices, cuts, deep nesting, odd bytes) through `fid check`; a
+      crash, internal panic or hang is a finding (re-run to confirm); with
+      `--cov-fid` (a compiler with VF8's counters) it keeps inputs that reach
+      new IR blocks. Run: 1200 inputs, mutational (no coverage compiler built
+      yet): one bug, F1 — no nesting limit in the parser, ~3000 nested
+      brackets crash `fid` with a stack overflow. Nov 15: `--mode emit
+      [--target x86_64-linux|nat]` gives the mutants to the whole native
+      pipeline (the IR optimizer's passes and the machine layer's), and
+      verify-nightly.yml runs `check` (1500) and `emit` (400) every night.
+      Left: the coverage-guided run, long runs.
+      Left: the coverage-guided run, long runs.
+      Nov 22 assessment: `vf3-cov-run.sh` needs a fid built with the
+      coverage counters (`--fuzz-cov`); SL13's note records that path
+      still panicking on a double free in ccompile --fuzz-cov — blocked on
+      that fix, not on effort. Not run today.
+
+- [~] VF4. Run every optimizer pass on and off over the whole suite: output must not
+      change (M).
+      Done (Nov 7–8): `scripts/verify/variants.py toggle` — the iropt passes
+      off at run time (`FID_IROPT_OFF`), the `PEIR_*` constants off in
+      compilers rebuilt by `scripts/verify/build-variant.sh`; each test is
+      built by both compilers, run when the binaries differ, and compared.
+      Run (emit): inline, fold, dce, tailcall, gvn, licm each off over 53
+      programs (the VF5 tests, 24 sampled suite tests, 20 generated): no
+      output changed (two "builds with one compiler only" were a build
+      flake under load, identical when rebuilt alone). Not run: the six
+      `PEIR_*`/`PEIR_RANGES` variants — `dump-c compiler/main.fd` with the
+      Nov 7 compiler ran out of memory each time it was tried beside the
+      other sessions' work. Nov 15: `variants.py` exits 1 when an output
+      changed (2 when a variant does not build), on Linux `emit` is the
+      machine layer (a plain `emit` there is the C path, which runs no IR
+      optimizer), and `.github/workflows/verify-weekly.yml` runs every
+      run-time switch the source reads, and the ranges constant, off over
+      120 sampled tests and 20 generated ones each week. Left: the five
+      `PEIR_*` variants (pe_ir is Windows-only, the weekly job is Linux), the
+      whole suite, a recorded run.
+      the whole suite, a recorded run.
+      Nov 22 assessment: the run-time-switch half is covered weekly; the
+      recorded-run item still wants the five `PEIR_*` variant compilers
+      (Windows-only pe_ir, so this host is the right one — one
+      build-variant.sh build each). Not run today (host memory budget
+      after the day's builds); the emit-lane suite result above
+      (1631/1791 with fid-nov22) is the current pass-matrix datapoint.
+
+- [~] VF7. Mutation testing of the compiler: a broken pass must fail a test (L).
+      Verified Nov 15: the tool exists, `scripts/verify/variants.py mutate`
+      (Nov 7; backend mutants added under RL11): eleven mutants (fold,
+      gvn, dce, inline, ranges; two rules, two x86-64 encodings, the
+      allocator's clobber sets), each a compiler built by
+      `scripts/verify/build-variant.sh`; a mutant no test notices is
+      reported SURVIVED. Nov 15: exit status 1 on a survivor, and
+      verify-weekly.yml runs it over the VF5 and `test_verify_*` tests and
+      20 generated programs each week. Left: a recorded run; mutants of the
+      other passes.
+      other passes.
+      Nov 22 assessment: a recorded `variants.py mutate` run needs each
+      mutant compiler built by build-variant.sh (one dump-c + C compile of
+      the whole compiler per mutant — several GB and minutes each); the
+      iropt-switch mutants need no build but the recorded run covers the
+      built mutants. Not run today (host memory budget after the day's
+      self-hosted builds); the weekly job keeps covering it.
+      Alias RL11 (llvm-roadmap.md, was [~]), merged here Dec 4 2026. Its entry, as it was:
+        RL11. Mutation testing of the backend: a deliberately broken rule or pass
+        must fail a test (L).
+        `scripts/verify/variants.py mutate` (VF7) had mid-end mutants only, two
+        of them dead since the reformat (their text no longer matched). Nov 15:
+        fixed, and five backend mutants added on the `nat` backend (`emit
+        --nat` / `--target x86_64-linux`): a wrong rule `0 - x = x`, `x < x`
+        true, x86-64 disp8 accepting 128, `cqo` as a nop, calls clobbering no
+        register; `toggle` also tries every run-time switch from the source.
+        Left: a recorded run (each mutant is a compiler build).
+
+- [~] VF8. Line and branch coverage of `compiler/*.fd` over 90%, reported in CI (L).
+      Verified Nov 15: `scripts/verify/cov_instrument.py` (a counter at
+      every function and IR block of the compiler's C) and
+      `scripts/verify/coverage.py` (per-module block coverage, which is
+      branch coverage at the IR level; `--goal`) exist (Nov 7, RL12).
+      Nov 15: verify-weekly.yml builds the instrumented compiler and puts
+      the per-module report in the run's summary each week. Left: a
+      recorded run, the 90%, line coverage (the generated C has no source
+      lines).
+      Nov 18: line coverage from the IR's source lines (FID_C_LINE_MARKS
+      marks or -g #line, a counter per line, cov_instrument.py/coverage.py
+      --goal-lines), the whole run in scripts/verify/vf8-run.sh with
+      results in docs/archive/verification/vf8-coverage.md, check
+      tests/tooling/vf8-coverage-check.sh. Left: the first recorded run,
+      and the tests that bring each reached module to 90%.
+      and the tests that bring each reached module to 90%.
+      Nov 22 assessment: `vf8-run.sh` needs a fid built with the
+      FID_C_LINE_MARKS instrumentation — another dedicated compiler
+      build; not run today (host memory budget).
+      Alias RL12 (llvm-roadmap.md, was [~]), merged here Dec 4 2026. Its entry, as it was:
+        RL12. Line and branch coverage of `compiler/mir*.fd` and every target over
+        90% from the suite and the fuzzers (M).
+        `scripts/verify/coverage.py` (VF8): IR-block (branch) coverage of
+        compiler/*.fd per module from an instrumented compiler. Nov 15: modes
+        `emit:<target>` and `nat`, `--gen N` (the fuzzers' programs), and
+        `--goal 90` failing below the goal for the machine layer (nat_ir.fd,
+        nat_enc.fd, rules.fd, egraph.fd; there is no mir*.fd). Left: a run;
+        the 90% itself; line coverage (the C carries no source lines).
+
+- [~] VF14. AddressSanitizer, UBSan and ThreadSanitizer through the C path, in CI
+      (release M8 is the start) (M).
+      `scripts/sanitize.sh` (the tests through C under ASan and UBSan; needs
+      clang with ASan, Linux or macOS) written Nov 4, not run. Nov 15:
+      `SAN=thread` runs the programs that use threads, tasks and channels
+      under ThreadSanitizer (a race report is a finding), and the
+      `sanitize` job of verify-nightly.yml runs both every night. Left: the
+      first runs and what they find.
+      Nov 17: the first whole-suite run (1,118 programs under ASan + UBSan,
+      90 under ThreadSanitizer: every program with threads, tasks, channels
+      or atomics), with a one-stage build of the Nov 16 tree in WSL:
+      docs/archive/verification/sanitizers-2026-11-17.md (findings, what was fixed,
+      what is left).
+      Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
+      validated — sanitize-wsl.sh (gcc ASan + UBSan, JOBS=2) on the 18
+      targeted tests: 16 clean; test_deref_minimal fails by design (a
+      deliberate null store); test_fix_fnval_c_ptr prints the expected
+      7/12/5 through C, but `fid run` prints nothing. Left: the whole-suite
+      ASan and TSan runs were not repeated with this compiler.
+      Alias RL15 (llvm-roadmap.md, was [~]), merged here Dec 4 2026. Its entry, as it was:
+        RL15. Sanitizer runs of the compiler itself through the C path (ASan,
+        UBSan), finding its own memory errors (M).
+        Done (Nov 15): `COMPILER=1 scripts/sanitize.sh` builds fid's C with
+        the sanitizers (build-variant.sh `EXTRA_CFLAGS`), then has it check,
+        lower to C and interpret each test (`SELF=1`: compile itself); a
+        report, or C text different from the plain compiler's, fails. Left: a
+        run (Linux or macOS clang).
+      Dec 18: the nightly run 50012410373 (Dec 17, becefc4c): sanitize-thread
+      passes and fuzz passes; sanitize-asan shard 0 fails and shards 1 to 3
+      are cancelled. The whole-suite sanitizer run has happened with a current
+      compiler; the run's report tells whether shard 0 found something or its
+      tooling failed.
+      Dec 18: the nightly run 50257846974 (Dec 18, 7ecb4894): all
+      four sanitize-asan shards ran to their end; 1,628 clean, 74
+      failed, 903 skipped. The tooling worked. Of the 74: 64 differ
+      from `fid run` in a plain C build as well (the interpreter is
+      the reference: task order, and the native-only tests); 4 are
+      sanitizer reports, three by design of the test (test_deref_minimal
+      stores through a null pointer on purpose, test_span_double_free
+      frees twice on purpose, test_alloc_oom_panic asks for
+      0x4000000000000018 bytes) and one real, filed as BG513 (a string
+      literal written without its header); 6 differ only under the
+      sanitizers (test_alloc_owner_return, test_pe_alloc_owner_return
+      and test_alloc_thread_heaps: the allocator under ASan's;
+      test_async_caller_before_resume, test_mem_return and test_gat:
+      not read). sanitize-thread, fuzz and soak pass; the gates job
+      fails (FC17). Left: the three tests not read, and the reports
+      the tests ask for on purpose listed as expected.
+
+- [~] VF18. Sharded tests on thousands of task and thread interleavings (L).
+      Done (Nov 7): `scripts/verify/interleave.py` runs
+      `tests/verify/interleave.fd` (atomics, a mutex, a channel pipeline,
+      parallel branches) on random CPU sets, with and without load, sharded
+      over workers. Run: 300 runs each on ccompile and emit, one result, all
+      totals right. Nov 15: the `interleave` job of verify-weekly.yml runs
+      3000 runs on 4 shards each week. Left: that run recorded, async
+      tasks, a controlled scheduler (it perturbs the OS scheduler; it does
+      not choose switches).
+      Nov 22 (run of record, build/interleave-linux/record-nov22.md):
+      3000 runs on 4 shards each on ccompile and emit in WSL (kali,
+      fid-nov22-linux): one distinct result each, PASS — 465 s and 422 s.
+      The earlier Windows attempt's four "divergent" seeds were the
+      host's page-file exhaustion (`Panic: could not start a thread`,
+      WinError 1455 while spawning), not schedule faults; under WSL's
+      memory budget none recurred. Left as before: async tasks, a
+      controlled scheduler.
+
+- [~] CN11. Conformance on every backend, in CI (M).
+      Today: 1,618 of 1,618 conformance programs pass on `run` (Nov 28,
+      the Nov 27 binary, 10 minutes at `-j 2`); 162 of 162 sampled programs
+      on `emit`. The whole suite has no recorded run on `ccompile`, `emit`,
+      `nat` or a Linux target, and the documents report `run` only.
+      Done when: `python scripts/verify/expect.py --fid <release> --backends
+      run,ccompile,emit,nat tests/conformance` reports 1,618 of 1,618 on
+      each backend; it runs in `suite-all.yml` on every push; the four
+      counts are in status.md.
+      Dec 4 (written, not run): suite-all.yml has a `conformance` job on
+      windows-latest (nat is `emit --nat`, Windows only, so the four
+      backends run on one host): fid built in one stage, then
+      `expect.py --backends run,ccompile,emit,nat -j 4 -q --summary`,
+      the table in the run's summary and as an artifact; a failure fails
+      the job. Wired in scripts/ci-wiring-check.sh. Left: the first run,
+      and the four counts in status.md.
+      Dec 18 (fid-patch/fid-29.exe; the tree of the moment, 1,930
+      files): the `run` leg, `expect.py --backends run -j 4
+      tests/conformance`, 1,897 of 1,930 in 136 s. The 18 are
+      12 untracked files of other sessions (s3_2_shape_*,
+      s4_2_tensor_*, s5_6_grad_of, s8_2_panic_confined_to_task,
+      s10_1_spawn_closure_nonsend, s11_jni_annotation,
+      ra_graphcolor), 5 files other sessions modified in the
+      tree (the four i128 and u128 files and
+      s10_1_spawn_closure_value_rejected) and
+      s6_match_int_partial_rejected (FC39, a known gap: the
+      same with release/stage0/fid.exe and fid-1308). Left: the
+      ccompile, emit and nat legs on a quiet machine, then the
+      four counts in status.md.
+
+- [ ] CN16. The backends agree on every program of the suite (M).
+      Today: each suite program is compared with its expected text on each
+      backend; no run compares the backends' outputs program by program.
+      MI5's whole-suite comparison (Nov 27): 1,287 same, pe_ir wrong on 6,
+      `--nat` wrong on 6, neither builds 21. On Nov 23 the interpreter was
+      the wrong one on 10 of 44 known gaps.
+      Done when: `fidesc test --compiler <fid>` (or `suite-all.sh`) prints,
+      for every program, which backends disagree; on the release compiler
+      the count outside `tests/conformance/known-gaps.txt` is zero; the
+      table is kept with the release.
+
+- [~] CN18. The miscompile log has no open row (M).
+      Today: `docs/verification/miscompile-log.md` lists 14 of its 22
+      wrong-code rows as open (M1, M3, M4, M7, E1, M12 to M14, M20 to M25),
+      several "fix written" and none of those in a built compiler; 3 of 5
+      wrong rejections, 5 of 6 rows where the reference and the compiler
+      disagree, 6 of 7 under failure, and one compiler crash. VF10 lists
+      D21 and D22 as open, and both tests pass on `run` and `emit` on Nov
+      28, while reference.md still says the compiler "does not do this
+      yet" (§4.6) and sorts string keys "as words for now" (§13.3).
+      Done when: every row has a test that passes on every backend or is
+      reclassified with the reason; no row says open; VF10, VF19 and RL18
+      close; the two sentences of the reference are corrected (CN83).
+      Dec 3: partly. One row stays open: D20, `i128`/`u128` computed on
+      64 bits (`compiler/ir.fd` maps them to `IrType::I64`, known-bugs
+      2c.10; every backend works on one word), a redesign. Every other row
+      is fixed with a named test or closed with the reason; the RL4 gate
+      checks 90 fixed entries, 0 without a test. With build/tf-fix the
+      repros of all rows and the 111 conformance/bootstrap tests the log
+      names were run on run, ccompile, emit and `--nat` first; the rows
+      that still failed were fixed: M20 (`as dyn` copies the struct,
+      lower.fd), OW4 (a bare `{ }` block drops its variables, lower.fd), N1
+      (a shadowed module function read as a value is renamed too,
+      compiler.fd/mono.fd), `for` over a `str` (ran no iteration; now a
+      type error, typechecker.fd; M13's repro used one), C5 (region
+      arena out of memory: panic, exit 1, codegen_c.fd), C7 (pe_runtime
+      connect cut by a timeout block; https.fd bounds its connect).
+      Checked with build/shared/fid-dev.exe (tree of Dec 3 20:47):
+      tests/verify/bugs plus the five test_cn18_* tests 48 of 49 on the
+      four backends (d20 fails); c7_connect_blackhole.fd on ccompile, emit
+      and nat (cut at 2.0 s; emit took 21 s before); leak gate 21 of 22
+      (rc_auto fails the same with build/tf-fix; ow2, ow3, ow4, ow6 new and
+      pass); conformance on run 1,853 of 1,856 (no new failure);
+      tests/bootstrap on run 2,571 of 2,648, 14 fixed and 1 new failure
+      (test_lang_features walked a str, changed to `str_bytes`); `fid
+      check` of tests/bootstrap: no test newly rejected but
+      test_cn18_for_str_fail and test_sandbox_crypto_fail (another goal's
+      capability check); `check compiler/main.fd` clean. VF10 closed, VF19
+      and RL18 notes; reference §4.6 and §13.3 corrected (D21, D22), §5.4,
+      §5.1 and the dyn bullet of §2 updated. Not run: C6's clock jump and
+      C7's Linux partition (no C compiler in WSL here). Left: D20; dyn
+      values are not freed (proposal 0009: test_trait_object --leaks 4
+      blocks, was 2).
+      Dec 4 (build/shared4): dyn values are freed (proposal 0009): `RC_DYN` in
+      lower.fd gives a `dyn` variable an owner that is dropped at its scope's
+      end (core `Dyn_drop_box`, the interpreter's no-op replaced), and a `dyn`
+      method's owned result is dropped at the end of its statement.
+      `test_trait_object --leaks` frees every block; tests/leaks/dyn_values is
+      new; leak gate 23 of 23 (rc_auto passes now too); s8_3_dyn_value_owned
+      on the four backends. Two older miscompiles found by CN51 are fixed
+      (miscompile log M27, M28) and one on `--nat` written (M29, not yet
+      built). Left: D20 (`i128`/`u128` on 64 bits), a redesign.
+      Dec 4 (written, not yet built or run): D20's runtime half,
+      `stdlib/wide.fd` (a two-word `W128`; checked, wrapping, division,
+      shifts, compares, decimal text) with `test_d20_wide_lib.fd`, and the
+      lowering design in docs/proposals/0010-wide-integers.md (lower a
+      128-bit value to that struct and each operator to a core call, so
+      the four backends need no change). The lowering itself is not
+      written; D20 stays open.
+
+- [~] CN39. Compile memory is measured and bounded (M).
+      Today: no goal measures it. `fid check` about 550 MB (SP17); the
+      arena build peaks at about 14.3 GB against 6.5 GB plain (SP11); the
+      function-cache writer holds a 1 GiB vector (RL14); a `fid` built by
+      `fidesc` needs more than 16 GB to self-compile (CB8).
+      Done when: the peak commit of `check`, `dump-c` and `emit` on
+      `compiler/main.fd` and on the 1M-line program is in `docs/perf/`,
+      each under 8 GB; a check fails CI when one grows by more than 25%.
+      Dec 2: partly (docs/archive/perf/compile-speed-2026-12-02.md). New
+      `bench/compile-mem.sh` (peak commit on Windows through `bench/peakmem.py
+      --commit`, peak resident size elsewhere; fails over CAP_MB, default
+      8192, or on growth over LIMIT_PCT, default 25, against
+      bench/compile-mem-baseline.txt or, with `--ab`, against BASE_FID on
+      the same machine); bench.yml runs it `--ab` (base and head fid in
+      turn). Two causes fixed: `fid check` no longer lowers a program that
+      cannot take a lock (CN34), and ICF (iropt.fd iro_fold_identical) no
+      longer keeps every candidate's serialized IR, one i64 per byte. Peak
+      commit, HEAD snapshot, before (release/fid.exe) -> after: `check
+      compiler/main.fd` 2,708 -> 1,150 MB; `dump-c compiler/main.fd` 3,220
+      MB; `emit compiler/main.fd` 4,190 MB; `emit` 25k lines 1,606 -> 711
+      MB; 100k lines: check 664 -> 556, dump-c 755, emit 5,371 -> 1,723 MB;
+      1M lines: check 2,922 -> 2,915 MB, dump-c 4,451 MB. Left: `emit` of the
+      1M-line program, not measured: at 13.5 MB per 1,000 lines it would
+      take about 14 GB, more than this machine had free (47 GB limit, 36 GB
+      committed by other sessions) and over the 8 GB bound; what holds it is
+      the lowered IR of the whole program through iropt and pe_ir, and the
+      checked AST, which cmd_build keeps alive to the end (main.fd: the PE88
+      fallback lowers `program` again). The `--ab` step has not run in CI
+      yet.
+
+### From optimisation-roadmap.md
+
+- [~] OM10. Optimization performance is measured, not assumed (M).
+      Dec 4, sixth batch (written, not yet built or run):
+      tests/tooling/om10-c-modes-bench.sh builds arithmetic, allocation,
+      string, vector, map, closure, dispatch and I/O programs (bench/ and
+      tests/opt/corpus) in five C modes (whole, pruned, FID_C_IROPT=1, --size,
+      both) and records compile ms, the C compiler's peak memory
+      (bench/peakmem.py around $CC -c of the program's C), best-of-RUNS run ms
+      and bytes, marking output that differs from the whole build; against
+      bench/om10-baseline.txt (SAVE=1 writes it) more than 5% worse (compile
+      10%) fails unless the baseline line carries a dated `#` note. Left: the
+      baseline, a quiet-machine run; zig cc's clang child is not measured.
+      Today: no gate compares size and speed across pruning, mid-end,
+      linker-GC and combined modes.
+      Done when: arithmetic, allocation, string, vector, closure, dispatch and
+      I/O benchmarks record runtime, compile time, C-compiler memory and size;
+      regressions over 5% require a dated explanation.
+
+- [~] OM91. Optimization correctness tests are first-class (M).
+      Dec 4, opt-tooling batch: tests/tooling/om91-opt-suite.py discovers the
+      existing optimization tests into layer/kind lanes (17 c-backend positive,
+      16 midend mode-matrix, 4 reachability structural); `--check` passes over
+      37 tests, and a one-file interpreter smoke passed on build/r14/fid.exe.
+      Left: negative corpus coverage, CI/`fid test` wiring and a full run.
+      Today: many optimizer tests are scattered across bootstrap, tooling and
+      backend-specific harnesses.
+      Done when: `tests/opt/` contains positive, negative and mode-matrix
+      tests grouped by optimization layer; `fid test` or CI runs them without
+      relying on manual shell archaeology.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree): tests/tooling/om91-opt-suite.py --run --modes run,emit: 110 ok,
+      0 failed. The first run had 3 failures, both in the tooling: the runner
+      did not honour `// Expected exit:` (om2_panic.fd ends in its panic, exit
+      1) and had no way to keep a test off the interpreter (om2_sockets.fd:
+      `fid run` opens no TCP socket since FC77). It now does (`//@
+      needs-native: yes`). Wired as the `opt` job of
+      .github/workflows/verify-nightly.yml; scripts/ci-wiring-check.sh: every
+      gate is wired. Left: the first nightly run after a push, then [x].
+
+- [ ] OM92. Differential fuzzing covers optimized C output (L).
+      Today: fuzzing exists elsewhere, but optimized/unoptimized C-output
+      equivalence is not continuously fuzzed.
+      Done when: generated or mutated programs compare whole versus optimized
+      C behavior for a fixed large seed corpus, minimize failures, and file
+      miscompile rows with reproducing pass modes.
+
+- [ ] OM93. Every optimization has a proof or validator story (L).
+      Today: some native passes have translation validation, rules or SMT
+      evidence, but the C-path composition does not.
+      Done when: each enabled pass has at least one of targeted semantic tests,
+      IR verification, translation validation, rule proof or documented manual
+      reasoning; the matrix is visible in docs.
+
+- [ ] OM95. Optimization does not explode compile time or memory (M).
+      Today: C compilation of very large units already forces `-O0` fallbacks;
+      extra analysis can make self-hosting worse.
+      Done when: compile-time/memory budgets exist for the corpus and compiler
+      itself; optimized small-program builds stay within 20% of baseline unless
+      a measured runtime/size win justifies them; large-program fallback is
+      explicit.
+
+- [~] OM130. Pass-order interactions are matrix-tested (M).
+      Dec 4, opt-tooling batch: tests/tooling/om130-pass-order-matrix.py runs
+      native-emitter behavior matrices with single-pass disables and pairwise
+      written-order disable combinations. Smoke: PASS on tests/midend/fold.fd
+      with `--passes fold,dce` (5 configurations). Left: a real pass-pair
+      reordering control and the full semantic corpus matrix.
+      Today: kill switches prove some passes optional, but pairwise order interactions are mostly unknown.
+      Done when: a scripted matrix flips selected pass pairs and individually disables passes on a semantic corpus; unexpected output differences are blocking failures.
+      Dec 4 (written; one small real run): scripts/pass-pairs.py
+      (standard-library Python) builds a semantic corpus
+      (tests/midend/*.fd and 35 bootstrap programs with Expected blocks:
+      loops, both inliners, closures, floats, strings, match, tail
+      calls) with each default-on mid-end pass off, with 35 interacting
+      pass pairs off together (each pair's reason in the script; PAIRS=
+      overrides), and with each opt-in pass on alone and with its
+      partners off; every run's output and exit code is compared with
+      the program's own Expected block on BACKEND=emit|nat|ccompile
+      (FID_C_IROPT=1)|run, and any difference not in KNOWN exits 1; a
+      failure only when both passes are off is marked "pair only". Pass
+      names are read from the compiler's source (47 default-on, 9
+      opt-in) and a name the compiler does not read stops the script. It
+      writes results.tsv, matrix.tsv (program x configuration) and
+      summary.txt under build/pass-pairs/<backend>/; documented in
+      docs/verification/kill-switches.md. The compiler has no pass-order
+      switch, so order is exercised by removing what runs between passes
+      and adding opt-in ones. Checked with a fake compiler (pair-only
+      miscompiles, wrong exit codes, build failures, KNOWN) and once
+      with build/r11/fid.exe on emit (LIMIT=2, base and inline+sccp: 4
+      of 4 runs as expected, after a fix so a relative FID path works
+      from the per-run folders). Still needed: a full run (about 5,600
+      builds by default) or a LIMIT/ROUNDS subset as a gate, triage of
+      its first failures, and a subset in verify-nightly; then [x].
+
+- [~] OM179. Every hot runtime helper has an inline-versus-call audit (S).
+      Dec 4, seventh batch (written, not yet built or run):
+      tests/tooling/om179-inline-audit.py gives each hot helper (allocation,
+      ownership, strings, Vec, HashMap, printing, trace frames; or `--hot
+      FILE`) its class from the source: always-inline, compiler-inline (C
+      `static inline`, or a core function codegen_c.fd special-cases by name),
+      runtime-call, cold (P_COLD, P_ALLOC_COLD, the noinline macros); with
+      `--profile FILE` it adds samples and flags runtime-call helpers in the
+      top 20. `--check` passes: 41 helpers, 16 compiler-inline, 25
+      runtime-call. Left: the measurements (a profile of the corpus) that
+      justify each class.
+      Today: some helpers are handwritten C, some are Fides functions, and some are special-cased by codegen without a unified cost rationale.
+      Done when: hot helpers are classified as always-inline, compiler-inline, runtime-call or cold; measurements justify each class.
+      Dec 18 (the same build; `fid profile` of bench/fides: fib,
+      loop and sieve, 2,349 samples; hashmap and tmpstr ran under a
+      millisecond and gave none): the samples sit in main (1,973),
+      fib (360), vec_fill_at (15) and Vec_drop_inplace (1);
+      counting a sample for every frame of its stack adds only
+      Vec_init_filled (15). No runtime-call helper of the hot list
+      is in the samples: the hot helpers are folded into their
+      callers (Vec_get, Vec_push and the rest the C generator
+      writes inline), and the runtime-call class of HashMap_get,
+      HashMap_insert, HashMap_contains, p_print_* and p_to_str has
+      nothing to answer to in this corpus. Left: a profile of a
+      program that calls them (a HashMap or string bench long
+      enough to sample).
+
+- [ ] OM195. Whole-program compile time has a hard regression budget (M).
+      Today: compile speed is measured in pieces, but optimization additions can regress end-to-end time unnoticed.
+      Done when: a fixed source corpus records parse/check/lower/optimize/codegen/link time; CI fails beyond documented percentage budgets per stage.
+
+- [ ] OM196. Optimization memory has a hard budget (M).
+      Today: memory pressure is discovered through failed self-hosted builds.
+      Done when: pass-level and total peak memory are recorded on compiler-sized input; budgets protect a 16 GB runner and this machine's commit-charge constraint.
+
+### From target-roadmap.md
+
+- [~] PL2. Tier 1: Windows x64, Linux x64, macOS ARM64, Linux ARM64 (release F4–F8)
+      Nov 22 audit: the three Nov 22 blocker fixes are in the tree
+      (cross-test HOST_ARCH; native_debugger PTRACE_GETREGSET;
+      pe_win_stat st_dev/st_ino). Precise gap: a green tier1.yml run has
+      never happened (33 runs: 30 cancelled, 2 failed, 0 success) and
+      macOS ARM64's self-hosted fid dies in the 3-stage fixpoint
+      (CB8/2g.79) — the single blocker also behind PL7 and PL6's iOS.
+      (XL).
+      Nov 17: scripts/tier1.sh (lanes, expected-fail, binaries) per
+      platform; .github/workflows/tier1.yml on windows-latest,
+      ubuntu-latest, ubuntu-24.04-arm, macos-15; scripts/lane-skips.txt
+      for tests a target cannot run; dynamic binaries without a qemu
+      loader are SKIP; bin-target-check.py fails runtime names imported
+      from a shared library (docs/reference/tier-checks.md). Left: green
+      full runs on all four (validation run and CI).
+      Nov 22: two blockers fixed on this machine. pl2-lane-skips-check
+      failed on a real aarch64 host (ubuntu-24.04-arm): cross-test.sh
+      dropped the qemu runner on `uname -m`, ignoring HOST_ARCH, so the
+      stand-in ELFs were exec'd directly (rc 126); the runner now follows
+      HOST_ARCH and the check forces x86_64 — PASS in WSL. A smoke tier1
+      (c and pe lanes PASS on Windows) exposed an `--nat` lane bug:
+      fs_copy_file onto itself returned 0 and emptied the file —
+      pe_win_stat never filled st_dev/st_ino, so pe_zc_same_file always
+      said different files; pe_win_stat now fills them through
+      GetFileInformationByHandle (import slot 80); `self: 27 true` on
+      the --nat lane with a fid-dev rebuilt with the new import, and
+      the focused tier1 lane passes. Third blocker: the arm64 runner
+      itself failed cargo build — src/native_debugger.rs used the
+      x86-only PTRACE_GETREGS; it now uses PTRACE_GETREGSET/NT_PRSTATUS
+      on aarch64 (cargo check --target aarch64-unknown-linux-gnu PASS,
+      in the worktree). Left: green full runs
+      on all four; macos-arm64 has no machine here (CI's macos-15).
+
+### From external-roadmap.md
+
+- [ ] **AD18. A bug bounty** (from competitive "Set aside").
+
+- [ ] **AD19. A qualified toolchain process** per IEC 62304, ISO 26262 or DO-178C,
+      through a certification body (from release L5, competitive "Set aside";
+      XL, external).
+
+- [ ] **AD5. A real production service of ours**, on Fides, with its incidents
+      written up (from competitive AD5; L).
+
+- [ ] **AD20. A community forum** (Discourse or similar) and **Discord/Matrix** for
+      real-time chat (from roadmap.md L10F). GitHub Discussions exists
+      (competitive AD9).
+  - [ ] Exit criterion (roadmap.md L10): an active community, forum and chat.
+
+- [ ] **AD23. A foundation, full-time staff, conferences** (from competitive "Set
+      aside").
+
+## Strict-end verification and evidence
+
+These are one-time assurance gates for a release or production claim, not
+continuing obligations. Their full source entries and nested actions are
+preserved here. CN20 and OM220 are 1.0 evidence; AD17 gates production-ready
+wording and keeps the former external roadmap's non-blocking status for stable
+1.0 itself.
+
+### From external-roadmap.md
+
+- [ ] **AD17. Independent security review** of the compiler and the runtime before
+      anything is called production ready (from release J9, competitive "Set
+      aside"). The internal evidence index is prepared at
+      `docs/security/review-index.md`; the review itself needs an outside
+      party: not done and not claimed.
+  - [ ] External security audit of the compiler (from roadmap.md L10G).
+  - [ ] Audit region safety: can it be bypassed? Our own evidence: competitive
+        VF11, release M.
+  - [ ] Audit capability security: can unprivileged code reach IO/FS/Net?
+  - [ ] Audit the effect system: can effects be hidden?
+  - [ ] Audit FFI: can unsafe C code bypass Fides safety? `fid audit` lists what
+        a program reaches (release M10).
+  - [ ] Publish the audit report.
+
+### From llvm-roadmap.md
+
+- [ ] CN20. Twenty-four hours of fuzzing, nothing found (M).
+      Today: VF1 to VF7, VF15, VF17 and VF18 are partly done; VF3:
+      coverage-guided fuzzing is blocked by a double free in
+      `ccompile --fuzz-cov`; RL11 has no recorded run. `fid fuzz`, `fid
+      reduce` and `fid ir-fuzz` exist.
+      Done when: `tools/fuzz_nightly` runs 24 hours against the release
+      compiler on the three backends with zero crashes, zero programs whose
+      output differs between backends and zero accepted programs that then
+      fault; the corpus is kept under `tests/fuzz/`; a reduced case of
+      every finding is a bug entry; RL11 and VF3 close.
+
+### From optimisation-roadmap.md
+
+- [ ] OM220. Optimized Fides has public end-state evidence (L).
+      Today: performance and size evidence is spread across changelogs, benchmark notes and partial measurements.
+      Done when: one reproducible report compares Fides unoptimized, Fides optimized, C, Rust and Zig on fixed semantic benchmarks across tier-one targets, including binary size, runtime, compile time, memory and correctness evidence; the roadmap is updated from that report.
+
+## Outside parties, adoption and organisation (from external-roadmap.md)
+
+These goals need an outside party, money, or people using Fides. As in the
+former external roadmap, they do not block a release unless an entry says
+otherwise. Their IDs, alias notes and nested actions are preserved.
+
+### Production use
+
+- [ ] **AD16. A first company running Fides in production** (from competitive
+      AD16; XL, not only effort).
+  - [ ] Find 3 companies willing to pilot Fides in production (from roadmap.md
+        L10H).
+  - [ ] Document use case, results, lessons learned.
+  - [ ] Publish the case studies.
+  - [ ] Exit criterion (roadmap.md L10): at least 3 production case studies.
+
+### Community and adoption
+
+- [ ] **AD14. Ten external projects** built on Fides (from competitive AD14; XL,
+      not only effort).
+      Alias CN96 (cons-roadmap.md, was [ ]), merged here Dec 4 2026. Its entry, as it was:
+        CN96. Ten packages that are not the author's demos (M).
+        Part of AD14.
+        Today: the `pacts` index holds one package, `textkit` (Nov 21). AD14
+        "Ten external projects" is not started; ST6: no public Fides project
+        is known besides this repository's fixtures.
+        Done when: the index lists at least ten packages, at least five by
+        other people, each with CI that builds with the release compiler;
+        `ark install` of all ten works on Windows, Linux and macOS in CI.
+
+- [ ] **AD15. Ten contributors** outside the core (from competitive AD15; XL,
+      not only effort).
+
+- [ ] **AD12. A public launch** once the beta gate is met, with honest limits
+      (from competitive AD12; M).
+      Alias CN98 (cons-roadmap.md, was [ ]), merged here Dec 4 2026. Its entry, as it was:
+        CN98. A launch that can be checked (M). Part of AD12.
+        Today: 35 stars, 0 forks, 1 to 6 downloads per prerelease (Nov 28).
+        AD12 "public launch" is not started. benchmarks.md invites
+        corrections, and no post points to it.
+        Done when: one post on the website, then one on an aggregator, states
+        the language's rules with links to the conformance tests and to the
+        benchmark tables reproduced by `bench/run.sh` on a quiet machine; it
+        names the open goals of this outside-parties section as they are; this
+        entry records stars, forks and downloads a week later.
+
+### Teaching and the book
+
+- [ ] **AD21. University course** (from roadmap.md L10I):
+  - [ ] Course materials at university level.
+  - [ ] Topics: systems programming, memory safety, capability security, effect
+        systems.
+  - [ ] Lab exercises, using the playground.
+  - [ ] Partner with at least one university to teach it (also the L10 exit
+        criterion).
+  Dec 7: the repo side is verified — `python3 tests/course/check_labs.py
+        --structure-only` passes 13/13 labs, and lab01 runs clean with
+        release/fid.exe (13 weeks of notes in docs/course/, 13 labs with
+        starter/solution/expected.txt). Still open: a university partner
+        (external).
+
+- [ ] **AD22. The book in print**: free online, paid print and ebook (from
+      roadmap.md L10B). The book itself, `docs/book/`, is code-side work
+      (competitive AD6).
+
+### Infrastructure
+
+- [ ] AD24. Dedicated benchmark and fuzzing machines (from competitive "Set aside").
+      Provisioning and funding require an external owner; the repository can
+      prepare repeatable workloads, but cannot supply dedicated hardware.
+
+### Contributor evidence (from cons-roadmap.md)
+
+- [ ] CN99. A contributor who is not the author gets a patch merged (M).
+      Today: the repository has two contributor names, the author's and a
+      bot's; 0 forks; four issues carry `good first issue`, all four the
+      author's internal to-dos; CONTRIBUTING.md exists and no workflow
+      follows it.
+      Done when: the steps of CONTRIBUTING.md (install, build the compiler
+      from source, run one test, send a change) are followed verbatim by a
+      workflow on a clean runner; ten issues carry `good first issue` with
+      the test that must pass; one pull request from someone who is not
+      the author is merged, and this entry links it.
+
+## Release commitment: 0.9.0, then stable 1.0
+
+The next release, **0.9.0**, is the hardening release for the gaps identified
+in the December 1.0-readiness review. Its scope is: all required hosted CI
+and release-candidate gates green; deterministic bootstrap and caches;
+24-hour and week-long service soaks; independent-project compatibility runs;
+compiler memory and incremental-build improvements; generated-code
+performance with published comparisons; real platform validation for every
+platform advertised as supported; signed and verifiable release artifacts;
+complete public documentation examples; and external pilots with their
+resulting correctness and usability fixes.
+
+**Stable 1.0 does not ship with silently unresolved open or partial one-time
+final-gate goals.** Every such goal included in the 1.0 contract, whether in
+this file or another roadmap, must be completed with its acceptance evidence,
+or be explicitly and publicly descoped from 1.0 with the reason and the release
+that will own it. Continuing obligations stay visible with their current evidence
+and next action; their continuing nature does not itself block a release. Goals
+in the outside-parties section retain their original non-blocking status unless
+an entry explicitly says otherwise. This file remains the checklist; moving a
+one-time item to `done/` needs the evidence its own Done-when clause requires,
+not merely an implementation.
+
+## From competitive-roadmap.md
 
 - [~] ST6. Before each release, build every known public Fides project, as Rust's
       Nov 22 audit: mostly done — scripts/crater.sh + projects.txt +
@@ -554,78 +1455,6 @@ in memory. This track is where most of the speed is.
       alias-in-a-Vec gap is moot once no seed predates it. Re-seed with
       each release from now on, so the seed is never older than the last
       release.
-- [ ] CN3. Every workflow green on one commit (M).
-      Today: on e1115799 (Nov 28) `CI`, `Tier 1`, `Suite on every lane`,
-      `Bare metal`, `Pages` and `Editors` failed, and `Tier 2`, `Cross` and
-      `macOS native` had no result; only the `rust` job of `CI` passed.
-      The runs started on 95f10537 had no result when this was written.
-      PL2: 33 runs of `tier1.yml`, 0 success. PL3: 31 runs, 0 success. A3,
-      N1, N2, N4 and N11 are marked done with "Left: a green CI run". After
-      CN1 the steps known to be red are the formatter, the lint gate's
-      baseline and the doc examples (CN86, CN89); `gates` fails on
-      "Kill switches documented (RL19)" (CN17).
-      Done when: `gh run list` shows every workflow in `.github/workflows/`
-      green on one commit; the hash and the date are in this entry; PL2,
-      PL3, A3, N1, N2, N4 and N11 close by it.
-
-      Dec 1-2: every failing job of 53c6e0cf was traced to five causes:
-      `stage0-check.sh` checked every host's seed against the Windows pin
-      (fixed in the tree: per-host pin files); the seeds were too old to
-      type-check the tree (re-pinned, CN1); `stdlib/optim.fd` named a
-      variable `grad`, which fidesc cannot parse (renamed); `FID_NAT_OFF=
-      dbginl` was missing from kill-switches.md (added); the `macos` job of
-      `cross.yml` had no GNU `timeout` ("1560 did not build"; coreutils
-      step added). The rest of the red jobs followed from `fid` not
-      building. None of this is pushed yet; the next layer (suite failures,
-      runner memory) shows only once `fid` builds in CI.
-
-      Dec 5: the next layer is named. The committed tree does not pass
-      its own secrecy analysis under ANY compiler (reproduced with the
-      Nov 30 stage0 and with build/shared4 of Dec 3-4): since 095e215c
-      ed25519_public_key (@declassify) passes its @secret seed by reference
-      to ed_check_seed/ed_expand, and E059 forbids a secret reaching a
-      reference parameter — `@declassify` declassifies the return edge only,
-      it does not relax flows INSIDE the audited function, yet the E059 fix
-      line itself says 'call X from a function marked @declassify'.
-      Annotating the helpers is impossible: the taint then cascades through
-      sha512_bytes, ed_slice and even Vec.get/set (verified). The fix is in
-      compiler/secrecy.fd: a @declassify function must be an audited zone
-      whose internal secret flows are unreported, with only the return edge
-      declassified — or the ed25519/x25519 restructure the analysis demands.
-      Until then every workflow fails at the same step: Build fid (one stage),
-      E059 in ed25519_public_key lines 424-425. The qemu-kvm ubuntu-24.04
-      failure of android.yml was fixed the same day (qemu-system-x86).
-      Dec 5 addition — THE BOOTSTRAP PARADOX: the audited-zone fix was
-      applied to compiler/secrecy.fd (the missing `!self.declassify` guard
-      in sec_apply_summary, matching the guards sec_ret and the
-      write-through-reference check already had) — and the verification
-      build still failed with the same E059s. Reason: the secrecy analysis
-      is frozen INTO the stage0 binary; the fixed secrecy.fd only takes
-      effect in a compiler built FROM it, which stage0 can never produce
-      because its own frozen analysis rejects the tree first. The fix
-      cannot bootstrap itself. Escape paths, in order of preference:
-      (1) strip the @secret/@declassify annotations from stdlib crypto
-      LOCALLY (uncommitted), build stage1 with stage0 — no annotations, no
-      analysis — then restore them and let the fixed stage1 build the real
-      tree; annotations affect checking only, not codegen;
-      (2) pin an older stage0 from before the secrecy analysis existed, if
-      the tree still compiles under it (unlikely, the tree moves fast);
-      (3) a compiler flag/env switch that disables secrecy analysis, if
-      one is ever added — worth adding now exactly for this.
-      The verification script is build/cnfix/sweep-native.sh; the failed
-      build log is build/cnfix/verify-build.log.
-      Dec 5 evening — PARADOX ESCAPED LOCALLY: escape path (1) works.
-      A snapshot of compiler/+stdlib/ with every annotation token stripped
-      (build/cnfix/snap) compiles under the pinned stage0 (EMIT_EXIT=0),
-      giving build/cnfix/fid-fixed.exe — a binary whose secrecy analysis
-      is the fixed audited-zone one. Gate result: `fid-fixed.exe check
-      compiler/main.fd` on the REAL annotated tree prints `no errors`,
-      zero E059 — the tree compiles for the first time since 095e215c.
-      What remains is mechanical and cross-compilable from one machine
-      (scripted in build/cnfix/verify-and-repin.sh): dump-c the real tree
-      with fid-fixed, wrap, stage0-build-all.sh -> all six seeds (the
-      macOS pair CN1 lacks included), upload to the `stage0` release,
-      update the sha256 pins. CI then compiles the tree again.
 - [ ] CN4. The suite completes on every lane, with the release compiler (L).
       Today: the whole bootstrap suite (2,433 programs) has completed only
       on the interpreter: 1,897 of 1,983 on Nov 25. On `emit` and `--nat`,

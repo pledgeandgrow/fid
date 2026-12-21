@@ -51,6 +51,11 @@ RELEASE=1 CC="zig cc" ./scripts/bootstrap.sh
 #   Scheduling lives in scripts/build-units.sh (FID_BUILD_MEM_MB,
 #   FID_HEAVY_KB, FID_UNIT_MEM_MB, FID_BUILD_TIGHT).
 #   STAGE0=release/fid.exe is the fast path (an -O2 fid).
+#   Windows: tracked .sh files may check out CRLF (core.autocrlf) and
+#   bash then dies with `$'\r'` errors (seen in stage0-check.sh and
+#   suite-all.sh). Convert the offenders to LF before building; the
+#   content is unchanged against the index. A permanent fix is a
+#   .gitattributes with `*.sh text eol=lf`.
 
 # Native, no C compiler: about 5-9 minutes, same compiler
 # (scripts/native-fixpoint.sh BACKEND=pe: stage 2 == stage 3)
@@ -82,6 +87,7 @@ python3 scripts/roadmap-check.py
 python3 scripts/docs-check.py             # tracked Markdown: UTF-8 + local links
 python3 scripts/feature-tables.py --check --report   # positioning tables match features.json
 python3 scripts/builtin-coverage.py       # no new silent/unhandled interpreter builtin
+python3 scripts/stdlib-lint-gate.py       # stdlib lint ratchet: quadratic/unused counts vs scripts/stdlib-lint-baseline.txt (nightly VF15 job)
 ```
 
 The suite's reference (`fid run` of FID) must be a **C-built** `fid`. A

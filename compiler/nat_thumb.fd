@@ -35,21 +35,15 @@
 // on the other native targets.
 //
 // Not supported (an operation that needs them panics with a message when
-// it is reached, and the build notes where they are): floating-point
-// arithmetic and conversions (an f64 is still moved and printed as bits),
-// threads and tasks, signals, C functions.
+// it is reached, and the build notes where they are): threads and tasks,
+// signals, C functions.
 //
-// PL6: to add VFP fp32/fp64 support, implement:
-//   - VFP register allocator class (rc_vfp): s0-s31 / d0-d31 register
-//     allocation and save/restore in function prologue/epilogue
-//   - VFP arithmetic encodings: VADD.F64, VSUB.F64, VMUL.F64, VDIV.F64,
-//     VNEG.F64, VABS.F64, VCMP.F64, VMOV.F64 (between ARM core and VFP)
-//   - VFP load/store: VLDR.F64, VSTR.F64 (sp-relative and absolute)
-//   - FP constant materialization: VMOV.F64 with immediate bit patterns
-//   - nat_thumb FP lowering in th_lower_binop (match on IrType::F64)
-// Without these, f64 arithmetic on Thumb-2 falls back to integer bit moves
-// (no actual computation), which is correct for storage/printing but wrong
-// for arithmetic.
+// FP64 arithmetic uses native VFP instructions (VADD.F64, VSUB.F64,
+// VMUL.F64, VDIV.F64) through compiler/nat_enc.fd's vfp_dp, with operands
+// moved between ARM core register pairs and VFP D registers via vfp_mov.
+// f64 negation flips the sign bit directly (IEEE 754 sign-magnitude).
+// Without VFP, an f64 is still moved and printed as bits (correct for
+// storage/printing), but arithmetic would fall back to the EABI helpers.
 
 module compiler::nat_thumb;
 
@@ -890,26 +884,29 @@ fn th_gen_binop(g: &mut ThGen, id: i64, op: BinOp, left: i64, right: i64, ty: Ir
     var lty: IrType = th_meta_ty(func, left);
     var rty: IrType = th_meta_ty(func, right);
     if ir_type_is_float(ty) || ir_type_is_float(lty) {
-        // FP64 via ARM EABI helpers (__aeabi_dadd, __aeabi_dsub, __aeabi_dmul,
-        // __aeabi_ddiv): a in r0:r1, b in r2:r3, result in r0:r1. These are
-        // provided by libgcc on ARM Linux, or by the bare-metal runtime.
+        // FP64 via native VFP instructions (VADD.F64, VSUB.F64, VMUL.F64, VDIV.F64).
+        // Load operands into core register pairs, move to VFP D registers,
+        // compute, move back, store result.
         th_ld(g, 0, 1, left);
         th_ld(g, 2, 3, right);
-        var afn: str = "";
+        // r0:r1 -> D0, r2:r3 -> D1
+        vfp_mov(g.e, true, 0, 0, 1);
+        vfp_mov(g.e, true, 1, 2, 3);
+        var vop: i64 = 0;
         match op {
-            BinOp::Add => { afn = "__aeabi_dadd"; }
-            BinOp::Sub => { afn = "__aeabi_dsub"; }
-            BinOp::Mul => { afn = "__aeabi_dmul"; }
-            BinOp::Div => { afn = "__aeabi_ddiv"; }
-            _ => { afn = ""; }
+            BinOp::Add => { vop = 0; }
+            BinOp::Sub => { vop = 1; }
+            BinOp::Mul => { vop = 2; }
+            BinOp::Div => { vop = 3; }
+            _ => {
+                th_unsupported(g, "floating-point operation");
+                th_st_imm(g, id, 0);
+                return;
+            }
         }
-        if str_len(afn) > 0 {
-            th_bl(g, th_prim_label(g, afn));
-        } else {
-            th_unsupported(g, "floating-point operation");
-            th_st_imm(g, id, 0);
-            return;
-        }
+        vfp_dp(g.e, vop, 0, 0, 1);
+        // D0 -> r0:r1
+        vfp_mov(g.e, false, 0, 0, 1);
         th_st(g, id, 0, 1);
         return;
     }

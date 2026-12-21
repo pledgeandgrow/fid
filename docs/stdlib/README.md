@@ -8,6 +8,9 @@ release.yml packs them with each release. `stdlib/pe_runtime/` and
 `stdlib/linux_runtime/` are compiler internals, not documented there.
 `tools/check_stdlib.fd` imports every module on its own;
 [coverage.md](coverage.md) (generated) lists which modules have tests.
+The cross-module error conventions — `Option` vs documented sentinel vs
+panic, and what a raw-word handle owes its caller — are
+[stdlib-error-policy.md](../reference/stdlib-error-policy.md).
 
 ## Core
 
@@ -26,7 +29,6 @@ release.yml packs them with each release. `stdlib/pe_runtime/` and
 | [collections](../../stdlib/collections.fd) | HashMap, BTreeMap |
 | [queue](../../stdlib/queue.fd) | FIFO queue |
 | [stack](../../stdlib/stack.fd) | LIFO stack |
-| [iter](../../stdlib/iter.fd) | Iterator traits and helpers |
 
 ## Strings & Formatting
 

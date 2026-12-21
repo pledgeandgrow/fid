@@ -11,7 +11,7 @@
 #  2. scripts/verify/rl22-recorded.txt has no malformed line, and every
 #     line's pair pattern matches a pair rl22-paths.py can form.
 #  3. scripts/verify/rl22-release-run.sh and scripts/suite-all.sh parse, and
-#     docs/reference/releasing.md still runs `AGREE=1 ... suite-all.sh`.
+#     docs/reference/releases.md still runs `AGREE=1 ... suite-all.sh`.
 #  4. FID=<compiler> given: a smoke release run (hello.fd and
 #     test_hashmap.fd) on the host's C-path lane and own-backend lane;
 #     both must pass and agree, and the record page must be written.
@@ -68,10 +68,10 @@ fi
 
 # 3
 if bash -n scripts/verify/rl22-release-run.sh && bash -n scripts/suite-all.sh &&
-   grep -q 'AGREE=1 .*scripts/suite-all.sh' docs/reference/releasing.md; then
-    ok "3 scripts parse; releasing.md runs AGREE=1 suite-all.sh"
+   grep -q 'AGREE=1 .*scripts/suite-all.sh' docs/reference/releases.md; then
+    ok "3 scripts parse; releases.md runs AGREE=1 suite-all.sh"
 else
-    fail "3 rl22-release-run.sh / suite-all.sh / releasing.md"
+    fail "3 rl22-release-run.sh / suite-all.sh / releases.md"
 fi
 
 # 4

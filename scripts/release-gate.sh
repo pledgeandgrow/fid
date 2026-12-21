@@ -35,7 +35,7 @@ fail() { echo "release-gate: $1"; bad=$((bad + 1)); }
 # 1. Placeholder tokens in the documents a release's claims live in, and in
 #    the notes it would publish. @@VERSIONLINE@@ itself is a word boundary
 #    pattern: any @@UPPER@@ token.
-docs="README.md INDEX.md AGENTS.md docs/reference/changelog.md docs/reference/status.md docs/reference/selfhost.md docs/reference/quickstart.md docs/reference/releasing.md"
+docs="README.md INDEX.md AGENTS.md docs/reference/changelog.md docs/reference/status.md docs/reference/selfhost.md docs/reference/quickstart.md docs/reference/releases.md"
 for f in $docs; do
   [ -f "$f" ] || continue
   hit="$(grep -oE '@@[A-Z][A-Z0-9_]*@@' "$f" | sort -u | tr '\n' ' ')"

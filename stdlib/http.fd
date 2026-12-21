@@ -792,7 +792,10 @@ struct HcBody {
 /// line is not a hex number or chunk data is not followed by CRLF (BG177),
 /// or when it passes the limit.
 fn hc_chunked(c: i64, timeout_ms: i64) -> HcBody {
-    var body: str = "";
+    // A StringBuilder, not `body = body + part`: a chunked body is
+    // attacker-sized, and quadratic accumulation over it is a DoS shape.
+    var sb: StringBuilder = StringBuilder::new();
+    var total: i64 = 0;
     while true {
         if !hc_wait_line(c, timeout_ms) {
             return HcBody {
@@ -800,7 +803,7 @@ fn hc_chunked(c: i64, timeout_ms: i64) -> HcBody {
             };
         }
         val size: i64 = hc_chunk_size(hc_line(c, timeout_ms));
-        if size < 0 || str_len(body) + size > HTTP_MAX_BODY {
+        if size < 0 || total + size > HTTP_MAX_BODY {
             return HcBody {
                 ok: false, body: ""
             };
@@ -814,7 +817,8 @@ fn hc_chunked(c: i64, timeout_ms: i64) -> HcBody {
                 ok: false, body: ""
             };
         }
-        body = body + part;
+        sb.append_str(part);
+        total = total + size;
     }  // Trailers, then the empty line
     while true {
         if !hc_wait_line(c, timeout_ms) {
@@ -827,7 +831,7 @@ fn hc_chunked(c: i64, timeout_ms: i64) -> HcBody {
         }
     }
     return HcBody {
-        ok: true, body: body
+        ok: true, body: sb.to_str()
     };
 }
 
@@ -1255,34 +1259,58 @@ pub fn serve(port: i64) -> void {
 // allocations go into it. Freed at response time. This is how nginx and
 // Tempeh (Rust web framework) achieve GC-like ergonomics without GC.
 //
-// Usage:
-//   use http;
-//   use arena;
+// BACKEND SUPPORT: the arena is a p_arena_save/restore mark and only the
+// C backend implements it (fid ccompile). Under `fid run` the save returns
+// 0 and the restore is a no-op, so nothing is bulk-freed and the program
+// owns what http_request_alloc returned (p_free it). `fid emit` has no
+// native implementation of either builtin.
+//
+// SAFE USE: http_request_arena_free rolls the C allocator back to the mark,
+// so EVERY allocation made inside the window — including the managed
+// strings http_parse_request_arena and http_build_response_arena return —
+// is gone afterwards. Never use or return arena-window data after the
+// free; build what you return after it, or keep the response path out of
+// a window entirely:
 //
 //   pub fn handle_request(raw: str) -> str {
-//     var ra = http_request_arena_new();
-//     var req = http_parse_request_arena(ra, raw);
+//     // No window around the response path: a managed value has to
+//     // outlive the handler, and a rollback would dangle it.
+//     var req = parse_request(raw);
 //     var body = "Hello! Path: " + json_get(req, "path");
-//     var resp = build_response(200, "text/plain", body);
-//     http_request_arena_free(ra);
-//     return resp;
+//     return build_response(200, "text/plain", body);
+//   }
+//
+//   // The window is for scratch the handler does not return; free last.
+//   pub fn scratch_handler(raw: str) -> str {
+//     var ra = http_request_arena_new();
+//     var tmp: *mut u8 = http_request_alloc(ra, 64);  // the caller's unsafe
+//     http_request_arena_free(ra);                    // rolls the C allocator back
+//     return build_response(200, "text/plain", "done"); // built after the free
 //   }
 //
 // The arena is backed by p_arena_save/restore — O(1) alloc, O(1) bulk free.
+// arena.fd defines this same API (Phase 15); use one module, not both.
 
 /// HTTP request arena handle — an arena mark for save/restore.
-/// All allocations within a request use this arena.
+/// WARNING: C backend only (see the Phase 15.1 notes above): nothing
+/// allocated inside the window survives http_request_arena_free, managed
+/// values included.
 type http_request_arena = i64;
 /// Create a new HTTP request arena. Returns a mark for later restore.
-/// All allocations made via http_request_alloc will be freed when
-/// http_request_arena_free is called.
+/// On the C backend, http_request_arena_free rolls back everything
+/// allocated after this mark — including managed strings created in the
+/// window. Under `fid run` the mark is a no-op (the program owns what it
+/// allocates); `fid emit` has no implementation.
 pub fn http_request_arena_new() -> http_request_arena {
     return p_arena_save();
 }
 
 /// Allocate `size` bytes within an HTTP request arena.
-/// The memory is freed when http_request_arena_free is called.
-pub fn http_request_alloc(arena: http_request_arena, size: i64) -> i64 {
+/// On the C backend the block is rolled back by http_request_arena_free
+/// (p_malloc there is a bump allocation after the mark, so the parameter
+/// is documentation only). Under `fid run` nothing is rolled back: the
+/// program owns the block and must p_free it. Not supported by `fid emit`.
+pub fn http_request_alloc(_arena: http_request_arena, size: i64) -> i64 {
     // SAFETY: a fresh block of `size` bytes, handed to the caller as an
     // address; reading or writing it is the caller's own `unsafe`.
     unsafe {
@@ -1290,26 +1318,31 @@ pub fn http_request_alloc(arena: http_request_arena, size: i64) -> i64 {
     }
 }
 
-/// Free an HTTP request arena. All allocations made via http_request_alloc
-/// are freed at once. Call this after the response has been sent.
+/// Free an HTTP request arena. On the C backend this rolls the allocator
+/// back to the mark: every allocation since http_request_arena_new is gone,
+/// managed strings returned inside the window included — never use them
+/// after this call. Under `fid run` it is a no-op. Call this after the last
+/// use of arena-window data, never before returning it.
 pub fn http_request_arena_free(arena: http_request_arena) -> void {
     p_arena_restore(arena);
 }
 
-/// Parse an HTTP request using a request arena. The parsed request
-/// and all intermediate allocations go into the arena.
+/// Parse an HTTP request using a request arena.
+/// WARNING: the arena parameter is unused — parse_request allocates on its
+/// own. On the C backend everything allocated after the mark (the returned
+/// string included) is rolled back by http_request_arena_free, so the
+/// result is valid only until that call. See the Phase 15.1 notes above.
 /// Returns a JSON string with method, path, headers, and body.
-pub fn http_parse_request_arena(arena: http_request_arena, raw: str) -> str {
-    // The arena is used for any temporary allocations during parsing.
-    // The parse_request function itself uses p_http_parse_request which
-    // allocates internally — those allocations go into the global arena.
-    // When http_request_arena_free is called, they're freed.
+pub fn http_parse_request_arena(_arena: http_request_arena, raw: str) -> str {
     return parse_request(raw);
 }
 
-/// Build an HTTP response using a request arena. The response string
-/// and any intermediate allocations go into the arena.
-pub fn http_build_response_arena(arena: http_request_arena, status: i64, content_type: str, body: str) -> str {
+/// Build an HTTP response using a request arena.
+/// WARNING: the arena parameter is unused — build_response allocates on its
+/// own. On the C backend the returned string is rolled back by
+/// http_request_arena_free, so it is valid only until that call: build what
+/// you return after freeing, not inside the window.
+pub fn http_build_response_arena(_arena: http_request_arena, status: i64, content_type: str, body: str) -> str {
     return build_response(status, content_type, body);
 }
 

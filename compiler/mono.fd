@@ -18,6 +18,7 @@ use vec;
 use string;
 use compiler::ast;
 use compiler::sym;
+use compiler::inc;
 // --- Re-declared Opt enums (Fides doesn't import enums from other modules) -
 
 pub enum OptType {
@@ -468,12 +469,31 @@ fn mono_subst_key(kind: str, first: str, second: str, subst: Vec<SubstEntry>, ty
     return out + "];";
 }
 
+/// MM23/MM24: build a structural key in a temporary arena when the C runtime
+/// offers marks. The work is pure: global instance registration happens only
+/// after this function returns. Pin both input containers before opening the
+/// window so their first Vec share box cannot be allocated inside it, and copy
+/// the result through the hold block before restoring the mark.
+fn mono_subst_key_scoped(kind: str, first: str, second: str, subst: Vec<SubstEntry>, type_params: Vec<str>) -> str {
+    var pin_subst: Vec<SubstEntry> = subst;
+    var pin_type_params: Vec<str> = type_params;
+    var result: str = "";
+    var mark: i64 = fn_arena_begin();
+    if mark == 0 {
+        return mono_subst_key(kind, first, second, subst, type_params);
+    }
+    fn_arena_keep_str(mono_subst_key(kind, first, second, subst, type_params));
+    fn_arena_end(mark);
+    result = fn_arena_take_str();
+    return result;
+}
+
 pub fn mono_function_key(name: str, subst: Vec<SubstEntry>, type_params: Vec<str>) -> str {
-    return mono_subst_key("fn;", name, "", subst, type_params);
+    return mono_subst_key_scoped("fn;", name, "", subst, type_params);
 }
 
 pub fn mono_method_key(struct_name: str, method_name: str, subst: Vec<SubstEntry>, type_params: Vec<str>) -> str {
-    return mono_subst_key("method;", struct_name, method_name, subst, type_params);
+    return mono_subst_key_scoped("method;", struct_name, method_name, subst, type_params);
 }
 
 fn mono_register_instance(key: str, name: str) {

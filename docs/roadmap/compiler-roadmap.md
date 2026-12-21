@@ -89,33 +89,7 @@ programs today. Fix them first.
       reach.fd:96-143 rescans every function and impl method each round, building "fn:"/"impl:" key strings; it runs on the C path too since CD3 (compiler.fd:9435-9442).
       Done when: the kept set is identical on the suite and reach time on compiler/main.fd is measured lower.
       Dec 4 measurement (`emit compiler/main.fd --no-cache --time`, two runs each, the machine shared with other builds): the rescan reach of 2b0eacaf in an otherwise identical tree, 351 and 458 ms; the worklist, 338 and 472 ms; both drop 927 functions. NOT met: on this program the rescan converges in few rounds and reach is under 0.5 s of a several-minute build, so the worklist is not measurably faster. It stays for its linear worst case; a lower time needs a program with long call chains discovered one round at a time.
-- [~] FC17. Run the machine-layer gate scripts in CI (M, test).
-      tests/nattools has 105 gate scripts; only 8 are named by a workflow or script, so the allocator, splitting, argument-register and relink gates run by hand.
-      Done when: a (nightly) workflow job runs every Linux-hostable gate, prints skips, and fails on any failure. Related: RL7, RL16.
-      Dec 4 (written, not run): scripts/nattools-gates.sh runs every tests/nattools/*_check.sh, *_parity.sh and *_time.sh as `bash <gate> <fid>`, with a time limit each, prints PASS/FAIL/SKIP/TIMEOUT per gate and the totals, keeps each log, and exits 1 on a failure or timeout; tests/nattools/linux-skips.txt lists the 27 Windows, macOS/iOS and VM-only gates with the reason. verify-nightly.yml's `gates` job runs it on ubuntu with qemu-user and qemu-system, and uploads the logs; scripts/ci-wiring-check.sh requires it. Left: the first nightly run, and fixing or listing what it finds (gates written for a Windows host may assume WSL paths).
-      Dec 18: the nightly `gates` job (scripts/nattools-gates.sh) failed on
-      run 50012410373 (Dec 17) and 49809596591 (Dec 16). Its first runs exist;
-      which gate fails is in the run's log.
-      Dec 18: the nightly run 50257846974 (7ecb4894) names them: 36
-      gates pass, 24 are skipped by the list, 2 time out and 43
-      fail (argreg_dead_def, cb9_native_link, db6_eh, dbg_ct6,
-      dbg_gdb, dbg_scopes, fc100_relax, fc95_aslr,
-      fncache_hit_order, frame_values, image_same, isel_rules,
-      isel_table, isel_tg1b, machine_batch4, 5, 7, 9 and 12,
-      machine_bparams, machine_fcallee, machine_fncache,
-      machine_fregs, machine_goals, machine_jtab, machine_mi14,
-      machine_ra3, machine_ra7, machine_ra12_ra19, machine_sel,
-      machine_sp16, machine_split, machine_switch_narrow,
-      machine_tg17, par_emit, rl9_writer, rl9_writer_fixes,
-      simd, simd_i64, simd_native, vectorize, vectorize_spill
-      and wp6_args). Three were the runner's: fc100_relax and
-      fc95_aslr need a Windows host and are now in
-      tests/nattools/linux-skips.txt; dbg_gdb took the compiler
-      the runner hands it for a target name (fixed), and a gate
-      that prints a SKIP line and exits 2 is now skipped, not
-      failed. Checked here with the Linux list: 3 skipped, 0
-      failed. Left: the other 40 on a Linux fid (several stop in
-      the C build under the runner's zig 0.16).
+- [>] FC17. Run the machine-layer gate scripts in CI (M, test). → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
 
 ## Lowering and the IR (lower, ir, ssa, irverify, ir_ser)
 
@@ -488,6 +462,33 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       describes; each of the other five alone leaves it unchanged. So five
       can go into IME_DEFAULT_ON, with a build and a suite run to record, and
       ipcp has to be fixed or deleted.
+      Dec 20 (perf batch): the six are in IME_DEFAULT_ON now
+      (iropt_me.fd, evidence and gate written at the list): BG510-512 are
+      fixed and the four repro tests are right on run, ccompile, emit and
+      nat with all six on. Measured (build/perfbatch/fid-promoted, 16
+      units at -O2; the work set with the six on and off, interleaved
+      best-of-3, build/perfbatch/TOUCHED.md): compiler 0.955, hash 0.967,
+      fileread 1.001, json 1.007, regex 0.992 — the long programs are
+      neutral to slightly faster with them on; sort and strings (~0.12-0.2 s)
+      are below this machine's noise floor that night (the same OFF binary
+      measured 0.116 and 0.140 s in different windows; another session was
+      building), and best-of-7 interleaved on sort shows no reproducible
+      harm (on 0.135, off 0.140). FID_IROPT_STATS on json: branchfold -25
+      instructions, ivsr 8-15 strength reductions, rotate 37 loops.
+      Dec 20 (the two gates on build/perfbatch/fid-promoted):
+      tests/tooling/midend-optin-check.sh, IME=the six, FID_VERIFY=1: 37 of
+      37, 0 differ or fail to build, pe_ir and nat rounds, the four BG
+      repros included (build/perfbatch/optin-check.log). The emit lane
+      (scripts/suite-all.sh native:x86_64-windows-pe, JOBS=4): 1,641 passed,
+      0 failed with the six default-on; its one "did not build" was
+      test_str_bytes_bulk.fd (new that night) in test_* shape, which
+      tests/bootstrap does not take — converted to program format and
+      re-run on the lane: 1 passed, 0 failing
+      (build/perfbatch/suite-fc123*, logs there). The leak gate: 27 of 28,
+      the one failure arc_vec_shared pre-existing on the Dec 18 binary and
+      in the untracked arc_vec.fd WIP (build/perfbatch/BUGS-found-in-tree.md
+      3), not these passes. Left before [x]: the quiet-harness rows
+      (bench/quiet-run.sh; optimization.md section 6).
       Dec 18 (a compiler built from HEAD bcb61b2d with the six passes on
       by default, one stage with zig cc:
       build/goal-triage-1218/fid-patch/fid-final.exe; and the 13:08
@@ -1519,111 +1520,12 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       program gives the same output in the browser as `fid run`; the page
       names the commit it runs; a headless-browser check in `pages.yml`
       builds hello and compares the output.
-- [ ] CN89. The formatter and the linter are clean on the tree (M).
-      Finishes BG484.
-      Today: CI's formatter step flags 9 to 17 files that sessions edit;
-      BG484's new formatter style flags 67 existing lines; the lint gate
-      needs a baseline of 62 modules to pass.
-      Done when: `fid fmt --check` on `compiler`, `stdlib`, `tools`,
-      `tests` and `examples` prints nothing; `fid lint` on the tree reports
-      nothing without a baseline file; both steps are green on three pushes
-      in a row.
-      Nov 28 (measured with the tree's `fid emit` build, LIMIT=0): worse
-      than the entry's "9 to 17" — 55 of 502 files would reformat, most of
-      them files sessions are editing right now (reformatting them is
-      merge noise; sequence after the in-flight batches land). Two
-      findings beyond churn: tests/fmt/deref_after_block.fd — the
-      formatter's own fixture — is NOT STABLE (formats differently from
-      its _in file, and the two print different things), a formatter bug
-      independent of the tree; and lint of stdlib completed at 247
-      clean / 185 warnings / 5 unchecked of 437 modules — the gate's FAILs
-      dominated by "new module" entries, because the baseline file has
-      201 lines against a stdlib that has since more than doubled: the
-      redness is a stale baseline more than a regression. Re-baselining
-      accepts the warnings wholesale (the script warns: only after
-      fixing, or as the state a release starts from); the honest order is
-      fix first, baseline what remains deliberately.
-      Nov 28 (late): the deref_after_block "formatter bug" was no bug —
-      the fixture's expected file was never written (the BG494 session
-      stopped mid-fixture); the input formats to itself and runs right,
-      so the expected file is the input, now created — that cluster of
-      fmt-check failures is gone. And the lint warnings turned out to be
-      dominated by one honest pattern: redundant `use string;` / `use
-      vec;` (auto-imported modules; the linter verifies the module still
-      compiles without them) — 82 modules swept of them, each verified
-      warning-free after removal (build/lint-sweep.log). What remains is
-      the harder class: unused private functions (e.g. acme_cat), which
-      are per-module judgment calls, not a sweep.
-
-      Nov 29 sweep, second round: the gate-failing modules are fixed in
-      the tree. vec is checked again — its standalone-check failure was a
-      name collision: vec.fd's private vec_sift_down shadowed nothing
-      because the resolver preferred core's private same-named helper
-      (renamed to vec_sort_sift; the resolution-order bug is real and
-      unfixed — a module's own private function should win over every
-      import, and core's private names should not be visible at all).
-      vfs's 23 warnings were interface-stub parameters (now underscored,
-      the lint's own prescription), x509 and ~60 more modules were
-      import ordering (the rule: core/vec/string first in that order,
-      then alphabetical), dead private helpers removed (audio, jni),
-      unused locals removed (haptics, iec61850). Two judgment calls
-      stay warning-carrying by design: blas_cblas's CblasRowMajor-style
-      constants and openadr's camelCase parameters mirror the external
-      APIs those modules implement — renaming them would make the
-      bindings lie about the spec they bind. The mechanical fixes are
-      verify-checked per module; no reverts needed.
-      Result: 392 clean / 41 warnings / 4 unchecked of 437 (was
-      247/185/5 before the sweeps), and the gate's own comparison shows
-      no module worse than the baseline — the gate passes without
-      re-baselining. The 41 remaining warnings are the grandfathered
-      baseline state; the 4 unchecked fail `fid check` standalone for real per-module
-      reasons. Nov 29: two are fixed — math (the free vec3_sub was a
-      real soundness hole of the stdlib-agent-bugs-1 class: the method
-      vec3.sub mangles to the same name, so one silently replaced the
-      other; the method covers the operation, the free function is gone,
-      look_at uses it) and crypto_bind_unix (i32-vs-i64 comparisons of
-      the BN_bn2binpad result, real type errors in dead-path code, now
-      converted). train and nn_module are not small fixes: their E058s
-      are trait-method calls through a type parameter (`m.logits(&x)`,
-      `m.visit(&x)`), the generic-dispatch escape problem — the same
-      epic as EV12's general case, and they compile fine in real
-      programs because instantiation is monomorphic enough for the
-      checker there. They stay unchecked, which the gate accepts.
+- [>] CN89. The formatter and the linter are clean on the tree (M). → moved to end-roadmap.md (open; continuing obligation), Dec 20 2026.
 
 ### I. Standard library and interpreter (CN91–CN95) (cons)
 
-- [~] CN91. Every standard-library module is tested on every backend (M).
-      Finishes LG3.
-      Today: B11 (CI imports every module) and B12 (a test and a docs page
-      per module) are marked done; LG3 records `check-stdlib.sh` at 390 of
-      403 modules building; status.md: coverage is Windows x64 and Linux
-      through C. The depth of the 403 modules was never measured.
-      Done when: `scripts/check-stdlib.sh` reports 403 of 403 importable;
-      each module's test file runs on `run`, `ccompile` and `emit` in CI;
-      `veil` prints function coverage per module and the pages are
-      published; this entry names the ten largest modules where no test
-      calls half of the public functions.
-      Dec 4 (written; run on `fid run` only): scripts/stdlib-coverage.py
-      measures by a static scan (calls matched by name, so an upper
-      bound; direct imports only) how many of each stdlib module's
-      public functions the tests importing it call, and writes
-      docs/stdlib/coverage.md (and build/stdlib-coverage.json). On the
-      tree of Dec 4: 454 of 459 modules imported by a test, 8,252 of
-      12,008 public functions (68.7%) called, 66 modules under half; the
-      largest of those are core, units, ros2_msg, aarch64_sys, exi,
-      ext4, nn_module, python, fat32 and rsa. The ten largest modules no
-      test imported (term, conv, mmap, derive_json, async, slice, diff,
-      https, wss, sha256) got tests/bootstrap/test_cn91_*.fd (136 of
-      their 153 public functions called); 9 match their Expected block
-      on `run` with build/r11/fid.exe, mmap is for the compiled backends
-      only and not yet run. scripts/stdlib-backend-check.sh runs every
-      test that imports a module on run/ccompile/emit/nat and writes
-      build/stdlib-backends/results.tsv per module and backend; only a
-      3-test smoke run on `run` was done (3/3). The scan found BG508.
-      Still needed: the full backend run and its CI lane, the mmap test
-      on the compiled backends, tests for png, jpeg, unicode_data and
-      brotli_dict, veil per-module pages, `check-stdlib.sh` at every
-      module; then [x].
+- [>] CN91. Every standard-library module is tested on every backend (M). → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
+
 - [ ] CN92. `fid run` runs every suite program (M). Finishes BG229.
       Today: the interpreter holds at most 127 MB of simulated memory
       (`INTERP_MEM_LIMIT`, interp.fd:368), about 1 GB of the host's; the

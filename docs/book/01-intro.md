@@ -77,7 +77,7 @@ examples/    small programs
 
 ## What it is not (yet)
 
-- Not stable: the language still moves; `docs/reference/stability.md`
+- Not stable: the language still moves; `docs/reference/releases.md`
   tracks what is promised.
 - Not a cargo-style ecosystem yet: `ark` (chapter 7) installs pacts from
   a path, git or the pacts index (pledgeandgrow/pacts), which has few
@@ -103,7 +103,7 @@ examples/    small programs
   bootstrap compiler. It lacks generics checks, safety annotations,
   borrowed strings and much else this book uses; `fid` is the compiler.
 - **Reading the numbers in this book as promises.** The language is not
-  stable yet (`docs/reference/stability.md`); when the book and `fid`
+  stable yet (`docs/reference/releases.md`); when the book and `fid`
   disagree, `fid` and `docs/reference/reference.md` win, and the book is
   wrong: please report it.
 

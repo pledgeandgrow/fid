@@ -8763,6 +8763,53 @@ fn lint_perf_is_str_var(e: Expr, str_names: Vec<str>) -> bool {
     return false;
 }
 
+/// True when `e` is the variable `name` itself.
+fn lint_perf_ident_is(e: Expr, name: str) -> bool {
+    match e {
+        Expr::Ident(n) => {
+            return n == name;
+        }
+        _ => {
+            return false;
+        }
+    }
+    return false;
+}
+
+/// True when `e` is an addition (`+` or the parser's StrConcat node) whose
+/// operand is `name` itself, at any depth: the `s = s + piece`
+/// self-accumulation that copies all of `s` every iteration. A concat of two
+/// other strings does not grow, and `s + i` into an i64 is address
+/// arithmetic — neither is accumulation, and the parser cannot tell them
+/// apart, so the check lives at the assignment site (lint_perf_stmt).
+fn lint_perf_self_accum(e: Expr, name: str) -> bool {
+    match e {
+        Expr::StrConcat(a, b) => {
+            var ua: Expr = box_expr_unbox(a);
+            var ub: Expr = box_expr_unbox(b);
+            if lint_perf_ident_is(ua, name) || lint_perf_ident_is(ub, name) {
+                return true;
+            }
+            return lint_perf_self_accum(ua, name) || lint_perf_self_accum(ub, name);
+        }
+        Expr::Binary(op, a, b) => {
+            if op != BinOp::Add {
+                return false;
+            }
+            var ua: Expr = box_expr_unbox(a);
+            var ub: Expr = box_expr_unbox(b);
+            if lint_perf_ident_is(ua, name) || lint_perf_ident_is(ub, name) {
+                return true;
+            }
+            return lint_perf_self_accum(ua, name) || lint_perf_self_accum(ub, name);
+        }
+        _ => {
+            return false;
+        }
+    }
+    return false;
+}
+
 fn lint_perf_warn(warnings: &mut Vec<str>, fname: str, line: i64, what: str) {
     warnings.push(fname + ": line " + int_to_str(line) + ": " + what);
 }
@@ -8805,6 +8852,15 @@ fn lint_perf_stmt(s: Stmt, fname: str, depth: i64, site: i64, str_names: Vec<str
         }
         Stmt::Assign(an, _, e, _) => {
             lint_perf_param_changed(warnings, fname, site, an);
+            // CP9, type-aware: the quadratic string pattern is the
+            // self-accumulating assignment — `s = s + piece` into a str
+            // variable copies all of s every iteration. `s += x` is left
+            // alone (its ownership semantics are not a plain copy), and a
+            // concat that is not assigned back into one of its own operands
+            // does not grow: `var addr: i64 = s + i` is address arithmetic.
+            if depth > 0 && lint_perf_in(str_names.clone(), an) && lint_perf_self_accum(e, an) {
+                lint_perf_warn(warnings, fname, site, "str + str in a loop copies the whole string each iteration — quadratic.\n    Fix: append to a StringBuilder and to_str once after the loop.");
+            }
             lint_perf_expr(e, fname, depth, site, str_names.clone(), warnings);
         }
         Stmt::IndexAssign(ian, a, _, b, _) => {
@@ -8973,9 +9029,11 @@ fn lint_perf_exprs(args: Vec<Expr>, fname: str, depth: i64, site: i64, str_names
 fn lint_perf_expr(e: Expr, fname: str, depth: i64, site: i64, str_names: Vec<str>, warnings: &mut Vec<str>) {
     match e {
         Expr::StrConcat(a, b) => {
-            if depth > 0 {
-                lint_perf_warn(warnings, fname, site, "str + str in a loop copies the whole string each iteration — quadratic.\n    Fix: append to a StringBuilder and to_str once after the loop.");
-            }
+            // CP9 flags self-accumulation at the assignment site (the Assign
+            // branch of lint_perf_stmt), not on every concat in a loop: a
+            // concat that is not assigned back into one of its own operands
+            // does not grow, and the parser cannot tell `s + t` (concat)
+            // from `s + i` (address arithmetic into an i64).
             lint_perf_expr(box_expr_unbox(a), fname, depth, site, str_names.clone(), warnings);
             lint_perf_expr(box_expr_unbox(b), fname, depth, site, str_names.clone(), warnings);
         }
@@ -9022,12 +9080,10 @@ fn lint_perf_expr(e: Expr, fname: str, depth: i64, site: i64, str_names: Vec<str
         Expr::Call(_, args) => {
             lint_perf_exprs(args, fname, depth, site, str_names.clone(), warnings);
         }
-        Expr::Binary(op, a, b) => {
-            if op == BinOp::Add && depth > 0 {
-                if lint_perf_is_str_var(box_expr_unbox(a), str_names.clone()) {
-                    lint_perf_warn(warnings, fname, site, "str + str in a loop copies the whole string each iteration — quadratic.\n    Fix: append to a StringBuilder and to_str once after the loop.");
-                }
-            }
+        Expr::Binary(_, a, b) => {
+            // No warning here (see the StrConcat branch): the Assign branch
+            // flags `x = x + ...` self-accumulation, and `str + i64` in a
+            // loop is the byte-access idiom, not a concat.
             lint_perf_expr(box_expr_unbox(a), fname, depth, site, str_names.clone(), warnings);
             lint_perf_expr(box_expr_unbox(b), fname, depth, site, str_names.clone(), warnings);
         }

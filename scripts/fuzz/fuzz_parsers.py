@@ -2,8 +2,8 @@
 """Fuzz the stdlib parsers (roadmap VF15).
 
     python scripts/fuzz/fuzz_parsers.py --fid release/fid.exe [-n 2000] [--seed 1]
-        [--parsers json,regex,http,csv,toml,xml,url,uuid,tls] [--out build/fuzz-parsers]
-        [--backend ccompile|emit]
+        [--parsers json,regex,http,http2,csv,toml,xml,yaml,url,uuid,tls,quic]
+        [--out build/fuzz-parsers] [--backend ccompile|emit]
 
 tests/fuzz/parsers.fd is built once (through C by default, the fastest
 backend to run); then each input, a mutant of a seed of that format, is
@@ -52,10 +52,26 @@ SEEDS = {
             "\x14\x03\x03\x00\x01\x01\x17\x03\x03\x00\x11" + "\x00" * 17,
             "\x16\x03\x03\x00\x08\x14\x00\x00\x04abcd\x16\x03\x03\x00",
             "\x17\x03\x03\x40\x00" + "x" * 64],
+    "yaml": ["a: 1\nb: [x, y]\nc:\n  d: e\n", "- 1\n- two\n- 3\n",
+             "key: |\n  line1\n  line2\nquoted: 'a: b'\n",
+             "nested:\n  x: {y: [1, 2]}\nlist:\n  - a\n  - b: c\n",
+             "# comment\nempty:\nnull_val: ~\nflag: true\nnum: -1.5e3\n"],
+    # h2 frames: a 9-byte header (len24/type/flags/stream32) then payload —
+    # SETTINGS with an empty payload, a malformed padded HEADERS, a small
+    # DATA plus a second frame, then truncations and garbage
+    "http2": ["\x00\x00\x04\x04\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+              "\x00\x00\x02\x01\x05\x00\x00\x00\x01\x82\x00",
+              "\x00\x00\x03\x00\x01\x00\x00\x00\x01abc\x00\x00\x04\x04\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+              "\x00\x00", "\x00\x00\x64\x06\x00\x00\x00\x01",
+              "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff"],
+    # QUIC transport frames of an INITIAL-level payload: PADDING, PING,
+    # truncated varints, and garbage
+    "quic": ["\x00", "\x06", "\x00\x00\x00", "\x01\x02\x03\x04\x05",
+             "\x40\x00\x00", "\xfe\xfe\xfe\xfe\xfe", "\x08\x00\x40\x00\x00\x00\x01\x02"],
 }
 
 # formats whose seeds are bytes, not text: written as latin-1
-BINARY = {"tls", "torch"}
+BINARY = {"tls", "torch", "http2", "quic"}
 
 INTERESTING = ["\x00", "\\", '"', "'", "<", ">", "&", "%", "{", "}", "[", "]", "\r", "\n", ",", ";", "=",
                "-", "+", ".", "e", "9" * 30, "\\u", "\\ud800", "\xff", "\xe9", "(", ")", "*", "?", "|", "^", "$",

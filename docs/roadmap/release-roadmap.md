@@ -81,8 +81,8 @@ H1–H2; K1–K3; M1–M3, M6; N1–N2 and N4–N5. N3 Marketplace publication i
 external and does not block the beta; any other gap must be documented.
 
 **Stable 1.0.0** needs: every in-house item of every track, A to N, plus every
-guide and feature table matching what the compiler does. Items moved to
-external-roadmap.md are excluded from the release gate. That includes bare metal
+guide and feature table matching what the compiler does. Items in the outside-parties section of
+end-roadmap.md are excluded from the release gate. That includes bare metal
 (G), native macOS, ARM64, RISC-V and WASM (F7–F9), crypto verification (J7–J8)
 and the safety-critical evidence (L1–L4).
 
@@ -237,7 +237,7 @@ project with packages and editor help. Checked Nov 1:
 | `ark`, `scribe`, `veil` | Rust binaries; since Nov 15 also `fid ark`, `fid doc`, `fid veil` (N8) | The installer still ships the Rust builds |
 | Debugging | `debug` and `replay`; `autopsy` on Linux; `emit -g` adds DWARF line tables to the PE (Rust bootstrap only) | DWARF emission in the self-hosted `fid`; variable DIEs |
 
-- [>] N3. VS Code Marketplace publication: moved to external-roadmap.md (Nov 22).
+- [>] N3. VS Code Marketplace publication: moved to end-roadmap.md (Nov 22).
       The extension starts the LSP and provides diagnostics, hover, go to
       definition, completion and rename; only the third-party listing remains.
 - [>] N9. Source-level debugging of native Windows builds: moved to end-roadmap.md (Nov 22 — final-gate work, do when the code stops moving).
@@ -263,9 +263,9 @@ and go to definition in VS Code, then format, test and build it.
 These need an outside party or money, so they wait, and they do not block 1.0.0.
 
 - [>] J9. Independent security review (internal evidence index:
-      `docs/security/review-index.md`): moved to external-roadmap.md (Nov 21).
+      `docs/security/review-index.md`): moved to end-roadmap.md (Nov 21).
 - [>] L5. A qualified toolchain process per IEC 62304, ISO 26262 or DO-178C:
-      moved to external-roadmap.md (Nov 21).
+      moved to end-roadmap.md (Nov 21).
 
 ## Notes
 

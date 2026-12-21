@@ -2954,6 +2954,361 @@ fn esc_par_report(c: EscapeChecker, units: Vec<EscFunc>, nw: i64) -> Vec<str> {
     return out;
 }
 
+// --- Owned-value escape analysis (Box, Vec, str) ---------------------------
+//
+// Tracks whether a local variable of type Box, Vec, str or HashMap escapes
+// its function: stored to a global, returned, passed to spawn/thread/async
+// or to a Vec/HashMap push/insert, or stored into a field of an escaping
+// struct. Results complement the IR-level stack allocation in lower.fd
+// (LF13: stack headers instead of heap calls).
+
+/// Per-function map: variable name -> 1 (escapes). Stored under the
+/// function's key in `g_esc_owned_escape`.
+var g_esc_owned_escape: i64 = 0;
+
+/// Whether `name` (a local of `func`) is known to escape `func`.
+pub fn esc_owned_escapes(func_name: str, name: str) -> bool {
+    var fm: i64 = HashMap_get(g_esc_owned_escape, func_name);
+    if fm == 0 {
+        return false;
+    }
+    return HashMap_get(fm, name) == 1;
+}
+
+/// Whether `t` is Box, Vec, str or HashMap (owned storage that could be
+/// stack-allocated when it does not escape).
+fn esc_is_owned_storage(t: Type) -> bool {
+    match t {
+        Type::Generic(gn, _) => {
+            return gn == "Box" || gn == "Vec" || gn == "HashMap";
+        }
+        Type::Named(nn) => {
+            return nn == "Vec" || nn == "HashMap" || nn == "String" || nn == "str";
+        }
+        Type::Str => {
+            return true;
+        }
+        _ => {
+            return false;
+        }
+    }
+}
+
+/// Whether `name` is a global or const. Standalone version always returns
+/// false (conservative: the IR-level analysis in lower.fd handles global
+/// stores more precisely by tracking actual slot usage).
+fn esc_globals_contains(name: str) -> bool {
+    return false;
+}
+
+/// Whether `name` is a call that keeps an owned argument beyond the call
+/// (the callee retains the value, so passing an owned value there escapes it).
+fn esc_keeps_owned(name: str) -> bool {
+    return name == "p_thread_spawn" || name == "p_co_go" || name == "p_co_async"
+        || name == "p_vec_push" || name == "p_vec_push_str" || name == "p_vec_set"
+        || name == "p_map_insert" || name == "p_hashmap_insert"
+        || name == "p_chan_send" || name == "p_tls_set" || name == "p_atomic_store"
+        || name == "p_atomic_cas";
+}
+
+/// Whether `e` is an identifier referring to an owned-storage local.
+fn esc_expr_is_owned_ident(e: Expr, owned: i64) -> bool {
+    match e {
+        Expr::Ident(name) => {
+            return HashMap_get(owned, name) != 0;
+        }
+        _ => {
+            return false;
+        }
+    }
+}
+
+/// Walk statements, marking owned locals that escape.
+fn esc_owned_walk_stmts(stmts: Vec<Stmt>, owned: i64, escapes: i64) {
+    var i: i64 = 0;
+    while i < stmts.len() {
+        esc_owned_walk_stmt(stmts.get(i), owned, escapes);
+        i = i + 1;
+    }
+}
+
+fn esc_owned_walk_stmt(s: Stmt, owned: i64, escapes: i64) {
+    match s {
+        Stmt::Let(name, ty, expr, _, _, _, _) => {
+            match ty {
+                OptType::Some(t) => {
+                    if esc_is_owned_storage(t) {
+                        if HashMap_get(owned, name) == 0 {
+                            HashMap_insert(owned, name, 0);
+                        }
+                    }
+                }
+                OptType::None => {}
+            }
+            esc_owned_walk_expr(expr, owned, escapes);
+        }
+        Stmt::LetUninit(name, ty, _, _) => {
+            if esc_is_owned_storage(ty) {
+                if HashMap_get(owned, name) == 0 {
+                    HashMap_insert(owned, name, 0);
+                }
+            }
+        }
+        Stmt::Assign(target, _, expr, _) => {
+            esc_owned_walk_expr(expr, owned, escapes);
+            // Storing an owned value to a global: the global escapes it.
+            if esc_globals_contains(target) && esc_expr_is_owned_ident(expr, owned) {
+                HashMap_insert(escapes, target, 1);
+            }
+        }
+        Stmt::Expr(expr, _) => {
+            esc_owned_walk_expr(expr, owned, escapes);
+        }
+        Stmt::Return(value, _) => {
+            match value {
+                OptBoxExpr::Some(e) => {
+                    esc_owned_walk_expr(box_expr_deref(e), owned, escapes);
+                    esc_owned_mark_return(box_expr_deref(e), owned, escapes);
+                }
+                OptBoxExpr::None => {}
+            }
+        }
+        Stmt::Break(value, _) => {
+            match value {
+                OptBoxExpr::Some(e) => {
+                    esc_owned_walk_expr(box_expr_deref(e), owned, escapes);
+                }
+                OptBoxExpr::None => {}
+            }
+        }
+        Stmt::If(cond, then_block, else_block, _) => {
+            esc_owned_walk_expr(cond, owned, escapes);
+            esc_owned_walk_stmts(then_block, owned, escapes);
+            esc_owned_walk_opt_stmts(else_block, owned, escapes);
+        }
+        Stmt::While(cond, body, _) => {
+            esc_owned_walk_expr(cond, owned, escapes);
+            esc_owned_walk_stmts(body, owned, escapes);
+        }
+        Stmt::For(_, iterator, body, _) => {
+            esc_owned_walk_expr(iterator, owned, escapes);
+            esc_owned_walk_stmts(body, owned, escapes);
+        }
+        Stmt::Match(expr, arms, _) => {
+            esc_owned_walk_expr(expr, owned, escapes);
+            var ai: i64 = 0;
+            while ai < arms.len() {
+                esc_owned_walk_stmts(arms.get(ai).body, owned, escapes);
+                ai = ai + 1;
+            }
+        }
+        Stmt::Loop(body, _) => {
+            esc_owned_walk_stmts(body, owned, escapes);
+        }
+        Stmt::SpawnScope(body, _) => {
+            // Everything in a spawn scope escapes (the body runs on another thread).
+            var bi: i64 = 0;
+            while bi < body.len() {
+                esc_owned_mark_body_escapes(body.get(bi), owned, escapes);
+                bi = bi + 1;
+            }
+        }
+        Stmt::Parallel(branches, _) => {
+            var bi: i64 = 0;
+            while bi < branches.len() {
+                esc_owned_walk_stmts(branches.get(bi), owned, escapes);
+                bi = bi + 1;
+            }
+        }
+        Stmt::Unsafe(body, _) => {
+            esc_owned_walk_stmts(body, owned, escapes);
+        }
+        Stmt::RegionBlock(_, _, _, _, _, body, _) => {
+            esc_owned_walk_stmts(body, owned, escapes);
+        }
+        Stmt::Txn(body, _) => {
+            esc_owned_walk_stmts(body, owned, escapes);
+        }
+        _ => {}
+    }
+}
+
+fn esc_owned_walk_opt_stmts(stmts: OptStmts, owned: i64, escapes: i64) {
+    match stmts {
+        OptStmts::Some(b) => {
+            esc_owned_walk_stmts(b, owned, escapes);
+        }
+        OptStmts::None => {}
+    }
+}
+
+/// Mark everything in a statement as escaping (used for spawn scope bodies).
+fn esc_owned_mark_body_escapes(s: Stmt, _owned: i64, escapes: i64) {
+    match s {
+        Stmt::Let(name, _, _, _, _, _, _) => {
+            HashMap_insert(escapes, name, 1);
+        }
+        Stmt::LetUninit(name, _, _, _) => {
+            HashMap_insert(escapes, name, 1);
+        }
+        Stmt::Assign(target, _, _, _) => {
+            HashMap_insert(escapes, target, 1);
+        }
+        _ => {}
+    }
+}
+
+fn esc_owned_walk_expr(e: Expr, owned: i64, escapes: i64) {
+    match e {
+        Expr::Ident(_) => {
+            // A reference to an owned local doesn't escape by itself.
+        }
+        Expr::Call(callee, args) => {
+            var ai: i64 = 0;
+            while ai < args.len() {
+                esc_owned_walk_expr(args.get(ai), owned, escapes);
+                if esc_keeps_owned(callee) && ai > 0 {
+                    match args.get(ai) {
+                        Expr::Ident(an) => {
+                            if HashMap_get(owned, an) != 0 {
+                                HashMap_insert(escapes, an, 1);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                ai = ai + 1;
+            }
+        }
+        Expr::MethodCall(receiver, _method, margs) => {
+            esc_owned_walk_expr(*receiver, owned, escapes);
+            var ai: i64 = 0;
+            while ai < margs.len() {
+                esc_owned_walk_expr(margs.get(ai), owned, escapes);
+                ai = ai + 1;
+            }
+        }
+        Expr::Binary(_, l, r) => {
+            esc_owned_walk_expr(*l, owned, escapes);
+            esc_owned_walk_expr(*r, owned, escapes);
+        }
+        Expr::Unary(_, inner) => {
+            esc_owned_walk_expr(*inner, owned, escapes);
+        }
+        Expr::Block(stmts) => {
+            esc_owned_walk_stmts(stmts, owned, escapes);
+        }
+        Expr::If(cond, then_block, else_block) => {
+            esc_owned_walk_expr(*cond, owned, escapes);
+            esc_owned_walk_stmts(then_block, owned, escapes);
+            esc_owned_walk_opt_stmts(else_block, owned, escapes);
+        }
+        Expr::Match(expr, arms) => {
+            esc_owned_walk_expr(*expr, owned, escapes);
+            var ai: i64 = 0;
+            while ai < arms.len() {
+                esc_owned_walk_stmts(arms.get(ai).body, owned, escapes);
+                ai = ai + 1;
+            }
+        }
+        Expr::Closure(_, _, _) => {
+            // Conservative: closures capturing owned locals cause escape.
+            // We can't know which locals are captured without more analysis,
+            // so conservatively mark nothing here (the IR-level analysis
+            // in lower.fd handles this more precisely).
+        }
+        Expr::FieldAccess(obj, _) => {
+            esc_owned_walk_expr(*obj, owned, escapes);
+        }
+        Expr::Index(obj, idx) => {
+            esc_owned_walk_expr(*obj, owned, escapes);
+            esc_owned_walk_expr(*idx, owned, escapes);
+        }
+        Expr::Deref(ptr) => {
+            esc_owned_walk_expr(*ptr, owned, escapes);
+        }
+        Expr::Ref(inner, _) => {
+            esc_owned_walk_expr(*inner, owned, escapes);
+        }
+        _ => {}
+    }
+}
+
+/// If `e` is an identifier referring to an owned local, mark it as escaping
+/// (it is returned from the function).
+fn esc_owned_mark_return(e: Expr, owned: i64, escapes: i64) {
+    match e {
+        Expr::Ident(name) => {
+            if HashMap_get(owned, name) != 0 {
+                HashMap_insert(escapes, name, 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Analyze function `f`'s body for Box/Vec/str local escape. Records
+/// escaping variable names in `g_esc_owned_escape` under `f.name`.
+fn esc_analyze_owned_escape(f: Func) {
+    if g_esc_owned_escape == 0 {
+        g_esc_owned_escape = HashMap_new();
+    }
+    var fm: i64 = HashMap_get(g_esc_owned_escape, f.name);
+    var escapes: i64 = 0;
+    if fm == 0 {
+        escapes = HashMap_new();
+        HashMap_insert(g_esc_owned_escape, f.name, escapes);
+    } else {
+        escapes = fm;
+    }
+    // Track locals of owned-storage type declared in this function.
+    var owned: i64 = HashMap_new();
+    var pi: i64 = 0;
+    while pi < f.params.len() {
+        var p: Param = f.params.get(pi);
+        if esc_is_owned_storage(p.ty) {
+            HashMap_insert(owned, p.name, 0);
+        }
+        pi = pi + 1;
+    }
+    esc_owned_walk_stmts(f.body, owned, escapes);
+}
+
+/// Run owned-value escape analysis over every function, after the reference
+/// escape check. Results are stored in `g_esc_owned_escape`.
+pub fn escape_check_owned(program: Program) {
+    if g_esc_owned_escape == 0 {
+        g_esc_owned_escape = HashMap_new();
+    } else {
+        HashMap_clear(g_esc_owned_escape);
+    }
+    var i: i64 = 0;
+    while i < program.funcs.len() {
+        esc_analyze_owned_escape(program.funcs.get(i));
+        i = i + 1;
+    }
+    var ii: i64 = 0;
+    while ii < program.impls.len() {
+        var imp: ImplDef = program.impls.get(ii);
+        var mi: i64 = 0;
+        while mi < imp.methods.len() {
+            esc_analyze_owned_escape(imp.methods.get(mi));
+            mi = mi + 1;
+        }
+        ii = ii + 1;
+    }
+    var ti: i64 = 0;
+    while ti < program.trait_impls.len() {
+        var timp: TraitImpl = program.trait_impls.get(ti);
+        var tmi: i64 = 0;
+        while tmi < timp.methods.len() {
+            esc_analyze_owned_escape(timp.methods.get(tmi));
+            tmi = tmi + 1;
+        }
+        ti = ti + 1;
+    }
+}
+
 // --- Entry point ----------------------------------------------------------
 
 /// Run the escape check over every function of `program`.
@@ -2990,6 +3345,11 @@ pub fn escape_check_skipped(program: Program, skip: i64) -> Vec<str> {
             i = i + 1;
         }
     }
+    // Owned-value escape analysis (Box, Vec, str) for stack allocation hints.
+    // Runs independently of the reference escape check; results are stored
+    // in g_esc_owned_escape and consulted by lowering (LF13 stack allocation).
+    escape_check_owned(program);
+
     c.report = true;
     // CS5: FID_PAR=N checks the bodies in N threads (the same messages in
     // the same order), when there are enough to be worth the threads

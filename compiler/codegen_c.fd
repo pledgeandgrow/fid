@@ -2556,8 +2556,6 @@ fn CCodeGen_insert_runtime_sigs(self: &mut CCodeGen) -> void {
     fn_param_types_set(self, "p_vec_sort", t1(ptr_u8()));
     fn_param_types_set(self, "p_vec_truncate", t2(ptr_u8(), IrType::I64));
     fn_param_types_set(self, "p_vec_set", t3(ptr_u8(), IrType::I64, ptr_u8()));
-    // vec_lit: helper to create a Vec from two values (used in shape.fd consts)
-    fn_param_types_set(self, "vec_lit", t2(IrType::I64, IrType::I64));
     // Map builtins
     fn_param_types_set(self, "p_map_new", t0());
     fn_param_types_set(self, "p_map_insert", t3(ptr_u8(), ptr_u8(), IrType::I64));
@@ -9756,8 +9754,14 @@ fn fast_core_vec_body(self: &mut CCodeGen, name: str, func: IrFunction, c_ret: s
         out.push("    if (__i >= __m) return 0;");
         out.push("    return (int64_t)__a[__i] - (int64_t)__b[__i];");
     } else if name == "Vec_filled_typed" && n == 5 && c_ret == "int64_t" {
-        // n elements of x: stack-allocate when small (nn <= 8, 64 bytes),
-        // else heap. Stack data gets P_VEC_STACK_FLAG so Vec_drop skips it.
+        // n elements of x, heap: the buffer must outlive this function, and
+        // a local here dies with the frame (perf batch Dec 20: the n <= 8
+        // stack branch this body had returned a header pointing into dead
+        // stack — every read after the return touched garbage and the drop
+        // reported "Invalid free"; repro build/perfbatch/BUGS-found-in-tree.md
+        // 1). The sound small-Vec route is the lowering's LF13 rewrite for a
+        // constant n (Vec_init_filled_at, the buffer in the owner's frame);
+        // a runtime n cannot use it, so a runtime n fills the heap buffer.
         var nn: str = p.get(1);
         var xx: str = p.get(2);
         var cc: str = p.get(3);
@@ -9765,17 +9769,6 @@ fn fast_core_vec_body(self: &mut CCodeGen, name: str, func: IrFunction, c_ret: s
         out.push("    int64_t* __h = (int64_t*)(intptr_t)Vec_new_typed(0, " + cc + ", " + tt + ");");
         out.push("    if (" + nn + " <= 0) return (int64_t)(intptr_t)__h;");
         out.push("    int64_t __esz = " + cc + " == 0 ? 8 : (" + cc + " < 0 ? -" + cc + " : " + cc + ");");
-        out.push("    if (" + nn + " <= 8) {");
-        out.push("        char __sbuf[64];");
-        out.push("        int64_t* __d = (int64_t*)__sbuf;");
-        out.push("        if (__esz == 1) memset(__d, (int)(" + xx + " & 255), (size_t)" + nn + ");");
-        out.push("        else if (__esz == 2) { uint16_t* __q = (uint16_t*)__d; for (int64_t __i = 0; __i < " + nn + "; __i++) __q[__i] = (uint16_t)" + xx + "; }");
-        out.push("        else if (__esz == 4) { uint32_t* __q = (uint32_t*)__d; for (int64_t __i = 0; __i < " + nn + "; __i++) __q[__i] = (uint32_t)" + xx + "; }");
-        out.push("        else if (" + tt + " == 0) { int64_t* __q = (int64_t*)__d; for (int64_t __i = 0; __i < " + nn + "; __i++) __q[__i] = " + xx + "; }");
-        out.push("        else { int64_t* __q = (int64_t*)__d; for (int64_t __i = 0; __i < " + nn + "; __i++) __q[__i] = vec_elem_dup(0, " + tt + ", " + xx + "); }");
-        out.push("        __h[0] = (int64_t)(intptr_t)__d; __h[1] = " + nn + "; __h[2] = " + nn + " | 0x4000000000000000;");
-        out.push("        return (int64_t)(intptr_t)__h;");
-        out.push("    }");
         out.push("    char* __d = (char*)p_malloc(" + nn + " * __esz);");
         out.push("    if (!__d) p_panic(\"out of memory\");");
         out.push("    if (__esz == 1) memset(__d, (int)(" + xx + " & 255), (size_t)" + nn + ");");
@@ -9848,13 +9841,6 @@ fn fast_core_vec_body(self: &mut CCodeGen, name: str, func: IrFunction, c_ret: s
         // too, so the caller gets an owner of its own (proposal 0004)
         out.push("    if (P_UNLIKELY(__h[2] < 0 && __h[4] != 0)) __e = vec_elem_dup(0, vec_tid(0, " + p.get(1) + "), __e);");
         out.push("    return __e;");
-    } else if name == "vec_lit" && n == 3 && c_ret == "int64_t" {
-        // shape.fd: create a Vec<i64> from two values
-        out.push("    int64_t* __h = (int64_t*)(intptr_t)Vec_new_typed(12, 8);");
-        out.push("    if (!__h) return 0;");
-        out.push("    ((int64_t*)(intptr_t)__h[0])[0] = " + p.get(1) + ";");
-        out.push("    __h[1] = 2; __h[2] = 2;");
-        out.push("    return (int64_t)(intptr_t)__h;");
     }
     return out;
 }
@@ -13690,6 +13676,189 @@ fn cgct_unsigned(ty: IrType) -> bool {
     return ir_type_eq(ty, IrType::U8) || ir_type_eq(ty, IrType::U16) || ir_type_eq(ty, IrType::U32) || ir_type_eq(ty, IrType::U64);
 }
 
+fn cgct_is_zero_const(f: &IrFunction, v: i64) -> bool {
+    match peir_inst_of(f, v) {
+        Inst::ConstInt(c, _) => {
+            return c == 0;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// BG374: the one non-null value stored to slot `p` in `f` (-1: none or
+/// more than one). The zero store that initializes an alloca or global is
+/// skipped.
+fn cgct_only_store(f: &IrFunction, p: i64) -> i64 {
+    var found: i64 = 0 - 1;
+    var i: i64 = 0;
+    while i < f.insts.len() {
+        match f.insts.get(i).inst {
+            Inst::Store(sp, sv, _) => {
+                if sp == p && !cgct_is_zero_const(f, sv) {
+                    if found >= 0 && found != sv {
+                        return 0 - 1;
+                    }
+                    found = sv;
+                }
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    return found;
+}
+
+/// BG374: the one ConstFnRef stored at word 0 of closure object `obj` (""
+/// when there is none or more than one).
+fn cgct_fnref_at(f: &IrFunction, obj: i64) -> str {
+    var name: str = "";
+    var i: i64 = 0;
+    while i < f.insts.len() {
+        match f.insts.get(i).inst {
+            Inst::Store(sp, sv, _) => {
+                var first: bool = sp == obj;
+                match peir_inst_of(f, sp) {
+                    Inst::GetElemPtr(gb, gi, _) => {
+                        if gb == obj {
+                            match peir_inst_of(f, gi) {
+                                Inst::ConstInt(gk, _) => {
+                                    first = gk == 0;
+                                }
+                                _ => {
+                                }
+                            }
+                        }
+                    }
+                    Inst::GetFieldPtr(fb, fk, _) => {
+                        if fb == obj && fk == 0 {
+                            first = true;
+                        }
+                    }
+                    _ => {
+                    }
+                }
+                if first {
+                    match peir_inst_of(f, sv) {
+                        Inst::ConstFnRef(fname) => {
+                            if fname == "__fid_c_fnptr" {
+                                return "";
+                            }
+                            if str_len(name) > 0 && name != fname {
+                                return "";
+                            }
+                            name = fname;
+                        }
+                        _ => {
+                        }
+                    }
+                }
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    return name;
+}
+
+/// BG374: whether alloca slot `p` is used only as the address of Loads and
+/// Stores in `f` (its address does not pass to a call or another slot).
+fn cgct_slot_private(f: &IrFunction, p: i64) -> bool {
+    var i: i64 = 0;
+    var ops: Vec<i64> = Vec::new();
+    while i < f.insts.len() {
+        var inst: Inst = f.insts.get(i).inst;
+        ops.clear();
+        peir_inst_operands(inst, &mut ops);
+        var j: i64 = 0;
+        while j < ops.len() {
+            if ops.get(j) == p {
+                match inst {
+                    Inst::Load(_, _) => {
+                    }
+                    Inst::Store(_, _, _) => {
+                        if j != 0 {
+                            return false;
+                        }
+                    }
+                    _ => {
+                        return false;
+                    }
+                }
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+/// BG374: the function a CallPtr callee `v0` reaches when it is a closure
+/// value built and bound once in `f` (the form lowering makes for a closure
+/// literal); "" for an unknown function value. The optimized backends
+/// devirtualize such calls to direct Calls before their @constant_time check;
+/// the C path keeps the lowered IR, so its check resolves the same calls.
+fn cgct_callptr_target(f: &IrFunction, v0: i64) -> str {
+    var v: i64 = v0;
+    var hops: i64 = 0;
+    while hops < 8 {
+        hops = hops + 1;
+        match peir_inst_of(f, v) {
+            Inst::ConstFnRef(fname) => {
+                if fname == "__fid_c_fnptr" {
+                    return "";
+                }
+                return fname;
+            }
+            Inst::BitCast(bv, _, _) => {
+                v = bv;
+            }
+            Inst::Load(p, _) => {
+                match peir_inst_of(f, p) {
+                    Inst::Alloca(_, _) => {
+                        val sv: i64 = cgct_only_store(f, p);
+                        if sv < 0 || !cgct_slot_private(f, p) {
+                            return "";
+                        }
+                        v = sv;
+                    }
+                    _ => {
+                        return "";
+                    }
+                }
+            }
+            Inst::Alloca(_, _) => {
+                return cgct_fnref_at(f, v);
+            }
+            Inst::GlobalAddr(_, _) => {
+                return cgct_fnref_at(f, v);
+            }
+            Inst::GetElemPtr(_, _, _) => {
+                return cgct_fnref_at(f, v);
+            }
+            Inst::Call(nm, margs, _, _) => {
+                if nm == "Clos_alloc" && margs.len() == 3 {
+                    return cgct_fnref_at(f, v);
+                }
+                if nm == "Clos_dup" && margs.len() > 0 {
+                    v = margs.get(margs.len() - 1);
+                } else if nm == "p_malloc" && margs.len() > 0 {
+                    return cgct_fnref_at(f, v);
+                } else {
+                    return "";
+                }
+            }
+            _ => {
+                return "";
+            }
+        }
+    }
+    return "";
+}
+
 /// FC66: whether a `persist` variable of type `ty` is kept across calls in
 /// its function's static word: an integer, float or bool. A struct or
 /// array value is the address of a slot in the frame, and a str, Vec or
@@ -14021,8 +14190,10 @@ pub fn cg_ct_check(func: &IrFunction, name: str) -> Vec<str> {
                     }
                 }
             }
-            Inst::CallPtr(_, _, _, _, _) => {
-                what = "indirect call (closure or function value)";
+            Inst::CallPtr(fptr, _, _, _, _) => {
+                if str_len(cgct_callptr_target(func, fptr)) == 0 {
+                    what = "indirect call (closure or function value)";
+                }
             }
             Inst::DynCall(_, _, _, _, _) => {
                 what = "indirect call (dyn method)";
@@ -23637,102 +23808,76 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "static void _fvec_push_f64(int64_t v, double d) {");
     wln(self, "    union { double d; int64_t i; } u; u.d = d; PVec *p = (PVec*)v; p_vec_push(p, 0); ((int64_t*)(intptr_t)p->data)[p->len - 1] = u.i;");
     wln(self, "}");
-    // SSE2-accelerated p_simd_* when compiled for x86-64 with SSE2.
+    // SSE2-accelerated element-wise p_simd_* on x86-64 with SSE2 (perf
+    // batch Dec 20). The result buffer is allocated before the vector loop
+    // writes it: the first version set the length over the fresh empty
+    // vector's NULL buffer and wrote through it (test_simd through C:
+    // "Invalid memory access at 0x0"), and scale loaded the one double
+    // factor as a 2-wide vector, multiplying the odd lanes by stack
+    // garbage. div, dot and sum stay scalar (after the #endif): div's
+    // x/0 = 0 guard has no vector form, and a pairwise sum reassociates the
+    // float adds, so it would not match the interpreter's order — the
+    // suite's reference. Element-wise results are bit-identical to the
+    // scalar loop either way.
     wln(self, "#if defined(__SSE2__) && defined(__x86_64__)");
     wln(self, "#include <emmintrin.h>");
-    wln(self, "static void _fvec_set_len(int64_t v, int n) { ((PVec*)(intptr_t)v)->len = n; }");
     wln(self, "int64_t p_simd_add(int64_t a, int64_t b) {");
     wln(self, "    int64_t r = _fvec_new();");
+    wln(self, "    PVec *ra = (PVec*)(intptr_t)r, *pa = (PVec*)(intptr_t)a, *pb = (PVec*)(intptr_t)b;");
     wln(self, "    int n = (int)p_vec_len((PVec*)a);");
-    wln(self, "    _fvec_set_len(r, n);");
+    wln(self, "    if (n > 0) { ra->data = (void*)p_malloc((size_t)n * 8); ra->len = n; ra->cap = n; }");
     wln(self, "    int i = 0;");
     wln(self, "    for (; i + 1 < n; i += 2) {");
-    wln(self, "        __m128d va = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)a)->data + i));");
-    wln(self, "        __m128d vb = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)b)->data + i));");
-    wln(self, "        __m128d vr = __builtin_ia32_addpd(va, vb);");
-    wln(self, "        __builtin_ia32_storeupd((double*)((int64_t*)(intptr_t)((PVec*)r)->data + i), vr);");
+    wln(self, "        __m128d va = _mm_loadu_pd((const double*)((int64_t*)(intptr_t)pa->data + i));");
+    wln(self, "        __m128d vb = _mm_loadu_pd((const double*)((int64_t*)(intptr_t)pb->data + i));");
+    wln(self, "        __m128d vr = _mm_add_pd(va, vb);");
+    wln(self, "        _mm_storeu_pd((double*)((int64_t*)(intptr_t)ra->data + i), vr);");
     wln(self, "    }");
-    wln(self, "    for (; i < n; i++) _fvec_push_f64(r, _fvec_get_f64(a,i) + _fvec_get_f64(b,i));");
+    wln(self, "    for (; i < n; i++) { union { double d; int64_t w; } u; u.d = _fvec_get_f64(a,i) + _fvec_get_f64(b,i); ((int64_t*)(intptr_t)ra->data)[i] = u.w; }");
     wln(self, "    return r;");
     wln(self, "}");
     wln(self, "int64_t p_simd_sub(int64_t a, int64_t b) {");
     wln(self, "    int64_t r = _fvec_new();");
+    wln(self, "    PVec *ra = (PVec*)(intptr_t)r, *pa = (PVec*)(intptr_t)a, *pb = (PVec*)(intptr_t)b;");
     wln(self, "    int n = (int)p_vec_len((PVec*)a);");
-    wln(self, "    _fvec_set_len(r, n);");
+    wln(self, "    if (n > 0) { ra->data = (void*)p_malloc((size_t)n * 8); ra->len = n; ra->cap = n; }");
     wln(self, "    int i = 0;");
     wln(self, "    for (; i + 1 < n; i += 2) {");
-    wln(self, "        __m128d va = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)a)->data + i));");
-    wln(self, "        __m128d vb = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)b)->data + i));");
-    wln(self, "        __m128d vr = __builtin_ia32_subpd(va, vb);");
-    wln(self, "        __builtin_ia32_storeupd((double*)((int64_t*)(intptr_t)((PVec*)r)->data + i), vr);");
+    wln(self, "        __m128d va = _mm_loadu_pd((const double*)((int64_t*)(intptr_t)pa->data + i));");
+    wln(self, "        __m128d vb = _mm_loadu_pd((const double*)((int64_t*)(intptr_t)pb->data + i));");
+    wln(self, "        __m128d vr = _mm_sub_pd(va, vb);");
+    wln(self, "        _mm_storeu_pd((double*)((int64_t*)(intptr_t)ra->data + i), vr);");
     wln(self, "    }");
-    wln(self, "    for (; i < n; i++) _fvec_push_f64(r, _fvec_get_f64(a,i) - _fvec_get_f64(b,i));");
+    wln(self, "    for (; i < n; i++) { union { double d; int64_t w; } u; u.d = _fvec_get_f64(a,i) - _fvec_get_f64(b,i); ((int64_t*)(intptr_t)ra->data)[i] = u.w; }");
     wln(self, "    return r;");
     wln(self, "}");
     wln(self, "int64_t p_simd_mul(int64_t a, int64_t b) {");
     wln(self, "    int64_t r = _fvec_new();");
+    wln(self, "    PVec *ra = (PVec*)(intptr_t)r, *pa = (PVec*)(intptr_t)a, *pb = (PVec*)(intptr_t)b;");
     wln(self, "    int n = (int)p_vec_len((PVec*)a);");
-    wln(self, "    _fvec_set_len(r, n);");
+    wln(self, "    if (n > 0) { ra->data = (void*)p_malloc((size_t)n * 8); ra->len = n; ra->cap = n; }");
     wln(self, "    int i = 0;");
     wln(self, "    for (; i + 1 < n; i += 2) {");
-    wln(self, "        __m128d va = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)a)->data + i));");
-    wln(self, "        __m128d vb = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)b)->data + i));");
-    wln(self, "        __m128d vr = __builtin_ia32_mulpd(va, vb);");
-    wln(self, "        __builtin_ia32_storeupd((double*)((int64_t*)(intptr_t)((PVec*)r)->data + i), vr);");
+    wln(self, "        __m128d va = _mm_loadu_pd((const double*)((int64_t*)(intptr_t)pa->data + i));");
+    wln(self, "        __m128d vb = _mm_loadu_pd((const double*)((int64_t*)(intptr_t)pb->data + i));");
+    wln(self, "        __m128d vr = _mm_mul_pd(va, vb);");
+    wln(self, "        _mm_storeu_pd((double*)((int64_t*)(intptr_t)ra->data + i), vr);");
     wln(self, "    }");
-    wln(self, "    for (; i < n; i++) _fvec_push_f64(r, _fvec_get_f64(a,i) * _fvec_get_f64(b,i));");
+    wln(self, "    for (; i < n; i++) { union { double d; int64_t w; } u; u.d = _fvec_get_f64(a,i) * _fvec_get_f64(b,i); ((int64_t*)(intptr_t)ra->data)[i] = u.w; }");
     wln(self, "    return r;");
-    wln(self, "}");
-    wln(self, "int64_t p_simd_div(int64_t a, int64_t b) {");
-    wln(self, "    int64_t r = _fvec_new();");
-    wln(self, "    int n = (int)p_vec_len((PVec*)a);");
-    wln(self, "    _fvec_set_len(r, n);");
-    wln(self, "    int i = 0;");
-    wln(self, "    for (; i + 1 < n; i += 2) {");
-    wln(self, "        __m128d va = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)a)->data + i));");
-    wln(self, "        __m128d vb = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)b)->data + i));");
-    wln(self, "        __m128d vr = __builtin_ia32_divpd(va, vb);");
-    wln(self, "        __builtin_ia32_storeupd((double*)((int64_t*)(intptr_t)((PVec*)r)->data + i), vr);");
-    wln(self, "    }");
-    wln(self, "    for (; i < n; i++) { double db = _fvec_get_f64(b,i); _fvec_push_f64(r, db != 0 ? _fvec_get_f64(a,i) / db : 0); }");
-    wln(self, "    return r;");
-    wln(self, "}");
-    wln(self, "double p_simd_dot(int64_t a, int64_t b) {");
-    wln(self, "    int n = (int)p_vec_len((PVec*)a); double s = 0;");
-    wln(self, "    int i = 0;");
-    wln(self, "    for (; i + 1 < n; i += 2) {");
-    wln(self, "        __m128d va = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)a)->data + i));");
-    wln(self, "        __m128d vb = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)b)->data + i));");
-    wln(self, "        __m128d vr = __builtin_ia32_mulpd(va, vb);");
-    wln(self, "        double tmp[2]; __builtin_ia32_storeupd(tmp, vr);");
-    wln(self, "        s += tmp[0] + tmp[1];");
-    wln(self, "    }");
-    wln(self, "    for (; i < n; i++) s += _fvec_get_f64(a,i) * _fvec_get_f64(b,i);");
-    wln(self, "    return s;");
-    wln(self, "}");
-    wln(self, "double p_simd_sum(int64_t a) {");
-    wln(self, "    int n = (int)p_vec_len((PVec*)a); double s = 0;");
-    wln(self, "    int i = 0;");
-    wln(self, "    for (; i + 1 < n; i += 2) {");
-    wln(self, "        __m128d va = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)a)->data + i));");
-    wln(self, "        double tmp[2]; __builtin_ia32_storeupd(tmp, va);");
-    wln(self, "        s += tmp[0] + tmp[1];");
-    wln(self, "    }");
-    wln(self, "    for (; i < n; i++) s += _fvec_get_f64(a,i);");
-    wln(self, "    return s;");
     wln(self, "}");
     wln(self, "int64_t p_simd_scale(int64_t a, double s) {");
     wln(self, "    int64_t r = _fvec_new();");
+    wln(self, "    PVec *ra = (PVec*)(intptr_t)r, *pa = (PVec*)(intptr_t)a;");
     wln(self, "    int n = (int)p_vec_len((PVec*)a);");
-    wln(self, "    _fvec_set_len(r, n);");
-    wln(self, "    __m128d vs = __builtin_ia32_loadupd((const double*)&s);");
+    wln(self, "    if (n > 0) { ra->data = (void*)p_malloc((size_t)n * 8); ra->len = n; ra->cap = n; }");
     wln(self, "    int i = 0;");
+    wln(self, "    __m128d vs = _mm_set1_pd(s);");
     wln(self, "    for (; i + 1 < n; i += 2) {");
-    wln(self, "        __m128d va = __builtin_ia32_loadupd((const double*)((int64_t*)(intptr_t)((PVec*)a)->data + i));");
-    wln(self, "        __m128d vr = __builtin_ia32_mulpd(va, vs);");
-    wln(self, "        __builtin_ia32_storeupd((double*)((int64_t*)(intptr_t)((PVec*)r)->data + i), vr);");
+    wln(self, "        __m128d va = _mm_loadu_pd((const double*)((int64_t*)(intptr_t)pa->data + i));");
+    wln(self, "        _mm_storeu_pd((double*)((int64_t*)(intptr_t)ra->data + i), _mm_mul_pd(va, vs));");
     wln(self, "    }");
-    wln(self, "    for (; i < n; i++) _fvec_push_f64(r, _fvec_get_f64(a,i) * s);");
+    wln(self, "    for (; i < n; i++) { union { double d; int64_t w; } u; u.d = _fvec_get_f64(a,i) * s; ((int64_t*)(intptr_t)ra->data)[i] = u.w; }");
     wln(self, "    return r;");
     wln(self, "}");
     wln(self, "#else");
@@ -23754,6 +23899,16 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "    for (int i = 0; i < n; i++) _fvec_push_f64(r, _fvec_get_f64(a,i) * _fvec_get_f64(b,i));");
     wln(self, "    return r;");
     wln(self, "}");
+    wln(self, "int64_t p_simd_scale(int64_t a, double s) {");
+    wln(self, "    int64_t r = _fvec_new();");
+    wln(self, "    int n = (int)p_vec_len((PVec*)a);");
+    wln(self, "    for (int i = 0; i < n; i++) _fvec_push_f64(r, _fvec_get_f64(a,i) * s);");
+    wln(self, "    return r;");
+    wln(self, "}");
+    wln(self, "#endif");
+    // div, dot and sum for every compiler: div keeps its x/0 = 0 guard, and
+    // the sums keep the sequential float order the interpreter runs (the
+    // suite's reference) — a vectorized pairwise sum would reassociate.
     wln(self, "int64_t p_simd_div(int64_t a, int64_t b) {");
     wln(self, "    int64_t r = _fvec_new();");
     wln(self, "    int n = (int)p_vec_len((PVec*)a);");
@@ -23770,13 +23925,6 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "    for (int i = 0; i < n; i++) s += _fvec_get_f64(a,i);");
     wln(self, "    return s;");
     wln(self, "}");
-    wln(self, "int64_t p_simd_scale(int64_t a, double s) {");
-    wln(self, "    int64_t r = _fvec_new();");
-    wln(self, "    int n = (int)p_vec_len((PVec*)a);");
-    wln(self, "    for (int i = 0; i < n; i++) _fvec_push_f64(r, _fvec_get_f64(a,i) * s);");
-    wln(self, "    return r;");
-    wln(self, "}");
-    wln(self, "#endif");
     wln(self, "int64_t p_simd_from_vec(int64_t v) {");
     wln(self, "    int64_t r = _fvec_new();");
     wln(self, "    int n = (int)p_vec_len((PVec*)v);");

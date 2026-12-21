@@ -7,48 +7,46 @@ it changes only when the counted files change. Live GitHub release and workflow 
 
 | Component | Files | Lines |
 |-----------|-------|-------|
-| Self-hosted compiler (`compiler/*.fd`) | 67 | 418,398 |
+| Self-hosted compiler (`compiler/*.fd`) | 68 | 424,686 |
 | Rust bootstrap compiler (`src/*.rs`, frozen) | 57 | 116,580 |
-| Standard library (`stdlib/*.fd`, top level) | 468 | 356,416 |
+| Standard library (`stdlib/*.fd`, top level) | 468 | 356,903 |
 | Native PE runtime (`stdlib/pe_runtime/*.fd`) | 4 | 13,907 |
-| Native Linux runtime (`stdlib/linux_runtime/*.fd`) | 10 | 23,674 |
+| Native Linux runtime (`stdlib/linux_runtime/*.fd`) | 10 | 23,737 |
 | Tools (`tools/*.fd`) | 49 | 47,542 |
 
 | Test/document area | Count |
 |--------------------|-------|
-| All `.fd` files under `tests/` | 5426 |
-| Bootstrap tests (`tests/bootstrap/*.fd`) | 2653 |
+| All `.fd` files under `tests/` | 5464 |
+| Bootstrap tests (`tests/bootstrap/*.fd`) | 2664 |
 | Self-host tests (`tests/selfhost/*.fd`) | 48 |
-| Conformance programs (`tests/conformance/**/*.fd`) | 1936 |
+| Conformance programs (`tests/conformance/**/*.fd`) | 1950 |
 | Conformance helper modules (`tests/conformance/_modules/*.fd`) | 6 |
-| Leak-gate programs (`tests/leaks/*.fd`) | 25 |
-| Native-tool `.fd` files (`tests/nattools/*.fd`) | 94 |
+| Leak-gate programs (`tests/leaks/*.fd`) | 28 |
+| Native-tool `.fd` files (`tests/nattools/*.fd`) | 95 |
 | Native-tool shell checks (`tests/nattools/*.sh`) | 121 |
 | Project tests (`tests/projects/**/*.fd`) | 52 |
 | Verification tests (`tests/verify/**/*.fd`) | 56 |
 | Tooling `.fd` files (`tests/tooling/*.fd`) | 38 |
-| Tooling scripts (`tests/tooling/*.sh` + `*.py`) | 294 |
+| Tooling scripts (`tests/tooling/*.sh` + `*.py`) | 297 |
 | Examples (`examples/*.fd`) | 13 |
 | CI workflows (`.github/workflows/*.yml` + `.yaml`) | 16 |
 | Installer directory entries (`installer/*`) | 5 |
 
 | Roadmap file | Done | Partial | Open |
 |--------------|------|---------|------|
-| `aiml-roadmap.md` | 41 | 42 | 17 |
+| `aiml-roadmap.md` | 42 | 41 | 17 |
 | `bugs-roadmap.md` | 504 | 0 | 0 |
 | `competitive-roadmap.md` | 117 | 0 | 0 |
-| `compiler-roadmap.md` | 113 | 46 | 25 |
+| `compiler-roadmap.md` | 118 | 44 | 24 |
 | `complaint-roadmap.md` | 92 | 0 | 0 |
 | `cons-roadmap.md` | 41 | 0 | 0 |
-| `end-roadmap.md` | 3 | 24 | 4 |
+| `end-roadmap.md` | 4 | 42 | 27 |
 | `evolution-roadmap.md` | 10 | 1 | 24 |
-| `external-roadmap.md` | 1 | 0 | 14 |
 | `inc-roadmap.md` | 29 | 0 | 0 |
-| `llvm-roadmap.md` | 171 | 44 | 7 |
-| `mature-roadmap.md` | 5 | 0 | 95 |
-| `optimisation-roadmap.md` | 69 | 57 | 105 |
+| `llvm-roadmap.md` | 171 | 33 | 5 |
+| `mature-roadmap.md` | 10 | 0 | 90 |
+| `optimisation-roadmap.md` | 71 | 51 | 99 |
 | `optional-roadmap.md` | 0 | 0 | 0 |
-| `pe-roadmap.md` | 100 | 0 | 0 |
 | `release-roadmap.md` | 138 | 0 | 0 |
 | `roadmap.md` | 607 | 2 | 0 |
-| `target-roadmap.md` | 27 | 38 | 43 |
+| `target-roadmap.md` | 27 | 37 | 43 |

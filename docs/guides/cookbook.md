@@ -257,5 +257,5 @@ A test file holds `fn test_*()` functions that `assert`; `fid test f.fd`
 runs each one and prints `ok`/`FAIL` per test. `fn bench_*()` and
 `fn fuzz_*(data: Vec<u8>)` live in the same files
 ([fuzzing.md](fuzzing.md)); to fake files, the clock or the network in a
-test, see [testing-without-mocks.md](testing-without-mocks.md). The
+test, see [testing.md](../reference/testing.md) (Testing without mocks). The
 book's [chapter 7](../book/07-toolchain.md#testing) walks through it.

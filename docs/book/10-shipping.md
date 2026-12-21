@@ -160,7 +160,7 @@ a Windows service recovery action.
 
 **5. Record what built it.** Put `fid version` in the build log, and
 pin the compiler: the language is not yet stable
-(`docs/reference/stability.md`). Builds are incremental — an unchanged
+(`docs/reference/releases.md`). Builds are incremental — an unchanged
 build says `… is up to date` — so a clean release build is
 `--no-cache` (or `FIDES_NO_CACHE=1`).
 
@@ -180,7 +180,7 @@ If you build Fides from source instead of using the installer,
 `RELEASE=1 CC="zig cc" ./scripts/bootstrap.sh` builds it in three stages
 and checks that stages 2 and 3 produce identical C (the fixpoint) before
 installing `release/fid.exe`. The project's own release steps —
-installer, signing, checksums — are in `docs/reference/releasing.md`.
+installer, signing, checksums — are in `docs/reference/releases.md`.
 
 ## Common mistakes
 
