@@ -1,0 +1,200 @@
+// CDR (XCDR1 plain CDR) coverage for ros2_msg: exact byte layouts (little-
+// endian, per-size alignment), writer/reader round trips, the endianness
+// flag, the encapsulation header, the f32 bit helpers, the ROS common
+// message helpers and the stamped writes.
+use ros2_msg;
+
+fn veq(a: Vec<i64>, b: Vec<i64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if a.get(i) != b.get(i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn push8(v: Vec<i64>, b: i64) -> Vec<i64> {
+    var w: Vec<i64> = v;
+    w.push(b);
+    return w;
+}
+
+fn test_cdr_encapsulation() {
+    var w = cdr_writer();
+    assert(w.buf.len() == 4);
+    assert(w.buf.get(0) == 0);
+    assert(w.buf.get(1) == 1);
+    assert(w.buf.get(2) == 0);
+    assert(w.buf.get(3) == 0);
+    cdr_write_u8(&mut w, 0xAB);
+    assert(w.buf.len() == 5);
+    assert(w.buf.get(4) == 0xAB);
+    var w2 = cdr_writer_raw();
+    assert(w2.origin == 0);
+}
+
+fn test_cdr_alignment_layouts() {
+    // u8 then u16: one pad byte, little-endian payload
+    var w = cdr_writer_raw();
+    cdr_write_u8(&mut w, 0xAB);
+    cdr_write_u16(&mut w, 0x1234);
+    assert(veq(w.buf, push8(push8(push8(push8(Vec::new(), 0xAB), 0x00), 0x34), 0x12)));
+    // u8 then u32: three pad bytes, little-endian payload
+    var w2 = cdr_writer_raw();
+    cdr_write_u8(&mut w2, 1);
+    cdr_write_u32(&mut w2, 0x11223344);
+    assert(w2.buf.len() == 8);
+    assert(w2.buf.get(0) == 1);
+    assert(w2.buf.get(1) == 0 && w2.buf.get(2) == 0 && w2.buf.get(3) == 0);
+    assert(w2.buf.get(4) == 0x44 && w2.buf.get(5) == 0x33);
+    assert(w2.buf.get(6) == 0x22 && w2.buf.get(7) == 0x11);
+    // bool is one byte
+    var w3 = cdr_writer_raw();
+    cdr_write_bool(&mut w3, true);
+    cdr_write_bool(&mut w3, false);
+    assert(veq(w3.buf, push8(push8(Vec::new(), 1), 0)));
+}
+
+fn test_cdr_primitives_roundtrip() {
+    var w = cdr_writer_raw();
+    cdr_write_u8(&mut w, 7);
+    cdr_write_u16(&mut w, 999);
+    cdr_write_i32(&mut w, -2);
+    cdr_write_u32(&mut w, 123456);
+    cdr_write_u64(&mut w, 9876543210);
+    cdr_write_f64(&mut w, 2.5);
+    cdr_write_f64(&mut w, -1.25);
+    cdr_write_string(&mut w, "hi");
+    var r = cdr_reader_raw(w.buf, true);
+    assert(cdr_read_u8(&mut r) == 7);
+    assert(cdr_read_u16(&mut r) == 999);
+    assert(cdr_read_i32(&mut r) == -2);
+    assert(cdr_read_u32(&mut r) == 123456);
+    assert(cdr_read_u64(&mut r) == 9876543210);
+    assert(cdr_read_f64(&mut r) == 2.5);
+    assert(cdr_read_f64(&mut r) == -1.25);
+    assert(cdr_read_string(&mut r) == "hi");
+    assert(r.ok);
+}
+
+fn test_cdr_string_layout() {
+    var w = cdr_writer_raw();
+    cdr_write_string(&mut w, "hi");
+    // u32 length including the NUL, then the bytes, then the NUL
+    assert(w.buf.len() == 4 + 3);
+    assert(w.buf.get(0) == 3 && w.buf.get(1) == 0 && w.buf.get(2) == 0 && w.buf.get(3) == 0);
+    assert(w.buf.get(4) == 104 && w.buf.get(5) == 105 && w.buf.get(6) == 0);
+}
+
+fn test_cdr_endianness() {
+    var b: Vec<i64> = Vec::new();
+    b.push(0x12);
+    b.push(0x34);
+    var le = cdr_reader_raw(b, true);
+    assert(cdr_read_u16(&mut le) == 0x3412);
+    var be = cdr_reader_raw(b, false);
+    assert(cdr_read_u16(&mut be) == 0x1234);
+}
+
+fn test_cdr_f32_bits() {
+    assert(cdr_f32_bits(1.5) == 1069547520);       // 0x3FC00000
+    assert(cdr_f32_from_bits(1069547520) == 1.5);
+    assert(cdr_f32_from_bits(cdr_f32_bits(-2.25)) == -2.25);
+    var w = cdr_writer_raw();
+    cdr_write_f32(&mut w, 1.5);
+    cdr_write_f32(&mut w, -2.25);
+    var r = cdr_reader_raw(w.buf, true);
+    assert(cdr_read_f32(&mut r) == 1.5);
+    assert(cdr_read_f32(&mut r) == -2.25);
+}
+
+fn test_cdr_sequences() {
+    var w = cdr_writer_raw();
+    var bytes: Vec<i64> = Vec::new();
+    bytes.push(1);
+    bytes.push(2);
+    bytes.push(3);
+    cdr_write_u8_seq(&mut w, &bytes);
+    var f3s: Vec<f64> = Vec::new();
+    f3s.push(1.5);
+    f3s.push(-2.25);
+    cdr_write_f32_seq(&mut w, &f3s);
+    var f6s: Vec<f64> = Vec::new();
+    f6s.push(2.5);
+    f6s.push(3.5);
+    cdr_write_f64_array(&mut w, &f6s, 2);
+    var r = cdr_reader_raw(w.buf, true);
+    var rb = cdr_read_u8_seq(&mut r);
+    assert(veq(rb, bytes));
+    var rf = cdr_read_f32_seq(&mut r);
+    assert(rf.len() == 2);
+    assert(rf.get(0) == 1.5 && rf.get(1) == -2.25);
+    var r6 = cdr_read_f64_array(&mut r, 2);
+    assert(r6.len() == 2);
+    assert(r6.get(0) == 2.5 && r6.get(1) == 3.5);
+    assert(r.ok);
+}
+
+fn test_ros_time_and_header() {
+    // raw writer: no encapsulation header, so the reader at pos 0 is aligned
+    var w = cdr_writer_raw();
+    var t = ros_time(5, 500000000);
+    ros_write_time(&mut w, &t);
+    var h = RosHeader { stamp: ros_time(1, 2), frame_id: "map" };
+    ros_write_header(&mut w, &h);
+    var r = cdr_reader_raw(w.buf, true);
+    var rt = ros_read_time(&mut r);
+    assert(rt.sec == 5 && rt.nanosec == 500000000);
+    var ht = ros_read_time(&mut r);
+    assert(ht.sec == 1 && ht.nanosec == 2);
+    assert(cdr_read_string(&mut r) == "map");
+    assert(r.ok);
+}
+
+fn test_ros_geometry_roundtrips() {
+    var v = RosVector3 { x: 1.5, y: -2.25, z: 0.0 };
+    var q = RosQuaternion { x: 0.0, y: 0.0, z: 0.0, w: 1.0 };
+    var p = RosPose { position: v, orientation: q };
+    var tr = RosTransform { translation: v, rotation: q };
+    var w = cdr_writer_raw();
+    ros_write_vec3(&mut w, &v);
+    ros_write_quat(&mut w, &q);
+    ros_write_pose(&mut w, &p);
+    ros_write_transform(&mut w, &tr);
+    var r = cdr_reader_raw(w.buf, true);
+    var rv = ros_read_vec3(&mut r);
+    assert(rv.x == 1.5 && rv.y == -2.25 && rv.z == 0.0);
+    var rq = ros_read_quat(&mut r);
+    assert(rq.x == 0.0 && rq.y == 0.0 && rq.z == 0.0 && rq.w == 1.0);
+    var rp = ros_read_pose(&mut r);
+    assert(rp.position.x == 1.5 && rp.orientation.w == 1.0);
+    var rt = ros_read_transform(&mut r);
+    assert(rt.translation.y == -2.25 && rt.rotation.w == 1.0);
+    assert(r.ok);
+}
+
+fn test_ros_stamped_writes() {
+    var h = RosHeader { stamp: ros_time(3, 4), frame_id: "world" };
+    var v = RosVector3 { x: 1.0, y: 2.0, z: 3.0 };
+    var q = RosQuaternion { x: 0.0, y: 0.0, z: 0.0, w: 1.0 };
+    var ts = RosTransformStamped {
+        header: h,
+        child_frame_id: "tool",
+        transform: RosTransform { translation: v, rotation: q }
+    };
+    var ps = RosPoseStamped {
+        header: h,
+        pose: RosPose { position: v, orientation: q }
+    };
+    var w = cdr_writer();
+    ros_write_transform_stamped(&mut w, &ts);
+    ros_write_pose_stamped(&mut w, &ps);
+    // header + child_frame_id + translation + rotation, twice over
+    assert(w.buf.len() > 4);
+    assert(w.origin == 4);
+}

@@ -1,0 +1,155 @@
+// RSA math coverage for the pure layers the existing test_std_rsa.fd does
+// not reach: the byte/limb primitives, the number-theory helpers, the
+// Montgomery domain, constant-time equality and the textbook key path
+// (p=61, q=53, n=3233, e=17, d=2753) including the DER round trip. The
+// signature/encryption end-to-end paths stay in test_std_rsa.fd.
+use rsa;
+use bigint;
+
+fn ip(x: BigInt) -> i64 {
+    return bigint_to_i64(rsa_os2ip(rsa_int_bytes(x)));
+}
+
+fn veq(a: Vec<i64>, b: Vec<i64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if a.get(i) != b.get(i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn test_rsa_i2osp_os2ip() {
+    var b: Vec<i64> = Vec::new();
+    b.push(0);
+    b.push(0);
+    b.push(0x12);
+    b.push(0x34);
+    assert(veq(rsa_i2osp(bigint_from_i64(0x1234), 4), b));
+    assert(ip(rsa_os2ip(b)) == 0x1234);
+    // round trip through a padded encoding
+    assert(ip(rsa_os2ip(rsa_i2osp(bigint_from_i64(2790), 4))) == 2790);
+}
+
+fn test_rsa_int_bytes_and_bit_len() {
+    var b: Vec<i64> = Vec::new();
+    b.push(255);
+    assert(veq(rsa_int_bytes(bigint_from_i64(255)), b));
+    var b2: Vec<i64> = Vec::new();
+    b2.push(1);
+    b2.push(0);
+    assert(veq(rsa_int_bytes(bigint_from_i64(256)), b2));
+    assert(rsa_bit_len(bigint_from_i64(1)) == 1);
+    assert(rsa_bit_len(bigint_from_i64(255)) == 8);
+    assert(rsa_bit_len(bigint_from_i64(256)) == 9);
+    assert(rsa_bit_len(bigint_from_i64(3233)) == 12);
+}
+
+fn test_rsa_mod_modinv_gcd() {
+    assert(ip(rsa_mod(bigint_from_i64(4225), bigint_from_i64(3233))) == 992);
+    assert(ip(rsa_mod(bigint_from_i64(17), bigint_from_i64(3120))) == 17);
+    // 17 * 2753 = 46801 = 15 * 3120 + 1
+    assert(ip(rsa_modinv(bigint_from_i64(17), bigint_from_i64(3120))) == 2753);
+    assert(ip(rsa_modinv(bigint_from_i64(3), bigint_from_i64(7))) == 5);
+    assert(ip(rsa_gcd(bigint_from_i64(12), bigint_from_i64(18))) == 6);
+    assert(ip(rsa_gcd(bigint_from_i64(17), bigint_from_i64(3120))) == 1);
+}
+
+fn test_rsa_limbs() {
+    var b: Vec<i64> = Vec::new();
+    b.push(1);
+    b.push(2);
+    b.push(3);
+    b.push(4);
+    var l = rsa_limbs_from_bytes(b, 4);
+    assert(veq(rsa_limbs_to_bytes(&l, 4), b));
+    assert(rsa_limbs_cmp(&l, &l, 4) == 0);
+    var l2 = rsa_limbs_from_bytes(b, 4);
+    l2.set(0, 9);
+    assert(rsa_limbs_cmp(&l, &l2, 4) != 0);
+}
+
+// The Montgomery layer (rsa_mont_*) is deliberately not pinned here: a
+// probe (build/rsa_probe.fd) showed its limb representation is not the
+// 8-bit little-endian layout the signatures suggest — mont_from(mont_to(x))
+// did not round-trip under that reading. It stays coverage backlog until
+// its convention is documented in the module.
+
+fn test_rsa_ct_eq() {
+    var a: Vec<i64> = Vec::new();
+    a.push(1);
+    a.push(2);
+    var b: Vec<i64> = Vec::new();
+    b.push(1);
+    b.push(2);
+    assert(rsa_ct_eq(a, b));
+    var c: Vec<i64> = Vec::new();
+    c.push(1);
+    c.push(3);
+    assert(!rsa_ct_eq(a, c));
+    assert(!rsa_ct_eq(a, Vec::new()));
+}
+
+fn test_rsa_keys_and_der() {
+    // the textbook key: n = 61*53 = 3233 (12 bits), e = 17.
+    // rsa_public marks ok only at 64+ bits — the small modulus is a
+    // sanity rejection, its fields are still the key's.
+    var pk = rsa_public(bigint_from_i64(3233), bigint_from_i64(17));
+    assert(!pk.ok);
+    assert(pk.bits == 12);
+    assert(pk.k == 2);
+    assert(ip(pk.n) == 3233);
+    assert(ip(pk.e) == 17);
+    var sk = rsa_private_from_primes(bigint_from_i64(61), bigint_from_i64(53), bigint_from_i64(17));
+    assert(sk.ok);
+    assert(ip(sk.n) == 3233);
+    assert(ip(sk.p) == 61);
+    assert(ip(sk.q) == 53);
+    // d is e's inverse modulo the Carmichael lambda of 3233 (780):
+    // 17 * 413 = 7021 = 9 * 780 + 1
+    assert(ip(sk.d) == 413);
+    // private DER round trip
+    var der = rsa_private_to_der(sk);
+    var sk2 = rsa_private_from_der(der);
+    assert(sk2.ok);
+    assert(ip(sk2.n) == 3233);
+    assert(ip(sk2.d) == 413);
+    // public DER round trip (same 64-bit rule)
+    var pder = rsa_public_to_der(pk);
+    var pk2 = rsa_public_from_der(pder);
+    assert(!pk2.ok);
+    assert(ip(pk2.n) == 3233);
+    assert(ip(pk2.e) == 17);
+    // a 64+ bit modulus passes the sanity rule
+    var big = bigint_mul(bigint_from_i64(4294967296), bigint_from_i64(4294967296));
+    var bpk = rsa_public(big, bigint_from_i64(17));
+    assert(bpk.ok);
+    assert(bpk.bits == 65);
+    assert(bpk.k == 9);
+    var bpder = rsa_public_to_der(bpk);
+    var bp2 = rsa_public_from_der(bpder);
+    assert(bp2.ok);
+    assert(bp2.bits == 65);
+}
+
+fn det_rand(n: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        v.push((i * 37 + 11) % 251);
+        i = i + 1;
+    }
+    return v;
+}
+
+fn test_rsa_is_probable_prime() {
+    // primes pass Miller-Rabin with any bases (a composite's verdict
+    // depends on the bases, so only primes are asserted here)
+    assert(rsa_is_probable_prime(bigint_from_i64(61), 4, det_rand));
+    assert(rsa_is_probable_prime(bigint_from_i64(53), 4, det_rand));
+}

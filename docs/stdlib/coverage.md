@@ -19,23 +19,23 @@ bound; whether the tests pass on each backend is
 | Imported by at least one test | 464 |
 | Imported by no test | 4 |
 | Public functions | 12409 |
-| Called by a test that imports the module | 8573 (69.1%) |
-| Modules where tests call under half the public functions | 62 |
+| Called by a test that imports the module | 8651 (69.7%) |
+| Modules where tests call under half the public functions | 59 |
 
 ## Largest modules where no test calls half of the public functions
 
 | Module | Tests | Pub fns | Called | Percent |
 |---|---:|---:|---:|---:|
-| core | 5468 | 355 | 155 | 43.7% |
+| core | 5472 | 355 | 155 | 43.7% |
 | wide | 1 | 124 | 26 | 21.0% |
-| ros2_msg | 2 | 83 | 27 | 32.5% |
 | aarch64_sys | 1 | 78 | 36 | 46.2% |
-| exi | 2 | 74 | 33 | 44.6% |
 | vec | 324 | 59 | 8 | 13.6% |
 | ext4 | 1 | 53 | 26 | 49.1% |
 | nn_module | 10 | 48 | 23 | 47.9% |
 | fat32 | 1 | 45 | 17 | 37.8% |
-| rsa | 3 | 45 | 16 | 35.6% |
+| http | 26 | 43 | 20 | 46.5% |
+| metal | 1 | 43 | 12 | 27.9% |
+| serialize | 1 | 42 | 6 | 14.3% |
 
 ## Modules no test imports (4), largest first
 
@@ -79,7 +79,7 @@ onnx_gen (14), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | banking | 3 | 23 | 6 | 26.1% |
 | banking_batch | 1 | 13 | 8 | 61.5% |
 | behavior_tree | 1 | 36 | 24 | 66.7% |
-| bigint | 7 | 29 | 27 | 93.1% |
+| bigint | 8 | 29 | 27 | 93.1% |
 | biometrics | 1 | 22 | 21 | 95.5% |
 | bitfield | 2 | 7 | 5 | 71.4% |
 | bits | 3 | 24 | 9 | 37.5% |
@@ -116,7 +116,7 @@ onnx_gen (14), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | config | 4 | 10 | 8 | 80.0% |
 | conv | 3 | 26 | 26 | 100.0% |
 | cookie | 2 | 24 | 21 | 87.5% |
-| core | 5468 | 355 | 155 | 43.7% |
+| core | 5472 | 355 | 155 | 43.7% |
 | cortex_m | 1 | 50 | 28 | 56.0% |
 | crc | 1 | 27 | 20 | 74.1% |
 | crdt | 1 | 47 | 42 | 89.4% |
@@ -160,7 +160,7 @@ onnx_gen (14), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | entropy | 1 | 20 | 16 | 80.0% |
 | env | 10 | 5 | 3 | 60.0% |
 | events | 2 | 10 | 2 | 20.0% |
-| exi | 2 | 74 | 33 | 44.6% |
+| exi | 3 | 74 | 53 | 71.6% |
 | ext4 | 1 | 53 | 26 | 49.1% |
 | fat32 | 1 | 45 | 17 | 37.8% |
 | fdt | 1 | 12 | 4 | 33.3% |
@@ -371,9 +371,9 @@ onnx_gen (14), unicode_data (4), brotli_dict (3), blas_cblas (0)
 | retrieval | 1 | 8 | 8 | 100.0% |
 | ringbuf | 1 | 20 | 18 | 90.0% |
 | riscv_csr | 1 | 72 | 51 | 70.8% |
-| ros2_msg | 2 | 83 | 27 | 32.5% |
+| ros2_msg | 3 | 83 | 69 | 83.1% |
 | router | 1 | 23 | 16 | 69.6% |
-| rsa | 3 | 45 | 16 | 35.6% |
+| rsa | 4 | 45 | 32 | 71.1% |
 | rtc | 1 | 28 | 23 | 82.1% |
 | rtos | 1 | 26 | 21 | 80.8% |
 | safetensors | 9 | 52 | 30 | 57.7% |

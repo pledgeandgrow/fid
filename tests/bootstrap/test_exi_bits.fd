@@ -1,0 +1,186 @@
+// EXI bitstream coverage: the bit writer/reader primitives (raw, n-bit,
+// alignment, unsigned/integer/boolean/binary per EXI 7.1), the code-point
+// and string-table layer (exi_strings, qids, qnames) and reader failure.
+// The schema and encode/decode paths are test_std_exi.fd's; this file
+// pins the leaf codec.
+use exi;
+
+fn veq(a: Vec<i64>, b: Vec<i64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if a.get(i) != b.get(i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn test_exi_nbits() {
+    assert(exi_nbits(2) == 1);
+    assert(exi_nbits(255) == 8);
+    assert(exi_nbits(256) == 8);
+    assert(exi_nbits(257) == 9);
+    assert(exi_nbits(1024) == 10);
+}
+
+fn test_exi_raw_roundtrip() {
+    var w = exi_writer();
+    exi_w_raw(&mut w, 0b101, 3);
+    exi_w_raw(&mut w, 0b10, 2);
+    exi_w_align(&mut w);
+    var r = exi_reader(w.out);
+    assert(r.ok);
+    assert(exi_r_raw(&mut r, 3) == 0b101);
+    assert(exi_r_raw(&mut r, 2) == 0b10);
+}
+
+fn test_exi_nbit_roundtrip() {
+    var w = exi_writer();
+    exi_w_nbit(&mut w, 0b1, 1);
+    exi_w_nbit(&mut w, 0b1101, 4);
+    exi_w_nbit(&mut w, 0xFFFF, 16);
+    exi_w_align(&mut w);
+    var r = exi_reader(w.out);
+    assert(exi_r_nbit(&mut r, 1) == 0b1);
+    assert(exi_r_nbit(&mut r, 4) == 0b1101);
+    assert(exi_r_nbit(&mut r, 16) == 0xFFFF);
+}
+
+fn test_exi_align_pads() {
+    // 3 bits, then align to the byte, then a 7-bit-group value: the
+    // alignment padding must survive the round trip
+    var w = exi_writer();
+    exi_w_raw(&mut w, 0b101, 3);
+    exi_w_align(&mut w);
+    exi_w_uint(&mut w, 7);
+    exi_w_align(&mut w);
+    var r = exi_reader(w.out);
+    assert(exi_r_raw(&mut r, 3) == 0b101);
+    // the writer's align padded to the byte boundary; the reader must
+    // re-align before the next value
+    exi_r_align(&mut r);
+    assert(exi_r_uint(&mut r) == 7);
+    assert(r.ok);
+}
+
+fn test_exi_uint_roundtrip() {
+    var w = exi_writer();
+    var vals: Vec<i64> = Vec::new();
+    vals.push(0);
+    vals.push(1);
+    vals.push(127);
+    vals.push(128);
+    vals.push(16383);
+    vals.push(16384);
+    vals.push(2147483647);
+    var i: i64 = 0;
+    while i < vals.len() {
+        exi_w_uint(&mut w, vals.get(i));
+        i = i + 1;
+    }
+    exi_w_align(&mut w);
+    var r = exi_reader(w.out);
+    i = 0;
+    while i < vals.len() {
+        assert(exi_r_uint(&mut r) == vals.get(i));
+        i = i + 1;
+    }
+    assert(r.ok);
+}
+
+fn test_exi_int_roundtrip() {
+    var w = exi_writer();
+    var vals: Vec<i64> = Vec::new();
+    vals.push(-1);
+    vals.push(0);
+    vals.push(1);
+    vals.push(-128);
+    vals.push(127);
+    vals.push(-2147483648);
+    var i: i64 = 0;
+    while i < vals.len() {
+        exi_w_int(&mut w, vals.get(i));
+        i = i + 1;
+    }
+    exi_w_align(&mut w);
+    var r = exi_reader(w.out);
+    i = 0;
+    while i < vals.len() {
+        assert(exi_r_int(&mut r) == vals.get(i));
+        i = i + 1;
+    }
+    assert(r.ok);
+}
+
+fn test_exi_bool_and_binary() {
+    var w = exi_writer();
+    exi_w_bool(&mut w, true);
+    exi_w_bool(&mut w, false);
+    var b: Vec<i64> = Vec::new();
+    b.push(1);
+    b.push(255);
+    b.push(3);
+    exi_w_binary(&mut w, &b);
+    exi_w_align(&mut w);
+    var r = exi_reader(w.out);
+    assert(exi_r_bool(&mut r));
+    assert(!exi_r_bool(&mut r));
+    var rb = exi_r_binary(&mut r);
+    assert(veq(rb, b));
+    assert(r.ok);
+}
+
+fn test_exi_codepoints() {
+    assert(veq(exi_codepoints("abc"), push3()));
+    assert(exi_from_codepoints(&Vec::new()) == "");
+    var cps: Vec<i64> = Vec::new();
+    cps.push(104);
+    cps.push(105);
+    assert(exi_from_codepoints(&cps) == "hi");
+    assert(exi_from_codepoints(&exi_codepoints("héllo")) == "héllo");
+}
+
+fn push3() -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(97);
+    v.push(98);
+    v.push(99);
+    return v;
+}
+
+fn test_exi_string_table() {
+    var t = exi_strings(64, 16);
+    var q1 = exi_qid(&mut t, "urn:x", "alpha");
+    var q1b = exi_qid(&mut t, "urn:x", "alpha");
+    var q2 = exi_qid(&mut t, "urn:x", "beta");
+    assert(q1 == q1b);
+    assert(q2 != q1);
+    // the value round trip on one table: an unknown string is written
+    // literally and the reader re-registers it. (w_qname/r_qname need a
+    // writer table and a reader table — the writer's URI push would
+    // change the reader's field widths mid-stream — they stay in the
+    // encode/decode coverage.)
+    var w = exi_writer();
+    exi_w_value(&mut w, &mut t, q1, "text one");
+    exi_w_align(&mut w);
+    var r = exi_reader(w.out);
+    assert(exi_r_value(&mut r, &mut t, q1) == "text one");
+    assert(r.ok);
+}
+
+fn test_exi_qname_less() {
+    assert(exi_qname_less("a", "u", "z", "u"));
+    assert(!exi_qname_less("z", "u", "a", "u"));
+}
+
+fn test_exi_reader_fails_past_end() {
+    var r = exi_reader(Vec::new());
+    exi_r_raw(&mut r, 8);
+    assert(!r.ok);
+    var why = r.error;
+    assert(why.len() > 0);
+}
