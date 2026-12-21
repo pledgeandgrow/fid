@@ -129,22 +129,25 @@ fn g_block_value(raw: str) -> str {
         out.push(l);
         i = i + 1;
     }
-    while out.len() > 0 && str_len(str_trim(out.get(0))) == 0 {
-        out.remove(0);
+    // Leading blank lines are skipped with an index: remove(0) shifts the
+    // whole Vec per line and is quadratic on long indented blocks.
+    var start: i64 = 0;
+    while start < out.len() && str_len(str_trim(out.get(start))) == 0 {
+        start = start + 1;
     }
-    while out.len() > 0 && str_len(str_trim(out.get(out.len() - 1))) == 0 {
+    while out.len() > start && str_len(str_trim(out.get(out.len() - 1))) == 0 {
         out.pop();
     }
-    var s: str = "";
+    var sb_s: StringBuilder = StringBuilder::new();
     i = 0;
-    while i < out.len() {
+    while i < out.len() - start {
         if i > 0 {
-            s = s + "\n";
+            sb_s.append_str("\n");
         }
-        s = s + out.get(i);
+        sb_s.append_str(out.get(start + i));
         i = i + 1;
     }
-    return s;
+    return sb_s.to_str();
 }
 
 /// Tokenize GraphQL source. A lexical error puts a GT_ERROR token (its
@@ -235,16 +238,16 @@ fn gq_lex_raw(src: str) -> Vec<GqlTok> {
                 // block string
                 i = i + 3;
                 val st: i64 = i;
-                var raw: str = "";
+                var sb_raw: StringBuilder = StringBuilder::new();
                 while i < n && !(str_byte_at(src, i) == 34 && i + 2 < n && str_byte_at(src, i + 1) == 34 && str_byte_at(src, i + 2) == 34) {
                     if str_byte_at(src, i) == 92 && i + 3 < n && str_byte_at(src, i + 1) == 34 && str_byte_at(src, i + 2) == 34 && str_byte_at(src, i + 3) == 34 {
-                        raw = raw + "\"\"\"";
+                        sb_raw.append_str("\"\"\"");
                         i = i + 4;
                     } else {
                         if str_byte_at(src, i) == 10 {
                             line = line + 1;
                         }
-                        raw = raw + char_to_str(str_byte_at(src, i));
+                        sb_raw.append_str(char_to_str(str_byte_at(src, i)));
                         i = i + 1;
                     }
                 }
@@ -253,12 +256,12 @@ fn gq_lex_raw(src: str) -> Vec<GqlTok> {
                     return out;
                 }
                 i = i + 3;
-                var t: GqlTok = gt(GT_STRING, g_block_value(raw), line);
+                var t: GqlTok = gt(GT_STRING, g_block_value(sb_raw.to_str()), line);
                 t.block = true;
                 out.push(t);
             } else {
                 i = i + 1;
-                var s: str = "";
+                var sb_s: StringBuilder = StringBuilder::new();
                 var closed: bool = false;
                 while i < n && !closed {
                     val d: i64 = str_byte_at(src, i);
@@ -282,21 +285,21 @@ fn gq_lex_raw(src: str) -> Vec<GqlTok> {
                                 cp = cp * 16 + h;
                                 k = k + 1;
                             }
-                            s = s + g_utf8(cp);
+                            sb_s.append_str(g_utf8(cp));
                             i = i + 6;
                         } else {
                             if e == 110 {
-                                s = s + "\n";
+                                sb_s.append_str("\n");
                             } else if e == 116 {
-                                s = s + "\t";
+                                sb_s.append_str("\t");
                             } else if e == 114 {
-                                s = s + "\r";
+                                sb_s.append_str("\r");
                             } else if e == 98 {
-                                s = s + char_to_str(8);
+                                sb_s.append_str(char_to_str(8));
                             } else if e == 102 {
-                                s = s + char_to_str(12);
+                                sb_s.append_str(char_to_str(12));
                             } else if e == 34 || e == 92 || e == 47 {
-                                s = s + char_to_str(e);
+                                sb_s.append_str(char_to_str(e));
                             } else {
                                 out.push(gt(GT_ERROR, "line " + int_to_str(line) + ": bad escape", line));
                                 return out;
@@ -304,7 +307,7 @@ fn gq_lex_raw(src: str) -> Vec<GqlTok> {
                             i = i + 2;
                         }
                     } else {
-                        s = s + char_to_str(d);
+                        sb_s.append_str(char_to_str(d));
                         i = i + 1;
                     }
                 }
@@ -312,7 +315,7 @@ fn gq_lex_raw(src: str) -> Vec<GqlTok> {
                     out.push(gt(GT_ERROR, "line " + int_to_str(line) + ": unterminated string", line));
                     return out;
                 }
-                out.push(gt(GT_STRING, s, line));
+                out.push(gt(GT_STRING, sb_s.to_str(), line));
             }
         } else {
             out.push(gt(GT_ERROR, "line " + int_to_str(line) + ": unexpected character '" + char_to_str(c) + "'", line));
@@ -788,29 +791,31 @@ pub fn gql_value_json(nodes: &Vec<GqlNode>, id: i64, vars: str) -> str {
         return json_string(n.value);
     }
     if n.kind == GN_LIST {
-        var o: str = "[";
+        var sb_o: StringBuilder = StringBuilder::new();
+        sb_o.append_str("[");
         var i: i64 = 0;
         while i < n.children.len() {
             if i > 0 {
-                o = o + ",";
+                sb_o.append_str(",");
             }
-            o = o + gql_value_json(nodes, n.children.get(i), vars);
+            sb_o.append_str(gql_value_json(nodes, n.children.get(i), vars));
             i = i + 1;
         }
-        return o + "]";
+        return sb_o.to_str() + "]";
     }
     if n.kind == GN_OBJECT {
-        var o: str = "{";
+        var sb_o: StringBuilder = StringBuilder::new();
+        sb_o.append_str("{");
         var i: i64 = 0;
         while i < n.children.len() {
             val f: GqlNode = nodes.get(n.children.get(i));
             if i > 0 {
-                o = o + ",";
+                sb_o.append_str(",");
             }
-            o = o + json_string(f.name) + ":" + gql_value_json(nodes, f.a, vars);
+            sb_o.append_str(json_string(f.name) + ":" + gql_value_json(nodes, f.a, vars));
             i = i + 1;
         }
-        return o + "}";
+        return sb_o.to_str() + "}";
     }
     return "null";
 }
@@ -1117,81 +1122,89 @@ fn gq_type_json(s: &GqlSchema, name: str) -> str {
     if ti >= 0 {
         val t: GqlType = s.types.get(ti);
         if kind == "OBJECT" || kind == "INTERFACE" || kind == "INPUT_OBJECT" {
-            fields = "[";
+            var sb_fields: StringBuilder = StringBuilder::new();
+            sb_fields.append_str("[");
             var i: i64 = 0;
             while i < t.fields.len() {
                 val f: GqlField = t.fields.get(i);
                 if i > 0 {
-                    fields = fields + ",";
+                    sb_fields.append_str(",");
                 }
-                var args: str = "[";
+                var sb_args: StringBuilder = StringBuilder::new();
+                sb_args.append_str("[");
                 var k: i64 = 0;
                 while k < f.arg_names.len() {
                     if k > 0 {
-                        args = args + ",";
+                        sb_args.append_str(",");
                     }
-                    args = args + "{\"name\":" + json_string(f.arg_names.get(k)) + ",\"type\":" + gq_type_ref_json(s, f.arg_types.get(k)) + "}";
+                    sb_args.append_str("{\"name\":" + json_string(f.arg_names.get(k)) + ",\"type\":" + gq_type_ref_json(s, f.arg_types.get(k)) + "}");
                     k = k + 1;
                 }
-                args = args + "]";
-                fields = fields + "{\"name\":" + json_string(f.name) + ",\"type\":" + gq_type_ref_json(s, f.type_ref) + ",\"args\":" + args + "}";
+                sb_args.append_str("]");
+                sb_fields.append_str("{\"name\":" + json_string(f.name) + ",\"type\":" + gq_type_ref_json(s, f.type_ref) + ",\"args\":" + sb_args.to_str() + "}");
                 i = i + 1;
             }
-            fields = fields + "]";
+            sb_fields.append_str("]");
+            fields = sb_fields.to_str();
         }
         if kind == "ENUM" {
-            enums = "[";
+            var sb_enums: StringBuilder = StringBuilder::new();
+            sb_enums.append_str("[");
             var i: i64 = 0;
             while i < t.values.len() {
                 if i > 0 {
-                    enums = enums + ",";
+                    sb_enums.append_str(",");
                 }
-                enums = enums + "{\"name\":" + json_string(t.values.get(i)) + "}";
+                sb_enums.append_str("{\"name\":" + json_string(t.values.get(i)) + "}");
                 i = i + 1;
             }
-            enums = enums + "]";
+            sb_enums.append_str("]");
+            enums = sb_enums.to_str();
         }
         if kind == "UNION" {
-            possible = "[";
+            var sb_possible: StringBuilder = StringBuilder::new();
+            sb_possible.append_str("[");
             var i: i64 = 0;
             while i < t.members.len() {
                 if i > 0 {
-                    possible = possible + ",";
+                    sb_possible.append_str(",");
                 }
-                possible = possible + "{\"name\":" + json_string(t.members.get(i)) + "}";
+                sb_possible.append_str("{\"name\":" + json_string(t.members.get(i)) + "}");
                 i = i + 1;
             }
-            possible = possible + "]";
+            sb_possible.append_str("]");
+            possible = sb_possible.to_str();
         }
     }
     return o + ",\"fields\":" + fields + ",\"enumValues\":" + enums + ",\"possibleTypes\":" + possible + "}";
 }
 
 fn gq_schema_json(s: &GqlSchema) -> str {
-    var types: str = "[";
+    var sb_types: StringBuilder = StringBuilder::new();
+    sb_types.append_str("[");
     var i: i64 = 0;
     while i < s.types.len() {
         if i > 0 {
-            types = types + ",";
+            sb_types.append_str(",");
         }
-        types = types + gq_type_json(s, s.types.get(i).name);
+        sb_types.append_str(gq_type_json(s, s.types.get(i).name));
         i = i + 1;
     }
     val builtins: Vec<str> = str_split("Int,Float,String,Boolean,ID", ",");
     i = 0;
     while i < builtins.len() {
         if s.types.len() > 0 || i > 0 {
-            types = types + ",";
+            sb_types.append_str(",");
         }
-        types = types + gq_type_json(s, builtins.get(i));
+        sb_types.append_str(gq_type_json(s, builtins.get(i)));
         i = i + 1;
     }
-    types = types + "]";
+    sb_types.append_str("]");
     var mt: str = "null";
     if str_len(s.mutation) > 0 {
         mt = "{\"name\":" + json_string(s.mutation) + "}";
     }
-    return "{\"queryType\":{\"name\":" + json_string(s.query) + "},\"mutationType\":" + mt + ",\"types\":" + types + "}";
+    return "{\"queryType\":{\"name\":" + json_string(s.query) + "},\"mutationType\":" + mt + ",\"types\":" + sb_types.to_str() + "}";
 }
 
 // ─── executor ───────────────────────────────────────────────────────────
@@ -1206,16 +1219,17 @@ struct GqEx {
 }
 
 fn gq_error(ex: &mut GqEx, msg: str, path: &Vec<str>) {
-    var p: str = "[";
+    var sb_p: StringBuilder = StringBuilder::new();
+    sb_p.append_str("[");
     var i: i64 = 0;
     while i < path.len() {
         if i > 0 {
-            p = p + ",";
+            sb_p.append_str(",");
         }
-        p = p + path.get(i);
+        sb_p.append_str(path.get(i));
         i = i + 1;
     }
-    ex.errors.push("{\"message\":" + json_string(msg) + ",\"path\":" + p + "]}");
+    ex.errors.push("{\"message\":" + json_string(msg) + ",\"path\":" + sb_p.to_str() + "]}");
 }
 
 fn gq_directive_bool(ex: &GqEx, d: &GqlNode) -> bool {
@@ -1380,16 +1394,17 @@ fn gq_select_any(ex: &mut GqEx, s: &GqlSchema, v: str, sels: &Vec<i64>) -> str {
     val t: str = json_type_safe(v);
     if t == "array" {
         val items: Vec<str> = json_items(v);
-        var o: str = "[";
+        var sb_o: StringBuilder = StringBuilder::new();
+        sb_o.append_str("[");
         var i: i64 = 0;
         while i < items.len() {
             if i > 0 {
-                o = o + ",";
+                sb_o.append_str(",");
             }
-            o = o + gq_select_any(ex, s, items.get(i), sels);
+            sb_o.append_str(gq_select_any(ex, s, items.get(i), sels));
             i = i + 1;
         }
-        return o + "]";
+        return sb_o.to_str() + "]";
     }
     if t != "object" {
         return v;
@@ -1403,21 +1418,23 @@ fn gq_select_any(ex: &mut GqEx, s: &GqlSchema, v: str, sels: &Vec<i64>) -> str {
         gq_collect(ex, s, "", sels.get(i), &mut keys, &mut fields, &mut subs, &mut visited);
         i = i + 1;
     }
-    var o: str = "{";
+    var sb_o: StringBuilder = StringBuilder::new();
+    sb_o.append_str("{");
     i = 0;
     while i < keys.len() {
         val f: GqlNode = ex.nodes.get(fields.get(i));
         if i > 0 {
-            o = o + ",";
+            sb_o.append_str(",");
         }
-        o = o + json_string(keys.get(i)) + ":" + gq_select_any(ex, s, json_get_safe(v, f.name), &subs.get(i));
+        sb_o.append_str(json_string(keys.get(i)) + ":" + gq_select_any(ex, s, json_get_safe(v, f.name), &subs.get(i)));
         i = i + 1;
     }
-    return o + "}";
+    return sb_o.to_str() + "}";
 }
 
 fn gq_args_json(ex: &GqEx, f: &GqlNode, def: &GqlField) -> str {
-    var o: str = "{";
+    var sb_o: StringBuilder = StringBuilder::new();
+    sb_o.append_str("{");
     var first: bool = true;
     var k: i64 = 0;
     while k < def.arg_names.len() {
@@ -1442,14 +1459,14 @@ fn gq_args_json(ex: &GqEx, f: &GqlNode, def: &GqlField) -> str {
         }
         if str_len(val_) > 0 {
             if !first {
-                o = o + ",";
+                sb_o.append_str(",");
             }
-            o = o + json_string(name) + ":" + val_;
+            sb_o.append_str(json_string(name) + ":" + val_);
             first = false;
         }
         k = k + 1;
     }
-    return o + "}";
+    return sb_o.to_str() + "}";
 }
 
 fn gq_complete(ex: &mut GqEx, s: &GqlSchema, type_ref: str, v: str, sels: &Vec<i64>, path: &Vec<str>) -> str {
@@ -1470,16 +1487,17 @@ fn gq_complete(ex: &mut GqEx, s: &GqlSchema, type_ref: str, v: str, sels: &Vec<i
             return "null";
         }
         val items: Vec<str> = json_items(v);
-        var o: str = "[";
+        var sb_o: StringBuilder = StringBuilder::new();
+        sb_o.append_str("[");
         var i: i64 = 0;
         while i < items.len() {
             if i > 0 {
-                o = o + ",";
+                sb_o.append_str(",");
             }
-            o = o + gq_complete(ex, s, inner, items.get(i), sels, &gq_path_plus(path, int_to_str(i)));
+            sb_o.append_str(gq_complete(ex, s, inner, items.get(i), sels, &gq_path_plus(path, int_to_str(i))));
             i = i + 1;
         }
-        return o + "]";
+        return sb_o.to_str() + "]";
     }
     val kind: str = gq_kind_of(s, type_ref);
     if kind == "SCALAR" || kind == "ENUM" || str_len(kind) == 0 {
@@ -1506,7 +1524,8 @@ fn gq_select(ex: &mut GqEx, s: &GqlSchema, type_name: str, parent: str, sels: &V
         gq_collect(ex, s, type_name, sels.get(i), &mut keys, &mut fields, &mut subs, &mut visited);
         i = i + 1;
     }
-    var o: str = "{";
+    var sb_o: StringBuilder = StringBuilder::new();
+    sb_o.append_str("{");
     i = 0;
     while i < keys.len() {
         val f: GqlNode = ex.nodes.get(fields.get(i));
@@ -1548,12 +1567,12 @@ fn gq_select(ex: &mut GqEx, s: &GqlSchema, type_name: str, parent: str, sels: &V
             }
         }
         if i > 0 {
-            o = o + ",";
+            sb_o.append_str(",");
         }
-        o = o + json_string(keys.get(i)) + ":" + value;
+        sb_o.append_str(json_string(keys.get(i)) + ":" + value);
         i = i + 1;
     }
-    return o + "}";
+    return sb_o.to_str() + "}";
 }
 
 /// Execute `query` over `schema`: `variables` is a JSON object, `op_name`
@@ -1593,7 +1612,8 @@ pub fn gql_execute(schema: &GqlSchema, query: str, variables: str, op_name: str,
     }
     val opn: GqlNode = ex.nodes.get(op);
     // coerce variables (§6.1.2): given value, else default, else required error
-    var vars: str = "{";
+    var sb_vars: StringBuilder = StringBuilder::new();
+    sb_vars.append_str("{");
     var first: bool = true;
     var given: str = variables;
     if json_type_safe(given) != "object" {
@@ -1613,9 +1633,9 @@ pub fn gql_execute(schema: &GqlSchema, query: str, variables: str, op_name: str,
         }
         if str_len(v) > 0 {
             if !first {
-                vars = vars + ",";
+                sb_vars.append_str(",");
             }
-            vars = vars + json_string(vd.name) + ":" + v;
+            sb_vars.append_str(json_string(vd.name) + ":" + v);
             first = false;
         }
         i = i + 1;
@@ -1623,7 +1643,7 @@ pub fn gql_execute(schema: &GqlSchema, query: str, variables: str, op_name: str,
     if verrs.len() > 0 {
         return "{\"errors\":[" + str_join_gq(verrs) + "]}";
     }
-    ex.vars = vars + "}";
+    ex.vars = sb_vars.to_str() + "}";
     var root_type: str = schema.query;
     if opn.op == "mutation" {
         if str_len(schema.mutation) == 0 {
@@ -1642,14 +1662,14 @@ pub fn gql_execute(schema: &GqlSchema, query: str, variables: str, op_name: str,
 }
 
 fn str_join_gq(parts: Vec<str>) -> str {
-    var o: str = "";
+    var sb_o: StringBuilder = StringBuilder::new();
     var i: i64 = 0;
     while i < parts.len() {
         if i > 0 {
-            o = o + ",";
+            sb_o.append_str(",");
         }
-        o = o + parts.get(i);
+        sb_o.append_str(parts.get(i));
         i = i + 1;
     }
-    return o;
+    return sb_o.to_str();
 }
