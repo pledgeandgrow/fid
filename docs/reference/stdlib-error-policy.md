@@ -55,6 +55,13 @@ rule in AGENTS.md trap 25.
 | Undocumented panic paths | spread; json.fd documents its five | rule 3/5: `///` PANICS line wherever a panic is reachable |
 | Raw-word handles without a release contract | fixed in game.fd Dec 20; audit webrtc/ecs handles | rule 6 |
 
+Dec 21 tranche: `csv_parse`, `xml_parse` and `toml_parse` now document
+their lenient contract in the `///` docs (the fuzz charter's "none of
+these is documented to panic" now holds by documentation, not only by
+testing), and the audit found `http_client`'s `HttpResponse` already
+compliant — its struct doc states `status` 0 = transport failure, the
+sentinel every failure path returns.
+
 ## Migration discipline
 
 Convergence is per module, in traffic order (the modules the book, examples
