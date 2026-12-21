@@ -74,11 +74,47 @@ fn test_rsa_limbs() {
     assert(rsa_limbs_cmp(&l, &l2, 4) != 0);
 }
 
-// The Montgomery layer (rsa_mont_*) is deliberately not pinned here: a
-// probe (build/rsa_probe.fd) showed its limb representation is not the
-// 8-bit little-endian layout the signatures suggest — mont_from(mont_to(x))
-// did not round-trip under that reading. It stays coverage backlog until
-// its convention is documented in the module.
+// The Montgomery layer, per its /// docs: rsa_mont_new takes an ODD
+// modulus as big-endian bytes (rsa_i2osp output) and works in s = 28-bit
+// little-endian limbs (RSA_LIMB_MASK); rsa_mont_pow's exponent e is also
+// big-endian bytes. A probe that fed mont_new limb-shaped input and a
+// limb-shaped exponent "failed" the identity — the docs above are the
+// convention; these tests pin it.
+fn limbs2(v: i64) -> Vec<i64> {
+    var l: Vec<i64> = Vec::new();
+    l.push(v);
+    l.push(0);
+    return l;
+}
+
+fn test_rsa_montgomery() {
+    // n = 3233 = 61*53 (odd), big-endian bytes 0x0C 0xA1
+    var nb: Vec<i64> = Vec::new();
+    nb.push(12);
+    nb.push(161);
+    var c = rsa_mont_new(nb);
+    assert(c.s == 2);
+    // the round trip
+    assert(veq(rsa_mont_from(&c, &rsa_mont_to(&c, &limbs2(65))), limbs2(65)));
+    // 65 * 53 = 3445 = 3233 + 212
+    var p1 = rsa_mont_mul(&c, &rsa_mont_to(&c, &limbs2(65)), &rsa_mont_to(&c, &limbs2(53)));
+    assert(veq(rsa_mont_from(&c, &p1), limbs2(212)));
+    // 65 * 65 = 4225 = 3233 + 992
+    var p2 = rsa_mont_mul(&c, &rsa_mont_to(&c, &limbs2(65)), &rsa_mont_to(&c, &limbs2(65)));
+    assert(veq(rsa_mont_from(&c, &p2), limbs2(992)));
+    // pow: the exponent is big-endian BYTES — [10] is the byte 10
+    var eb: Vec<i64> = Vec::new();
+    eb.push(10);
+    var pw = rsa_mont_pow(&c, &rsa_mont_to(&c, &limbs2(2)), eb);
+    assert(veq(rsa_mont_from(&c, &pw), limbs2(1024)));
+    // add/sub in the Montgomery domain
+    var s1 = rsa_mont_add(&c, &rsa_mont_to(&c, &limbs2(100)), &rsa_mont_to(&c, &limbs2(50)));
+    assert(veq(rsa_mont_from(&c, &s1), limbs2(150)));
+    var s2 = rsa_mont_sub(&c, &rsa_mont_to(&c, &limbs2(150)), &rsa_mont_to(&c, &limbs2(50)));
+    assert(veq(rsa_mont_from(&c, &s2), limbs2(100)));
+    // and the whole layer agrees with the public modexp on the same key
+    assert(ip(rsa_modexp(bigint_from_i64(2), bigint_from_i64(10), bigint_from_i64(3233))) == 1024);
+}
 
 fn test_rsa_ct_eq() {
     var a: Vec<i64> = Vec::new();
