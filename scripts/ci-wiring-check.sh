@@ -56,12 +56,12 @@ need() {
   fi
 }
 W=.github/workflows
-need RA16 $W/main.yml "bash scripts/nat-gate.sh \${{ matrix.target }}"
-need RA16 $W/main.yml 'ALL: "1"'
-need RA16 $W/main.yml "target: [x86_64-linux]"
+need RA16 $W/main.yml "bash scripts/nat-gate.sh x86_64-linux"
+need RA16 $W/main.yml "ALL: '1'"
+need RA16 $W/main.yml "nat-gate on x86_64-linux"
 need ME17 $W/main.yml "pip install --quiet z3-solver"
 need ME17 $W/main.yml "bash scripts/rules-smt.sh release/fid-dev"
-need ME17 $W/main.yml 'REQUIRE_Z3: "1"'
+need ME17 $W/main.yml "REQUIRE_Z3: '1'"
 need SP15 $W/bench.yml "bash scripts/compile-gate.sh --save"
 need SP15 $W/bench.yml "COMPILE_GATE_BASE"
 need SP15 scripts/compile-gate.sh 'COMPILE_GATE_BASE:-'
@@ -173,7 +173,7 @@ done
 need PL2 $W/main.yml "run: |"
 need PL2 $W/main.yml 'FID="release/fid-dev$x" bash scripts/tier1.sh'
 for p in windows-x64 linux-x64 linux-arm64 macos-arm64; do
-  need PL2 $W/main.yml "platform: $p"
+  need PL2 $W/main.yml "PLATFORM: $p"
 done
 need PL2 scripts/cross-test.sh "aarch64-qemu-aarch64|arm64-qemu-aarch64"
 # PL2: runtime names imported dynamically fail the binary check; tests a
@@ -187,12 +187,12 @@ need PL2 scripts/bin-target-check.py "def runtime_imports(d):"
 # CI4: the native Linux suite runs every test, the dynamic ones too (the
 # target's C library for qemu-user, REQUIRE_LOADER): x86_64-linux in
 # ci.yml natgate, riscv64-linux under qemu in suite-all.yml
-need CI4 $W/main.yml 'REQUIRE_LOADER: "1"'
+need CI4 $W/main.yml "REQUIRE_LOADER: '1'"
 need CI4 scripts/nat-gate.sh 'if [ "${REQUIRE_LOADER:-}" = 1 ]'
 need CI4 $W/main.yml "libc6-riscv64-cross"
 # PL3: Tier 2 builds and runs x86_64-macos (Mach-O checked); riscv64-linux
 # moved to suite-all.yml (both its lanes under qemu)
-need PL3 $W/main.yml "target: x86_64-macos"
+need PL3 $W/main.yml "TARGET: x86_64-macos"
 need PL3 $W/main.yml "python3 scripts/macho-check.py"
 need PL3 $W/main.yml 'bash scripts/cross-test.sh "$TARGET"'
 # PL3: all four through C (scripts/tier2.sh), Windows ARM64 and FreeBSD
@@ -200,7 +200,7 @@ need PL3 $W/main.yml 'bash scripts/cross-test.sh "$TARGET"'
 need PL3 $W/main.yml 'LANES="c:$TARGET" FID=release/fid JOBS=3 bash scripts/tier2.sh'
 need PL3 $W/main.yml 'LANES="c:aarch64-windows" FID=release/fid JOBS=4 bash scripts/tier2.sh'
 need PL3 $W/main.yml 'LANES="c:x86_64-freebsd" FID=release/fid JOBS=4 bash scripts/tier2.sh'
-need PL3 $W/main.yml 'needs: build-only-freebsd'
+need PL3 $W/main.yml 'name: tier2-x86_64-freebsd-${{ github.run_id }}'
 need PL3 $W/main.yml "runs-on: windows-11-arm"
 need PL3 $W/main.yml "uses: vmactions/freebsd-vm@v1"
 need PL3 $W/main.yml "COMPARE_ONLY=1 OUT=build/tier2/lanes/c-aarch64-windows bash scripts/cross-test.sh aarch64-windows"
@@ -211,10 +211,9 @@ need PL3 $W/main.yml "run: FID=release/fid bash tests/tooling/tier2-targets-chec
 need PL3 $W/main.yml "run: bash tests/tooling/tier2_compare_check.sh"
 # RL2: every lane scripts/suite-all.sh knows runs on every push and pull
 # request (tier1.yml's platforms, suite-all.yml's riscv64 and wasm32 lanes)
-need RL2 $W/main.yml 'run: bash scripts/suite-all.sh ${{ matrix.lanes }}'
-need RL2 $W/main.yml 'lanes: "c:riscv64-linux"'
-need RL2 $W/main.yml 'lanes: "native:riscv64-linux"'
-need RL2 $W/main.yml 'lanes: "c:wasm32-wasi"'
+need RL2 $W/main.yml 'run: bash scripts/suite-all.sh native:riscv64-linux c:riscv64-linux'
+need RL2 $W/main.yml 'run: bash scripts/suite-all.sh native:aarch64-linux c:aarch64-linux'
+need RL2 $W/main.yml 'run: bash scripts/suite-all.sh c:wasm32-wasi'
 need RL2 $W/main.yml "run: bash tests/tooling/wasm-c-2g61-check.sh release/fid"
 need RL2 scripts/suite-all.sh 'if [ "${LIST_LANES:-}" = 1 ]; then'
 if ! bash scripts/suite-lanes-check.sh > /dev/null 2>&1; then
@@ -230,7 +229,7 @@ need F7 $W/macos-native.yml "bash tests/nattools/machine_batch8_check.sh release
 need F7 $W/macos-native.yml "test_machine_os_services"
 # TL6: a Linux fid builds Windows PEs with no toolchain, run under wine
 need TL6 $W/main.yml "run: bash tests/tooling/build-no-toolchain-check.sh"
-need TL6 $W/main.yml 'REQUIRE_WINE: "1"'
+need TL6 $W/main.yml "REQUIRE_WINE: '1'"
 need TL6 $W/main.yml "bash scripts/cross-test.sh x86_64-windows-pe"
 need TL6 tests/tooling/build-no-toolchain-check.sh "--target windows-x64"
 need TL6 scripts/cross-test.sh '[ "$HOST" = windows ] || ntarget=(--target x86_64-windows)'

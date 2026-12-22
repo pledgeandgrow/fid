@@ -34,13 +34,21 @@ lanes_of_dir() {
       on && /^  pull_request:/ { r = 1 }
       END { exit !(p && r) }' <(tr -d '\r' < "$f") || continue
     if [ "$(basename "$f")" = main.yml ]; then
-      # main.yml holds both the tier1 `platform:` matrix and the `lanes:`
-      # matrix entries (was tiers.yml + suite-all.yml, Dec 2026): no
-      # continue here, or the lane extraction below never runs for it.
-      for p in $(tr -d '\r' < "$f" | sed -n 's/^ *- platform: *\([a-z0-9-]*\).*/\1/p'); do
-        lanes=$(tr -d '\r' < scripts/tier1.sh | sed -n "s/^ *$p) *DEF_LANES=\"\\([^\"]*\\)\".*/\\1/p")
-        printf '%s\n' $lanes
-      done
+      # Concrete tier-1 steps declare PLATFORM and, when restricted, LANES.
+      # An empty LANES value means tier1.sh's defaults for that platform.
+      p=""; line=""
+      while IFS= read -r line; do
+        case "$line" in
+          *"PLATFORM: "*)
+            p=${line#*PLATFORM: }; p=${p%%[[:space:]]*} ;;
+          *"LANES: "*)
+            lanes=${line#*LANES: }; lanes=${lanes//\'/}
+            if [ -z "$lanes" ]; then
+              lanes=$(tr -d '\r' < scripts/tier1.sh | sed -n "s/^ *$p) *DEF_LANES=\"\([^\"]*\)\".*/\1/p")
+            fi
+            printf '%s\n' $lanes ;;
+        esac
+      done < <(tr -d '\r' < "$f")
     fi
     if tr -d '\r' < "$f" | grep -qF 'bash scripts/suite-all.sh ${{ matrix.lanes }}'; then
       tr -d '\r' < "$f" | sed -n 's/^ *\(- \)\{0,1\}lanes: *"\([^"]*\)".*/\2/p' | tr ' ' '\n'
@@ -69,7 +77,7 @@ if [ "${SELFTEST:-}" = 1 ]; then
   # 1. the wasm32 lane removed from suite-all.yml
   mkdir -p "$T/a"
   cp .github/workflows/*.yml "$T/a/"
-  tr -d '\r' < .github/workflows/main.yml | grep -v 'lanes: "c:wasm32-wasi"' > "$T/a/main.yml"
+  tr -d '\r' < .github/workflows/main.yml | grep -v 'run: bash scripts/suite-all.sh c:wasm32-wasi' > "$T/a/main.yml"
   out=$(check "$T/a")
   echo "$out" | grep -q "lane c:wasm32-wasi " || { echo "selftest: a missing wasm32 lane was not reported"; bad=1; }
   # 2. suite-all.yml on push only: its lanes do not count
