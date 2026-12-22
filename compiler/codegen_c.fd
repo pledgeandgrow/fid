@@ -23838,28 +23838,11 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     // Channel layout: { mutex, cond_not_empty, cond_not_full, head, tail, count, capacity, closed, buffer[capacity] }
     // head = next read index, tail = next write index, count = current items
     // (pthread types already defined above)
-    wln(self, "#ifndef _WIN32");
+    // Linux has eventfd/epoll. Other targets use the cooperative wait below:
+    // unlike the old Windows stubs, it really waits and observes its deadline.
+    wln(self, "#ifdef __linux__");
     wln(self, "#include <sys/epoll.h>");
     wln(self, "#include <sys/eventfd.h>");
-    wln(self, "#else");
-    wln(self, "/* Windows stubs for epoll/eventfd: channels on Windows use mutex+condvar,");
-    wln(self, "   epoll/eventfd are not available. These stubs let the C compile; the");
-    wln(self, "   functions are never actually called on Windows. */");
-    wln(self,
-        "typedef union epoll_data { void* ptr; int fd; uint32_t u32; uint64_t u64; } epoll_data_t;");
-    wln(self, "typedef struct epoll_event { uint32_t events; epoll_data_t data; } epoll_event;");
-    wln(self, "#define EPOLL_CLOEXEC 0");
-    wln(self, "#define EPOLLIN 1");
-    wln(self, "#define EPOLL_CTL_ADD 1");
-    wln(self, "#define EFD_NONBLOCK 0");
-    wln(self, "#define EFD_CLOEXEC 0");
-    wln(self,
-        "static inline int eventfd(unsigned int initval, int flags) { (void)initval; (void)flags; return -1; }");
-    wln(self, "static inline int epoll_create1(int flags) { (void)flags; return -1; }");
-    wln(self,
-        "static inline int epoll_ctl(int epfd, int op, int fd, void* event) { (void)epfd; (void)op; (void)fd; (void)event; return -1; }");
-    wln(self,
-        "static inline int epoll_wait(int epfd, void* events, int maxevents, int timeout) { (void)epfd; (void)events; (void)maxevents; (void)timeout; return -1; }");
     wln(self, "#endif");
     wln(self, "typedef struct {");
     wln(self, "    pthread_mutex_t mutex;");
@@ -23870,7 +23853,9 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "    int64_t count;");
     wln(self, "    int64_t capacity;");
     wln(self, "    int closed;");
+    wln(self, "#ifdef __linux__");
     wln(self, "    int efd; /* eventfd for epoll wakeup */");
+    wln(self, "#endif");
     wln(self, "    /* RT10 (M:N): the tasks parked to receive and to send, in order */");
     wln(self,
         "    struct __p_co* tr_head; struct __p_co* tr_tail; struct __p_co* ts_head; struct __p_co* ts_tail;");
@@ -23968,7 +23953,9 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
         wln(self, "    ch->closed = 0;");
         wln(self,
             "    ch->tr_head = NULL; ch->tr_tail = NULL; ch->ts_head = NULL; ch->ts_tail = NULL;");
+        wln(self, "#ifdef __linux__");
         wln(self, "    ch->efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);");
+        wln(self, "#endif");
         wln(self, "    return (int64_t)(intptr_t)ch;");
         wln(self, "}");
         wln(self, "bool p_chan_send(int64_t handle, int64_t val) {");
@@ -24005,10 +23992,12 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
         wln(self, "    ch->buffer[ch->tail] = val;");
         wln(self, "    ch->tail = (ch->tail + 1) % ch->capacity;");
         wln(self, "    ch->count++;");
+        wln(self, "#ifdef __linux__");
         wln(self, "    if (ch->count == 1) {");
         wln(self, "        uint64_t one = 1;");
         wln(self, "        write(ch->efd, &one, 8);");
         wln(self, "    }");
+        wln(self, "#endif");
         wln(self, "    pthread_cond_signal(&ch->not_empty);");
         wln(self, "#ifdef P_MN");
         wln(self, "    if (ch->tr_head) __p_chan_wake(ch, 0, 0);");
@@ -24112,45 +24101,24 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
             "int64_t p_select_wait(int64_t num_chans, int64_t ch0, int64_t ch1, int64_t ch2, int64_t ch3, int64_t ch4, int64_t ch5, int64_t ch6, int64_t ch7, int64_t timeout_ms) {");
         wln(self, "    int64_t chans[8] = {ch0, ch1, ch2, ch3, ch4, ch5, ch6, ch7};");
         wln(self, "    int64_t nch = num_chans < 8 ? num_chans : 8;");
-        wln(self, "    // Check each channel immediately");
-        wln(self, "    for (int64_t i = 0; i < nch; i++) {");
-        wln(self, "        p_channel_t* ch = (p_channel_t*)(intptr_t)chans[i];");
-        wln(self, "        if (ch && (ch->count > 0 || ch->closed)) {");
-        wln(self, "            return i;");
+        wln(self, "    int64_t start_ms = p_clock_mono_ms();");
+        wln(self, "    for (;;) {");
+        wln(self, "        for (int64_t i = 0; i < nch; i++) {");
+        wln(self, "            p_channel_t* ch = (p_channel_t*)(intptr_t)chans[i];");
+        wln(self, "            if (!ch) continue;");
+        wln(self, "            pthread_mutex_lock(&ch->mutex);");
+        wln(self, "            int ready = ch->count > 0 || ch->closed;");
+        wln(self, "            pthread_mutex_unlock(&ch->mutex);");
+        wln(self, "            if (ready) return i;");
         wln(self, "        }");
+        wln(self, "        int64_t tok = p_task_token();");
+        wln(self, "        if (tok && __p_tok_cancelled(tok)) return -2;");
+        wln(self, "        if (timeout_ms >= 0 && p_clock_mono_ms() - start_ms >= timeout_ms) return -1;");
+        // A blocking epoll_wait would stop this thread's green tasks too,
+        // including the task that is meant to send. Cooperative slices have
+        // the same semantics on every OS and keep cancellation responsive.
+        wln(self, "        __p_co_nap(1);");
         wln(self, "    }");
-        wln(self, "    // Wait with epoll for any channel to become ready");
-        wln(self, "    int epfd = epoll_create1(EPOLL_CLOEXEC);");
-        wln(self, "    if (epfd < 0) return -1;");
-        wln(self, "    struct epoll_event evs[8];");
-        wln(self, "    int nev = 0;");
-        wln(self, "    for (int64_t i = 0; i < nch; i++) {");
-        wln(self, "        p_channel_t* ch = (p_channel_t*)(intptr_t)chans[i];");
-        wln(self, "        if (!ch) continue;");
-        wln(self, "        struct epoll_event ev = {0};");
-        wln(self, "        ev.events = EPOLLIN;");
-        wln(self, "        ev.data.u64 = i;");
-        wln(self, "        if (epoll_ctl(epfd, EPOLL_CTL_ADD, ch->efd, &ev) == 0) nev++;");
-        wln(self, "    }");
-        wln(self, "    if (nev == 0) { close(epfd); return -1; }");
-        wln(self, "    int timeout_ms_val = timeout_ms <= 0 ? -1 : (int)timeout_ms;");
-        wln(self, "    int nready = epoll_wait(epfd, evs, nev, timeout_ms_val);");
-        wln(self, "    int result = -1;");
-        wln(self, "    if (nready > 0) {");
-        wln(self, "        // Drain eventfds and find which channel is ready");
-        wln(self, "        for (int i = 0; i < nready; i++) {");
-        wln(self, "            int idx = (int)evs[i].data.u64;");
-        wln(self, "            p_channel_t* ch = (p_channel_t*)(intptr_t)chans[idx];");
-        wln(self, "            uint64_t dummy;");
-        wln(self, "            read(ch->efd, &dummy, 8);");
-        wln(self, "            if (ch && (ch->count > 0 || ch->closed)) {");
-        wln(self, "                result = idx;");
-        wln(self, "                break;");
-        wln(self, "            }");
-        wln(self, "        }");
-        wln(self, "    }");
-        wln(self, "    close(epfd);");
-        wln(self, "    return result;");
         wln(self, "}");
         wln(self, "void p_chan_close(int64_t handle) {");
         wln(self, "    p_channel_t* ch = (p_channel_t*)(intptr_t)handle;");
@@ -24164,7 +24132,9 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
         wln(self, "    __p_chan_wake(ch, 0, 1);");
         wln(self, "    __p_chan_wake(ch, 1, 1);");
         wln(self, "#endif");
+        wln(self, "#ifdef __linux__");
         wln(self, "    { uint64_t one = 1; write(ch->efd, &one, 8); }");
+        wln(self, "#endif");
         wln(self, "    pthread_mutex_unlock(&ch->mutex);");
         wln(self, "}");
         wln(self, "bool p_chan_is_closed(int64_t handle) {");

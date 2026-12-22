@@ -6468,6 +6468,11 @@ pub fn Interpreter_is_runtime_func_uncached(self: &Interpreter, name: str) -> bo
     if str_starts_with(name, "p_thread_") {
         return true;
     }
+    // Blocking select is lowered directly to this builtin; unlike p_chan_*
+    // calls it has no stdlib wrapper that would register an extern.
+    if name == "p_select_wait" {
+        return true;
+    }
     // CN74: the task family — spawned by user code through task.fd's
     // wrappers, so no lowering ever registers the extern (p_task_panicked)
     if str_starts_with(name, "p_task_") {
@@ -13922,22 +13927,25 @@ pub fn Interpreter_call_runtime2(self: &mut Interpreter, name: str, args: &mut V
     }
 
     // ─── select wait: block until any channel is ready or timeout expires ─
-    // Arguments: ch1, ch2, ..., chN, timeout_ms
-    // Returns: index of ready channel (0-based), -1 on timeout/closed-empty,
+    // Arguments: num_chans, ch0, ..., ch7, timeout_ms (the C/native ABI).
+    // Returns: index of ready channel (0-based), -1 on timeout,
     // -2 on cancelled token
     if name == "p_select_wait" {
-        var nch: i64 = args.len() - 1;
-        if nch < 1 {
-            return ExecOutcome::Value(Value::Int(-1));
+        var nch: i64 = arg_int(args, 0, 0);
+        if nch < 0 {
+            nch = 0;
         }
-        var tmo_ms: i64 = arg_int(args, nch, 0);
+        if nch > 8 {
+            nch = 8;
+        }
+        var tmo_ms: i64 = arg_int(args, 9, 0);
         var start_ms: i64 = interp_mono_ms();
         var spins: i64 = 0;
         loop {
             // Check each channel for readiness
             var ci: i64 = 0;
             while ci < nch {
-                var ch: i64 = arg_int(args, ci, 0);
+                var ch: i64 = arg_int(args, ci + 1, 0);
                 if ch >= 1 && ch <= self.chans.len() {
                     var cs: ChanState = self.chans.get(ch - 1);
                     if cs.head < cs.buf.len() || cs.closed {
@@ -13947,7 +13955,7 @@ pub fn Interpreter_call_runtime2(self: &mut Interpreter, name: str, args: &mut V
                 ci = ci + 1;
             }
             // Check timeout
-            if tmo_ms > 0 {
+            if tmo_ms >= 0 {
                 var now: i64 = interp_mono_ms();
                 if now - start_ms >= tmo_ms {
                     return ExecOutcome::Value(Value::Int(-1));

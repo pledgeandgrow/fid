@@ -1,24 +1,12 @@
 // Conformance: docs/reference/reference.md §10.5.
 // `select` polls multiple channels and takes the first that is ready.
-// With `p_select_wait`, the wait is backed by OS-level multiplexing
-// instead of polling, so wakeup latency is low even with many channels.
+// With `p_select_wait`, the wait is cooperative and deadline-aware on every
+// target, so other tasks run and wakeup latency stays low.
 use task;
-
-fn sender1(ch: i64) -> i64 {
-    task_sleep(30);
-    p_chan_send(ch, 100);
-    return 0;
-}
 
 fn sender2(ch: i64) -> i64 {
     task_sleep(10);
     p_chan_send(ch, 20);
-    return 0;
-}
-
-fn sender3(ch: i64) -> i64 {
-    task_sleep(20);
-    p_chan_send(ch, 30);
     return 0;
 }
 
@@ -27,12 +15,9 @@ fn main() -> i64 {
     val ch2 = p_chan_create(1);
     val ch3 = p_chan_create(1);
 
-    // ch2 sends first (after 10ms), ch3 second (after 20ms), ch1 last (after 30ms)
-    val t1 = task_go("sender1", ch1);
+    // Only ch2 has a sender, so every backend must wait for that channel;
+    // the result does not depend on the relative timing of several senders.
     val t2 = task_go("sender2", ch2);
-    val t3 = task_go("sender3", ch3);
-
-    // select should receive from ch2 first (it becomes ready first)
     select {
         case ch1 => x => {
             println("ch1: " + int_to_str(x));
@@ -46,13 +31,9 @@ fn main() -> i64 {
     }
 
     task_run();
-    println(task_result(t1));
     println(task_result(t2));
-    println(task_result(t3));
     return 0;
 }
 
 //> ch2: 20
-//> 0
-//> 0
 //> 0

@@ -7225,22 +7225,22 @@ fn lw_gas_meter(f: &mut IrFunction) {
             var tpos: i64 = lw_inst_pos(f, term_id);
             if tpos >= 0 {
                 var tinst: Inst = f.insts.get(tpos).inst;
-                var backward: bool = false;
+                var is_backedge: bool = false;
                 match tinst {
                     Inst::Jump(t) => {
                         if t <= bi {
-                            backward = true;
+                            is_backedge = true;
                         }
                     }
                     Inst::Branch(_, t1, t2) => {
                         if t1 <= bi || t2 <= bi {
-                            backward = true;
+                            is_backedge = true;
                         }
                     }
                     _ => {
                     }
                 }
-                if backward {
+                if is_backedge {
                     // the loop's terminator line, for the burn's debug rows
                     var tline: OptU64 = OptU64::None;
                     match IrFunction_get_meta(f, term_id) {
@@ -13700,7 +13700,7 @@ fn Lowerer_lower_select_stmt(self: &mut Lowerer, all_cases: Vec<SelectCase>, def
     var wait_spins: i64 = 0;
     var wait_deadline: i64 = 0;
     var waits: bool = false;
-    var ms: i64 = 0;
+    var ms: i64 = 0 - 1;
     match default {
         OptStmts::Some(_) => {
         }
@@ -13873,22 +13873,38 @@ fn Lowerer_lower_select_stmt(self: &mut Lowerer, all_cases: Vec<SelectCase>, def
             var sweff: EffectSet = EffectSet_new();
             EffectSet_add(&mut sweff, Effect::IO);
             var sw: i64 = Lowerer_emit_inst(self, Inst::Call("p_select_wait", sw_args, IrType::I64, sweff));
+            // Cancellation of an enclosing timeout leaves the select without
+            // running a case. In particular, do not reinterpret -2 as a channel.
+            var cancel_word: i64 = Lowerer_emit_inst(self, Inst::ConstInt(0 - 2, IrType::I64));
+            var sw_cancelled: i64 = Lowerer_emit_inst(self, Inst::BinOp(BinOp::Eq, sw, cancel_word, IrType::Bool));
+            var sw_cancel_block: i64 = Lowerer_new_block(self);
+            var sw_result_block: i64 = Lowerer_new_block(self);
+            Lowerer_emit_terminator(self, Inst::Branch(sw_cancelled, sw_cancel_block, sw_result_block));
+            Lowerer_set_current_block(self, sw_cancel_block);
+            Lowerer_emit_terminator(self, Inst::Jump(merge_block));
+            Lowerer_set_current_block(self, sw_result_block);
             var minus1: i64 = Lowerer_emit_inst(self, Inst::ConstInt(0 - 1, IrType::I64));
             var sw_neg1: i64 = Lowerer_emit_inst(self, Inst::BinOp(BinOp::Eq, sw, minus1, IrType::Bool));
             var sw_neg1_block: i64 = Lowerer_new_block(self);
             var sw_check_block: i64 = Lowerer_new_block(self);
             Lowerer_emit_terminator(self, Inst::Branch(sw_neg1, sw_neg1_block, sw_check_block));
-            // sw_check_block: sw >= 0, check which case index matches
+            // A positive result says which channel became ready; it does not
+            // receive the value. Poll that case again so recv_alloca is filled
+            // before its body runs (and so a competing receiver is handled).
             Lowerer_set_current_block(self, sw_check_block);
             var si2: i64 = 0;
             while si2 < cases.len() {
                 var ci_val: i64 = Lowerer_emit_inst(self, Inst::ConstInt(si2, IrType::I64));
                 var sw_eq: i64 = Lowerer_emit_inst(self, Inst::BinOp(BinOp::Eq, sw, ci_val, IrType::Bool));
                 var next_check: i64 = if si2 + 1 < cases.len() { Lowerer_new_block(self) } else { default_block };
-                Lowerer_emit_terminator(self, Inst::Branch(sw_eq, case_blocks.get(si2), next_check));
+                Lowerer_emit_terminator(self, Inst::Branch(sw_eq, next_poll_blocks.get(si2), next_check));
+                if si2 + 1 < cases.len() {
+                    Lowerer_set_current_block(self, next_check);
+                }
                 si2 = si2 + 1;
             }
-            // sw_neg1_block: sw == -1 (timeout/closed-empty), go to default
+            // A timeout goes through the deadline check above, which runs the
+            // timeout body (or polls again for an unbounded select).
             Lowerer_set_current_block(self, sw_neg1_block);
             Lowerer_emit_terminator(self, Inst::Jump(default_block));
         }
