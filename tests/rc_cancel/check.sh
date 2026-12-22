@@ -76,12 +76,14 @@ expected() {
     awk '/^\/\/ Expected output:/{p=1; next} p && /^\/\/ /{sub(/^\/\/ /, ""); print; next} p{exit}' "$2" > "$OUT/$1.expected"
 }
 
+# Isolate the lowering pass from the C mid-end, whose default inlining and
+# dead-function removal would otherwise erase several standalone test bodies.
 for name in diamond local; do
     T="tests/bootstrap/test_rc_cancel_$name.fd"
-    if ! "$FID" dump-c "$T" > "$OUT/$name.on.c" 2> "$OUT/$name.on.err"; then
+    if ! FID_C_IROPT=0 "$FID" dump-c "$T" > "$OUT/$name.on.c" 2> "$OUT/$name.on.err"; then
         bad "$name: dump-c failed: $(head -c 300 "$OUT/$name.on.err")"
     fi
-    if ! FID_RC_SLOTS_OFF=1 "$FID" dump-c "$T" > "$OUT/$name.off.c" 2> "$OUT/$name.off.err"; then
+    if ! FID_C_IROPT=0 FID_RC_SLOTS_OFF=1 "$FID" dump-c "$T" > "$OUT/$name.off.c" 2> "$OUT/$name.off.err"; then
         bad "$name: dump-c (FID_RC_SLOTS_OFF=1) failed: $(head -c 300 "$OUT/$name.off.err")"
     fi
 done

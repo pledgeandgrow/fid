@@ -9,6 +9,44 @@ use core;
 use vec;
 use string;
 use compiler::ast;
+
+// MM52: the on-disk cache schema registry. Raw AST payloads have no
+// provenance word; persistent cache artifacts use magic/version/provenance.
+// Numeric process-local ids and pointers are forbidden in every schema.
+pub const CACHE_AST_PROGRAM_MAGIC: i64 = 4473414;
+pub const CACHE_AST_PROGRAM_VERSION: i64 = 4;
+pub const CACHE_STDLIB_MAGIC: i64 = 4473414;
+pub const CACHE_STDLIB_VERSION: i64 = 5;
+pub const CACHE_IMPORT_MAGIC: i64 = 4473417;
+pub const CACHE_IMPORT_VERSION: i64 = 1;
+pub const CACHE_IR_MAGIC: i64 = 5062211;
+pub const CACHE_IR_VERSION: i64 = 4;
+pub const CACHE_MEC_MAGIC: i64 = 0x3143454D;
+pub const CACHE_MEC_VERSION: i64 = 1;
+pub const CACHE_IMC_MAGIC: i64 = 0x31434D49;
+pub const CACHE_IMC_VERSION: i64 = 2;
+
+/// Write the common three-word persistent-cache header. The provenance word
+/// is a content key, library hash, declaration salt, or compiler identity as
+/// appropriate; it is never a pointer or process-local numeric id.
+pub fn aw_cache_header(b: &mut AwBuf, magic: i64, version: i64, provenance: i64) {
+    aw_i64(b, magic);
+    aw_i64(b, version);
+    aw_i64(b, provenance);
+}
+
+/// Consume and validate that header. Any mismatch or truncation poisons the
+/// reader, so a caller cannot accidentally continue with a partial payload.
+pub fn ar_cache_header(r: &mut ArBuf, magic: i64, version: i64, provenance: i64) -> bool {
+    var got_magic: i64 = ar_i64(r);
+    var got_version: i64 = ar_i64(r);
+    var got_provenance: i64 = ar_i64(r);
+    if !r.ok || got_magic != magic || got_version != version || got_provenance != provenance {
+        r.ok = false;
+        return false;
+    }
+    return true;
+}
 pub struct AwBuf {
     pub bytes: Vec<i64>,
 }
@@ -2690,9 +2728,9 @@ pub fn ast_ser_program(p: Program) -> Vec<i64> {
     var b: AwBuf = AwBuf {
         bytes: Vec::new()
     };
-    aw_i64(&mut b, 4473414);
+    aw_i64(&mut b, CACHE_AST_PROGRAM_MAGIC);
     // "FID" magic (versioned below)
-    aw_i64(&mut b, 4);
+    aw_i64(&mut b, CACHE_AST_PROGRAM_VERSION);
     // format version (3: Func.line, TL2; 4: GlobalVar.thread_local, CN79)
     aw_program(&mut b, p);
     return b.bytes;
@@ -2705,7 +2743,7 @@ pub fn ast_deser_program(v: Vec<i64>) -> Program {
     };
     var magic: i64 = ar_i64(&mut r);
     var ver: i64 = ar_i64(&mut r);
-    if magic != 4473414 || ver != 4 {
+    if magic != CACHE_AST_PROGRAM_MAGIC || ver != CACHE_AST_PROGRAM_VERSION {
         r.ok = false;
         return program_new();
     }
@@ -2722,7 +2760,7 @@ pub fn ast_deser_ok(v: Vec<i64>) -> bool {
     };
     var magic: i64 = ar_i64(&mut r);
     var ver: i64 = ar_i64(&mut r);
-    return magic == 4473414 && ver == 4 && r.ok;
+    return magic == CACHE_AST_PROGRAM_MAGIC && ver == CACHE_AST_PROGRAM_VERSION && r.ok;
 }
 
 pub fn awbuf_new() -> AwBuf {

@@ -1,0 +1,475 @@
+// ONNX model import — Phase 6 / AI12
+//
+// Imports ONNX models (.onnx) into Fides tensors and computation graphs.
+// ONNX uses Protocol Buffers (protobuf) for serialization. This module
+// provides the protobuf message definitions and a parser that reads an
+// ONNX model file into Fides tensors.
+//
+// Usage:
+//
+//   use onnx_import;
+//   var model: onnx.ModelProto = onnx_load("model.onnx");
+//   // Access graph inputs, outputs, nodes, initializers
+//   var graph: onnx.GraphProto = model.graph;
+//   var nodes: Vec<onnx.NodeProto> = graph.node;
+//
+// Note: This is a skeleton. The actual protobuf decoding is implemented
+// in the compiler backend (compiler/onnx_import.fd). This stdlib module
+// provides the data structures and high-level API.
+
+module onnx_import;
+use vec;
+use string;
+use tensor;
+
+// ─── ONNX protobuf message definitions ─────────────────────────────────
+
+/// A TensorProto describes a tensor value (weights, biases, etc.).
+pub struct TensorProto {
+    pub dims: Vec<i64>,           // shape dimensions
+    pub data_type: i64,           // ONNX TensorProto.DataType enum
+    pub name: str,                // tensor name
+    pub float_data: Vec<f64>,     // float values (for small tensors)
+    pub int32_data: Vec<i64>,     // int32 values
+    pub int64_data: Vec<i64>,     // int64 values
+    pub raw_data: Vec<i64>,       // raw bytes (for large tensors)
+    pub external_data: str,       // external file reference (if any)
+}
+
+/// A NodeProto describes a node in the computation graph.
+pub struct NodeProto {
+    pub op_type: str,             // operator type (e.g., "Add", "Conv", "Gemm")
+    pub name: str,                // node name
+    pub input: Vec<str>,          // input tensor names
+    pub output: Vec<str>,         // output tensor names
+    pub attribute: Vec<AttributeProto>, // node attributes
+    pub doc_string: str,          // documentation string
+}
+
+/// An AttributeProto describes a node attribute.
+pub struct AttributeProto {
+    pub name: str,                // attribute name
+    pub ref_attr_name: str,       // referenced attribute name
+    pub doc_string: str,          // documentation string
+    pub type: i64,                // AttributeProto.AttributeType enum
+    pub f: f64,                   // float value
+    pub i: i64,                   // int value
+    pub s: str,                   // string value
+    pub t: TensorProto,           // tensor value
+    pub floats: Vec<f64>,         // float list
+    pub ints: Vec<i64>,           // int list
+    pub strings: Vec<str>,        // string list
+    pub tensors: Vec<TensorProto>,// tensor list
+}
+
+/// A GraphProto describes the computation graph.
+pub struct GraphProto {
+    pub name: str,                // graph name
+    pub node: Vec<NodeProto>,     // nodes in the graph
+    pub initializer: Vec<TensorProto>, // initial values (weights, biases)
+    pub input: Vec<ValueInfoProto>, // input value info
+    pub output: Vec<ValueInfoProto>, // output value info
+    pub doc_string: str,          // documentation string
+}
+
+/// A ValueInfoProto describes a tensor's shape and type.
+pub struct ValueInfoProto {
+    pub name: str,                // value name
+    pub type: TypeProto,          // type information
+}
+
+/// A TypeProto describes a tensor's type.
+pub struct TypeProto {
+    pub tensor_type: TensorTypeProto, // tensor type info
+}
+
+/// A TensorTypeProto describes a tensor's element type and shape.
+pub struct TensorTypeProto {
+    pub elem_type: i64,           // ONNX TensorProto.DataType enum
+    pub shape: TensorShapeProto,  // shape information
+}
+
+/// A TensorShapeProto describes a tensor's shape.
+pub struct TensorShapeProto {
+    pub dim: Vec<DimensionProto>, // dimensions
+}
+
+/// A DimensionProto describes a single dimension.
+pub struct DimensionProto {
+    pub dim_value: i64,           // concrete dimension value
+    pub dim_param: str,           // dimension parameter name (if symbolic)
+    pub denotation: str,          // dimension denotation
+}
+
+/// A ModelProto describes the entire ONNX model.
+pub struct ModelProto {
+    pub ir_version: i64,          // ONNX IR version
+    pub producer_name: str,       // producer name
+    pub producer_version: str,    // producer version
+    pub domain: str,              // model domain
+    pub model_version: i64,       // model version
+    pub doc_string: str,          // documentation string
+    pub graph: GraphProto,        // the computation graph
+    pub opset_import: Vec<OperatorSetIdProto>, // operator sets
+    pub metadata_prop: Vec<StringStringEntryProto>, // metadata properties
+}
+
+/// An OperatorSetIdProto describes an operator set version.
+pub struct OperatorSetIdProto {
+    pub domain: str,              // operator domain (e.g., "")
+    pub version: i64,             // operator set version
+}
+
+/// A StringStringEntryProto is a key-value pair for metadata.
+pub struct StringStringEntryProto {
+    pub key: str,
+    pub value: str,
+}
+
+// ─── ONNX data type enum values ─────────────────────────────────────────
+
+pub const ONNX_UNDEFINED: i64 = 0;
+pub const ONNX_FLOAT: i64 = 1;
+pub const ONNX_UINT8: i64 = 2;
+pub const ONNX_INT8: i64 = 3;
+pub const ONNX_UINT16: i64 = 4;
+pub const ONNX_INT16: i64 = 5;
+pub const ONNX_INT32: i64 = 6;
+pub const ONNX_INT64: i64 = 7;
+pub const ONNX_STRING: i64 = 7;
+pub const ONNX_BOOL: i64 = 9;
+pub const ONNX_FLOAT16: i64 = 10;
+pub const ONNX_DOUBLE: i64 = 11;
+pub const ONNX_UINT32: i64 = 12;
+pub const ONNX_UINT64: i64 = 13;
+pub const ONNX_COMPLEX64: i64 = 14;
+pub const ONNX_COMPLEX128: i64 = 15;
+pub const ONNX_BFLOAT16: i64 = 16;
+
+// ─── Loading functions ─────────────────────────────────────────────────
+
+/// Load an ONNX model from a file path.
+/// Returns the ModelProto or panics if the file cannot be read.
+pub fn onnx_load(path: str) -> ModelProto {
+    var bytes: Vec<i64> = fs_read_bytes(path);
+    return onnx_parse_bytes(bytes);
+}
+
+/// Load an ONNX model from raw bytes.
+pub fn onnx_parse_bytes(bytes: Vec<i64>) -> ModelProto {
+    // Parse the protobuf header
+    var model: ModelProto = parse_model_proto(bytes);
+    return model;
+}
+
+/// Parse a protobuf model from raw bytes.
+fn parse_model_proto(bytes: Vec<i64>) -> ModelProto {
+    var model: ModelProto = ModelProto {
+        ir_version: 0,
+        producer_name: "",
+        producer_version: "",
+        domain: "",
+        model_version: 0,
+        doc_string: "",
+        graph: GraphProto {
+            name: "",
+            node: Vec::new(),
+            initializer: Vec::new(),
+            input: Vec::new(),
+            output: Vec::new(),
+            doc_string: ""
+        },
+        opset_import: Vec::new(),
+        metadata_prop: Vec::new()
+    };
+    
+    // Parse the protobuf wire format
+    // ONNX uses length-delimited protobuf encoding
+    var pos: i64 = 0;
+    
+    // Read the top-level ModelProto message
+    var model_fields: Vec<ModelField> = parse_proto_message(bytes, &mut pos);
+    
+    var i: i64 = 0;
+    while i < model_fields.len() {
+        var field: ModelField = model_fields.get(i);
+        match field.name {
+            "ir_version" => {
+                model.ir_version = field.varint_value;
+            }
+            "producer_name" => {
+                model.producer_name = field.string_value;
+            }
+            "producer_version" => {
+                model.producer_version = field.string_value;
+            }
+            "domain" => {
+                model.domain = field.string_value;
+            }
+            "model_version" => {
+                model.model_version = field.varint_value;
+            }
+            "doc_string" => {
+                model.doc_string = field.string_value;
+            }
+            "graph" => {
+                model.graph = parse_graph_proto(bytes, field);
+            }
+            "opset_import" => {
+                // Parse repeated OperatorSetIdProto
+                // ...
+            }
+            "metadata_prop" => {
+                // Parse repeated StringStringEntryProto
+                // ...
+            }
+            _ => {
+                // Unknown field, skip
+            }
+        }
+        i = i + 1;
+    }
+    
+    return model;
+}
+
+/// Parse a GraphProto from a protobuf field.
+fn parse_graph_proto(bytes: Vec<i64>, field: ModelField) -> GraphProto {
+    var graph: GraphProto = GraphProto {
+        name: "",
+        node: Vec::new(),
+        initializer: Vec::new(),
+        input: Vec::new(),
+        output: Vec::new(),
+        doc_string: ""
+    };
+    
+    // Parse the sub-message
+    var sub_fields: Vec<ModelField> = parse_proto_message(bytes, field);
+    
+    var i: i64 = 0;
+    while i < sub_fields.len() {
+        var sf: ModelField = sub_fields.get(i);
+        match sf.name {
+            "name" => {
+                graph.name = sf.string_value;
+            }
+            "node" => {
+                // Parse repeated NodeProto
+                // ...
+            }
+            "initializer" => {
+                // Parse repeated TensorProto
+                // ...
+            }
+            "input" => {
+                // Parse repeated ValueInfoProto
+                // ...
+            }
+            "output" => {
+                // Parse repeated ValueInfoProto
+                // ...
+            }
+            "doc_string" => {
+                graph.doc_string = sf.string_value;
+            }
+            _ => {
+                // Unknown field
+            }
+        }
+        i = i + 1;
+    }
+    
+    return graph;
+}
+
+/// Parse a protobuf message into fields.
+fn parse_proto_message(bytes: Vec<i64>, field: ModelField) -> Vec<ModelField> {
+    var fields: Vec<ModelField> = Vec::new();
+    // Parse the protobuf wire format at the field's offset
+    // ...
+    return fields;
+}
+
+/// A model field parsed from protobuf.
+struct ModelField {
+    name: str,
+    string_value: str,
+    varint_value: i64,
+    double_value: f64,
+    bytes_value: Vec<i64>,
+    // nested message fields
+    sub_fields: Vec<ModelField>,
+}
+
+/// Read a file's bytes.
+fn fs_read_bytes(path: str) -> Vec<i64> {
+    // This would use the filesystem builtins
+    // For now, return empty
+    return Vec::new();
+}
+
+/// Convert an ONNX model to Fides tensors and operations.
+/// Returns a list of (name, tensor) pairs for initializers
+/// and a list of (op_type, inputs, outputs, attrs) for nodes.
+pub fn onnx_to_tensors(model: ModelProto) -> (Vec<(str, Tensor)>, Vec<(str, Vec<i64>, Vec<i64>, Vec<AttributeProto>)>) {
+    var tensors: Vec<(str, Tensor)> = Vec::new();
+    var nodes: Vec<(str, Vec<i64>, Vec<i64>, Vec<AttributeProto>)> = Vec::new();
+    
+    // Convert initializers to tensors
+    var i: i64 = 0;
+    while i < model.graph.initializer.len() {
+        var tp: TensorProto = model.graph.initializer.get(i);
+        var t: Tensor = proto_to_tensor(tp);
+        tensors.push((tp.name, t));
+        i = i + 1;
+    }
+    
+    // Convert nodes to operations
+    i = 0;
+    while i < model.graph.node.len() {
+        var np: NodeProto = model.graph.node.get(i);
+        var input_ids: Vec<i64> = Vec::new();
+        var j: i64 = 0;
+        while j < np.input.len() {
+            input_ids.push(0); // placeholder - resolve names to tensor ids
+            j = j + 1;
+        }
+        var output_ids: Vec<i64> = Vec::new();
+        j = 0;
+        while j < np.output.len() {
+            output_ids.push(0); // placeholder
+            j = j + 1;
+        }
+        nodes.push((np.op_type, input_ids, output_ids, np.attribute));
+        i = i + 1;
+    }
+    
+    return (tensors, nodes);
+}
+
+/// Convert a TensorProto to a Fides Tensor.
+fn proto_to_tensor(tp: TensorProto) -> Tensor {
+    var dims: Vec<i64> = tp.dims;
+    var n: i64 = 1;
+    var i: i64 = 0;
+    while i < dims.len() {
+        n = n * dims.get(i);
+        i = i + 1;
+    }
+    
+    var data: Vec<f64> = Vec::new();
+    i = 0;
+    while i < n {
+        data.push(0.0);
+        i = i + 1;
+    }
+    
+    // Convert based on data_type
+    match tp.data_type {
+        ONNX_FLOAT => {
+            // float_data contains the values directly
+            i = 0;
+            while i < tp.float_data.len() {
+                data.set(i, tp.float_data.get(i));
+                i = i + 1;
+            }
+        }
+        ONNX_INT64 => {
+            i = 0;
+            while i < tp.int64_data.len() {
+                data.set(i, tp.int64_data.get(i) as f64);
+                i = i + 1;
+            }
+        }
+        _ => {
+            // Other types not yet supported
+        }
+    }
+    
+    return tensor.from_flat(dims, data);
+}
+
+/// Convert a Fides tensor to ONNX TensorProto.
+pub fn tensor_to_proto(t: Tensor, name: str) -> TensorProto {
+    var tp: TensorProto = TensorProto {
+        name: name,
+        data_type: ONNX_FLOAT,
+        dims: tensor.shape(t),
+        float_data: Vec::new(),
+        int32_data: Vec::new(),
+        int64_data: Vec::new(),
+        raw_data: Vec::new(),
+        external_data: ""
+    };
+    
+    var flat: Vec<f64> = tensor.to_flat(t);
+    var i: i64 = 0;
+    while i < flat.len() {
+        tp.float_data.push(flat.get(i));
+        i = i + 1;
+    }
+    
+    return tp;
+}
+
+/// Save a model to ONNX format.
+pub fn onnx_save(model: ModelProto, path: str) -> bool {
+    // Serialize the model to protobuf bytes and write to file
+    // ...
+    return false; // Not yet implemented
+}
+
+/// Create a simple ONNX model from Fides tensors.
+pub fn onnx_from_tensors(graph_name: str, nodes: Vec<(str, Vec<i64>, Vec<i64>, Vec<AttributeProto>)>, tensors: Vec<(str, Tensor)>) -> ModelProto {
+    var model: ModelProto = ModelProto {
+        ir_version: 7,
+        producer_name: "fides",
+        producer_version: "0.1",
+        domain: "fides.ai",
+        model_version: 1,
+        doc_string: "",
+        graph: GraphProto {
+            name: graph_name,
+            node: Vec::new(),
+            initializer: Vec::new(),
+            input: Vec::new(),
+            output: Vec::new(),
+            doc_string: ""
+        },
+        opset_import: Vec::new(),
+        metadata_prop: Vec::new()
+    };
+    
+    // Add initializers
+    var i: i64 = 0;
+    while i < tensors.len() {
+        var tp: TensorProto = tensor_to_proto(tensors.get(i).1, tensors.get(i).0);
+        model.graph.initializer.push(tp);
+        i = i + 1;
+    }
+    
+    // Add nodes
+    i = 0;
+    while i < nodes.len() {
+        var node: NodeProto = NodeProto {
+            name: "",
+            op_type: nodes.get(i).0,
+            input: nodes.get(i).1,
+            output: nodes.get(i).2,
+            attribute: nodes.get(i).3,
+            doc_string: ""
+        };
+        model.graph.node.push(node);
+        i = i + 1;
+    }
+    
+    // Add opset import
+    var opset: OperatorSetIdProto = OperatorSetIdProto {
+        domain: "",
+        version: 13
+    };
+    model.opset_import.push(opset);
+    
+    return model;
+}

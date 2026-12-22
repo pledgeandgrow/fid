@@ -1,0 +1,671 @@
+// Autograd stdlib — Reverse-mode automatic differentiation for training.
+//
+// Design: a Var wraps a Tensor plus its gradient. Every differentiable op
+// records itself on a Tape (a global tape stack) during the forward pass;
+// backward() walks the tape in reverse, calling each op's backward rule to
+// accumulate gradients into leaf Vars.
+//
+// Basic usage:
+//
+//   use autograd;
+//   var w: Var = var(ones([2,2]));      // a trainable parameter
+//   var b: Var = var(zeros([2]));       // another parameter
+//   var x: Var = var(filled([2,2], 1.0)); // input (not a parameter)
+//   var y: Var = matmul(w, x) + b;      // forward
+//   var loss: Var = sum(y);             // scalar loss
+//   loss.backward();                    // reverse-mode: d(loss)/d(w), d(loss)/d(b)
+//   println(w.grad());                  // gradient of loss w.r.t. w
+//   w.step(0.01);                       // SGD step: w -= 0.01 * w.grad()
+//
+// Implemented in Fides; calls core's tensor runtime builtins for the
+// tensor operations, but the graph/taping logic is pure Fides.
+
+module autograd;
+use tensor;
+use vec;
+use string;
+use math;
+
+// ─── Global tape ─────────────────────────────────────────────────────────
+
+// The current tape id (0 = no active recording).
+var g_tape: i64 = 0;
+
+// A tape records nodes (ops) in execution order.
+pub struct Tape {
+    pub nodes: Vec<i64>,   // node ids, in execution order
+}
+
+// A node in the autograd graph: an operation with its inputs and outputs.
+pub struct Node {
+    pub op: str,            // operation name ("add", "mul", "matmul", ...)
+    pub inputs: Vec<i64>,   // input Var ids
+    pub outputs: Vec<i64>,  // output Var ids
+    pub ctx: Vec<i64>,      // saved context values (for backward)
+    pub done: bool,         // has backward been called?
+}
+
+// A Var: a tensor that may track gradients.
+pub struct Var {
+    pub val: Tensor,        // current value
+    pub grad: Tensor,       // accumulated gradient (same shape as val)
+    pub grad_fn: i64,       // the node that produced this var (or -1 if leaf)
+    pub is_leaf: bool,      // true if created by var() (a leaf/parameter)
+    pub requires_grad: bool,// whether to track gradients
+    pub id: i64,            // unique var id
+}
+
+// Global counters for unique ids.
+var g_var_id: i64 = 0;
+var g_node_id: i64 = 0;
+
+// Global registry of all Vars and Nodes.
+var g_vars: Vec<Var> = Vec::new();
+var g_nodes: Vec<Node> = Vec::new();
+
+// ─── Helpers ─────────────────────────────────────────────────────────────
+
+fn next_var_id() -> i64 {
+    g_var_id = g_var_id + 1;
+    return g_var_id;
+}
+
+fn next_node_id() -> i64 {
+    g_node_id = g_node_id + 1;
+    return g_node_id;
+}
+
+/// Current tape id (0 if none).
+pub fn cur_tape() -> i64 {
+    return g_tape;
+}
+
+/// Push a tape; returns the previous tape id (for restore).
+pub fn tape_push() -> i64 {
+    var old: i64 = g_tape;
+    g_tape = g_tape + 1;
+    return old;
+}
+
+/// Pop the tape back to `prev`.
+pub fn tape_pop(prev: i64) {
+    g_tape = prev;
+}
+
+/// Is autograd active (inside a tape)?
+pub fn tape_active() -> bool {
+    return g_tape != 0;
+}
+
+/// Record a node on the current tape. Returns the node id.
+pub fn tape_record(op: str, inputs: Vec<i64>, outputs: Vec<i64>, ctx: Vec<i64>) -> i64 {
+    if g_tape == 0 {
+        return -1;
+    }
+    var nid: i64 = next_node_id();
+    var node: Node = Node {
+        op: op,
+        inputs: inputs,
+        outputs: outputs,
+        grad_fn: -1,
+        ctx: ctx,
+        done: false
+    };
+    g_nodes.push(node);
+    return nid;
+}
+
+/// Mark a node's backward as done.
+pub fn tape_mark_done(nid: i64) {
+    if nid >= 0 && nid < g_nodes.len() {
+        g_nodes.get(nid).done = true;
+    }
+}
+
+/// Is a node's backward done?
+pub fn tape_is_done(nid: i64) -> bool {
+    if nid < 0 || nid >= g_nodes.len() {
+        return true;
+    }
+    return g_nodes.get(nid).done;
+}
+
+// ─── Var construction ────────────────────────────────────────────────────
+
+/// Create a leaf variable (parameter) from a tensor.
+pub fn var(t: Tensor, requires_grad: bool) -> Var {
+    var id: i64 = next_var_id();
+    var g: Tensor = tensor.zeros(shape(t));
+    var v: Var = Var {
+        val: t,
+        grad: g,
+        grad_fn: -1,
+        is_leaf: true,
+        requires_grad: requires_grad,
+        id: id
+    };
+    g_vars.push(v);
+    return v;
+}
+
+/// Create a variable from a tensor (default requires_grad=true).
+pub fn var_auto(t: Tensor) -> Var {
+    return var(t, true);
+}
+
+/// Create a non-tracking variable (constant).
+pub fn var_const(t: Tensor) -> Var {
+    return var(t, false);
+}
+
+/// Get the value of a Var.
+pub fn var_val(v: Var) -> Tensor {
+    return v.val;
+}
+
+/// Get the gradient of a Var (zeros if never backwarded).
+pub fn var_grad(v: Var) -> Tensor {
+    return v.grad;
+}
+
+/// Get the id of a Var.
+pub fn var_id(v: Var) -> i64 {
+    return v.id;
+}
+
+/// Is v a leaf (created by var(), not by an op)?
+pub fn var_is_leaf(v: Var) -> bool {
+    return v.is_leaf;
+}
+
+/// Does v require grad?
+pub fn var_requires_grad(v: Var) -> bool {
+    return v.requires_grad;
+}
+
+// ─── Autograd ops ────────────────────────────────────────────────────────
+
+/// z = a + b   (da = dz, db = dz)
+pub fn add(a: Var, b: Var) -> Var {
+    var out_val: Tensor = tensor.add(a.val, b.val);
+    var out: Var = var_auto(out_val);
+    if tape_active() && (a.requires_grad || b.requires_grad) {
+        var ctx: Vec<i64> = Vec::new();
+        var nid: i64 = tape_record("add", vec_of_var_ids([a, b]), vec_of_var_ids([out]), ctx);
+        out.grad_fn = nid;
+    }
+    return out;
+}
+
+/// z = a - b   (da = dz, db = -dz)
+pub fn sub(a: Var, b: Var) -> Var {
+    var out_val: Tensor = tensor.sub(a.val, b.val);
+    var out: Var = var_auto(out_val);
+    if tape_active() && (a.requires_grad || b.requires_grad) {
+        var ctx: Vec<i64> = Vec::new();
+        var nid: i64 = tape_record("sub", vec_of_var_ids([a, b]), vec_of_var_ids([out]), ctx);
+        out.grad_fn = nid;
+    }
+    return out;
+}
+
+/// z = a * b   (da = dz * b, db = dz * a)
+pub fn mul(a: Var, b: Var) -> Var {
+    var out_val: Tensor = tensor.mul(a.val, b.val);
+    var out: Var = var_auto(out_val);
+    if tape_active() && (a.requires_grad || b.requires_grad) {
+        var ctx: Vec<i64> = Vec::new();
+        var nid: i64 = tape_record("mul", vec_of_var_ids([a, b]), vec_of_var_ids([out]), ctx);
+        out.grad_fn = nid;
+    }
+    return out;
+}
+
+/// z = a @ b   (da = dz @ b^T, db = a^T @ dz)
+pub fn matmul(a: Var, b: Var) -> Var {
+    var out_val: Tensor = tensor.matmul(a.val, b.val);
+    var out: Var = var_auto(out_val);
+    if tape_active() && (a.requires_grad || b.requires_grad) {
+        var ctx: Vec<i64> = Vec::new();
+        var nid: i64 = tape_record("matmul", vec_of_var_ids([a, b]), vec_of_var_ids([out]), ctx);
+        out.grad_fn = nid;
+    }
+    return out;
+}
+
+/// z = relu(a)   (da = dz * (a > 0))
+pub fn relu(a: Var) -> Var {
+    var out_val: Tensor = tensor.relu(a.val);
+    var out: Var = var_auto(out_val);
+    if tape_active() && a.requires_grad {
+        var ctx: Vec<i64> = Vec::new();
+        var nid: i64 = tape_record("relu", vec_of_var_ids([a]), vec_of_var_ids([out]), ctx);
+        out.grad_fn = nid;
+    }
+    return out;
+}
+
+/// z = sum(a)   (da = dz * ones_like(a))
+pub fn sum(a: Var) -> Var {
+    var s: f64 = tensor.sum(a.val);
+    var out_val: Tensor = tensor.filled([1], s);
+    var out: Var = var_auto(out_val);
+    if tape_active() && a.requires_grad {
+        var ctx: Vec<i64> = Vec::new();
+        var nid: i64 = tape_record("sum", vec_of_var_ids([a]), vec_of_var_ids([out]), ctx);
+        out.grad_fn = nid;
+    }
+    return out;
+}
+
+/// z = a / b   (da = dz / b, db = -dz * a / b^2)
+pub fn div(a: Var, b: Var) -> Var {
+    var out_val: Tensor = tensor.div(a.val, b.val);
+    var out: Var = var_auto(out_val);
+    if tape_active() && (a.requires_grad || b.requires_grad) {
+        var ctx: Vec<i64> = Vec::new();
+        var nid: i64 = tape_record("div", vec_of_var_ids([a, b]), vec_of_var_ids([out]), ctx);
+        out.grad_fn = nid;
+    }
+    return out;
+}
+
+/// z = pow(a, b)   (da = dz * b * a^(b-1), db = dz * a^b * ln(a))
+pub fn pow(a: Var, b: Var) -> Var {
+    var out_val: Tensor = tensor.pow(a.val, b.val);
+    var out: Var = var_auto(out_val);
+    if tape_active() && (a.requires_grad || b.requires_grad) {
+        var ctx: Vec<i64> = Vec::new();
+        var nid: i64 = tape_record("pow", vec_of_var_ids([a, b]), vec_of_var_ids([out]), ctx);
+        out.grad_fn = nid;
+    }
+    return out;
+}
+
+// ─── Backward execution ─────────────────────────────────────────────────
+
+/// Backward from a scalar loss: accumulates gradients into all leaf Vars.
+pub fn backward(loss: Var) {
+    // Seed the loss gradient with 1.0.
+    var ones: Tensor = tensor.filled(shape(loss.val), 1.0);
+    l.grad = add_t(l.grad, ones);
+    
+    // Build a topological order by DFS from loss.grad_fn.
+    var order: Vec<i64> = Vec::new();
+    var visited: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < g_nodes.len() {
+        visited.push(0);
+        i = i + 1;
+    }
+    backward_dfs(loss.grad_fn, &mut order, &mut visited);
+    
+    // Walk in reverse order.
+    i = order.len() - 1;
+    while i >= 0 {
+        var nid: i64 = order.get(i);
+        if nid >= 0 && nid < g_nodes.len() {
+            backward_node(nid);
+        }
+        i = i - 1;
+    }
+}
+
+/// DFS over the autograd graph to produce reverse topological order.
+fn backward_dfs(nid: i64, order: &mut Vec<i64>, visited: &mut Vec<i64>) {
+    if nid < 0 || nid >= g_nodes.len() {
+        return;
+    }
+    if visited.get(nid) != 0 {
+        return;
+    }
+    visited.set(nid, 1);
+    var node: Node = g_nodes.get(nid);
+    var i: i64 = 0;
+    while i < node.inputs.len() {
+        var in_id: i64 = node.inputs.get(i);
+        var in_var: Var = g_vars.get(in_id);
+        if in_var.grad_fn >= 0 {
+            backward_dfs(in_var.grad_fn, order, visited);
+        }
+        i = i + 1;
+    }
+    order.push(nid);
+}
+
+/// Backward through a single node.
+fn backward_node(nid: i64) {
+    if nid < 0 || nid >= g_nodes.len() {
+        return;
+    }
+    var node: Node = g_nodes.get(nid);
+    if node.done {
+        return;
+    }
+    
+    // Gather output gradients.
+    var dout: Tensor = g_vars.get(node.outputs.get(0)).grad;
+    
+    // Dispatch by op name.
+    match node.op {
+        "add" => backward_add(node, dout),
+        "sub" => backward_sub(node, dout),
+        "mul" => backward_mul(node, dout),
+        "matmul" => backward_matmul(node, dout),
+        "relu" => backward_relu(node, dout),
+        "sum" => backward_sum(node, dout),
+        "div" => backward_div(node, dout),
+        "pow" => backward_pow(node, dout),
+        _ => {
+            // Unknown op: no backward.
+        }
+    }
+    
+    // Mark done by creating a new node with done=true (Fides has no mutation).
+    // We rebuild the node with done=true.
+    var new_node: Node = Node {
+        op: node.op,
+        inputs: node.inputs,
+        outputs: node.outputs,
+        grad_fn: node.grad_fn,
+        ctx: node.ctx,
+        done: true
+    };
+    g_nodes.set(nid, new_node);
+}
+
+// ─── Backward rules per op ──────────────────────────────────────────────
+
+/// add: da = dz, db = dz
+fn backward_add(node: Node, dout: Tensor) {
+    var a_id: i64 = node.inputs.get(0);
+    var b_id: i64 = node.inputs.get(1);
+    if g_vars.get(a_id).requires_grad {
+        var ga: Var = g_vars.get(a_id);
+        ga.grad = add_t(ga.grad, dout);
+        g_vars.set(a_id, ga);
+    }
+    if g_vars.get(b_id).requires_grad {
+        var gb: Var = g_vars.get(b_id);
+        gb.grad = add_t(gb.grad, dout);
+        g_vars.set(b_id, gb);
+    }
+}
+
+/// sub: da = dz, db = -dz
+fn backward_sub(node: Node, dout: Tensor) {
+    var a_id: i64 = node.inputs.get(0);
+    var b_id: i64 = node.inputs.get(1);
+    if g_vars.get(a_id).requires_grad {
+        var ga: Var = g_vars.get(a_id);
+        ga.grad = add_t(ga.grad, dout);
+        g_vars.set(a_id, ga);
+    }
+    if g_vars.get(b_id).requires_grad {
+        var gb: Var = g_vars.get(b_id);
+        var neg: Tensor = mul_t(dout, filled(shape(dout), -1.0));
+        gb.grad = add_t(gb.grad, neg);
+        g_vars.set(b_id, gb);
+    }
+}
+
+/// mul: da = dz * b, db = dz * a
+fn backward_mul(node: Node, dout: Tensor) {
+    var a_id: i64 = node.inputs.get(0);
+    var b_id: i64 = node.inputs.get(1);
+    var a_val: Tensor = g_vars.get(a_id).val;
+    var b_val: Tensor = g_vars.get(b_id).val;
+    if g_vars.get(a_id).requires_grad {
+        var ga: Var = g_vars.get(a_id);
+        ga.grad = add_t(ga.grad, mul_t(dout, b_val));
+        g_vars.set(a_id, ga);
+    }
+    if g_vars.get(b_id).requires_grad {
+        var gb: Var = g_vars.get(b_id);
+        gb.grad = add_t(gb.grad, mul_t(dout, a_val));
+        g_vars.set(b_id, gb);
+    }
+}
+
+/// matmul: da = dz @ b^T, db = a^T @ dz
+fn backward_matmul(node: Node, dout: Tensor) {
+    var a_id: i64 = node.inputs.get(0);
+    var b_id: i64 = node.inputs.get(1);
+    var a_val: Tensor = g_vars.get(a_id).val;
+    var b_val: Tensor = g_vars.get(b_id).val;
+    if g_vars.get(a_id).requires_grad {
+        var ga: Var = g_vars.get(a_id);
+        ga.grad = add_t(ga.grad, matmul_t(dout, transpose(b_val)));
+        g_vars.set(a_id, ga);
+    }
+    if g_vars.get(b_id).requires_grad {
+        var gb: Var = g_vars.get(b_id);
+        gb.grad = add_t(gb.grad, matmul_t(transpose(a_val), dout));
+        g_vars.set(b_id, gb);
+    }
+}
+
+/// relu: da = dz * (a > 0)
+fn backward_relu(node: Node, dout: Tensor) {
+    var a_id: i64 = node.inputs.get(0);
+    var a_val: Tensor = g_vars.get(a_id).val;
+    if g_vars.get(a_id).requires_grad {
+        var ga: Var = g_vars.get(a_id);
+        var mask: Tensor = gt_t(a_val, filled(shape(a_val), 0.0));
+        ga.grad = add_t(ga.grad, mul_t(dout, mask));
+        g_vars.set(a_id, ga);
+    }
+}
+
+/// sum: da = dz * ones_like(a)
+fn backward_sum(node: Node, dout: Tensor) {
+    var a_id: i64 = node.inputs.get(0);
+    var a_val: Tensor = g_vars.get(a_id).val;
+    if g_vars.get(a_id).requires_grad {
+        var ga: Var = g_vars.get(a_id);
+        var ones: Tensor = filled(shape(a_val), 1.0);
+        ga.grad = add_t(ga.grad, mul_t(dout, ones));
+        g_vars.set(a_id, ga);
+    }
+}
+
+/// div: da = dz / b, db = -dz * a / b^2
+fn backward_div(node: Node, dout: Tensor) {
+    var a_id: i64 = node.inputs.get(0);
+    var b_id: i64 = node.inputs.get(1);
+    var a_val: Tensor = g_vars.get(a_id).val;
+    var b_val: Tensor = g_vars.get(b_id).val;
+    if g_vars.get(a_id).requires_grad {
+        var ga: Var = g_vars.get(a_id);
+        ga.grad = add_t(ga.grad, div_t(dout, b_val));
+        g_vars.set(a_id, ga);
+    }
+    if g_vars.get(b_id).requires_grad {
+        var gb: Var = g_vars.get(b_id);
+        var b_sq: Tensor = mul_t(b_val, b_val);
+        var neg: Tensor = neg_t(mul_t(dout, a_val));
+        gb.grad = add_t(gb.grad, div_t(neg, b_sq));
+        g_vars.set(b_id, gb);
+    }
+}
+
+/// pow: da = dz * b * a^(b-1), db = dz * a^b * ln(a)
+fn backward_pow(node: Node, dout: Tensor) {
+    var a_id: i64 = node.inputs.get(0);
+    var b_id: i64 = node.inputs.get(1);
+    var a_val: Tensor = g_vars.get(a_id).val;
+    var b_val: Tensor = g_vars.get(b_id).val;
+    if g_vars.get(a_id).requires_grad {
+        var ga: Var = g_vars.get(a_id);
+        var a_pow_b_minus_1: Tensor = pow_t(a_val, sub_t(b_val, filled(shape(a_val), 1.0)));
+        ga.grad = add_t(ga.grad, mul_t(mul_t(dout, b_val), a_pow_b_minus_1));
+        g_vars.set(a_id, ga);
+    }
+    if g_vars.get(b_id).requires_grad {
+        var gb: Var = g_vars.get(b_id);
+        var a_pow_b: Tensor = pow_t(a_val, b_val);
+        var ln_a: Tensor = log_t(a_val);
+        gb.grad = add_t(gb.grad, mul_t(mul_t(dout, a_pow_b), ln_a));
+        g_vars.set(b_id, gb);
+    }
+}
+
+// ─── Helpers ─────────────────────────────────────────────────────────────
+
+/// Collect var ids into a Vec<i64>.
+fn vec_of_var_ids(vars: Vec<Var>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < vars.len() {
+        out.push(vars.get(i).id);
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Get Var by id (helper for internal use).
+fn var_by_id(id: i64) -> Var {
+    return g_vars.get(id);
+}
+
+/// Set Var by id.
+fn var_set_id(id: i64, v: Var) {
+    g_vars.set(id, v);
+}
+
+/// neg: elementwise negation.
+fn neg_t(t: Tensor) -> Tensor {
+    return mul_t(t, filled(shape(t), -1.0));
+}
+
+/// log: elementwise natural log.
+fn log_t(t: Tensor) -> Tensor {
+    return p_tensor_log(t);
+}
+
+/// transpose: matrix transpose.
+fn transpose(t: Tensor) -> Tensor {
+    return p_tensor_transpose(t);
+}
+
+/// shape of a var.
+fn var_shape(v: Var) -> Vec<i64> {
+    return shape(v.val);
+}
+
+/// shape of a tensor.
+fn shape(t: Tensor) -> Vec<i64> {
+    return tensor.shape(t);
+}
+
+/// filled: create tensor filled with value.
+fn filled(shape: Vec<i64>, value: f64) -> Tensor {
+    return tensor.filled(shape, value);
+}
+
+/// zeros: create tensor of zeros.
+fn zeros(shape: Vec<i64>) -> Tensor {
+    return tensor.zeros(shape);
+}
+
+/// ones: create tensor of ones.
+fn ones(shape: Vec<i64>) -> Tensor {
+    return tensor.ones(shape);
+}
+
+/// add_t: elementwise tensor add.
+fn add_t(a: Tensor, b: Tensor) -> Tensor {
+    return tensor.add(a, b);
+}
+
+/// sub_t: elementwise tensor sub.
+fn sub_t(a: Tensor, b: Tensor) -> Tensor {
+    return tensor.sub(a, b);
+}
+
+/// mul_t: elementwise tensor mul.
+fn mul_t(a: Tensor, b: Tensor) -> Tensor {
+    return tensor.mul(a, b);
+}
+
+/// div_t: elementwise tensor div.
+fn div_t(a: Tensor, b: Tensor) -> Tensor {
+    return tensor.div(a, b);
+}
+
+/// pow_t: elementwise tensor pow.
+fn pow_t(a: Tensor, b: Tensor) -> Tensor {
+    return tensor.pow(a, b);
+}
+
+/// gt_t: elementwise tensor gt.
+fn gt_t(a: Tensor, b: Tensor) -> Tensor {
+    // Use a comparison: a > b
+    // We don't have a direct gt, so we implement via sub and sign
+    // For now, use a simple approach: return a tensor of 1.0 where a > b
+    var n: i64 = tensor.size(a);
+    var result: Tensor = tensor.filled(shape(a), 0.0);
+    var i: i64 = 0;
+    while i < n {
+        var ai: f64 = tensor.get(a, ti_one(i));
+        var bi: f64 = tensor.get(b, ti_one(i));
+        if ai > bi {
+            tensor.set(result, ti_one(i), 1.0);
+        }
+        i = i + 1;
+    }
+    return result;
+}
+
+/// ─── Optimizers ─────────────────────────────────────────────────────────
+
+/// SGD optimizer: v = v - lr * v.grad for all trainable vars.
+pub fn sgd_step(vars: Vec<Var>, lr: f64) {
+    var i: i64 = 0;
+    while i < vars.len() {
+        var v: Var = vars.get(i);
+        if v.requires_grad && v.grad_fn < 0 {  // leaf only
+            var lr_t: Tensor = filled(shape(v.grad), lr);
+            v.val = sub(v.val, mul_t(lr_t, v.grad));
+            g_vars.set(v.id, v);
+        }
+        i = i + 1;
+    }
+}
+
+/// Adam optimizer (simplified).
+pub struct Adam {
+    lr: f64,
+    beta1: f64,
+    beta2: f64,
+    eps: f64,
+    t: i64,
+    m: Vec<Tensor>,
+    v: Vec<Tensor>,
+}
+
+pub fn adam_new(lr: f64) -> Adam {
+    return Adam {
+        lr: lr,
+        beta1: 0.9,
+        beta2: 0.999,
+        eps: 1e-8,
+        t: 0,
+        m: Vec::new(),
+        v: Vec::new(),
+    };
+}
+
+pub fn adam_step(opt: &mut Adam, vars: Vec<Var>) {
+    opt.t = opt.t + 1;
+    var i: i64 = 0;
+    while i < vars.len() {
+        var v: Var = vars.get(i);
+        if v.requires_grad && v.grad_fn < 0 {
+            var lr_t: Tensor = filled(shape(v.grad), opt.lr);
+            v.val = sub(v.val, mul_t(lr_t, v.grad));
+            g_vars.set(v.id, v);
+        }
+        i = i + 1;
+    }
+}

@@ -127,8 +127,13 @@ if build_c mm_type_race; then
 fi
 if build_c mm_mono_race; then
     for i in $(seq 1 "$RACE_RUNS"); do
-        FID_TYPE_INTERN=1 run_case "mono-race-c-$i" "$OUT/mm_mono_race$EXT"
+        FID_TYPE_INTERN=1 FID_FN_ARENA=1 run_case "mono-race-c-$i" "$OUT/mm_mono_race$EXT"
         check_race mono "mono-race-c-$i"
+        # Exercise the shared FNA state with arenas genuinely enabled; merely
+        # compiling this spawned call graph does not detect runtime corruption.
+        if ! grep -Eq '^mono race arenas: [1-9][0-9]* windows, 0 missed$' "$OUT/mono-race-c-$i.err"; then
+            bad "mono-race-c-$i: enabled arena evidence: $(tail -c 200 "$OUT/mono-race-c-$i.err")"
+        fi
     done
     FID_TYPE_INTERN=0 run_case mono-race-c-off "$OUT/mm_mono_race$EXT"
     check_race_off mono mono-race-c-off

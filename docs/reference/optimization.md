@@ -47,11 +47,21 @@ profiling-only C metadata, and `aggressive` prunes and runs the mid-end.
 `--fid-opt size` does not imply the C and linker flags of `--size`; `off`
 rejects `--size` and `--iropt`. See [tool.md](tool.md#builds-and-caches).
 
+--fdo-profile <file> passes `-fprofile-use=<file>` to gcc/clang on `ccompile`
+for profile-guided optimization of the generated C code. First run the
+program with `fid run <program> --profile <file>` to record branch and block
+counts, then rebuild with `--fdo-profile <file>` so the C compiler inlines
+hot paths and lays out cold code last. Requires gcc, clang or zig cc (tcc
+and cl.exe are rejected). The profile file is part of the artifact cache key
+so different profiles produce different binaries.
+
 On `ccompile --inc`, `--lto` gives GCC, Clang and `zig cc` `-flto` for both
 unit compilation and the final link, allowing cross-unit optimization. The
 option participates in the object and artifact cache keys, so plain and LTO
 objects cannot be mixed. TCC has no LTO: it prints a note and safely builds
-ordinary units instead. Whole-program C builds need no separate LTO flag.
+ordinary units instead. `--lto` also works with `fid build --lto` for
+whole-program C builds (not just `--inc`). Whole-program C builds need no
+separate LTO flag.
 
 The interpreter (`fid run`) has no modes: it runs the IR as lowered.
 
@@ -127,8 +137,11 @@ that `fid profile --pid` finds a program by; both stay when the program
 calls `p_prof_*` itself), the C compiler gets `-Os` and
 `-ffunction-sections -fdata-sections`, and the linker drops unused
 sections (`--gc-sections`, `-dead_strip` on macOS, `/Gy /Gw` with cl; tcc
-has no such option). On `emit`, `--size` is the machine layer's: no loop
-alignment, no inline vector bodies, no unrolling.
+has no such option). `--icf` additionally folds identical code
+(`-Wl,--icf=safe`) on ELF targets; folding `__p_fns` would give two
+functions one address which breaks panic trace attribution, so only
+non-`__p_fns` functions are folded. On `emit`, `--size` is the machine
+layer's: no loop alignment, no inline vector bodies, no unrolling.
 
 Create `small.fd`:
 
@@ -205,6 +218,11 @@ which is otherwise turned off). They are part of the key of the artifact
 a later whole-program build reuses, so one made with other flags is never
 taken. They do not reach the units of `ccompile --inc`.
 
+`-fstack-protector-strong` is on by default for gcc/clang/zig cc builds
+(stack canary protection against stack buffer overflows). tcc and cl.exe
+do not support it and are not given it. It cannot be disabled; use
+`FIDES_CFLAGS=-fno-stack-protector` to remove it (not recommended).
+
 ## 5. Speed
 
 The default mode is the fast one. Beyond it:
@@ -219,7 +237,7 @@ The default mode is the fast one. Beyond it:
   PGO call counts of every function that references them) rather than
   alphabetically when a profile is active. Branch hints use
   `__builtin_expect` for blocks the profile shows hot or cold.
-- **The target CPU.** `--cpu x86-64-v3|x86-64-v4` lets the machine layer
+- **The target CPU.** `--cpu x86-64-v3|x86-64-v4|x86-64-v5` lets the machine layer
   use BMI1 and wider vectors; `--cpu cortex-m3|m4|m7` on the Thumb targets.
   Thumb-2 VFP (Cortex-M4F/M7F) now emits native `VADD.F64`, `VSUB.F64`,
   `VMUL.F64`, `VDIV.F64` through `nat_enc.fd`'s `vfp_dp`/`vfp_mov` instead
@@ -251,10 +269,38 @@ The default mode is the fast one. Beyond it:
   vectorizes `f64` reductions (`s = s + a[i]`) via `p_simd_sum(a)` when
   the loop bound equals `a.len()`. Scans back-edges for the induction
   variable, its `Vec_len` bound, and element loads/stores indexed by it.
-- **Stack allocation for small Vecs.** `Vec_filled_typed` with `n <= 8`
-  allocates a 64-byte stack buffer instead of the heap, sets
-  `P_VEC_STACK_FLAG` in the cap word so `Vec_drop` skips it, and heap-allocates
-  above that. Applies on the C path through `fast_core_vec_body`.
+- **SIMD vector types.** `stdlib/simd.fd` and `stdlib/simd_ext.fd` provide
+  fixed-width vector types: `F64x2`, `F64x4` (2/4 f64 lanes) and
+  `F32x4`, `F32x8` (4/8 f32 lanes). Elementwise add/sub/mul/div,
+  comparisons, min/max, splat, gather, scatter, and `@`-style keyframe
+  access are supported. Native backends lower these to SSE2/AVX2/NEON/RVV
+  instructions; the C path and interpreter run elementwise loops.
+- **Quantized inference.** `stdlib/quant.fd` and `stdlib/quant_ext.fd`
+  provide INT8 quantization primitives: `p_quantize_q8`,
+  `p_dequantize_q8`, `p_qmatmul`, `p_find_quant_params` for per-tensor
+  quantization, plus `q8_conv2d`, `q8_add`, `q8_relu`, `q8_max_pool2d`,
+  `q8_relu6`, `q8_linear` for small-model edge inference. Quantized types
+  use `Vec<i64>` with scale/zero-point metadata.
+- **Autograd.** `stdlib/autograd.fd` provides reverse-mode automatic
+  differentiation for training neural networks. `Var` wraps a `Tensor`
+  with gradient storage; ops (`add`, `sub`, `mul`, `matmul`, `relu`,
+  `sigmoid`, `pow`, `sum`, `mean`, `div`, `pow`) record themselves on a
+  global tape; `backward()` walks the tape in reverse calling each op's
+  backward rule. SGD and Adam optimizers are provided.
+- **ONNX import.** `stdlib/onnx_import.fd` provides ONNX model import:
+  `onnx_load(path)` reads an ONNX `.onnx` file into `ModelProto`
+  structures (`GraphProto`, `NodeProto`, `TensorProto`, `ValueInfoProto`),
+  and `onnx_to_tensors` converts initializers to Fides tensors and nodes
+  to Fides operations. ONNX protobuf message types (`TensorProto`,
+  `NodeProto`, `GraphProto`, `ModelProto`, `ValueInfoProto`,
+  `TensorTypeProto`, `TensorShapeProto`, `DimensionProto`,
+  `OperatorSetIdProto`, `StringStringEntryProto`) are defined as Fides
+  structs.
+- **Stack allocation for small Vecs.** `Vec_filled_typed` with a buffer of at
+  most `LOWER_STACK_VBUF_MAX` (4096) bytes keeps its buffer on the stack next
+  to its header instead of the heap, sets `P_VEC_STACK_FLAG` in the cap word
+  so `Vec_drop` skips it, and heap-allocates above that. Applies on the C
+  path through `Vec_init_filled_at` in lowering.
 - **Escape analysis for owned values.** `escape.fd` `escape_check_owned()`
   tracks whether a local Box, Vec, str or HashMap escapes its function
   (stored to a global, returned, passed to spawn/thread/async, or passed to
@@ -343,6 +389,13 @@ handwritten runtime—so unequal final totals alone are not optimizer defects.
 2. **Inlining:** `inline` (small single-block callees, up to
    `IRO_INLINE_MAX` instructions), then `inline2` (bottom-up across
    functions; when it is off, `inlineclo` inlines once-called closures).
+   Inline limits can be tuned with `--fid-inline-limits
+   <max,once,caller,sites,flat,bonus,growth,growmin,slack>` or the
+   `FID_INLINE2_LIMITS` env var (comma-separated `key=value` pairs).
+   The limits: `max` (default 60), `once` (default 400), `caller`
+   (default 4000), `sites` (default 64), `flat` (default 24), `bonus`
+   (default 8, per constant argument), `growth` (default 40 percent),
+   `growmin` (default 600), `slack` (default 300).
 3. **Whole-program passes** (need `main`): the internal calling
    convention is marked (`iro_conv_mark`, [register-allocation.md](register-allocation.md#argument-registers-ra7-ra3));
    `envtrim` (unused `__env` parameters dropped), `ipcp` (opt-in),
@@ -520,7 +573,7 @@ Vec of 8-byte words with length at least `n`, each written Vec unshared
 and owning no elements) send the loop down the scalar path when one
 fails; when they hold, no iteration can fail a bounds check. Vectors are
 16 bytes (SSE2, NEON, RVV with `--cpu rv64gcv` or `rva23u64`), 32 bytes
-under AVX2 (`--cpu x86-64-v3|v4`) unless the loop has a reduction. The
+under AVX2 (`--cpu x86-64-v3|v4|v5`) unless the loop has a reduction. The
 vectorizer assigns its own four vector registers; a loop needing more
 keeps values in frame slots (`FID_NAT_OFF=vzspill`: such a loop stays
 scalar).
@@ -623,7 +676,7 @@ costs speed, never correctness). Each pass needs core's entry points in the
 |------|------|----------|------|--------|
 | Vec header (40 bytes) | `lw_rc_stack_vecs_fn` | `Vec_init_typed`, `Vec_init_filled` | `Vec_drop_inplace` | `LOWER_STACK_VECS` |
 | `Vec::filled(n, x)` buffer too | `lw_rc_vbuf_fits`, `lw_rc_stack_vbuf_rewrite` | `Vec_init_filled_at` | `Vec_drop_stackbuf` | `LOWER_STACK_VBUFS` |
-| `Vec::filled_typed` buffer, n <= 8 | `fast_core_vec_body` (codegen_c.fd) | `Vec_filled_typed` | `Vec_drop` skips stack data via `P_VEC_STACK_FLAG` | stack-data flag |
+| `Vec::filled_typed` buffer (<= 4096 bytes) | `lw_rc_vbuf_fits`, `lw_rc_stack_vbuf_rewrite` | `Vec_init_filled_at` | `Vec_drop_stackbuf` | `LOWER_STACK_VBUFS` |
 | `a + b` string | `lw_rc_stack_strs_fn` | `Str_concat_into` | unchanged | `LOWER_STACK_STRS` |
 | Box block | `lw_rc_stack_boxes_fn` | stack area | `__p_mem_drop` | `LOWER_STACK_BOXES` |
 
@@ -639,10 +692,10 @@ costs speed, never correctness). Each pass needs core's entry points in the
   to_str/clone`, `p_vec_get/len/is_empty`) or the drop. Such a buffer never
   grows, is never shared or freed; `Vec_drop_stackbuf` wipes it when
   sensitive.
-- **`Vec::filled_typed` buffers, n <= 8.** `fast_core_vec_body` emits a
-  64-byte stack buffer (`__sbuf[64]`), writes the elements inline, and sets
-  `P_VEC_STACK_FLAG` in the cap word so `Vec_drop` skips `p_free`. Above 8
-  elements it heap-allocates as before.
+- **`Vec::filled_typed` buffers.** `lw_rc_stack_vbuf_rewrite` emits a stack
+  buffer of up to `LOWER_STACK_VBUF_MAX` (4096) bytes, writes the elements
+  inline, and sets `P_VEC_STACK_FLAG` in the cap word so `Vec_drop` skips
+  `p_free`. Above 4096 bytes it heap-allocates as before.
 
 - **Strings.** `var s = a + b` is built in a 128-byte stack area by
   `Str_concat_into` with a literal's header; longer than 111 bytes, or with

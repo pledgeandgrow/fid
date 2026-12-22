@@ -1,0 +1,133 @@
+// MM72-MM76: numeric ICF buckets preserve exact coalescing semantics.
+// Expected output:
+// fold: exact duplicates only
+// calls: redirected, different body retained
+// DFE: unaddressed copy removed
+// address: function reference preserved
+// workers: 400
+use core;
+use compiler::ir;
+use compiler::iropt;
+
+fn const_fn(name: str, value: i64) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    var v: i64 = IrFunction_emit(&mut f, Inst::ConstInt(value, IrType::I64));
+    var _r: i64 = IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(v)));
+    return f;
+}
+
+fn module(with_ref: bool) -> IrModule {
+    var m: IrModule = IrModule_new();
+    m.functions.push(IrFunctionEntry_new("a", const_fn("a", 42)));
+    m.functions.push(IrFunctionEntry_new("b", const_fn("b", 42)));
+    m.functions.push(IrFunctionEntry_new("c", const_fn("c", 43)));
+    var main: IrFunction = IrFunction_new("main", IrType::I64);
+    var b: i64 = IrFunction_emit(&mut main,
+        Inst::Call("b", Vec::new(), IrType::I64, EffectSet_new()));
+    if with_ref {
+        var _r: i64 = IrFunction_emit(&mut main, Inst::ConstFnRef("b"));
+    }
+    var _c: i64 = IrFunction_emit(&mut main,
+        Inst::Call("c", Vec::new(), IrType::I64, EffectSet_new()));
+    var _ret: i64 = IrFunction_emit(&mut main, Inst::Return(OptValueId::Some(b)));
+    m.functions.push(IrFunctionEntry_new("main", main));
+    return m;
+}
+
+fn inst_name(f: &IrFunction, at: i64) -> str {
+    match IrFunction_get_inst(f, f.blocks.get(0).instructions.get(at)) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::Call(name, _, _, _) => {
+                    return "call:" + name;
+                }
+                Inst::ConstFnRef(name) => {
+                    return "ref:" + name;
+                }
+                _ => {
+                    return "other";
+                }
+            }
+        }
+        OptInst::None => {
+            return "missing";
+        }
+    }
+}
+
+fn named_fn(m: &IrModule, name: str) -> IrFunction {
+    var i: i64 = 0;
+    while i < m.functions.len() {
+        if m.functions.get(i).name == name {
+            return m.functions.get(i).func;
+        }
+        i = i + 1;
+    }
+    return IrFunction_new("missing", IrType::Void);
+}
+
+fn worker() -> i64 {
+    var ok: i64 = 0;
+    var n: i64 = 0;
+    while n < 100 {
+        var m: IrModule = module(false);
+        if iro_fold_identical(&mut m) == 1 {
+            ok = ok + 1;
+        }
+        n = n + 1;
+    }
+    return ok;
+}
+
+fn main() -> i64 {
+    var m: IrModule = module(false);
+    if iro_fold_identical(&mut m) != 1 {
+        println("wrong folded count");
+        return 1;
+    }
+    println("fold: exact duplicates only");
+
+    var main_fn: IrFunction = named_fn(&m, "main");
+    if inst_name(&main_fn, 0) != "call:a" || inst_name(&main_fn, 1) != "call:c" {
+        println("direct calls were not redirected exactly");
+        return 1;
+    }
+    println("calls: redirected, different body retained");
+
+    if IrModule_dead_function_elimination(&mut m) != 1 || IrModule_fn_id(&m, "a") < 0
+            || IrModule_fn_id(&m, "b") >= 0 || IrModule_fn_id(&m, "c") < 0
+            || IrModule_fn_id(&m, "main") < 0 {
+        println("DFE did not remove exactly the unaddressed duplicate");
+        return 1;
+    }
+    println("DFE: unaddressed copy removed");
+
+    var addressed: IrModule = module(true);
+    if iro_fold_identical(&mut addressed) != 1 {
+        println("addressed module folded count changed");
+        return 1;
+    }
+    main_fn = named_fn(&addressed, "main");
+    if inst_name(&main_fn, 0) != "call:a" || inst_name(&main_fn, 1) != "ref:b"
+            || inst_name(&main_fn, 2) != "call:c" {
+        println("function address identity was rewritten");
+        return 1;
+    }
+    if IrModule_dead_function_elimination(&mut addressed) != 0
+            || IrModule_fn_id(&addressed, "b") < 0 {
+        println("addressed duplicate was discarded");
+        return 1;
+    }
+    println("address: function reference preserved");
+
+    val t0 = spawn worker();
+    val t1 = spawn worker();
+    val t2 = spawn worker();
+    val t3 = spawn worker();
+    var total: i64 = (await t0) + (await t1) + (await t2) + (await t3);
+    println("workers: " + int_to_str(total));
+    if total != 400 {
+        return 1;
+    }
+    return 0;
+}

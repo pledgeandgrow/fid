@@ -1,0 +1,84 @@
+// MM62-MM64: old lowered-IR entries borrow the cache's shared file buffer.
+// Expected output:
+// backed entry: no owned payload, exact slice copy
+// fresh entry: owned payload retained
+// invalid slices: rejected
+// hash: backed and owned agree
+use core;
+use compiler::ir_ser;
+
+fn main() -> i64 {
+    g_irc_buf = Vec::new();
+    g_irc_buf.push(90);
+    g_irc_buf.push(1);
+    g_irc_buf.push(2);
+    g_irc_buf.push(3);
+    g_irc_buf.push(91);
+
+    var backed: IrcEntry = IrcEntry_new(17, "cached", Vec::new());
+    backed.off = 1;
+    backed.len = 3;
+    if backed.bytes.len() != 0 || irc_entry_payload_len(&backed) != 3 {
+        println("backed entry retained an owned payload or wrong length");
+        return 1;
+    }
+    var copy: Vec<i64> = irc_entry_copy_payload(&backed);
+    if copy.len() != 3 || copy.get(0) != 1 || copy.get(1) != 2 || copy.get(2) != 3 {
+        println("backed entry copied the wrong slice");
+        return 1;
+    }
+    // The copy is independent of the shared buffer.
+    copy.set(0, 77);
+    if g_irc_buf.get(1) != 1 {
+        println("payload copy aliased the cache buffer");
+        return 1;
+    }
+    println("backed entry: no owned payload, exact slice copy");
+
+    var owned: Vec<i64> = Vec::new();
+    owned.push(1);
+    owned.push(2);
+    owned.push(3);
+    var fresh: IrcEntry = IrcEntry_new(18, "fresh", owned);
+    if fresh.off != -1 || irc_entry_payload_len(&fresh) != 3 {
+        println("fresh entry is not owned");
+        return 1;
+    }
+    var fresh_copy: Vec<i64> = irc_entry_copy_payload(&fresh);
+    if fresh_copy.len() != 3 || fresh_copy.get(0) != 1 || fresh_copy.get(1) != 2
+            || fresh_copy.get(2) != 3 {
+        println("fresh entry payload changed");
+        return 1;
+    }
+    println("fresh entry: owned payload retained");
+
+    backed.bytes.push(9);
+    backed.off = -2;
+    if irc_entry_payload_len(&backed) != 0 || irc_entry_copy_payload(&backed).len() != 0 {
+        println("negative backed offset accepted");
+        return 1;
+    }
+    backed.bytes = Vec::new();
+    backed.off = 3;
+    backed.len = 4;
+    if irc_entry_copy_payload(&backed).len() != 0 {
+        println("out-of-range backed slice accepted");
+        return 1;
+    }
+    backed.off = 1;
+    backed.len = -1;
+    if irc_entry_copy_payload(&backed).len() != 0 {
+        println("negative backed length accepted");
+        return 1;
+    }
+    println("invalid slices: rejected");
+
+    backed.off = 1;
+    backed.len = 3;
+    if irc_entry_payload_hash(&backed) != irc_entry_payload_hash(&fresh) {
+        println("backed and owned payload hashes differ");
+        return 1;
+    }
+    println("hash: backed and owned agree");
+    return 0;
+}

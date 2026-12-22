@@ -73,7 +73,7 @@ FEATURES = [
                      'p_yield', 'p_select', 'p_sem', 'p_barrier', 'p_once', 'p_tls_', '__p_tls', 'p_scope',
                      'p_cancel', 'p_timeout', 'p_deadline', 'p_fiber', '__p_fiber', 'p_actor', 'p_worker',
                      'p_join', 'p_detach', 'p_wake', 'p_park', 'p_sched', '__p_sched', 'p_queue']),
-    ('process-env', ['__p_child', '__p_proc_', 'fid_proc_', '__p_win_utf8_argv', 'dl_handle', '__p_wasi', '__p_build_version', 'p_exit', 'p_getenv', 'p_setenv', 'p_env', 'p_argv', 'p_argc', '__p_argv', '__p_argc',
+    ('process-env', ['__p_child', '__p_proc_', '__p_stub_', 'fid_proc_', '__p_win_utf8_argv', 'dl_handle', '__p_wasi', '__p_build_version', 'p_exit', 'p_getenv', 'p_setenv', 'p_env', 'p_argv', 'p_argc', '__p_argv', '__p_argc',
                      'p_args', 'p_process', 'p_proc', 'p_spawn_process', 'p_exec', 'p_pid', 'p_getpid',
                      'p_system', 'p_shell', 'p_cwd', 'p_chdir', 'p_hostname', 'p_user', 'p_os_', 'p_platform',
                      'p_pipe', 'p_kill', 'p_wait', 'p_dl', '__p_dl', 'p_self_exe', 'p_cpu_count', 'p_ncpu']),

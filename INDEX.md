@@ -83,6 +83,9 @@ Read [AGENTS.md](AGENTS.md) and [architecture.md](docs/reference/architecture.md
 | [reference/image-writer.md](docs/reference/image-writer.md) | ELF, PE/COFF and Mach-O writers; object files; `fid disasm`. |
 | [reference/incremental.md](docs/reference/incremental.md) | Caches, `fid serve`, what names a build of `fid`. |
 | [reference/memory-maturity-inventory.md](docs/reference/memory-maturity-inventory.md) | MM81/MM51/MM61/MM31/MM71 baseline: generated-C composition, serialization boundaries, incremental layers, IR ids, duplicate instances; ownership, costs, gaps. |
+| [reference/compiler-inplace.md](docs/reference/compiler-inplace.md) | MM42 update-in-place optimizer edits: owned enum reads, payload replacement, metadata retention, speculative rollback and cache invalidation. |
+| [reference/compiler-ir-ids.md](docs/reference/compiler-ir-ids.md) | MM32 compact IR identities: value/instruction/block/function/type scopes, ownership, invalidation, serialization exclusion and remaining sparse-metadata work. |
+| [reference/compiler-serialization.md](docs/reference/compiler-serialization.md) | MM52 persistent-cache schema registry, common headers, poisoned readers, deterministic replay and remaining whole-artifact costs. |
 | [reference/compiler-arenas.md](docs/reference/compiler-arenas.md) | MM22 compiler temporary arenas: marks, retained-result copies, ownership rules and phase boundaries. |
 | [reference/compiler-speed.md](docs/reference/compiler-speed.md) | Compile time and parallel checking. |
 | [reference/compiler-crash-reports.md](docs/reference/compiler-crash-reports.md) | `--crash-report`, `fid reduce`, `explain --stages`; the retired PIR path. |

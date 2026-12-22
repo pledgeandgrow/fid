@@ -1761,12 +1761,15 @@ pub fn inc_cache_evict(dir: str) {
 const FNA_HOLD_MIN: i64 = 1024;  // words (8 KB): small results pay no 2 MB reserve
 const FNA_HOLD_EXACT: i64 = 262144;  // words (2 MB): reserve large results exactly
 const FNA_CHUNK: i64 = 4194304;  // the C runtime's arena chunk (__P_ARENA_CHUNK_SIZE)
+var g_fna_lock: i64 = p_mutex_init();
 var g_fna_state: i64 = 0 - 1;  // FID_FN_ARENA: -1 not read yet, 0 off, 1 on
 var g_fna_hold: i64 = 0;  // the hold block (0: none yet)
 var g_fna_cap: i64 = 0;  // its size in words
 var g_fna_len: i64 = 0;  // words kept since the last fn_arena_begin
 var g_fna_pos: i64 = 0;  // the next word fn_arena_take_* reads
 var g_fna_open: i64 = 0;  // the mark of the open window (0: none)
+// Results kept but not taken yet. A closed window stays reserved until zero.
+var g_fna_pending: i64 = 0;
 var g_fna_windows: i64 = 0;  // windows ended
 var g_fna_bytes: i64 = 0;  // bytes their ends gave back (about)
 var g_fna_missed: i64 = 0;  // ends that did not get back to their mark
@@ -1781,49 +1784,76 @@ fn fna_position() -> i64 {
 
 /// Per-function arenas are on: FID_FN_ARENA set (not "0") and the runtime
 /// has allocator marks.
-pub fn fn_arena_on() -> bool {
-    if g_fna_state < 0 {
-        g_fna_state = 0;
-        var v: str = env_or_empty("FID_FN_ARENA");
-        if str_len(v) > 0 && v != "0" && fna_position() != 0 {
-            g_fna_state = 1;
+fn fna_on_locked() -> bool {
+    // SAFETY: g_fna_lock serializes the lazy environment state and every
+    // caller holds it. The runtime mark probe does not touch FNA state.
+    unsafe {
+        if g_fna_state < 0 {
+            g_fna_state = 0;
+            // Read the process environment directly: env_or_empty also reads
+            // mutable driver overrides, which are not part of this worker-safe
+            // lazy initialization and are never used for FID_FN_ARENA.
+            var v: str = "";
+            match env_var("FID_FN_ARENA") {
+                Option::Some(value) => { v = value; }
+                Option::None => { }
+            }
+            if str_len(v) > 0 && v != "0" && fna_position() != 0 {
+                g_fna_state = 1;
+            }
         }
+        return g_fna_state == 1;
     }
-    return g_fna_state == 1;
+}
+
+pub fn fn_arena_on() -> bool {
+    p_mutex_lock(g_fna_lock);
+    var on: bool = fna_on_locked();
+    p_mutex_unlock(g_fna_lock);
+    return on;
 }
 
 /// Open a window: its mark, or 0 when none opens (arenas off, a window or
 /// a region already open). Empties the hold block. The block itself is lazy:
 /// analyses whose result already lives outside the window allocate no hold.
 pub fn fn_arena_begin() -> i64 {
-    if g_fna_open != 0 || !fn_arena_on() {
-        return 0;
+    var out: i64 = 0;
+    p_mutex_lock(g_fna_lock);
+    // SAFETY: the lock excludes every FNA reader/writer. Pending kept results
+    // reserve the hold buffer after a window closes until their last take.
+    unsafe {
+        if g_fna_open == 0 && g_fna_pending == 0 && fna_on_locked()
+                && p_region_word(0, 0) == 0 {
+            g_fna_len = 0;
+            g_fna_pos = 0;
+            var m: i64 = p_arena_save();
+            g_fna_open = m;
+            out = m;
+        }
     }
-    if p_region_word(0, 0) != 0 {
-        return 0;
-    }
-    g_fna_len = 0;
-    g_fna_pos = 0;
-    var m: i64 = p_arena_save();
-    g_fna_open = m;
-    return m;
+    p_mutex_unlock(g_fna_lock);
+    return out;
 }
 
 /// Close the window `mark` (fn_arena_begin's): everything allocated in it
 /// from the arena goes back at once. The kept values stay in the hold
 /// block for fn_arena_take_*. Does nothing for 0.
 pub fn fn_arena_end(mark: i64) {
-    if mark == 0 || mark != g_fna_open {
-        return;
+    p_mutex_lock(g_fna_lock);
+    // SAFETY: the lock protects the open mark, counters and hold reservation.
+    unsafe {
+        if mark != 0 && mark == g_fna_open {
+            var now: i64 = fna_position();
+            g_fna_bytes = g_fna_bytes + fna_distance(mark, now);
+            p_arena_restore(mark);
+            g_fna_open = 0;
+            g_fna_windows = g_fna_windows + 1;
+            if fna_position() != mark {
+                g_fna_missed = g_fna_missed + 1;
+            }
+        }
     }
-    var now: i64 = fna_position();
-    g_fna_bytes = g_fna_bytes + fna_distance(mark, now);
-    p_arena_restore(mark);
-    g_fna_open = 0;
-    g_fna_windows = g_fna_windows + 1;
-    if fna_position() != mark {
-        g_fna_missed = g_fna_missed + 1;
-    }
+    p_mutex_unlock(g_fna_lock);
 }
 
 /// Bytes from arena position `a` to `b` (marks: chunk number << 32 | offset).
@@ -1840,72 +1870,77 @@ fn fna_distance(a: i64, b: i64) -> i64 {
 /// Room for `need` words in the hold block. Raw C malloc keeps it outside
 /// the arena's chunks and its block lists, inside a window or not.
 fn fna_hold_grow(need: i64) {
-    var cap: i64 = g_fna_cap * 2;
-    if cap < FNA_HOLD_MIN {
-        cap = FNA_HOLD_MIN;
-    }
-    // Large keep_* calls reserve their complete result. Do not double an
-    // already-large block: the copy would otherwise hold old + 2x at once.
-    if need > FNA_HOLD_EXACT {
-        cap = need;
-    }
-    while cap < need {
-        cap = cap * 2;
-    }
-    var nb: i64 = 0;
-    // SAFETY: a new block of cap >= need > g_fna_len words; the old block
-    // holds g_fna_len words written by fna_put and is freed once, here,
-    // after its words are copied (g_fna_hold is replaced right after).
-    // malloc/free are the matching C pair, so this block never enters the
-    // arena allocator's ownership accounting.
+    // SAFETY: every caller holds g_fna_lock. The old/new raw blocks are owned
+    // only by FNA and freed with the matching C allocator.
     unsafe {
-        nb = fna_c_malloc(cap * 8);
+        var cap: i64 = g_fna_cap * 2;
+        if cap < FNA_HOLD_MIN {
+            cap = FNA_HOLD_MIN;
+        }
+        // Large keep_* calls reserve their complete result. Do not double an
+        // already-large block: the copy would otherwise hold old + 2x at once.
+        if need > FNA_HOLD_EXACT {
+            cap = need;
+        }
+        while cap < need {
+            cap = cap * 2;
+        }
+        var nb: i64 = fna_c_malloc(cap * 8);
         if g_fna_hold != 0 {
             p_mem_copy(nb, g_fna_hold, g_fna_len * 8);
             fna_c_free(g_fna_hold as *mut u8);
         }
+        g_fna_hold = nb;
+        g_fna_cap = cap;
     }
-    g_fna_hold = nb;
-    g_fna_cap = cap;
 }
 
 fn fna_put(w: i64) {
-    if g_fna_len >= g_fna_cap {
-        fna_hold_grow(g_fna_len + 1);
-    }
-    // SAFETY: g_fna_len < g_fna_cap: a word of the hold block, which holds
-    // g_fna_cap words.
+    // SAFETY: the caller holds g_fna_lock and grows the hold block before the
+    // write, so g_fna_len < g_fna_cap and the destination word is owned.
     unsafe {
+        if g_fna_len >= g_fna_cap {
+            fna_hold_grow(g_fna_len + 1);
+        }
         var p: *mut i64 = g_fna_hold + g_fna_len * 8;
         *p = w;
+        g_fna_len = g_fna_len + 1;
     }
-    g_fna_len = g_fna_len + 1;
 }
 
 fn fna_get() -> i64 {
-    var w: i64 = 0;
-    if g_fna_pos < g_fna_len {
-        // SAFETY: g_fna_pos < g_fna_len <= g_fna_cap: a word of the hold
-        // block that fna_put wrote.
-        unsafe {
+    // SAFETY: the caller holds g_fna_lock; a present word is inside the hold
+    // block written by fna_put. Reads past the kept sequence return zero.
+    unsafe {
+        var w: i64 = 0;
+        if g_fna_pos < g_fna_len {
             var p: *mut i64 = g_fna_hold + g_fna_pos * 8;
             w = *p;
         }
+        g_fna_pos = g_fna_pos + 1;
+        return w;
     }
-    g_fna_pos = g_fna_pos + 1;
-    return w;
 }
 
 /// Keep one word past the window's end.
 pub fn fn_arena_keep_word(w: i64) {
+    p_mutex_lock(g_fna_lock);
     fna_put(w);
+    // SAFETY: the lock protects the result reservation count.
+    unsafe { g_fna_pending = g_fna_pending + 1; }
+    p_mutex_unlock(g_fna_lock);
 }
 
 /// Keep a copy of `v`'s elements past the window's end.
 pub fn fn_arena_keep_words(v: Vec<i64>) {
+    p_mutex_lock(g_fna_lock);
     var n: i64 = v.len();
-    if g_fna_len + n + 1 > g_fna_cap {
-        fna_hold_grow(g_fna_len + n + 1);
+    // SAFETY: the lock protects the hold size and pending-result count.
+    unsafe {
+        if g_fna_len + n + 1 > g_fna_cap {
+            fna_hold_grow(g_fna_len + n + 1);
+        }
+        g_fna_pending = g_fna_pending + 1;
     }
     fna_put(n);
     var i: i64 = 0;
@@ -1913,33 +1948,43 @@ pub fn fn_arena_keep_words(v: Vec<i64>) {
         fna_put(v.get(i));
         i = i + 1;
     }
+    p_mutex_unlock(g_fna_lock);
 }
 
 /// Keep a copy of `s`'s bytes past the window's end.
 pub fn fn_arena_keep_str(s: str) {
+    p_mutex_lock(g_fna_lock);
     var n: i64 = str_len(s);
     var nw: i64 = (n + 7) / 8;
-    if g_fna_len + nw + 1 > g_fna_cap {
-        fna_hold_grow(g_fna_len + nw + 1);
-    }
-    fna_put(n);
-    if n > 0 {
-        // SAFETY: the hold block has room for nw = ceil(n / 8) words past
-        // g_fna_len (grown above), and s has n bytes.
-        unsafe {
+    // SAFETY: the lock protects the hold block, its size and pending count;
+    // the copy destination has nw words reserved by the growth above.
+    unsafe {
+        if g_fna_len + nw + 1 > g_fna_cap {
+            fna_hold_grow(g_fna_len + nw + 1);
+        }
+        g_fna_pending = g_fna_pending + 1;
+        fna_put(n);
+        if n > 0 {
             p_mem_copy(g_fna_hold + g_fna_len * 8, s as i64, n);
         }
+        g_fna_len = g_fna_len + nw;
     }
-    g_fna_len = g_fna_len + nw;
+    p_mutex_unlock(g_fna_lock);
 }
 
 /// The next kept word (0 past the last).
 pub fn fn_arena_take_word() -> i64 {
-    return fna_get();
+    p_mutex_lock(g_fna_lock);
+    var out: i64 = fna_get();
+    // SAFETY: the lock protects consumption of one saved-result reservation.
+    unsafe { if g_fna_pending > 0 { g_fna_pending = g_fna_pending - 1; } }
+    p_mutex_unlock(g_fna_lock);
+    return out;
 }
 
 /// The next kept Vec<i64>, made outside the window.
 pub fn fn_arena_take_words() -> Vec<i64> {
+    p_mutex_lock(g_fna_lock);
     var n: i64 = fna_get();
     var v: Vec<i64> = Vec::new();
     var i: i64 = 0;
@@ -1947,64 +1992,92 @@ pub fn fn_arena_take_words() -> Vec<i64> {
         v.push(fna_get());
         i = i + 1;
     }
+    // SAFETY: the lock protects consumption of one saved-result reservation.
+    unsafe { if g_fna_pending > 0 { g_fna_pending = g_fna_pending - 1; } }
+    p_mutex_unlock(g_fna_lock);
     return v;
 }
 
 /// The next kept string, made outside the window ("" past the last).
 pub fn fn_arena_take_str() -> str {
+    p_mutex_lock(g_fna_lock);
     var n: i64 = fna_get();
     var nw: i64 = (n + 7) / 8;
-    if n <= 0 || g_fna_pos + nw > g_fna_len {
-        return "";
-    }
-    var r: i64 = p_str_buf(n);
-    // SAFETY: r is a new counted string of n bytes no one else owns; the
-    // n bytes come from the nw words fn_arena_keep_str wrote, which lie
-    // before g_fna_len (checked above).
+    var out: str = "";
+    // SAFETY: the lock protects the hold range and pending count. A valid
+    // result has n bytes in nw words before g_fna_len; p_str_adopt transfers
+    // exactly the new string's original owner to the caller.
     unsafe {
-        p_mem_copy(r, g_fna_hold + g_fna_pos * 8, n);
+        if n > 0 && g_fna_pos + nw <= g_fna_len {
+            var r: i64 = p_str_buf(n);
+            p_mem_copy(r, g_fna_hold + g_fna_pos * 8, n);
+            g_fna_pos = g_fna_pos + nw;
+            out = p_str_adopt(r);
+        }
+        if g_fna_pending > 0 {
+            g_fna_pending = g_fna_pending - 1;
+        }
     }
-    g_fna_pos = g_fna_pos + nw;
-    // Transfer the new string's original owner. A raw `r as str` assignment
-    // would add a second owner in lowering and leak it on return.
-    unsafe {
-        return p_str_adopt(r);
-    }
+    p_mutex_unlock(g_fna_lock);
+    return out;
 }
 
 /// Windows ended so far, bytes their ends gave back, and ends that did
 /// not find the arena back at their mark (0 when every window was sound).
 pub fn fn_arena_windows() -> i64 {
-    return g_fna_windows;
+    p_mutex_lock(g_fna_lock);
+    var n: i64 = 0;
+    // SAFETY: the lock protects the counter read.
+    unsafe { n = g_fna_windows; }
+    p_mutex_unlock(g_fna_lock);
+    return n;
 }
 
 pub fn fn_arena_released() -> i64 {
-    return g_fna_bytes;
+    p_mutex_lock(g_fna_lock);
+    var n: i64 = 0;
+    // SAFETY: the lock protects the counter read.
+    unsafe { n = g_fna_bytes; }
+    p_mutex_unlock(g_fna_lock);
+    return n;
 }
 
 pub fn fn_arena_missed() -> i64 {
-    return g_fna_missed;
+    p_mutex_lock(g_fna_lock);
+    var n: i64 = 0;
+    // SAFETY: the lock protects the counter read.
+    unsafe { n = g_fna_missed; }
+    p_mutex_unlock(g_fna_lock);
+    return n;
 }
 
 /// One line for --time: "" when no window was used.
 pub fn fn_arena_report() -> str {
-    if g_fna_windows == 0 {
-        return "";
+    p_mutex_lock(g_fna_lock);
+    var out: str = "";
+    // SAFETY: the lock keeps the three counters from different windows.
+    unsafe {
+        if g_fna_windows != 0 {
+            out = "fn arenas: " + int_to_str(g_fna_windows) + " windows, " + int_to_str(g_fna_bytes / 1048576) + " MB given back at their ends, " + int_to_str(g_fna_missed) + " not back at their mark";
+        }
     }
-    return "fn arenas: " + int_to_str(g_fna_windows) + " windows, " + int_to_str(g_fna_bytes / 1048576) + " MB given back at their ends, " + int_to_str(g_fna_missed) + " not back at their mark";
+    p_mutex_unlock(g_fna_lock);
+    return out;
 }
 
 /// Give the hold block back (at exit, for --leaks builds of the compiler).
 pub fn fn_arena_close() {
-    if g_fna_hold != 0 && g_fna_open == 0 {
-        // SAFETY: the hold block fna_hold_grow made with C malloc; it is
-        // freed once with its matching C free, then the global is cleared.
-        unsafe {
+    p_mutex_lock(g_fna_lock);
+    // SAFETY: shutdown excludes users through g_fna_lock; an open window or
+    // untaken results keeps the hold block alive. Free uses its C allocator.
+    unsafe {
+        if g_fna_hold != 0 && g_fna_open == 0 && g_fna_pending == 0 {
             fna_c_free(g_fna_hold as *mut u8);
+            g_fna_hold = 0;
+            g_fna_cap = 0;
+            g_fna_len = 0;
+            g_fna_pos = 0;
         }
-        g_fna_hold = 0;
-        g_fna_cap = 0;
-        g_fna_len = 0;
-        g_fna_pos = 0;
     }
+    p_mutex_unlock(g_fna_lock);
 }

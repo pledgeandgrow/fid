@@ -503,6 +503,30 @@ fn nat_target_desc(arch: i64) -> NatTarget {
             arch: arch, int_caller: caller, int_callee: callee, int_caller_mask: 0, int_callee_mask: (1 << 3) | (1 << 12) | (1 << 13) | (1 << 14) | (1 << 15), float_regs: fregs, float_pool: fpool, float_scratch: fscr, float_class: NG_RC_FLOAT, pairs: false, argregs: args, nregargs: 4, nregargs_int: 5, result_reg: 0, spill_use0: 8, spill_use1: 9, spill_def: 0, t0: 0, t1: 2, t2: 1, t3: 8, ad: 10, ad2: 11, zr: 60, arg0: 7, stack_align: 16, red_zone: 0,
         };
     }
+    // CUDA/OpenCL targets: GPUs have a very different execution model -
+    // kernels are launched from host code, not called as regular functions.
+    // Threads have per-thread registers, memory is in different address
+    // spaces (global, shared, constant, local), and there is no traditional
+    // call/return ABI. The nat layer records the kernel function and its
+    // launch configuration; the actual machine code emission is done by the
+    // CUDA/OpenCL backend (compiler/nat_cuda.fd / compiler/nat_opencl.fd).
+    if arch == NAT_CUDA || arch == NAT_OPENCL {
+        while r < 32 {
+            fregs.push(r);
+            fpool.push(NG_FREG + r);
+            r = r + 1;
+        }
+        // GPU threads use a flat register file; no caller/callee distinction.
+        caller.push(0);
+        callee.push(0);
+        args.push(0);
+        args.push(1);
+        args.push(2);
+        args.push(3);
+        return NatTarget {
+            arch: arch, int_caller: caller, int_callee: callee, int_caller_mask: 0, int_callee_mask: 0, float_regs: fregs, float_pool: fpool, float_scratch: fscr, float_class: NG_RC_FLOAT, pairs: false, argregs: args, nregargs: 4, nregargs_int: 4, result_reg: 0, spill_use0: 8, spill_use1: 9, spill_def: 0, t0: 0, t1: 1, t2: 2, t3: 3, ad: 4, ad2: 5, zr: 0, arg0: 0, stack_align: 8, red_zone: 0,
+        };
+    }
     while r < 32 {
         fregs.push(r);
         if arch == NAT_RV64 && ((r >= 2 && r <= 7) || r >= 28) {
@@ -558,6 +582,34 @@ fn nat_target_desc(arch: i64) -> NatTarget {
     var bmask: i64 = nt_mask(&callee);
     return NatTarget {
         arch: arch, int_caller: caller, int_callee: callee, int_caller_mask: amask, int_callee_mask: bmask, float_regs: fregs, float_pool: fpool, float_scratch: fscr, float_class: NG_RC_FLOAT, pairs: false, argregs: args, nregargs: 8, nregargs_int: 11, result_reg: 0, spill_use0: 14, spill_use1: 15, spill_def: 12, t0: 9, t1: 10, t2: 11, t3: 12, ad: 16, ad2: 17, zr: 31, arg0: 0, stack_align: 16, red_zone: 0,
+    };
+    // CUDA/OpenCL targets: GPUs have a very different execution model -
+    // kernels are launched from host code, not called as regular functions.
+    // Threads have per-thread registers, memory is in different address
+    // spaces (global, shared, constant, local), and there is no traditional
+    // call/return ABI. The nat layer records the kernel function and its
+    // launch configuration; the actual machine code emission is done by the
+    // CUDA/OpenCL backend (compiler/nat_cuda.fd / compiler/nat_opencl.fd).
+    if arch == NAT_CUDA || arch == NAT_OPENCL {
+        while r < 32 {
+            fregs.push(r);
+            fpool.push(NG_FREG + r);
+            r = r + 1;
+        }
+        // GPU threads use a flat register file; no caller/callee distinction.
+        caller.push(0);
+        callee.push(0);
+        args.push(0);
+        args.push(1);
+        args.push(2);
+        args.push(3);
+        return NatTarget {
+            arch: arch, int_caller: caller, int_callee: callee, int_caller_mask: 0, int_callee_mask: 0, float_regs: fregs, float_pool: fpool, float_scratch: fscr, float_class: NG_RC_FLOAT, pairs: false, argregs: args, nregargs: 4, nregargs_int: 4, result_reg: 0, spill_use0: 8, spill_use1: 9, spill_def: 0, t0: 0, t1: 1, t2: 2, t3: 3, ad: 4, ad2: 5, zr: 0, arg0: 0, stack_align: 8, red_zone: 0,
+        };
+    }
+    // Unknown architecture - return empty target
+    return NatTarget {
+        arch: arch, int_caller: Vec::new(), int_callee: Vec::new(), int_caller_mask: 0, int_callee_mask: 0, float_regs: Vec::new(), float_pool: Vec::new(), float_scratch: Vec::new(), float_class: NG_RC_INT, pairs: false, argregs: Vec::new(), nregargs: 0, nregargs_int: 0, result_reg: 0, spill_use0: 0, spill_use1: 0, spill_def: 0, t0: 0, t1: 0, t2: 0, t3: 0, ad: 0, ad2: 0, zr: 0, arg0: 0, stack_align: 8, red_zone: 0,
     };
 }
 
@@ -2614,11 +2666,11 @@ fn ng_opw(g: &mut NatGen, d: i64, a: i64, b: i64, op: i64) {
 }
 
 /// OP20: BMI1 (ANDN, BLSR) comes with x86-64-v3; like BMI2 (TG7) only
-/// under an explicit `--cpu x86-64-v3|v4`.
+/// under an explicit `--cpu x86-64-v3` / `x86-64-v4` / `x86-64-v5`.
 fn ng_x64_bmi1(g: &NatGen) -> bool {
     // SAFETY: g_nat_cpu is written from the command line before the workers spawn and read-only after.
     unsafe {
-        return ng_x64(g) && (g_nat_cpu == "x86-64-v3" || g_nat_cpu == "x86-64-v4");
+        return ng_x64(g) && (g_nat_cpu == "x86-64-v3" || g_nat_cpu == "x86-64-v4" || g_nat_cpu == "x86-64-v5");
     }
 }
 
@@ -28033,12 +28085,12 @@ fn ng_fuse_rmw(g: &NatGen, mir: &mut Vec<MInst>, nvreg: i64, keep: i64) -> i64 {
     return fused;
 }
 
-/// TG7: BMI2 is used under `--cpu x86-64-v3` / `x86-64-v4` only (the
+/// TG7: BMI2 is used under `--cpu x86-64-v3` / `x86-64-v4` / `x86-64-v5` only (the
 /// default and `baseline` keep to what every x86-64 the runtime runs on has).
 fn ng_x64_bmi2(g: &NatGen) -> bool {
     // SAFETY: g_nat_cpu is written from the command line before the workers spawn and read-only after.
     unsafe {
-        return ng_x64(g) && (g_nat_cpu == "x86-64-v3" || g_nat_cpu == "x86-64-v4");
+        return ng_x64(g) && (g_nat_cpu == "x86-64-v3" || g_nat_cpu == "x86-64-v4" || g_nat_cpu == "x86-64-v5");
     }
 }
 
@@ -28961,9 +29013,28 @@ fn ng_rv_v(g: &NatGen) -> bool {
     return g.arch == NAT_RV64 && (g_nat_cpu == "rva23u64" || g_nat_cpu == "rv64gcv");
 }
 
-/// TG11: 32-byte vectors, x86-64 AVX2 (--cpu x86-64-v3|v4).
+/// TG11: 32-byte vectors, x86-64 AVX2 (--cpu x86-64-v3|v4|v5).
 fn ng_x64_avx2(g: &NatGen) -> bool {
-    return ng_x64(g) && (g_nat_cpu == "x86-64-v3" || g_nat_cpu == "x86-64-v4");
+    return ng_x64(g) && (g_nat_cpu == "x86-64-v3" || g_nat_cpu == "x86-64-v4" || g_nat_cpu == "x86-64-v5");
+}
+
+/// TG11: GPU targets support native GPU codegen (CUDA/PTX or OpenCL C).
+/// The C path and nat layer emit kernel code; the host program launches
+/// kernels with ng_launch_cfg and ng_kernel_launch.
+fn ng_x64_cuda(g: &NatGen) -> bool {
+    return ng_x64(g) && g.arch == NAT_CUDA;
+}
+
+/// TG11: GPU targets support native GPU codegen (OpenCL C).
+/// The C path and nat layer emit kernel code; the host program launches
+/// kernels with ng_launch_cfg and ng_kernel_launch.
+fn ng_x64_opencl(g: &NatGen) -> bool {
+    return ng_x64(g) && g.arch == NAT_OPENCL;
+}
+
+/// TG11: 64-byte vectors, x86-64 AVX-512 (--cpu x86-64-v5).
+fn ng_x64_avx512(g: &NatGen) -> bool {
+    return ng_x64(g) && g_nat_cpu == "x86-64-v5";
 }
 
 /// TG11: the target has the vector operations (x86-64 on every OS: --nat
@@ -28975,7 +29046,7 @@ fn ng_vec_has(g: &NatGen) -> bool {
     if ng_a64(g) {
         return true;
     }
-    return ng_rv_v(g);
+    return ng_rv_v(g) || ng_x64_cuda(g) || ng_x64_opencl(g);
 }
 
 /// TG11: how many registers of the vector class the operations may name.
@@ -36157,13 +36228,13 @@ pub fn nat_cpu_check(arch: i64, cpu: str) -> str {
         return "";
     }
     if arch == NAT_X64 {
-        if cpu == "x86-64-v3" || cpu == "x86-64-v4" {
+        if cpu == "x86-64-v3" || cpu == "x86-64-v4" || cpu == "x86-64-v5" {
             return "";
         }
         if cpu == "x86-64-v1" || cpu == "x86-64-v2" {
             return "--cpu " + cpu + ": not supported on x86-64 — the runtime's fma needs FMA3 (x86-64-v3)";
         }
-        return "Unknown --cpu '" + cpu + "' for x86-64: use x86-64-v3, x86-64-v4, baseline or native";
+        return "Unknown --cpu '" + cpu + "' for x86-64: use x86-64-v3, x86-64-v4, x86-64-v5, baseline or native";
     }
     if arch == NAT_A64 {
         if cpu == "armv8.0-a" || cpu == "armv8.1-a" || cpu == "armv8.2-a" || cpu == "armv8.4-a" || cpu == "armv9-a" {

@@ -483,7 +483,7 @@ pub fn blog_str(s: i64) {
 /// eprint_str is p_eprint_str through the quiet-run hold: every
 /// diagnostic goes through it, and only the continuation of a
 /// suppressed build-log message is ever dropped.
-pub fn eprint_str(s: i64) {
+pub fn eprint_str(s: str) {
     if g_quiet_log && g_quiet_hold {
         if str_ends_with(s, "\n") {
             g_quiet_hold = false;
@@ -1318,10 +1318,7 @@ fn imp_load(path: str, key: i64) -> OptProgram {
         return OptProgram::None;
     }
     var r: ArBuf = arbuf_new(vb);
-    var magic: i64 = ar_i64(&mut r);
-    var ver: i64 = ar_i64(&mut r);
-    var stored: i64 = ar_i64(&mut r);
-    if magic != 4473417 || ver != 1 || stored != key {
+    if !ar_cache_header(&mut r, CACHE_IMPORT_MAGIC, CACHE_IMPORT_VERSION, key) {
         return OptProgram::None;
     }
     var spath: str = ar_str(&mut r);
@@ -1344,9 +1341,7 @@ fn imp_load(path: str, key: i64) -> OptProgram {
 
 fn imp_save(path: str, key: i64, names: Vec<str>, qcalls: Vec<str>, prog: Program) {
     var b: AwBuf = awbuf_new();
-    aw_i64(&mut b, 4473417);
-    aw_i64(&mut b, 1);
-    aw_i64(&mut b, key);
+    aw_cache_header(&mut b, CACHE_IMPORT_MAGIC, CACHE_IMPORT_VERSION, key);
     aw_str(&mut b, path);
     aw_strs(&mut b, names);
     aw_strs(&mut b, qcalls);
@@ -5499,11 +5494,9 @@ fn astcache_save(lib_hash: i64, core_p: Program, merged_p: Program, same: bool) 
         return;
     }
     var b: AwBuf = awbuf_new();
-    aw_i64(&mut b, 4473414);
     // version 5: a trait method's annotations, type parameters, bounds
     // and is_async are written too (LG3/LG4/LG14)
-    aw_i64(&mut b, 5);
-    aw_i64(&mut b, lib_hash);
+    aw_cache_header(&mut b, CACHE_STDLIB_MAGIC, CACHE_STDLIB_VERSION, lib_hash);
     aw_bool(&mut b, same);
     aw_program(&mut b, core_p);
     if !same {
@@ -5647,10 +5640,7 @@ fn astcache_load() -> OptProgram {
         var vb: Vec<i64> = p_file_read_bytes(path);
         if vb.len() > 24 {
             var r: ArBuf = arbuf_new(vb);
-            var magic: i64 = ar_i64(&mut r);
-            var ver: i64 = ar_i64(&mut r);
-            var stored: i64 = ar_i64(&mut r);
-            if magic == 4473414 && ver == 5 && stored == lib_hash {
+            if ar_cache_header(&mut r, CACHE_STDLIB_MAGIC, CACHE_STDLIB_VERSION, lib_hash) {
                 var same: bool = ar_bool(&mut r);
                 var core_p: Program = ar_program(&mut r);
                 var merged_p: Program = core_p;

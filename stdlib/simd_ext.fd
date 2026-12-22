@@ -1,0 +1,474 @@
+// SIMD extensions — Additional vector type operations for AI/ML workloads.
+//
+// Builds on stdlib/simd.fd which provides:
+//   F64x2, F64x4 (f64 lanes)
+//   F32x4, F32x8 (f32 lanes)
+//   p_simd_add/sub/mul/div on Vec<f64>
+//
+// This module adds:
+//   - Complete F32x4/F32x8 elementwise ops
+//   - F64x2/F64x4 comparison ops (eq, ne, lt, gt, le, ge)
+//   - Splat/broadcast helpers
+//   - Lane extract/store helpers
+//   - Mixed Vec<->SIMD conversions
+//
+// All operations are implemented in pure Fides over the existing Vec<f64>/
+// Vec<f32> primitives. Native backends (nat_ir) can lower these to native
+// SIMD instructions via compiler/nat_ir.fd ng_simd_call.
+
+module simd_ext;
+use simd;
+use vec;
+use string;
+use math;
+
+// ─── F32x4 operations ────────────────────────────────────────────────────
+
+pub fn f32x4_add(a: F32x4, b: F32x4) -> F32x4 {
+    return F32x4 {
+        l0: a.l0 + b.l0, l1: a.l1 + b.l1, l2: a.l2 + b.l2, l3: a.l3 + b.l3
+    };
+}
+
+pub fn f32x4_sub(a: F32x4, b: F32x4) -> F32x4 {
+    return F32x4 {
+        l0: a.l0 - b.l0, l1: a.l1 - b.l1, l2: a.l2 - b.l2, l3: a.l3 - b.l3
+    };
+}
+
+pub fn f32x4_mul(a: F32x4, b: F32x4) -> F32x4 {
+    return F32x4 {
+        l0: a.l0 * b.l0, l1: a.l1 * b.l1, l2: a.l2 * b.l2, l3: a.l3 * b.l3
+    };
+}
+
+pub fn f32x4_div(a: F32x4, b: F32x4) -> F32x4 {
+    return F32x4 {
+        l0: a.l0 / b.l0, l1: a.l1 / b.l1, l2: a.l2 / b.l2, l3: a.l3 / b.l3
+    };
+}
+
+pub fn f32x4_splat(x: f32) -> F32x4 {
+    return F32x4 { l0: x, l1: x, l2: x, l3: x };
+}
+
+pub fn f32x4_new(a: f32, b: f32, c: f32, d: f32) -> F32x4 {
+    return F32x4 { l0: a, l1: b, l2: c, l3: d };
+}
+
+pub fn f32x4_lane(x: F32x4, i: i64) -> f32 {
+    if i == 0 { return x.l0; }
+    if i == 1 { return x.l1; }
+    if i == 2 { return x.l2; }
+    if i == 3 { return x.l3; }
+    panic("f32x4_lane: lane " + int_to_str(i) + " of 4");
+}
+
+pub fn f32x4_lane_set(x: F32x4, i: i64, v: f32) -> F32x4 {
+    if i == 0 { return F32x4 { l0: v, l1: x.l1, l2: x.l2, l3: x.l3 }; }
+    if i == 1 { return F32x4 { l0: x.l0, l1: v, l2: x.l2, l3: x.l3 }; }
+    if i == 2 { return F32x4 { l0: x.l0, l1: x.l1, l2: v, l3: x.l3 }; }
+    if i == 3 { return F32x4 { l0: x.l0, l1: x.l1, l2: x.l2, l3: v }; }
+    panic("f32x4_lane_set: lane " + int_to_str(i) + " of 4");
+}
+
+pub fn f32x4_load(v: Vec<f32>, at: i64) -> F32x4 {
+    return F32x4 {
+        l0: v.get(at), l1: v.get(at + 1), l2: v.get(at + 2), l3: v.get(at + 3)
+    };
+}
+
+pub fn f32x4_store(v: &mut Vec<f32>, at: i64, x: F32x4) {
+    v.set(at, x.l0);
+    v.set(at + 1, x.l1);
+    v.set(at + 2, x.l2);
+    v.set(at + 3, x.l3);
+}
+
+/// Dot product of two F32x4 vectors -> f32.
+pub fn f32x4_dot(a: F32x4, b: F32x4) -> f32 {
+    return a.l0 * b.l0 + a.l1 * b.l1 + a.l2 * b.l2 + a.l3 * b.l3;
+}
+
+/// Sum of all lanes.
+pub fn f32x4_sum(a: F32x4) -> f32 {
+    return a.l0 + a.l1 + a.l2 + a.l3;
+}
+
+// ─── F32x8 operations ────────────────────────────────────────────────────
+
+pub fn f32x8_add(a: F32x8, b: F32x8) -> F32x8 {
+    return F32x8 {
+        l0: f32x4_add(a.l0, b.l0), l1: f32x4_add(a.l1, b.l1)
+    };
+}
+
+pub fn f32x8_sub(a: F32x8, b: F32x8) -> F32x8 {
+    return F32x8 {
+        l0: f32x4_sub(a.l0, b.l0), l1: f32x4_sub(a.l1, b.l1)
+    };
+}
+
+pub fn f32x8_mul(a: F32x8, b: F32x8) -> F32x8 {
+    return F32x8 {
+        l0: f32x4_mul(a.l0, b.l0), l1: f32x4_mul(a.l1, b.l1)
+    };
+}
+
+pub fn f32x8_div(a: F32x8, b: F32x8) -> F32x8 {
+    return F32x8 {
+        l0: f32x4_div(a.l0, b.l0), l1: f32x4_div(a.l1, b.l1)
+    };
+}
+
+pub fn f32x8_splat(x: f32) -> F32x8 {
+    return F32x8 {
+        l0: f32x4_splat(x), l1: f32x4_splat(x)
+    };
+}
+
+pub fn f32x8_new(a: f32, b: f32, c: f32, d: f32, e: f32, f: f32, g: f32, h: f32) -> F32x8 {
+    return F32x8 {
+        l0: F32x4 { l0: a, l1: b, l2: c, l3: d },
+        l1: F32x4 { l0: e, l1: f, l2: g, l3: h }
+    };
+}
+
+pub fn f32x8_lane(x: F32x8, i: i64) -> f32 {
+    if i < 4 { return f32x4_lane(x.l0, i); }
+    return f32x4_lane(x.l1, i - 4);
+}
+
+pub fn f32x8_load(v: Vec<f32>, at: i64) -> F32x8 {
+    return F32x8 {
+        l0: f32x4_load(v, at),
+        l1: f32x4_load(v, at + 4)
+    };
+}
+
+pub fn f32x8_store(v: &mut Vec<f32>, at: i64, x: F32x8) {
+    f32x4_store(v, at, x.l0);
+    f32x4_store(v, at + 4, x.l1);
+}
+
+/// Dot product of two F32x8 vectors -> f32.
+pub fn f32x8_dot(a: F32x8, b: F32x8) -> f32 {
+    return f32x4_dot(a.l0, b.l0) + f32x4_dot(a.l1, b.l1);
+}
+
+/// Sum of all lanes.
+pub fn f32x8_sum(a: F32x8) -> f32 {
+    return f32x4_sum(a.l0) + f32x4_sum(a.l1);
+}
+
+// ─── F64x2 comparison ops ────────────────────────────────────────────────
+
+pub fn f64x2_eq(a: F64x2, b: F64x2) -> Bool2 {
+    return Bool2 { l0: a.l0 == b.l0, l1: a.l1 == b.l1 };
+}
+
+pub fn f64x2_ne(a: F64x2, b: F64x2) -> Bool2 {
+    return Bool2 { l0: a.l0 != b.l0, l1: a.l1 != b.l1 };
+}
+
+pub fn f64x2_lt(a: F64x2, b: F64x2) -> Bool2 {
+    return Bool2 { l0: a.l0 < b.l0, l1: a.l1 < b.l1 };
+}
+
+pub fn f64x2_gt(a: F64x2, b: F64x2) -> Bool2 {
+    return Bool2 { l0: a.l0 > b.l0, l1: a.l1 > b.l1 };
+}
+
+pub fn f64x2_le(a: F64x2, b: F64x2) -> Bool2 {
+    return Bool2 { l0: a.l0 <= b.l0, l1: a.l1 <= b.l1 };
+}
+
+pub fn f64x2_ge(a: F64x2, b: F64x2) -> Bool2 {
+    return Bool2 { l0: a.l0 >= b.l0, l1: a.l1 >= b.l1 };
+}
+
+pub struct Bool2 {
+    pub l0: bool,
+    pub l1: bool,
+}
+
+pub struct Bool4 {
+    pub l0: bool,
+    pub l1: bool,
+    pub l2: bool,
+    pub l3: bool,
+}
+
+// ─── F64x4 comparison ops ────────────────────────────────────────────────
+
+pub fn f64x4_eq(a: F64x4, b: F64x4) -> Bool4 {
+    return Bool4 {
+        l0: a.l0 == b.l0, l1: a.l1 == b.l1, l2: a.l2 == b.l2, l3: a.l3 == b.l3
+    };
+}
+
+pub fn f64x4_ne(a: F64x4, b: F64x4) -> Bool4 {
+    return Bool4 {
+        l0: a.l0 != b.l0, l1: a.l1 != b.l1, l2: a.l2 != b.l2, l3: a.l3 != b.l3
+    };
+}
+
+pub fn f64x4_lt(a: F64x4, b: F64x4) -> Bool4 {
+    return Bool4 {
+        l0: a.l0 < b.l0, l1: a.l1 < b.l1, l2: a.l2 < b.l2, l3: a.l3 < b.l3
+    };
+}
+
+pub fn f64x4_gt(a: F64x4, b: F64x4) -> Bool4 {
+    return Bool4 {
+        l0: a.l0 > b.l0, l1: a.l1 > b.l1, l2: a.l2 > b.l2, l3: a.l3 > b.l3
+    };
+}
+
+pub fn f64x4_le(a: F64x4, b: F64x4) -> Bool4 {
+    return Bool4 {
+        l0: a.l0 <= b.l0, l1: a.l1 <= b.l1, l2: a.l2 <= b.l2, l3: a.l3 <= b.l3
+    };
+}
+
+pub fn f64x4_ge(a: F64x4, b: F64x4) -> Bool4 {
+    return Bool4 {
+        l0: a.l0 >= b.l0, l1: a.l1 >= b.l1, l2: a.l2 >= b.l2, l3: a.l3 >= b.l3
+    };
+}
+
+// ─── F32x4 comparison ops ────────────────────────────────────────────────
+
+pub fn f32x4_eq(a: F32x4, b: F32x4) -> Bool4 {
+    return Bool4 {
+        l0: a.l0 == b.l0, l1: a.l1 == b.l1, l2: a.l2 == b.l2, l3: a.l3 == b.l3
+    };
+}
+
+pub fn f32x4_ne(a: F32x4, b: F32x4) -> Bool4 {
+    return Bool4 {
+        l0: a.l0 != b.l0, l1: a.l1 != b.l1, l2: a.l2 != b.l2, l3: a.l3 != b.l3
+    };
+}
+
+pub fn f32x4_lt(a: F32x4, b: F32x4) -> Bool4 {
+    return Bool4 {
+        l0: a.l0 < b.l0, l1: a.l1 < b.l1, l2: a.l2 < b.l2, l3: a.l3 < b.l3
+    };
+}
+
+pub fn f32x4_gt(a: F32x4, b: F32x4) -> Bool4 {
+    return Bool4 {
+        l0: a.l0 > b.l0, l1: a.l1 > b.l1, l2: a.l2 > b.l2, l3: a.l3 > b.l3
+    };
+}
+
+pub fn f32x4_le(a: F32x4, b: F32x4) -> Bool4 {
+    return Bool4 {
+        l0: a.l0 <= b.l0, l1: a.l1 <= b.l1, l2: a.l2 <= b.l2, l3: a.l3 <= b.l3
+    };
+}
+
+pub fn f32x4_ge(a: F32x4, b: F32x4) -> Bool4 {
+    return Bool4 {
+        l0: a.l0 >= b.l0, l1: a.l1 >= b.l1, l2: a.l2 >= b.l2, l3: a.l3 >= b.l3
+    };
+}
+
+// ─── F32x8 comparison ops ────────────────────────────────────────────────
+
+pub struct Bool8 {
+    pub l0: bool, pub l1: bool, pub l2: bool, pub l3: bool,
+    pub l4: bool, pub l5: bool, pub l6: bool, pub l7: bool,
+}
+
+pub fn f32x8_eq(a: F32x8, b: F32x8) -> Bool8 {
+    var e0: Bool4 = f32x4_eq(a.l0, b.l0);
+    var e1: Bool4 = f32x4_eq(a.l1, b.l1);
+    return Bool8 {
+        l0: e0.l0, l1: e0.l1, l2: e0.l2, l3: e0.l3,
+        l4: e1.l0, l5: e1.l1, l6: e1.l2, l7: e1.l3
+    };
+}
+
+pub fn f32x8_ne(a: F32x8, b: F32x8) -> Bool8 {
+    var e0: Bool4 = f32x4_ne(a.l0, b.l0);
+    var e1: Bool4 = f32x4_ne(a.l1, b.l1);
+    return Bool8 {
+        l0: e0.l0, l1: e0.l1, l2: e0.l2, l3: e0.l3,
+        l4: e1.l0, l5: e1.l1, l6: e1.l2, l7: e1.l3
+    };
+}
+
+pub fn f32x8_lt(a: F32x8, b: F32x8) -> Bool8 {
+    var e0: Bool4 = f32x4_lt(a.l0, b.l0);
+    var e1: Bool4 = f32x4_lt(a.l1, b.l1);
+    return Bool8 {
+        l0: e0.l0, l1: e0.l1, l2: e0.l2, l3: e0.l3,
+        l4: e1.l0, l5: e1.l1, l6: e1.l2, l7: e1.l3
+    };
+}
+
+pub fn f32x8_gt(a: F32x8, b: F32x8) -> Bool8 {
+    var e0: Bool4 = f32x4_gt(a.l0, b.l0);
+    var e1: Bool4 = f32x4_gt(a.l1, b.l1);
+    return Bool8 {
+        l0: e0.l0, l1: e0.l1, l2: e0.l2, l3: e0.l3,
+        l4: e1.l0, l5: e1.l1, l6: e1.l2, l7: e1.l3
+    };
+}
+
+// ─── Where / select ops ─────────────────────────────────────────────────
+
+/// f64x2 select: where(cond, a, b) elementwise.
+pub fn f64x2_select(cond: Bool2, a: F64x2, b: F64x2) -> F64x2 {
+    return F64x2 {
+        l0: if cond.l0 { a.l0 } else { b.l0 },
+        l1: if cond.l1 { a.l1 } else { b.l1 }
+    };
+}
+
+/// f64x4 select: where(cond, a, b) elementwise.
+pub fn f64x4_select(cond: Bool4, a: F64x4, b: F64x4) -> F64x4 {
+    return F64x4 {
+        l0: if cond.l0 { a.l0 } else { b.l0 },
+        l1: if cond.l1 { a.l1 } else { b.l1 },
+        l2: if cond.l2 { a.l2 } else { b.l2 },
+        l3: if cond.l3 { a.l3 } else { b.l3 }
+    };
+}
+
+/// f32x4 select: where(cond, a, b) elementwise.
+pub fn f32x4_select(cond: Bool4, a: F32x4, b: F32x4) -> F32x4 {
+    return F32x4 {
+        l0: if cond.l0 { a.l0 } else { b.l0 },
+        l1: if cond.l1 { a.l1 } else { b.l1 },
+        l2: if cond.l2 { a.l2 } else { b.l2 },
+        l3: if cond.l3 { a.l3 } else { b.l3 }
+    };
+}
+
+/// f32x8 select: where(cond, a, b) elementwise.
+pub fn f32x8_select(cond: Bool8, a: F32x8, b: F32x8) -> F32x8 {
+    return F32x8 {
+        l0: f32x4_select(
+            Bool4 { l0: cond.l0, l1: cond.l1, l2: cond.l2, l3: cond.l3 },
+            a.l0, b.l0
+        ),
+        l1: f32x4_select(
+            Bool4 { l0: cond.l4, l1: cond.l5, l2: cond.l6, l3: cond.l7 },
+            a.l1, b.l1
+        )
+    };
+}
+
+// ─── Clamp / min / max ──────────────────────────────────────────────────
+
+pub fn f64x4_clamp(a: F64x4, lo: F64x4, hi: F64x4) -> F64x4 {
+    var lo_mask: Bool4 = f64x4_lt(a, lo);
+    var hi_mask: Bool4 = f64x4_gt(a, hi);
+    var r: F64x4 = a;
+    r = f64x4_select(lo_mask, lo, r);
+    r = f64x4_select(hi_mask, hi, r);
+    return r;
+}
+
+pub fn f32x4_clamp(a: F32x4, lo: F32x4, hi: F32x4) -> F32x4 {
+    var lo_mask: Bool4 = f32x4_lt(a, lo);
+    var hi_mask: Bool4 = f32x4_gt(a, hi);
+    var r: F32x4 = a;
+    r = f32x4_select(lo_mask, lo, r);
+    r = f32x4_select(hi_mask, hi, r);
+    return r;
+}
+
+pub fn f32x8_clamp(a: F32x8, lo: F32x8, hi: F32x8) -> F32x8 {
+    return F32x8 {
+        l0: f32x4_clamp(a.l0, lo.l0, hi.l0),
+        l1: f32x4_clamp(a.l1, lo.l1, hi.l1)
+    };
+}
+
+pub fn f64x2_clamp(a: F64x2, lo: F64x2, hi: F64x2) -> F64x2 {
+    var lo_mask: Bool2 = f64x2_lt(a, lo);
+    var hi_mask: Bool2 = f64x2_gt(a, hi);
+    var r: F64x2 = a;
+    r = f64x2_select(lo_mask, lo, r);
+    r = f64x2_select(hi_mask, hi, r);
+    return r;
+}
+
+/// Elementwise min of two F64x4.
+pub fn f64x4_min(a: F64x4, b: F64x4) -> F64x4 {
+    var mask: Bool4 = f64x4_lt(a, b);
+    return f64x4_select(mask, a, b);
+}
+
+/// Elementwise max of two F64x4.
+pub fn f64x4_max(a: F64x4, b: F64x4) -> F64x4 {
+    var mask: Bool4 = f64x4_gt(a, b);
+    return f64x4_select(mask, a, b);
+}
+
+/// Elementwise min of two F32x4.
+pub fn f32x4_min(a: F32x4, b: F32x4) -> F32x4 {
+    var mask: Bool4 = f32x4_lt(a, b);
+    return f32x4_select(mask, a, b);
+}
+
+/// Elementwise max of two F32x4.
+pub fn f32x4_max(a: F32x4, b: F32x4) -> F32x4 {
+    var mask: Bool4 = f32x4_gt(a, b);
+    return f32x4_select(mask, a, b);
+}
+
+/// Elementwise min of two F32x8.
+pub fn f32x8_min(a: F32x8, b: F32x8) -> F32x8 {
+    var mask: Bool8 = f32x8_lt(a, b);
+    return f32x8_select(mask, a, b);
+}
+
+/// Elementwise max of two F32x8.
+pub fn f32x8_max(a: F32x8, b: F32x8) -> F32x8 {
+    var mask: Bool8 = f32x8_gt(a, b);
+    return f32x8_select(mask, a, b);
+}
+
+/// Elementwise min of two F64x2.
+pub fn f64x2_min(a: F64x2, b: F64x2) -> F64x2 {
+    var mask: Bool2 = f64x2_lt(a, b);
+    return f64x2_select(mask, a, b);
+}
+
+/// Elementwise max of two F64x2.
+pub fn f64x2_max(a: F64x2, b: F64x2) -> F64x2 {
+    var mask: Bool2 = f64x2_gt(a, b);
+    return f64x2_select(mask, a, b);
+}
+
+// ─── Reductions ─────────────────────────────────────────────────────────
+
+/// Sum of all lanes in F64x4.
+pub fn f64x4_sum(a: F64x4) -> f64 {
+    return a.l0 + a.l1 + a.l2 + a.l3;
+}
+
+/// Sum of all lanes in F64x2.
+pub fn f64x2_sum(a: F64x2) -> f64 {
+    return a.l0 + a.l1;
+}
+
+/// Sum of all lanes in F32x4.
+pub fn f32x4_sum(a: F32x4) -> f32 {
+    return a.l0 + a.l1 + a.l2 + a.l3;
+}
+
+/// Sum of all lanes in F32x8.
+pub fn f32x8_sum(a: F32x8) -> f32 {
+    return f32x4_sum(a.l0) + f32x4_sum(a.l1);
+}
+
+/// Sum of all lanes in F64x2.
+pub fn f64x2_sum(a: F64x2) -> f64 {
+    return a.l0 + a.l1;
+}

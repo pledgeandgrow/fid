@@ -6,10 +6,11 @@ test counts are in [counts.md](counts.md); the full history is `git log`.
 `scripts/release-notes.py` prints the first section below as the release
 notes of the newest release.
 
-## v0.8.9-unstable, cross-platform repair and release packaging (Dec 10, 2026)
+## v0.8.9-unstable, cross-platform repairs, compiler maturity and release packaging (Dec 10–22, 2026)
 
 This is a prerelease. It packages the self-hosted compiler after the December
-cross-platform correctness and CI repairs; it is not the stable 1.0 release.
+cross-platform correctness, CI and compiler-maturity work; it is not the stable
+1.0 release.
 
 - **Packages:** the release workflow builds a Windows x64 NSIS installer,
   Linux x64 and ARM64 archives, macOS x64 and ARM64 archives, and generated
@@ -18,6 +19,20 @@ cross-platform correctness and CI repairs; it is not the stable 1.0 release.
   unpacked or installed layout, covered by `SHA256SUMS`, and given build
   provenance. The Windows installer remains unsigned. Windows ARM64 is still
   a C-backend target, not a native-installer platform.
+- **Compiler maturity (Dec 18–22):** added focused implementations and gates
+  for interned strings and structural types, scoped compiler-allocation
+  windows, transient numeric IR function ids, update-in-place optimizer folds,
+  centralized cache-schema headers, backed lowered-IR cache payloads, numeric
+  exact-instance folding buckets, demand-selected SIMD C runtime fragments,
+  canonical generated-body reachability edges and ownership-copy reduction.
+  These are bounded steps, not claims that the long-term memory and
+  optimization roadmaps are complete.
+- **Focused maturity validation:** all ten MM gates passed on the integrated
+  self-hosted development compiler. Hello generated C fell by 6,144 bytes,
+  from 615,369 to 609,225. The suites checked backend output parity, leaks,
+  concurrent workers/processes, cache corruption fallback and determinism,
+  translation validation, and enabled/disabled retention; compiler-scale peak
+  memory remains a separate open measurement.
 - **Cross-platform correctness:** repaired typed and raw channel value
   lowering, task stack growth, Windows recursion exit behavior, Ark lock
   recovery after expected-denied capability operations, macOS runtime

@@ -3003,7 +3003,65 @@ const IRO_SQRT_MAX: i64 = 3037000499;
 /// Fold integer BinOps of two i64 constants. Arithmetic is folded only when
 /// it cannot overflow (an overflow must still panic at run time), division
 /// and remainder never (a zero divisor must panic too).
+fn iro_inplace_on() -> bool {
+    var v: str = p_getenv("FID_IROPT_INPLACE");
+    if (v as i64) == 0 {
+        return true;
+    }
+    return v != "0";
+}
+
+/// MM42-MM44: fold by matching the live instruction in place. The id, meta,
+/// inst_at entry and block instruction list all stay owned by `f`; only a
+/// foldable BinOp payload is replaced. FID_IROPT_INPLACE=0 selects the former
+/// owned-enum read for output and allocation A/B checks.
+pub fn iro_fold_in_place(f: &mut IrFunction) -> bool {
+    var changed: bool = false;
+    var b: i64 = 0;
+    while b < f.blocks.len() {
+        var k: i64 = 0;
+        while k < f.blocks.get(b).instructions.len() {
+            var id: i64 = f.blocks.get(b).instructions.get(k);
+            var at: i64 = peir_inst_pos(f, id);
+            if at >= 0 {
+                match f.insts.get(at).inst {
+                    Inst::BinOp(op, l, r, t) => {
+                        match iro_const_int(f, l) {
+                            OptI64::Some(a) => {
+                                match iro_const_int(f, r) {
+                                    OptI64::Some(c) => {
+                                        match iro_fold_binop(op, a, c, t) {
+                                            OptInst::Some(ni) => {
+                                                IrFunction_set_inst(f, id, ni);
+                                                changed = true;
+                                            }
+                                            OptInst::None => {
+                                            }
+                                        }
+                                    }
+                                    OptI64::None => {
+                                    }
+                                }
+                            }
+                            OptI64::None => {
+                            }
+                        }
+                    }
+                    _ => {
+                    }
+                }
+            }
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    return changed;
+}
+
 fn iro_fold(f: &mut IrFunction) -> bool {
+    if iro_inplace_on() {
+        return iro_fold_in_place(f);
+    }
     var changed: bool = false;
     var b: i64 = 0;
     while b < f.blocks.len() {
@@ -11769,6 +11827,18 @@ fn iro_icf_candidate(module: &IrModule, f: &IrFunction, at: i64) -> bool {
     return IrModule_fn_pos(module, nm) == at;
 }
 
+/// Cheap numeric prefilter for candidate bodies. It is only a bucket key:
+/// collisions can cause extra comparisons, never a merge without exact bytes.
+@wrapping
+fn iro_icf_signature(f: &IrFunction) -> i64 {
+    var h: i64 = 17;
+    h = h * 1315423911 + f.insts.len();
+    h = h * 1315423911 + f.blocks.len();
+    h = h * 1315423911 + f.params.len();
+    h = h * 1315423911 + f.next_value;
+    return h & 9223372036854775807;
+}
+
 /// The serialized IR of `f`; its name is the first 8 + len(name) bytes.
 fn iro_icf_bytes(f: IrFunction) -> Vec<i64> {
     var b: AwBuf = awbuf_new();
@@ -11810,22 +11880,24 @@ fn iro_icf_same(a: &Vec<i64>, ao: i64, b: &Vec<i64>, bo: i64) -> bool {
 /// parameter and value counts) with another are serialized.
 pub fn iro_fold_identical(module: &mut IrModule) -> i64 {
     var n: i64 = module.functions.len();
-    var sigs: Vec<str> = Vec::new();
+    var sigs: Vec<i64> = Vec::new();
     var counts: i64 = HashMap_new();
     var i: i64 = 0;
     while i < n {
         var f: IrFunction = module.functions.get(i).func;
-        var sig: str = "";
+        var sig: i64 = -1;
         if iro_icf_candidate(module, &f, i) {
-            sig = int_to_str(f.insts.len()) + "/" + int_to_str(f.blocks.len()) + "/" + int_to_str(f.params.len()) + "/" + int_to_str(f.next_value);
-            HashMap_insert(counts, sig, HashMap_get(counts, sig) + 1);
+            sig = iro_icf_signature(&f);
+            HashMap_insert_i(counts, sig, HashMap_get_i(counts, sig) + 1);
         }
         sigs.push(sig);
         i = i + 1;
     }
-    // per body: "signature#hash" -> group + 1; a group lists the distinct
-    // bodies seen under that key (function indexes), the first of each the
-    // copy calls go to. CN39 (Dec 2): a member's bytes are serialized again
+    // per body: numeric "signature xor hash" -> group + 1; a group lists the
+    // distinct bodies seen under that key (function indexes), the first of each
+    // the copy calls go to. Numeric buckets avoid one signature/key string per
+    // candidate. Every match still compares exact bytes, so either hash may
+    // collide safely. CN39 (Dec 2): a member's bytes are serialized again
     // when a later body has its key, not kept: keeping every candidate's
     // bytes (one i64 per byte) was 0.9 GB of a 25k-line program's 1.6 GB
     // peak. No function changes before the calls are redirected below, so
@@ -11839,16 +11911,16 @@ pub fn iro_fold_identical(module: &mut IrModule) -> i64 {
     while i < n {
         var by: Vec<i64> = Vec::new();
         var to: i64 = 0 - 1;
-        var sg: str = sigs.get(i);
-        if str_len(sg) > 0 && HashMap_get(counts, sg) >= 2 {
+        var sg: i64 = sigs.get(i);
+        if sg >= 0 && HashMap_get_i(counts, sg) >= 2 {
             var nm: str = module.functions.get(i).name;
             by = iro_icf_bytes(module.functions.get(i).func);
             var skip: i64 = 8 + str_len(nm);
             skips.set(i, skip);
-            var key: str = sg + "#" + int_to_str(iro_icf_hash(&by, skip));
-            var slot: i64 = HashMap_get(keys, key) - 1;
+            var key: i64 = iro_icf_hash(&by, skip) ^ sg;
+            var slot: i64 = HashMap_get_i(keys, key) - 1;
             if slot < 0 {
-                HashMap_insert(keys, key, groups.len() + 1);
+                HashMap_insert_i(keys, key, groups.len() + 1);
                 var g0: Vec<i64> = Vec::new();
                 g0.push(i);
                 groups.push(g0);

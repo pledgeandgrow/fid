@@ -1,0 +1,165 @@
+// MM42-MM45: local optimizer rewrites preserve IR ownership and metadata.
+// Expected output:
+// fold: payload replaced once
+// ids and lookup: unchanged
+// metadata: retained
+// traps: not folded
+// workers: 400
+use core;
+use compiler::ast;
+use compiler::ir;
+use compiler::iropt;
+
+fn folded_worker() -> i64 {
+    var ok: i64 = 0;
+    var n: i64 = 0;
+    while n < 100 {
+        var f: IrFunction = IrFunction_new("worker", IrType::I64);
+        var a: i64 = IrFunction_emit(&mut f, Inst::ConstInt(20, IrType::I64));
+        var b: i64 = IrFunction_emit(&mut f, Inst::ConstInt(22, IrType::I64));
+        var sum: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Add, a, b, IrType::I64));
+        if iro_fold_in_place(&mut f) {
+            match IrFunction_get_inst(&f, sum) {
+                OptInst::Some(inst) => {
+                    match inst {
+                        Inst::ConstInt(v, _) => {
+                            if v == 42 {
+                                ok = ok + 1;
+                            }
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptInst::None => {
+                }
+            }
+        }
+        n = n + 1;
+    }
+    return ok;
+}
+
+fn main() -> i64 {
+    var f: IrFunction = IrFunction_new("main", IrType::I64);
+    var a: i64 = IrFunction_emit(&mut f, Inst::ConstInt(6, IrType::I64));
+    var b: i64 = IrFunction_emit(&mut f, Inst::ConstInt(7, IrType::I64));
+    var sum: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Mul, a, b, IrType::I64));
+    match IrFunction_get_meta(&f, sum) {
+        OptValueMeta::Some(m0) => {
+            var marked: ValueMeta = m0;
+            marked.source_line = OptU64::Some(77);
+            marked.is_linear = true;
+            IrFunction_set_meta(&mut f, sum, marked);
+        }
+        OptValueMeta::None => {
+            println("missing metadata before fold");
+            return 1;
+        }
+    }
+    var next_before: i64 = f.next_value;
+    var at_before: i64 = f.inst_at.get(sum);
+    var block_len_before: i64 = f.blocks.get(0).instructions.len();
+    if !iro_fold_in_place(&mut f) || iro_fold_in_place(&mut f) {
+        println("fold was not exactly one change");
+        return 1;
+    }
+    match IrFunction_get_inst(&f, sum) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::ConstInt(v, _) => {
+                    if v != 42 {
+                        println("wrong folded value");
+                        return 1;
+                    }
+                }
+                _ => {
+                    println("wrong replacement payload");
+                    return 1;
+                }
+            }
+        }
+        OptInst::None => {
+            println("folded instruction disappeared");
+            return 1;
+        }
+    }
+    println("fold: payload replaced once");
+
+    if f.next_value != next_before || f.inst_at.get(sum) != at_before
+            || f.blocks.get(0).instructions.len() != block_len_before
+            || f.blocks.get(0).instructions.get(2) != sum {
+        println("local rewrite changed an id or lookup");
+        return 1;
+    }
+    println("ids and lookup: unchanged");
+
+    match IrFunction_get_meta(&f, sum) {
+        OptValueMeta::Some(m1) => {
+            if m1.source_line != OptU64::Some(77) || !m1.is_linear
+                    || !ir_type_eq(m1.ty, IrType::I64) {
+                println("local rewrite dropped metadata");
+                return 1;
+            }
+        }
+        OptValueMeta::None => {
+            println("local rewrite dropped the whole meta");
+            return 1;
+        }
+    }
+    println("metadata: retained");
+
+    var huge: i64 = IrFunction_emit(&mut f, Inst::ConstInt(9223372036854775807, IrType::I64));
+    var one: i64 = IrFunction_emit(&mut f, Inst::ConstInt(1, IrType::I64));
+    var over: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Add, huge, one, IrType::I64));
+    var zero: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    var div: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Div, a, zero, IrType::I64));
+    if iro_fold_in_place(&mut f) {
+        println("overflow or division trap folded");
+        return 1;
+    }
+    match IrFunction_get_inst(&f, over) {
+        OptInst::Some(oi) => {
+            match oi {
+                Inst::BinOp(_, _, _, _) => {
+                }
+                _ => {
+                    println("overflow changed");
+                    return 1;
+                }
+            }
+        }
+        OptInst::None => {
+            println("overflow disappeared");
+            return 1;
+        }
+    }
+    match IrFunction_get_inst(&f, div) {
+        OptInst::Some(di) => {
+            match di {
+                Inst::BinOp(_, _, _, _) => {
+                }
+                _ => {
+                    println("division changed");
+                    return 1;
+                }
+            }
+        }
+        OptInst::None => {
+            println("division disappeared");
+            return 1;
+        }
+    }
+    println("traps: not folded");
+
+    val t0 = spawn folded_worker();
+    val t1 = spawn folded_worker();
+    val t2 = spawn folded_worker();
+    val t3 = spawn folded_worker();
+    var total: i64 = (await t0) + (await t1) + (await t2) + (await t3);
+    println("workers: " + int_to_str(total));
+    if total != 400 {
+        return 1;
+    }
+    return 0;
+}

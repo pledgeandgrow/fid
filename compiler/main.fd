@@ -40,7 +40,10 @@ use compiler::ark;
 use compiler::debugger;
 use compiler::cparser;
 use compiler::iropt;
+use compiler::iropt_me;
 use compiler::nat_ir;
+use compiler::nat_cuda;
+use compiler::nat_opencl;
 use compiler::rules;
 use compiler::checks;
 use compiler::irverify;
@@ -513,6 +516,7 @@ fn apply_fid_opt(n: i64, start: i64) -> bool {
     val lvl: str = get_flag_value(n, start, "--fid-opt", "fast");
     set_c_no_prune(false);
     if lvl == "fast" {
+        apply_inline_limits(n, start);
         return true;
     }
     if lvl == "off" {
@@ -521,18 +525,70 @@ fn apply_fid_opt(n: i64, start: i64) -> bool {
             return false;
         }
         set_c_no_prune(true);
+        apply_inline_limits(n, start);
         return true;
     }
     if lvl == "size" {
         set_c_size(true);
+        apply_inline_limits(n, start);
         return true;
     }
     if lvl == "aggressive" {
         set_c_iropt(true);
+        apply_inline_limits(n, start);
         return true;
     }
     eprint_str("error: --fid-opt " + lvl + ": the levels are off, fast, size and aggressive\n");
     return false;
+}
+
+/// ME20: `--fid-inline-limits <max,once,caller,sites,flat,bonus,growth,growmin,slack>`
+/// overrides inline2's limits (IME_INLINE_MAX etc.). Each field is optional;
+/// unset fields keep their defaults or FID_INLINE2_LIMITS env values.
+/// Example: --fid-inline-limits max=100,once=800,growth=60
+fn apply_inline_limits(n: i64, start: i64) {
+    var raw: str = get_flag_value(n, start, "--fid-inline-limits", "");
+    if str_len(raw) == 0 {
+        return;
+    }
+    var list: str = "," + raw + ",";
+    var max: i64 = inline_lim_get(list, "max");
+    var once: i64 = inline_lim_get(list, "once");
+    var caller: i64 = inline_lim_get(list, "caller");
+    var sites: i64 = inline_lim_get(list, "sites");
+    var flat: i64 = inline_lim_get(list, "flat");
+    var bonus: i64 = inline_lim_get(list, "bonus");
+    var growpct: i64 = inline_lim_get(list, "growth");
+    var growmin: i64 = inline_lim_get(list, "growmin");
+    var slack: i64 = inline_lim_get(list, "slack");
+    ime_inline_limits_set(max, once, caller, sites, flat, bonus, growpct, growmin, slack);
+}
+
+/// Parse a single "key=value" limit from a comma-separated list.
+/// Returns -1 when not found.
+fn inline_lim_get(list: str, key: str) -> i64 {
+    var at: i64 = str_find(list, "," + key + "=");
+    if at < 0 {
+        return -1;
+    }
+    var i: i64 = at + str_len(key) + 2;
+    var v: i64 = 0;
+    var nd: i64 = 0;
+    var go: bool = true;
+    while go && i < str_len(list) {
+        var c: i64 = str_byte_at(list, i);
+        if c >= 48 && c <= 57 {
+            v = v * 10 + (c - 48);
+            nd = nd + 1;
+            i = i + 1;
+        } else {
+            go = false;
+        }
+    }
+    if nd == 0 {
+        return -1;
+    }
+    return v;
 }
 
 // --- OM75: panic detail ------------------------------------------------------
@@ -604,7 +660,7 @@ fn c_mode_check(n: i64, start: i64) {
 /// tests/tooling/fc69-flag-table-check.sh fails when a flag read in
 /// compiler/*.fd is missing here: add it when adding a flag.
 fn fid_known_flags() -> str {
-    val flags: str = "," + "--against,--all,--alloc,--allow-untranslated,--arch,--author," + "--backends,--bare,--base,--bin,--binary,--boot,--borrowck,--branch," + "--caps,--cc-opt,--check,--checked-alloc,--cmd,--coff,--coverage," + "--cpu,--cpu-limit,--crash-file,--crash-report,--dap,--debug,--description," + "--dev,--dev-deps,--dry-run,--dump-mir,--echo,--edition,--elf,--emit," + "--emit-only,--entry,--expect,--explain,--export,--fail,--fail-under," + "--fails,--fast,--fast-alloc,--feature,--features,--files,--filter," + "--flag,--fn,--format,--from,--fdo-profile,--fuzz,--fuzz-cov,--fuzz-cov-std," + "--fuzz-maxlen,--fuzz-seed,--fuzz-std,--generics,--git,--help,--inc,--interval," + "--ir-cache,--iropt,--jobs,--json,--leaks,--lib,--license,--link," + "--load,--locked,--lto,--macho,--match,--max-mem,--max-memory," + "--max-recursion,--max-steps,--mem,--mid-end,--nat,--native," + "--native-only,--no-cache,--no-dev,--no-fncache,--no-irocache," + "--no-opt,--no-pass,--no-pie,--no-timeout,--no-workspace,--obj," + "--output,--package,--path,--perf,--pid,--pipeline,--pie,--port,--profile," + "--profile-use,--raw,--real-clock,--record,--reduce,--release," + "--relink,--remarks,--row,--run,--save-ir,--seconds,--seed-store," + "--seeds,--server,--shared,--size,--smt,--source,--stages,--stats,--stdlib," + "--steps,--strict,--tag,--target,--text,--time,--timeout,--trace," + "--trace-spans,--uefi,--undo,--until,--update,--validate,--verbose," + "--version,--via-c,--wat,--write," + "--fid-opt,--panic,--reach,--reach-all,--missed,";
+    val flags: str = "," + "--against,--all,--alloc,--allow-untranslated,--arch,--author," + "--backends,--bare,--base,--bin,--binary,--boot,--borrowck,--branch," + "--caps,--cc-opt,--check,--checked-alloc,--cmd,--coff,--coverage," + "--cpu,--cpu-limit,--crash-file,--crash-report,--dap,--debug,--description," + "--dev,--dev-deps,--dry-run,--dump-mir,--echo,--edition,--elf,--emit," + "--emit-only,--entry,--expect,--explain,--export,--fail,--fail-under," + "--fails,--fast,--fast-alloc,--feature,--features,--files,--filter," + "--flag,--fn,--format,--from,--fdo-profile,--fid-inline-limits,--fuzz,--fuzz-cov,--fuzz-cov-std," + "--fuzz-maxlen,--fuzz-seed,--fuzz-std,--generics,--git,--help,--icf,--inc,--interval," + "--ir-cache,--iropt,--jobs,--json,--leaks,--lib,--license,--link," + "--load,--locked,--lto,--macho,--match,--max-mem,--max-memory," + "--max-recursion,--max-steps,--mem,--mid-end,--nat,--native," + "--native-only,--no-cache,--no-dev,--no-fncache,--no-irocache," + "--no-opt,--no-pass,--no-pie,--no-timeout,--no-workspace,--obj," + "--output,--package,--path,--perf,--pid,--pipeline,--pie,--port,--profile," + "--profile-use,--raw,--real-clock,--record,--reduce,--release," + "--relink,--remarks,--row,--run,--save-ir,--seconds,--seed-store," + "--seeds,--server,--shared,--size,--smt,--source,--stages,--stats,--stdlib," + "--steps,--strict,--tag,--target,--text,--time,--timeout,--trace," + "--trace-spans,--uefi,--undo,--until,--update,--validate,--verbose," + "--version,--via-c,--wat,--write," + "--fid-opt,--panic,--reach,--reach-all,--missed,";
     return flags;
 }
 
@@ -6556,7 +6612,7 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
         set_time_on();
     }
     if start + 2 > n {
-        print("Usage: fid ccompile <file.fd> [-o output.exe] [--target <triple>] [--trace] [--leaks] [--mem] [--checked-alloc] [--max-mem <bytes[K|M|G]>] [--cpu-limit <seconds>]\n");
+        print("Usage: fid ccompile <file.fd> [-o output.exe] [--target <triple>] [--trace] [--leaks] [--mem] [--checked-alloc] [--max-mem <bytes[K|M|G]>] [--cpu-limit <seconds>] [--cc-opt <0|1|2|3|s>] [--iropt|--no-iropt] [--fdo-profile <file>] [--size|--debug|--release] [--lto] [-g]\n");
         return 1;
     }
 
@@ -7024,6 +7080,11 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
             }
             var gcc_opt: str = "-O" + cc_opt;
             var cl_opt: str = "/O2";
+            // --lto: link-time optimization at compile and link time
+            if has_flag(n, start, "--lto") {
+                gcc_opt = gcc_opt + " -flto";
+                cl_opt = cl_opt + " /LTCG";
+            }
             if cc_opt == "0" {
                 cl_opt = "/Od";
             }
@@ -7035,7 +7096,7 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
                 if is_cl {
                     if cc_march == "x86-64-v3" {
                         cl_opt = cl_opt + " /arch:AVX2";
-                    } else if cc_march == "x86-64-v4" {
+                    } else if cc_march == "x86-64-v4" || cc_march == "x86-64-v5" {
                         cl_opt = cl_opt + " /arch:AVX512";
                     }
                 } else if is_tcc {
@@ -7122,6 +7183,15 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
                 } else {
                     extra_libs = extra_libs + " -Wl,--gc-sections";
                     gc_note = "function and data sections, -Wl,--gc-sections (" + cc + ")";
+                // --icf: identical code folding (--cpu x86-64-v5). Safe folding
+                // keeps identical functions merged; folding __p_fns would give
+                // two functions one address, which breaks panic trace
+                // attribution (they share an address but have different
+                // names). Only fold functions not in __p_fns.
+                if has_flag(n, start, "--icf") {
+                    extra_libs = extra_libs + " -Wl,--icf=safe";
+                    gc_note = gc_note + ", identical-code folding (-Wl,--icf=safe)";
+                }
                 }
             }
             // OM58: --size also drops the symbol table (-s), unless the
@@ -7208,6 +7278,10 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
                 if str_len(fdo_profile) > 0 {
                     art_cpu = art_cpu + " fdo-profile=" + fdo_profile;
                 }
+                // --lto changes codegen and link flags; keep it in the key.
+                if has_flag(n, start, "--lto") {
+                    art_cpu = art_cpu + " lto=1";
+                }
                 // VF12/OM59: reproducibility changes the command environment
                 // and, for PE/MSVC linkers, the flags. A cached default build
                 // must not satisfy FIDES_NO_REPRO=1 or another explicit epoch.
@@ -7217,6 +7291,11 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
                     art_cpu = art_cpu + " repro=0";
                 }
                 art_cpu = art_cpu + " epoch=" + env_or_empty("SOURCE_DATE_EPOCH");
+                // LTO changes the C compiler and linker flags; keep it in
+                // the cache key so LTO and non-LTO builds don't collide.
+                if has_flag(n, start, "--lto") {
+                    art_cpu = art_cpu + " lto=1";
+                }
                 art_path = inc_artifact_path(output, inc_canon_hash(c_code), cc, cc_opt + " " + target + extra_libs + " " + env_or_empty("FIDES_CFLAGS") + art_cpu + lim_defs);
                 if inc_artifact_get(art_path, output) {
                     // BG36: the copy is a new file without the execute bit
@@ -10553,6 +10632,10 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
             g_cfg_arch = "riscv64";
         } else if str_starts_with(target, "thumb") {
             g_cfg_arch = "arm";
+        } else if str_starts_with(target, "cuda") {
+            g_cfg_arch = "cuda";
+        } else if str_starts_with(target, "opencl") {
+            g_cfg_arch = "opencl";
         } else if nat_arch == nat_target_arch("x86_64") {
             g_cfg_arch = "x86_64";
         } else {
@@ -10797,6 +10880,10 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                     nat_res = nat_generate_pe(nat_mod);
                 } else if nat_mac {
                     nat_res = nat_generate_macho(nat_mod, nat_arch);
+                } else if g_cfg_arch == "cuda" {
+                    nat_res = nat_generate_cuda(nat_mod);
+                } else if g_cfg_arch == "opencl" {
+                    nat_res = nat_generate_opencl(nat_mod);
                 } else {
                     nat_res = nat_generate_elf(nat_mod, nat_arch);
                 }

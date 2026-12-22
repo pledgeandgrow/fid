@@ -24,6 +24,11 @@ enter cache or dependency keys.
 
 1. Open and close a window in the same serial compiler phase. Nested windows
    refuse to open; runtimes without marks return the ordinary fallback.
+   `g_fna_lock` serializes every global-state operation. While a window is open,
+   another thread receives the fallback instead of sharing its allocator mark.
+   After closure, the pending-result count keeps the hold block reserved until
+   every `fn_arena_take_*` has consumed its result; only then may another window
+   reset it. `fn_arena_close` also requires an empty pending count.
 2. Work inside the window must not mutate global containers or containers owned
    by the caller. In particular, instance-registration and cache tables stay
    outside the window.

@@ -1275,11 +1275,16 @@ pub fn ir_irfunc(r: &mut ArBuf) -> IrFunction {
 pub struct IrcEntry {
     pub key: i64,
     pub name: str,
+    // Newly lowered records own bytes. Records loaded from a file instead use
+    // off/len in g_irc_buf and leave bytes empty (off = -1 selects owned).
     pub bytes: Vec<i64>,
+    pub off: i64,
+    pub len: i64,
 }
 pub fn IrcEntry_new(k: i64, n: str, b: Vec<i64>) -> IrcEntry {
+    var len: i64 = b.len();
     return IrcEntry {
-        key: k, name: n, bytes: b
+        key: k, name: n, bytes: b, off: -1, len: len
     };
 }
 
@@ -1287,6 +1292,8 @@ pub var g_irc_on: bool = false;
 pub var g_irc_path: str = "";
 pub var g_irc_salt: i64 = 0;
 pub var g_irc_old: Vec<IrcEntry> = Vec::new();
+/// One owner of every file-backed old payload; entries refer to its offsets.
+pub var g_irc_buf: Vec<i64> = Vec::new();
 pub var g_irc_ix: i64 = 0;
 pub var g_irc_new: Vec<IrcEntry> = Vec::new();
 pub var g_irc_hits: i64 = 0;
@@ -1309,6 +1316,60 @@ fn irc_hash_bytes(v: Vec<i64>) -> i64 {
         i = i + 1;
     }
     return h;
+}
+
+fn irc_slice_valid(buf_len: i64, off: i64, len: i64) -> bool {
+    return off >= 0 && len >= 0 && off <= buf_len && len <= buf_len - off;
+}
+
+@wrapping
+fn irc_hash_range(v: &Vec<i64>, off: i64, len: i64) -> i64 {
+    var h: i64 = 1469598103934665603;
+    var i: i64 = 0;
+    while i < len {
+        h = (h ^ v.get(off + i)) * 1099511628211;
+        i = i + 1;
+    }
+    return h;
+}
+
+/// Payload size without copying a file-backed entry. Invalid slices are empty.
+pub fn irc_entry_payload_len(e: &IrcEntry) -> i64 {
+    if e.off == -1 {
+        return e.bytes.len();
+    }
+    if !irc_slice_valid(g_irc_buf.len(), e.off, e.len) {
+        return 0;
+    }
+    return e.len;
+}
+
+/// Materialize one payload for the deserializer. Old entries share g_irc_buf
+/// until this point; the returned vector is independently owned by the caller.
+pub fn irc_entry_copy_payload(e: &IrcEntry) -> Vec<i64> {
+    if e.off == -1 {
+        return e.bytes;
+    }
+    var out: Vec<i64> = Vec::new();
+    if !irc_slice_valid(g_irc_buf.len(), e.off, e.len) {
+        return out;
+    }
+    var i: i64 = 0;
+    while i < e.len {
+        out.push(g_irc_buf.get(e.off + i));
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn irc_entry_payload_hash(e: &IrcEntry) -> i64 {
+    if e.off == -1 {
+        return irc_hash_bytes(e.bytes);
+    }
+    if !irc_slice_valid(g_irc_buf.len(), e.off, e.len) {
+        return 0;
+    }
+    return irc_hash_range(&g_irc_buf, e.off, e.len);
 }
 
 /// Signature-only hash of one Func (params + ret + flags — NOT the body).
@@ -1415,24 +1476,47 @@ pub fn irc_fn_key(f: Func) -> i64 {
 }
 
 fn irc_rentry(r: &mut ArBuf) -> IrcEntry {
-    var e: IrcEntry = IrcEntry_new(ar_i64(r), ar_str(r), Vec::new());
-    e.bytes = ir_bytes(r);
+    var key: i64 = ar_i64(r);
+    var name: str = ar_str(r);
+    var len: i64 = ar_i64(r);
+    var e: IrcEntry = IrcEntry_new(key, name, Vec::new());
+    if !r.ok || !irc_slice_valid(r.v.len(), r.pos, len) {
+        r.ok = false;
+        return e;
+    }
+    e.off = r.pos;
+    e.len = len;
+    var payload_hash: i64 = irc_hash_range(&r.v, e.off, e.len);
+    r.pos = r.pos + len;
     var chk: i64 = ar_i64(r);
-    if r.ok && chk != (irc_hash_bytes(e.bytes) ^ e.key) {
+    if r.ok && chk != (payload_hash ^ e.key) {
         r.ok = false;
     }
     return e;
 }
 
-fn irc_wentry(b: &mut AwBuf, e: IrcEntry) {
+fn irc_wentry(b: &mut AwBuf, e: &IrcEntry) {
     aw_i64(b, e.key);
     aw_str(b, e.name);
-    iw_bytes(b, e.bytes);
+    var len: i64 = irc_entry_payload_len(e);
+    aw_i64(b, len);
+    var i: i64 = 0;
+    if e.off == -1 {
+        while i < len {
+            aw_u8(b, e.bytes.get(i));
+            i = i + 1;
+        }
+    } else {
+        while i < len {
+            aw_u8(b, g_irc_buf.get(e.off + i));
+            i = i + 1;
+        }
+    }
     // ver 3: a check word per entry (the hash of its bytes ^ its key), as
     // the mecache has — a torn or damaged file (two fid processes writing
     // the same TEMP file) stops loading at the first bad entry instead of
     // replaying silently wrong IR
-    aw_i64(b, irc_hash_bytes(e.bytes) ^ e.key);
+    aw_i64(b, irc_entry_payload_hash(e) ^ e.key);
 }
 
 /// Where the lowered-IR cache lives, or "" when it is off. Off by
@@ -1497,6 +1581,7 @@ pub fn irc_begin(program: Program, pruned: bool) {
     g_irc_hits = 0;
     g_irc_salt = irc_salt(program);
     g_irc_old = Vec::new();
+    g_irc_buf = Vec::new();
     g_irc_new = Vec::new();
     g_irc_ix = HashMap_new();
     // SP8: no file, `fid serve`'s memory (g_irc_mem): the last build's
@@ -1516,20 +1601,18 @@ pub fn irc_begin(program: Program, pruned: bool) {
     if p_file_exists(path) == 0 {
         return;
     }
-    var vb: Vec<i64> = p_file_read_bytes(path);
-    if vb.len() < 32 {
+    g_irc_buf = p_file_read_bytes(path);
+    if g_irc_buf.len() < 32 {
         return;
     }
-    var r: ArBuf = arbuf_new(vb);
-    var magic: i64 = ar_i64(&mut r);
-    var ver: i64 = ar_i64(&mut r);
-    var salt: i64 = ar_i64(&mut r);
+    var r: ArBuf = arbuf_new(g_irc_buf);
+    if !ar_cache_header(&mut r, CACHE_IR_MAGIC, CACHE_IR_VERSION, g_irc_salt) {
+        g_irc_buf = Vec::new();
+        return;
+    }
     var count: i64 = ar_i64(&mut r);
     // ver 2 (SP13): byte buffers one byte per byte (iw_bytes); ver 3:
     // a check word after each entry; ver 4 (DB4): IrFunction.dbg_locals
-    if magic != 5062211 || ver != 4 || salt != g_irc_salt {
-        return;
-    }
     var i: i64 = 0;
     while i < count {
         var e: IrcEntry = irc_rentry(&mut r);
@@ -1551,9 +1634,12 @@ pub fn irc_lookup(key: i64, name: str) -> Vec<i64> {
         return Vec::new();
     }
     var e: IrcEntry = g_irc_old.get(at - 1);
+    if e.name != name {
+        return Vec::new();
+    }
     g_irc_new.push(e);
     g_irc_hits = g_irc_hits + 1;
-    return e.bytes;
+    return irc_entry_copy_payload(&e);
 }
 
 /// Record a just-lowered function for the finish write. `spawned` holds
@@ -1671,13 +1757,12 @@ pub fn irc_finish() {
         return;
     }
     var b: AwBuf = awbuf_new();
-    aw_i64(&mut b, 5062211);
-    aw_i64(&mut b, 4);
-    aw_i64(&mut b, g_irc_salt);
+    aw_cache_header(&mut b, CACHE_IR_MAGIC, CACHE_IR_VERSION, g_irc_salt);
     aw_i64(&mut b, g_irc_new.len());
     var i: i64 = 0;
     while i < g_irc_new.len() {
-        irc_wentry(&mut b, g_irc_new.get(i));
+        var e: IrcEntry = g_irc_new.get(i);
+        irc_wentry(&mut b, &e);
         i = i + 1;
     }
     p_file_write_vec(g_irc_path, awbuf_bytes(&b));
@@ -1721,8 +1806,8 @@ pub fn irc_finish() {
 
 pub const MEC_RULES: i64 = 1;
 pub const MEC_EGRAPH: i64 = 2;
-const MEC_MAGIC: i64 = 0x3143454D;
-const MEC_VERSION: i64 = 1;
+const MEC_MAGIC: i64 = CACHE_MEC_MAGIC;
+const MEC_VERSION: i64 = CACHE_MEC_VERSION;
 const MEC_MAX_ENTRIES: i64 = 20000;
 
 pub struct MecEntry {
@@ -2396,13 +2481,10 @@ fn mec_load(path: str) {
         return;
     }
     var r: ArBuf = arbuf_new(vb);
-    var magic: i64 = mec_rd(&mut r);
-    var ver: i64 = mec_rd(&mut r);
-    var salt: i64 = mec_rd(&mut r);
-    var count: i64 = mec_rd(&mut r);
-    if !r.ok || magic != MEC_MAGIC || ver != MEC_VERSION || salt != inc_compiler_hash() {
+    if !ar_cache_header(&mut r, MEC_MAGIC, MEC_VERSION, inc_compiler_hash()) {
         return;
     }
+    var count: i64 = ar_i64(&mut r);
     var i: i64 = 0;
     while i < count && i < MEC_MAX_ENTRIES {
         var e: MecEntry = mec_rentry(&mut r);
@@ -2850,9 +2932,7 @@ fn mec_keep(keep: &mut Vec<MecEntry>, seen: i64, e: MecEntry) {
 
 fn mec_write(keep: &Vec<MecEntry>) {
     var b: AwBuf = awbuf_new();
-    aw_i64(&mut b, MEC_MAGIC);
-    aw_i64(&mut b, MEC_VERSION);
-    aw_i64(&mut b, inc_compiler_hash());
+    aw_cache_header(&mut b, MEC_MAGIC, MEC_VERSION, inc_compiler_hash());
     aw_i64(&mut b, keep.len());
     var i: i64 = 0;
     while i < keep.len() {
@@ -2968,8 +3048,8 @@ pub fn mec_finish() {
 // tests/tooling/irocache-check.sh checks all of it.
 
 pub const MEC_IROPT: i64 = 3;
-const IMC_MAGIC: i64 = 0x31434D49;
-const IMC_VERSION: i64 = 2;
+const IMC_MAGIC: i64 = CACHE_IMC_MAGIC;
+const IMC_VERSION: i64 = CACHE_IMC_VERSION;
 const IMC_MAX_ENTRIES: i64 = 20000;
 // CS8: 64 -> 256 MiB: compiler-scale optimized IR overflowed the cap, so
 // the write evicted a fixed tail of entries and those functions missed on
@@ -3147,13 +3227,10 @@ fn imc_parse(vb: Vec<i64>) {
         return;
     }
     var r: ArBuf = arbuf_new(vb);
-    var magic: i64 = mec_rd(&mut r);
-    var ver: i64 = mec_rd(&mut r);
-    var salt: i64 = mec_rd(&mut r);
-    var count: i64 = mec_rd(&mut r);
-    if !r.ok || magic != IMC_MAGIC || ver != IMC_VERSION || salt != inc_compiler_hash() {
+    if !ar_cache_header(&mut r, IMC_MAGIC, IMC_VERSION, inc_compiler_hash()) {
         return;
     }
+    var count: i64 = mec_rd(&mut r);
     var i: i64 = 0;
     while i < count && i < IMC_MAX_ENTRIES {
         var key: i64 = mec_rd(&mut r);
@@ -3408,9 +3485,7 @@ pub fn imc_finish() {
     if total < 32000000 {
         var buf: Vec<i64> = g_imc_buf;
         var b: AwBuf = awbuf_new();
-        aw_i64(&mut b, IMC_MAGIC);
-        aw_i64(&mut b, IMC_VERSION);
-        aw_i64(&mut b, inc_compiler_hash());
+        aw_cache_header(&mut b, IMC_MAGIC, IMC_VERSION, inc_compiler_hash());
         aw_i64(&mut b, keep.len());
         i = 0;
         while i < keep.len() {

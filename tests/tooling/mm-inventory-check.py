@@ -190,14 +190,14 @@ def main():
     for needle in ["fn c_reach_keep_set", "FID_C_REACH", "FID_C_REGISTER_ALL"]:
         need(compiler, needle, "compiler/compiler.fd", errors)
     need(mainfd, "fn lw_keep_set", "compiler/main.fd", errors)
-    for needle in ["pub fn ir_dfe_root", "fn ir_data_named_fns"]:
+    for needle in ["pub fn ir_dfe_root", "fn ir_data_named_fns", "pub fn ir_generated_body_callees"]:
         need(ir, needle, "compiler/ir.fd", errors)
     for needle in [
         "fn cg_live_graph",
         "fn cg_is_live",
         "fn cg_runtime_root",
         "fn cg_reach_audit",
-        "fn cg_fast_body_callees",
+        "ir_generated_body_callees(why_caller)",
         "var g_c_file: bool = true;",
         "var g_c_env: bool = true;",
         "cg_read_prune_env",

@@ -160,6 +160,30 @@ hit(s), P parsed, S saved`. Check: `tests/tooling/cb1-impcache-check.sh`
 (fixture `tests/projects/cb1_impcache`; `TIME=1` also times `fid check
 compiler/main.fd` cold and warm).
 
+## Lowered per-function IR cache (MM62)
+
+`FID_IRCACHE=<file>` reuses lowered `IrFunction` records keyed by the whole
+function AST and a declaration/environment salt. `auto` selects separate
+pruned and full-build files; it is otherwise off by default. A hit replays the
+function's spawned helpers and ownership types and re-interns module strings.
+`FID_IRCACHE_STATS=1` reports hits and records.
+
+MM62 separates a cache entry's identity from its payload ownership. Newly
+lowered entries own their byte vectors. Entries read from disk instead retain
+`(off, len)` into one `g_irc_buf` owner, leaving their per-entry vector empty.
+The reader validates ranges and entry check words before exposing the slice.
+A hit copies only the requested payload for deserialization; rewriting used
+entries streams backed and owned payloads directly into the new artifact.
+Consequently loading and rewriting no longer allocate one duplicate vector
+per old function. The serialized schema and cache keys are unchanged.
+
+`tests/tooling/mm_incremental_unit.fd` checks both representations and slice
+validation. `tests/tooling/mm-incremental-check.sh` checks all native execution
+modes, leak instrumentation, cold/warm/repeat/off byte parity, deterministic
+cache rewrites, unrelated hits after a one-body edit, and malformed artifact
+fallback. Whole-artifact output buffers and full IR deserialization remain;
+this is not yet lazy or memory-mapped compilation.
+
 ## `fid serve`: a long-lived compiler
 
 `fid serve` keeps the parsed standard library, the merged native runtime and
