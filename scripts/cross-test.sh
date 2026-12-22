@@ -178,6 +178,10 @@ else
     case "$b" in *_fail.fd|*_fail2.fd) continue ;; esac
     if [[ "$b" =~ $skip_re ]]; then continue; fi
     if head -3 "$f" | grep -qE '^[[:space:]]*//[[:space:]]*expect-error[[:space:]]*:'; then continue; fi
+    # A file for `fid test` contains test_* functions and deliberately has no
+    # entry point. The Rust harness discovers those tests; this script compares
+    # executable programs, so leave them out instead of building a missing main.
+    if ! grep -qE '^[[:space:]]*(pub[[:space:]]+)?fn[[:space:]]+main[[:space:]]*\(' "$f"; then continue; fi
     TESTS+=("$f")
   done
 fi
