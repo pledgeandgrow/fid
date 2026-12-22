@@ -20067,7 +20067,7 @@ pub fn nat_graphcolor_unit(arch: i64, lo: &Vec<i64>, hi: &Vec<i64>, weight: &Vec
 /// the interference graph from the live ranges (lo/hi as positions, segs as
 /// exact per-instruction sets when present), then Chaitin-style
 /// simplify/spill/select: nodes with degree < K are pushed onto a stack;
-/// when all remaining nodes have degree >= K, the one with the worst
+/// when all remaining nodes have degree >= K, the one with the lowest
 /// cost/degree ratio is spilled (removed from the graph, marked for the
 /// frame slot); finally nodes are popped and colored with any register not
 /// used by an already-colored neighbor. Coalesced copy classes (via `crep`
@@ -20125,8 +20125,10 @@ fn ng_graphcolor_assign(g: &NatGen, lo: &Vec<i64>, hi: &Vec<i64>, segs: &Vec<Vec
                     }
                 }
             } else {
-                // hull overlap: intervals [lo, hi]
-                if !(hi.get(i) < lo.get(j) || hi.get(j) < lo.get(i)) {
+                // hull overlap: half-open intervals [lo, hi), matching the
+                // machine positions and the greedy allocator. Ranges that only
+                // touch at a boundary can share one register.
+                if !(hi.get(i) <= lo.get(j) || hi.get(j) <= lo.get(i)) {
                     conf = true;
                 }
             }
@@ -20175,7 +20177,8 @@ fn ng_graphcolor_assign(g: &NatGen, lo: &Vec<i64>, hi: &Vec<i64>, segs: &Vec<Vec
                 picked = i2;
                 break;
             }
-            // spill candidate: maximize cost / (degree + 1)
+            // spill candidate: minimize cost / (degree + 1): spilling a
+            // cheap value costs the generated code the least.
             var cw: i64;
             if weight.len() == nv {
                 cw = weight.get(i2);
@@ -20183,7 +20186,7 @@ fn ng_graphcolor_assign(g: &NatGen, lo: &Vec<i64>, hi: &Vec<i64>, segs: &Vec<Vec
                 cw = hi.get(i2) - lo.get(i2) + 1;
             }
             var ratio: i64 = cw * 1000 / (d + 1);
-            if best_ratio < 0 || ratio > best_ratio {
+            if best_ratio < 0 || ratio < best_ratio {
                 best_ratio = ratio;
                 picked = i2;
             }
@@ -20207,7 +20210,7 @@ fn ng_graphcolor_assign(g: &NatGen, lo: &Vec<i64>, hi: &Vec<i64>, segs: &Vec<Vec
                     cw2 = hi.get(i2) - lo.get(i2) + 1;
                 }
                 var ratio2: i64 = cw2 * 1000 / (deg.get(i2) + 1);
-                if best_ratio < 0 || ratio2 > best_ratio {
+                if best_ratio < 0 || ratio2 < best_ratio {
                     best_ratio = ratio2;
                     picked = i2;
                 }
@@ -20269,8 +20272,18 @@ fn ng_graphcolor_assign(g: &NatGen, lo: &Vec<i64>, hi: &Vec<i64>, segs: &Vec<Vec
         while ni3 < adj.get(v).len() {
             var nb: i64 = adj.get(v).get(ni3);
             var nr: i64 = assign.get(nb);
-            if nr >= 0 && nr < kreg {
-                used.set(nr, 1);
+            if nr >= 0 {
+                // assign holds the architectural register, while used is
+                // indexed by its position in cand. Those are not generally
+                // the same number (especially on AArch64 and RISC-V).
+                var ur: i64 = 0;
+                while ur < kreg {
+                    if cand.get(ur) == nr {
+                        used.set(ur, 1);
+                        break;
+                    }
+                    ur = ur + 1;
+                }
             }
             ni3 = ni3 + 1;
         }
@@ -20325,6 +20338,7 @@ fn ng_graphcolor_assign(g: &NatGen, lo: &Vec<i64>, hi: &Vec<i64>, segs: &Vec<Vec
     while i < nv {
         if lo.get(i) >= 0 && spilled.get(i) != 0 {
             assign.set(i, 0 - 1);
+            n_sp = n_sp + 1;
         }
         i = i + 1;
     }

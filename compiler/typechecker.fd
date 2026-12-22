@@ -20068,6 +20068,22 @@ pub fn TypeChecker_types_compatible(self: &TypeChecker, declared: Type, actual: 
     if str_len(tc_tensor_name(decl)) > 0 && str_len(tc_tensor_name(act)) > 0 && (type_eq(decl, Type::Named("Tensor")) || type_eq(act, Type::Named("Tensor"))) {
         return true;
     }
+    // Symbolic dimensions are bound per call by shapecheck.fd, which also
+    // checks concrete shapes and the result. The ordinary type relation must
+    // not reject [B, D] against [2, 3] before that pass can bind B and D.
+    match decl {
+        Type::ShapedTensor(delem, _) => {
+            match act {
+                Type::ShapedTensor(aelem, _) => {
+                    return TypeChecker_types_compatible(self, box_type_unbox(delem), box_type_unbox(aelem));
+                }
+                _ => {
+                }
+            }
+        }
+        _ => {
+        }
+    }
     // CN43: `T::Item` of a concrete `T` is the type T's impl binds to it;
     // of a type parameter (or `Self` in a trait) it is abstract and matches
     // the same associated type, a type parameter or what is not yet known,
@@ -35654,6 +35670,12 @@ fn TypeChecker_collect_captured_stmts(self: &TypeChecker, stmts: Vec<Stmt>, name
                 TypeChecker_collect_captured_stmts(self, b, names, types);
             }
             Stmt::Loop(b, _) => {
+                TypeChecker_collect_captured_stmts(self, b, names, types);
+            }
+            Stmt::Unsafe(b, _) => {
+                // `unsafe` changes pointer checking, not ownership or thread
+                // safety. A spawned closure still captures the raw pointers
+                // and other non-@send values referenced inside this block.
                 TypeChecker_collect_captured_stmts(self, b, names, types);
             }
             Stmt::Match(e, arms, _) => {

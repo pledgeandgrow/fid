@@ -243,11 +243,11 @@ The default mode is the fast one. Beyond it:
   `VMUL.F64`, `VDIV.F64` through `nat_enc.fd`'s `vfp_dp`/`vfp_mov` instead
   of falling back to `__aeabi_d*` EABI helpers; f64 negation flips the sign
   bit directly.
-- **IR optimizer on by default.** `fid ccompile` runs the Fides mid-end
-  (inlining, DSE, loop vectorization, SLP, range analysis) before C codegen,
-  equivalent to `--iropt`/`FID_C_IROPT=1`. Disable with `--no-iropt` or
-  `FID_C_IROPT=0`. The passes use `FID_IROPT_ON`/`FID_IROPT_OFF` like the
-  native paths.
+- **IR optimizer opt-in on the C path.** By default `fid ccompile` leaves
+  the Fides mid-end off and lets the C compiler optimize. `--iropt`,
+  `FID_C_IROPT=1` or `--fid-opt aggressive` enables it; `--no-iropt` or
+  `FID_C_IROPT=0` explicitly keeps it off. The passes use
+  `FID_IROPT_ON`/`FID_IROPT_OFF` like the native paths.
 - **SSE2 intrinsics on the C path.** `p_simd_add/sub/mul/div/dot/sum/scale`
   use `__builtin_ia32_addpd/subpd/mulpd/divpd` under
   `#if defined(__SSE2__) && defined(__x86_64__)`, processing two f64 lanes

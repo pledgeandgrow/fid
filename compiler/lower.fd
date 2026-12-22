@@ -11308,7 +11308,13 @@ fn Lowerer_spawn_call_ex(self: &mut Lowerer, callee: str, args: Vec<Expr>, vals:
                 EffectSet_add(&mut smeff, Effect::Alloc);
                 var sraw: i64 = Lowerer_emit_inst(self, Inst::Call("p_malloc", sma, lw_ptr_u8(), smeff));
                 var sheap: i64 = Lowerer_emit_inst(self, Inst::BitCast(sraw, lw_ptr_u8(), IrType::Ptr(Box::new(sagg))));
-                Lowerer_emit_inst(self, Inst::StructCopy(sheap, v, sagg));
+                var spawn_src: i64 = v;
+                if k == RC_ARC_VEC || k == RC_ARC_STR {
+                    // rc_dup above counted the thread's owner and made a
+                    // handle copy; transfer those bytes to its heap argument.
+                    spawn_src = nv;
+                }
+                Lowerer_emit_inst(self, Inst::StructCopy(sheap, spawn_src, sagg));
                 // EV6: a struct, enum or tuple holding strings or
                 // collections: they move with it when it is proved unique
                 // and this statement's to give, else the copy gets whole
@@ -11338,7 +11344,7 @@ fn Lowerer_spawn_call_ex(self: &mut Lowerer, callee: str, args: Vec<Expr>, vals:
         }
         tys.push(t);
         irtys.push(irty);
-        copied.push(tid != 0);
+        copied.push(tid != 0 || ((k == RC_ARC_VEC || k == RC_ARC_STR) && !heap_agg));
         heaped.push(heap_agg);
         out.push(nv);
         i = i + 1;
@@ -11778,6 +11784,12 @@ fn Lowerer_spawn_ir_wrapper(self: &mut Lowerer, callee: str, tys: Vec<Type>, pty
             // EV6: what the thread's copy of a struct owns goes with it
             if i < tys.len() && Lowerer_rc_kind(self, tys.get(i)) == RC_MEM {
                 Lowerer_rc_call_mem(self, "__own_drop_", pvals.get(i), tys.get(i));
+            }
+            if i < tys.len() {
+                var hk: i64 = Lowerer_rc_kind(self, tys.get(i));
+                if hk == RC_ARC_VEC || hk == RC_ARC_STR {
+                    Lowerer_rc_drop(self, pvals.get(i), tys.get(i));
+                }
             }
             var fa: Vec<i64> = Vec::new();
             fa.push(Lowerer_emit_inst(self, Inst::BitCast(pvals.get(i), ptys.get(i), lw_ptr_u8())));
@@ -17530,7 +17542,7 @@ pub fn Lowerer_lower_method_call(self: &mut Lowerer, receiver: Box<Expr>, method
                     match Lowerer_lookup_func_ret_type(self, oname + "::" + method) {
                         OptType::Some(drt_ast) => {
                             var drk: i64 = Lowerer_rc_kind(self, drt_ast);
-                            if drk == RC_STR || drk == RC_VEC || drk == RC_MAP || drk == RC_BOX || drk == RC_FN || drk == RC_RCP || drk == RC_ARC || drk == RC_DYN {
+                            if drk == RC_STR || drk == RC_VEC || drk == RC_MAP || drk == RC_BOX || drk == RC_FN || drk == RC_RCP || drk == RC_ARC || drk == RC_ARC_VEC || drk == RC_ARC_STR || drk == RC_DYN {
                                 Lowerer_rc_temp(self, dyn_res, drt_ast);
                             }
                         }
@@ -21785,8 +21797,11 @@ fn Lowerer_lower_call_expr_resolved(self: &mut Lowerer, callee: str, args: Vec<E
                 Lowerer_emit_inst(self, Inst::CallPtr(fn_val, pargs, IrType::Struct(rsn), seff, true));
                 // the caller owns the struct written there (as
                 // Lowerer_rc_note_sret)
-                if self.own_on && Lowerer_rc_kind(self, ret_ast_local) == RC_MEM {
-                    Lowerer_rc_temp(self, rptr, ret_ast_local);
+                if self.own_on {
+                    var srk: i64 = Lowerer_rc_kind(self, ret_ast_local);
+                    if srk == RC_MEM || srk == RC_ARC_VEC || srk == RC_ARC_STR {
+                        Lowerer_rc_temp(self, rptr, ret_ast_local);
+                    }
                 }
                 return rptr;
             }
@@ -21814,7 +21829,7 @@ fn Lowerer_lower_call_expr_resolved(self: &mut Lowerer, callee: str, args: Vec<E
         // statement (as Lowerer_rc_note_call for a direct call)
         if self.own_on {
             var prk: i64 = Lowerer_rc_kind(self, ret_ast_local);
-            if prk == RC_STR || prk == RC_VEC || prk == RC_MAP || prk == RC_BOX || prk == RC_FN || prk == RC_RCP || prk == RC_ARC || prk == RC_DYN {
+            if prk == RC_STR || prk == RC_VEC || prk == RC_MAP || prk == RC_BOX || prk == RC_FN || prk == RC_RCP || prk == RC_ARC || prk == RC_ARC_VEC || prk == RC_ARC_STR || prk == RC_DYN {
                 Lowerer_rc_temp(self, pres, ret_ast_local);
             }
         }
@@ -33947,6 +33962,58 @@ fn Lowerer_rc_call_mem(self: &mut Lowerer, prefix: str, ptr: i64, t: Type) {
     Lowerer_emit_inst(self, Inst::Call(prefix + int_to_str(idx), a, IrType::Void, lw_rc_eff()));
 }
 
+/// Whether an ArcStr/ArcVec value is represented by a pointer to its
+/// one-field struct. Generic ArcVec parameters keep a Generic IR type here.
+fn Lowerer_rc_arc_is_aggregate(self: &Lowerer, v: i64) -> bool {
+    match Lowerer_get_value_type(self, v) {
+        IrType::Struct(_) => {
+            return true;
+        }
+        IrType::Generic(_, _) => {
+            return true;
+        }
+        IrType::Ptr(inner) => {
+            match box_ir_type_unbox(inner) {
+                IrType::Struct(_) => {
+                    return true;
+                }
+                IrType::Generic(_, _) => {
+                    return true;
+                }
+                _ => {
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// The shared header address held by an ArcStr/ArcVec value. Aggregate
+/// values are pointers to their one-field struct; a few generic/word paths
+/// already hold the header itself.
+fn Lowerer_rc_arc_header(self: &mut Lowerer, v: i64) -> i64 {
+    if Lowerer_rc_arc_is_aggregate(self, v) {
+        var data_ptr: i64 = Lowerer_emit_inst(self, Inst::GetFieldPtr(v, 0, IrType::I64));
+        return Lowerer_emit_inst(self, Inst::Load(data_ptr, IrType::I64));
+    }
+    return Lowerer_rc_as_i64(self, v);
+}
+
+/// Count one more owner of an ArcStr/ArcVec header without changing the
+/// value's representation.
+fn Lowerer_rc_arc_dup_header(self: &mut Lowerer, v: i64, k: i64) {
+    var args: Vec<i64> = Vec::new();
+    args.push(Lowerer_rc_env(self));
+    args.push(Lowerer_rc_arc_header(self, v));
+    var name: str = "ArcVec_dup";
+    if k == RC_ARC_STR {
+        name = "ArcStr_dup";
+    }
+    Lowerer_emit_inst(self, Inst::Call(name, args, IrType::I64, lw_rc_eff()));
+}
+
 /// One more owner of `v`: the value to keep (a new handle for a Vec or a
 /// map; for a struct, a copy whose fields have one more owner each).
 pub fn Lowerer_rc_dup(self: &mut Lowerer, v: i64, t: Type) -> i64 {
@@ -34000,17 +34067,18 @@ pub fn Lowerer_rc_dup(self: &mut Lowerer, v: i64, t: Type) -> i64 {
         }
         return Lowerer_emit_inst(self, Inst::Call(sf, sa, IrType::I64, lw_rc_eff()));
     }
-    if k == RC_ARC_VEC {
-        var sa: Vec<i64> = Vec::new();
-        sa.push(Lowerer_rc_env(self));
-        sa.push(Lowerer_rc_as_i64(self, v));
-        return Lowerer_emit_inst(self, Inst::Call("ArcVec_dup", sa, IrType::I64, lw_rc_eff()));
-    }
-    if k == RC_ARC_STR {
-        var sa: Vec<i64> = Vec::new();
-        sa.push(Lowerer_rc_env(self));
-        sa.push(Lowerer_rc_as_i64(self, v));
-        return Lowerer_emit_inst(self, Inst::Call("ArcStr_dup", sa, IrType::I64, lw_rc_eff()));
+    if k == RC_ARC_VEC || k == RC_ARC_STR {
+        // ArcStr/ArcVec are one-field structs whose `data` word is the
+        // shared header. Copy the handle as a struct, but count the header
+        // in that field — never the address of the stack/heap struct itself.
+        Lowerer_rc_arc_dup_header(self, v, k);
+        if Lowerer_rc_arc_is_aggregate(self, v) {
+            var sty: IrType = Lowerer_rc_mem_ir(self, t);
+            var copy: i64 = Lowerer_emit_inst(self, Inst::Alloca(sty, Region::Stack));
+            Lowerer_emit_inst(self, Inst::Store(copy, v, OptIrType::Some(sty)));
+            return copy;
+        }
+        return v;
     }
     if k == RC_DYN {
         return Lowerer_dyn_glue_call(self, v, lw_dyn_trait_of(Lowerer_resolve_type(self, t)), true);
@@ -34079,18 +34147,15 @@ pub fn Lowerer_rc_drop(self: &mut Lowerer, v: i64, t: Type) {
         Lowerer_emit_inst(self, Inst::Call(sdf, sd, IrType::Void, lw_rc_eff()));
         return;
     }
-    if k == RC_ARC_VEC {
+    if k == RC_ARC_VEC || k == RC_ARC_STR {
         var sd: Vec<i64> = Vec::new();
         sd.push(Lowerer_rc_env(self));
-        sd.push(Lowerer_rc_as_i64(self, v));
-        Lowerer_emit_inst(self, Inst::Call("ArcVec_drop_t", sd, IrType::Void, lw_rc_eff()));
-        return;
-    }
-    if k == RC_ARC_STR {
-        var sd: Vec<i64> = Vec::new();
-        sd.push(Lowerer_rc_env(self));
-        sd.push(Lowerer_rc_as_i64(self, v));
-        Lowerer_emit_inst(self, Inst::Call("ArcStr_drop_t", sd, IrType::Void, lw_rc_eff()));
+        sd.push(Lowerer_rc_arc_header(self, v));
+        var sdf: str = "ArcVec_drop_t";
+        if k == RC_ARC_STR {
+            sdf = "ArcStr_drop_t";
+        }
+        Lowerer_emit_inst(self, Inst::Call(sdf, sd, IrType::Void, lw_rc_eff()));
         return;
     }
     if k == RC_MEM {
@@ -34234,7 +34299,8 @@ pub fn Lowerer_lower_owned(self: &mut Lowerer, expr: Expr, t: Type) -> i64 {
 
 /// Zero instructions for a new owned slot, kept for the entry block.
 fn Lowerer_rc_zero_detached(self: &mut Lowerer, slot: i64, ir_ty: IrType, t: Type) {
-    if Lowerer_rc_kind(self, t) == RC_MEM {
+    var zk: i64 = Lowerer_rc_kind(self, t);
+    if zk == RC_MEM || zk == RC_ARC_VEC || zk == RC_ARC_STR {
         var size: i64 = IrModule_type_size(&self.module, Lowerer_rc_mem_ir(self, t));
         var env: i64 = lw_detached(&mut self.current_func, Inst::ConstInt(0, IrType::I64));
         var as_int: i64 = lw_detached(&mut self.current_func, Inst::BitCast(slot, IrType::Ptr(Box::new(ir_ty)), IrType::I64));
@@ -34288,7 +34354,8 @@ pub fn Lowerer_rc_add_slot(self: &mut Lowerer, slot: i64, t: Type) {
 
 /// Zero `slot` after its value was dropped or moved out.
 fn Lowerer_rc_clear_slot(self: &mut Lowerer, slot: i64, t: Type) {
-    if Lowerer_rc_kind(self, t) == RC_MEM {
+    var ck: i64 = Lowerer_rc_kind(self, t);
+    if ck == RC_MEM || ck == RC_ARC_VEC || ck == RC_ARC_STR {
         var size: i64 = IrModule_type_size(&self.module, Lowerer_rc_mem_ir(self, t));
         var a: Vec<i64> = Vec::new();
         a.push(Lowerer_rc_env(self));
@@ -34358,7 +34425,7 @@ fn Lowerer_rc_try_move(self: &mut Lowerer, e: Expr) -> i64 {
         if self.own_slots.get(i).slot == slot {
             var os: OwnSlot = self.own_slots.get(i);
             var k: i64 = Lowerer_rc_kind(self, os.ty);
-            if k == RC_MEM {
+            if k == RC_MEM || k == RC_ARC_VEC || k == RC_ARC_STR {
                 var sty: IrType = Lowerer_rc_mem_ir(self, os.ty);
                 var copy: i64 = Lowerer_emit_inst(self, Inst::Alloca(sty, Region::Stack));
                 Lowerer_emit_inst(self, Inst::Store(copy, slot, OptIrType::Some(sty)));
@@ -34560,6 +34627,11 @@ fn Lowerer_rc_drop_slot(self: &mut Lowerer, s: OwnSlot) {
         Lowerer_rc_clear_slot(self, s.slot, s.ty);
         return;
     }
+    if k == RC_ARC_VEC || k == RC_ARC_STR {
+        Lowerer_rc_drop(self, s.slot, s.ty);
+        Lowerer_rc_clear_slot(self, s.slot, s.ty);
+        return;
+    }
     var sty: IrType = IrType::I64;
     match Lowerer_lookup_alloca_type(self, s.slot) {
         OptIrType::Some(st) => {
@@ -34744,6 +34816,15 @@ fn Lowerer_rc_ret_type(self: &Lowerer, name: str) -> Type {
 /// After a call is emitted: a function returning a string, a Vec or a map
 /// returns one the caller owns, a temporary of the current statement.
 fn Lowerer_rc_note_call(self: &mut Lowerer, id: i64, name: str, ir_ty: IrType) {
+    // An sret call has no value in its void result id. Its caller-owned
+    // temporary is the result allocation, registered by Lowerer_rc_note_sret.
+    match ir_ty {
+        IrType::Void => {
+            return;
+        }
+        _ => {
+        }
+    }
     if lw_rc_fresh_builtin(name) || lw_json_fresh_call(name) {
         Lowerer_rc_temp(self, id, Type::Str);
         return;
@@ -34773,7 +34854,7 @@ fn Lowerer_rc_note_call(self: &mut Lowerer, id: i64, name: str, ir_ty: IrType) {
     }
     var rt: Type = Lowerer_rc_ret_type(self, name);
     var k: i64 = Lowerer_rc_kind(self, rt);
-    if k == RC_STR || k == RC_VEC || k == RC_MAP || k == RC_BOX || k == RC_FN || k == RC_RCP || k == RC_ARC || k == RC_DYN {
+    if k == RC_STR || k == RC_VEC || k == RC_MAP || k == RC_BOX || k == RC_FN || k == RC_RCP || k == RC_ARC || k == RC_ARC_VEC || k == RC_ARC_STR || k == RC_DYN {
         Lowerer_rc_temp(self, id, rt);
     }
 }
@@ -34785,7 +34866,8 @@ pub fn Lowerer_rc_note_sret(self: &mut Lowerer, sret: i64, name: str) {
         return;
     }
     var rt: Type = Lowerer_rc_ret_type(self, name);
-    if Lowerer_rc_kind(self, rt) == RC_MEM {
+    var rk: i64 = Lowerer_rc_kind(self, rt);
+    if rk == RC_MEM || rk == RC_ARC_VEC || rk == RC_ARC_STR {
         Lowerer_rc_temp(self, sret, rt);
     }
 }
@@ -34906,6 +34988,12 @@ fn Lowerer_rc_gen_field(self: &mut Lowerer, p: i64, off: i64, t: Type, dup: bool
         if k == RC_FN {
             dn = "Clos_drop";
         }
+        if k == RC_ARC_VEC {
+            dn = "ArcVec_drop_t";
+        }
+        if k == RC_ARC_STR {
+            dn = "ArcStr_drop_t";
+        }
         Lowerer_emit_inst(self, Inst::Call(dn, fargs, IrType::Void, lw_rc_eff()));
         return;
     }
@@ -34918,6 +35006,12 @@ fn Lowerer_rc_gen_field(self: &mut Lowerer, p: i64, off: i64, t: Type, dup: bool
     }
     if k == RC_FN {
         un = "Clos_dup";
+    }
+    if k == RC_ARC_VEC {
+        un = "ArcVec_dup";
+    }
+    if k == RC_ARC_STR {
+        un = "ArcStr_dup";
     }
     // EV6: a copy for another thread shares no string or collection (core
     // p_send_copy)
@@ -35027,6 +35121,14 @@ fn Lowerer_rc_held_inline(self: &mut Lowerer, held: IrType, t: Type) -> bool {
 /// The body of __own_drop_<idx> / __own_dup_<idx> for struct or enum `t`
 /// (or tuple), whose memory starts at `p` (an i64).
 fn Lowerer_rc_gen_body(self: &mut Lowerer, p: i64, t: Type, dup: bool) {
+    // Arc handles own the shared header in their sole `data` field. Their
+    // generated glue is needed when a handle is held in another aggregate
+    // or in a Vec/map element.
+    var ak: i64 = Lowerer_rc_kind(self, t);
+    if ak == RC_ARC_VEC || ak == RC_ARC_STR {
+        Lowerer_rc_gen_field(self, p, 0, t, dup);
+        return;
+    }
     // A tuple: each element at its layout's offset (Lowerer_rc_mem_ir, as
     // a tuple literal stores them: a struct, an enum and a nested tuple
     // inline)

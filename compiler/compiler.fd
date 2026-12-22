@@ -32,6 +32,7 @@ use compiler::lower;
 use compiler::mono;
 use compiler::borrowck;
 use compiler::escape;
+use compiler::checks;
 use compiler::lockcheck;
 use compiler::secrecy;
 use compiler::codegen_c;
@@ -9333,6 +9334,13 @@ pub fn lower_to_ir_module_with_path(source: str, source_path: str, borrowck_mode
                             return ResultIrModule::Err(verrs2);
                         }
                     }
+                } else {
+                    // LF10: even without --iropt, propagate parameter ranges
+                    // across calls so bounds checks can be eliminated based on
+                    // caller-provided ranges (checks.fd peir_note_param_ranges).
+                    if iro_pipe_has_main(&module) && peir_prm_wanted() {
+                        peir_note_param_ranges(&module);
+                    }
                 }
             }
             return ResultIrModule::Ok(module);
@@ -9361,8 +9369,8 @@ fn c_iropt_flag_key() -> str {
 }
 
 /// OM21: `--iropt`, or FID_C_IROPT=1 (any value but empty or 0): the C
-/// path runs iropt. Defaults to on; disable with `--no-iropt` or
-/// FID_C_IROPT=0.
+/// path runs iropt. It is off by default; `--no-iropt` or FID_C_IROPT=0
+/// explicitly keeps it off.
 pub fn c_iropt_on() -> bool {
     if g_c_no_iropt {
         return false;
@@ -9371,10 +9379,7 @@ pub fn c_iropt_on() -> bool {
         return true;
     }
     var v: str = env_or_empty("FID_C_IROPT");
-    if str_len(v) == 0 {
-        return true;
-    }
-    return v != "0";
+    return str_len(v) > 0 && v != "0";
 }
 
 /// B1: lower.fd `ir_units_roundtrip` with each function's source module

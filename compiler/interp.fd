@@ -4543,21 +4543,33 @@ pub fn Interpreter_execute_inst(self: &mut Interpreter, inst: Inst, inst_id: i64
             if name == "Str_dup" && arg_vals.len() == 2 {
                 Interpreter_own_kept(self, arg_vals.get(1));
             }
-            // ArcVec/ArcStr dup: +1 owner, same handle back. The interpreter
-            // runs one task at a time, so the count is informational.
+            // ArcVec/ArcStr dup: count another owner of the shared header.
             if (name == "ArcVec_dup" || name == "ArcStr_dup") && arg_vals.len() == 2 {
+                var daddr: i64 = arg_int_or_ptr(arg_vals, 1);
+                if daddr >= 0x10000000 {
+                    var dold: i64 = Interpreter_shared_get(self, daddr);
+                    I64Table_set(&mut self.shared_mem, daddr, Value::Int(dold + 1));
+                } else if daddr != 0 {
+                    Memory_store_i64(&mut self.memory, daddr, Memory_load_i64(&self.memory, daddr) + 1);
+                }
                 return ExecOutcome::Value(arg_vals.get(1));
             }
-            // ArcVec/ArcStr drop: -1 owner; free the shared buffer and header.
-            // The interpreter runs one task at a time, so the count is exact.
+            // ArcVec/ArcStr drop: release only the last owner. The shared
+            // buffer stays alive while another handle still refers to it.
             if (name == "ArcVec_drop_t" || name == "ArcStr_drop_t") && arg_vals.len() == 2 {
-                var vaddr: i64 = 0;
-                match arg_vals.get(1) {
-                    Value::Int(a) => { vaddr = a; }
-                    Value::Ptr(a) => { vaddr = a; }
-                    _ => { }
-                }
+                var vaddr: i64 = arg_int_or_ptr(arg_vals, 1);
                 if vaddr != 0 {
+                    var old_owners: i64 = 0;
+                    if vaddr >= 0x10000000 {
+                        old_owners = Interpreter_shared_get(self, vaddr);
+                        I64Table_set(&mut self.shared_mem, vaddr, Value::Int(old_owners - 1));
+                    } else {
+                        old_owners = Memory_load_i64(&self.memory, vaddr);
+                        Memory_store_i64(&mut self.memory, vaddr, old_owners - 1);
+                    }
+                    if old_owners > 1 || old_owners <= 0 {
+                        return ExecOutcome::Value(Value::Void);
+                    }
                     if name == "ArcVec_drop_t" {
                         // free the element buffer first (word at header + 32)
                         var buf: i64 = Memory_load_i64(&self.memory, vaddr + 32);

@@ -1,0 +1,322 @@
+diff --git a/compiler/build_info.fd b/compiler/build_info.fd
+index f7fa305b4d731de77a0f1a599e3cf6823d0c66ed..cdb515f72023b70724457bb0e4f393f0cf45999b 100644
+--- a/compiler/build_info.fd
++++ b/compiler/build_info.fd
+@@ -47,15 +47,15 @@ pub fn fid_version() -> str {
+ /// hash with the executable's size, instead of a hash of the whole
+ /// executable's bytes (a 50 MB read on every command).
+ pub fn fid_build_source() -> str {
+-    return "src-a5561252c5aa8604";
++    return "";
+ }
+ 
+ /// The commit fid was built from ("" in a development build).
+ pub fn fid_build_commit() -> str {
+-    return "5fa1581fa863+changes";
++    return "";
+ }
+ 
+ /// The date (UTC, YYYY-MM-DD) of that build ("" in a development build).
+ pub fn fid_build_date() -> str {
+-    return "2026-12-06";
++    return "";
+ }
+diff --git a/compiler/compiler.fd b/compiler/compiler.fd
+index 3881a3e09ed649a99b2a65463a38ba5a9be83632..cbc2c8a6bfa576e674e79d59b919830fd31db654 100644
+--- a/compiler/compiler.fd
++++ b/compiler/compiler.fd
+@@ -6364,6 +6364,18 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
+                     record_func_modules(user, dup_user_module);
+                     program = merge_programs(program, user);
+                     t_t = time_mark("merge: merge_programs", t_t);
++                    // MM23: the import caches (every module's tokens, source
++                    // text and pre-parse) are not read after the merge except
++                    // by a `fid serve` check request (cb2_skip_set below).
++                    // Held to the end of this function they stayed live
++                    // through type checking, escape analysis and mono: 150 MB
++                    // of tokens and 16 MB of text, 15% of `check
++                    // compiler/main.fd`'s peak (scripts/mm-census.sh, Dec 11).
++                    if !g_cb2_req {
++                        token_cache = Vec::new();
++                        content_cache = Vec::new();
++                        parse_cache = Vec::new();
++                    }
+ 
+                     // Phase 7.7: Conditional compilation filter
+                     // rm-L5A-dep-features: `@cfg(feature = "x")` from
+diff --git a/compiler/comptime_eval.fd b/compiler/comptime_eval.fd
+index 1a4721440fe8a12278404d648c255e34db85f755..cd34c8e360e8785e74e40c2f6eae555de44c8bfa 100644
+--- a/compiler/comptime_eval.fd
++++ b/compiler/comptime_eval.fd
+@@ -7284,7 +7284,7 @@ pub fn expand_comptime(program: Program) -> Program {
+     var errs: Vec<str> = Vec::new();
+     var fi: i64 = 0;
+     while fi < prog.funcs.len() {
+-        if prog.funcs.get(fi).type_params.len() == 0 {
++        if prog.funcs.get(fi).type_params.len() == 0 && ec_needs(prog.funcs.get(fi).body) {
+             var f: Func = prog.funcs.get(fi);
+             f.body = ec_stmts(f.body, &prog, &mut errs);
+             prog.funcs.set(fi, f);
+@@ -7297,7 +7297,7 @@ pub fn expand_comptime(program: Program) -> Program {
+             var im: ImplDef = prog.impls.get(ii);
+             var mi: i64 = 0;
+             while mi < im.methods.len() {
+-                if im.methods.get(mi).type_params.len() == 0 {
++                if im.methods.get(mi).type_params.len() == 0 && ec_needs(im.methods.get(mi).body) {
+                     var m: Func = im.methods.get(mi);
+                     m.body = ec_stmts(m.body, &prog, &mut errs);
+                     im.methods.set(mi, m);
+@@ -7313,7 +7313,7 @@ pub fn expand_comptime(program: Program) -> Program {
+         var tim: TraitImpl = prog.trait_impls.get(ti);
+         var tmi: i64 = 0;
+         while tmi < tim.methods.len() {
+-            if tim.methods.get(tmi).type_params.len() == 0 {
++            if tim.methods.get(tmi).type_params.len() == 0 && ec_needs(tim.methods.get(tmi).body) {
+                 var m2: Func = tim.methods.get(tmi);
+                 m2.body = ec_stmts(m2.body, &prog, &mut errs);
+                 tim.methods.set(tmi, m2);
+@@ -7433,6 +7433,124 @@ fn ec_unroll_inline(out: &mut Vec<Stmt>, fvar: str, range_e: Expr, body: Vec<Stm
+ /// unrolled copies; every other statement recurses into the statement lists
+ /// it holds. Expressions are untouched: `comptime` there is a value, as
+ /// before.
++/// `stmts` holds something ec_stmts changes: a statement `comptime ...` or
++/// an `inline for`, in this list or in one ec_stmts recurses into (the
++/// same forms, in the same places). ec_stmts rebuilds every list it
++/// visits, so a body without either is left as it is (MM53: the rebuilt
++/// copies of the whole program were 149 MB of `check compiler/main.fd`'s
++/// peak, scripts/mm-census.sh, Dec 11).
++fn ec_needs(stmts: Vec<Stmt>) -> bool {
++    var i: i64 = 0;
++    while i < stmts.len() {
++        match stmts.get(i) {
++            Stmt::Expr(e, _) => {
++                match e {
++                    Expr::Comptime(_) => {
++                        return true;
++                    }
++                    _ => {
++                    }
++                }
++            }
++            Stmt::For(_, iterator, body, _) => {
++                match iterator {
++                    Expr::Comptime(_) => {
++                        return true;
++                    }
++                    _ => {
++                    }
++                }
++                if ec_needs(body) {
++                    return true;
++                }
++            }
++            Stmt::If(_, t, eb, _) => {
++                if ec_needs(t) {
++                    return true;
++                }
++                match eb {
++                    OptStmts::Some(eb2) => {
++                        if ec_needs(eb2) {
++                            return true;
++                        }
++                    }
++                    OptStmts::None => {
++                    }
++                }
++            }
++            Stmt::While(_, b, _) => {
++                if ec_needs(b) {
++                    return true;
++                }
++            }
++            Stmt::Loop(b, _) => {
++                if ec_needs(b) {
++                    return true;
++                }
++            }
++            Stmt::Match(_, arms, _) => {
++                var ai: i64 = 0;
++                while ai < arms.len() {
++                    if ec_needs(arms.get(ai).body) {
++                        return true;
++                    }
++                    ai = ai + 1;
++                }
++            }
++            Stmt::Defer(b, _) => {
++                if ec_needs(b) {
++                    return true;
++                }
++            }
++            Stmt::Txn(b, _) => {
++                if ec_needs(b) {
++                    return true;
++                }
++            }
++            Stmt::Sandbox(b, _) => {
++                if ec_needs(b) {
++                    return true;
++                }
++            }
++            Stmt::Unsafe(b, _) => {
++                if ec_needs(b) {
++                    return true;
++                }
++            }
++            Stmt::SpawnScope(b, _) => {
++                if ec_needs(b) {
++                    return true;
++                }
++            }
++            Stmt::Parallel(brs, _) => {
++                var bi: i64 = 0;
++                while bi < brs.len() {
++                    if ec_needs(brs.get(bi)) {
++                        return true;
++                    }
++                    bi = bi + 1;
++                }
++            }
++            Stmt::Handle(b, hs, _) => {
++                if ec_needs(b) {
++                    return true;
++                }
++                var hi: i64 = 0;
++                while hi < hs.len() {
++                    if ec_needs(hs.get(hi).body) {
++                        return true;
++                    }
++                    hi = hi + 1;
++                }
++            }
++            _ => {
++            }
++        }
++        i = i + 1;
++    }
++    return false;
++}
++
+ fn ec_stmts(stmts: Vec<Stmt>, original: &Program, errs: &mut Vec<str>) -> Vec<Stmt> {
+     var out: Vec<Stmt> = Vec::new();
+     var si: i64 = 0;
+diff --git a/compiler/interp.fd b/compiler/interp.fd
+index 5a9ac5adfd2aac7150eb654dd4f2f579f7bbf9db..5a0cea35cff9158a9e68c9777abc4080248089f7 100644
+--- a/compiler/interp.fd
++++ b/compiler/interp.fd
+@@ -7975,6 +7975,59 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
+         return ExecOutcome::Value(Value::Void);
+     }
+ 
++    // The tensor, KV-cache, quantization and string builtins, then the
++    // Vec, map, clock, memory, file, directory and process ones, are in
++    // functions of their own: as one function this dispatch took clang
++    // -O2 more than 10 GB, and the unit of the split C that holds it
++    // fell back to -O0, which made `fid run` about 6 times slower (Dec 12).
++    var bout: ExecOutcome = Interpreter_call_runtime_b(self, name, args);
++    if !outcome_is_unhandled(bout) {
++        return bout;
++    }
++    var cout: ExecOutcome = Interpreter_call_runtime_c(self, name, args);
++    if !outcome_is_unhandled(cout) {
++        return cout;
++    }
++
++    var rout: ExecOutcome = Interpreter_call_runtime2(self, name, args);
++    if !outcome_is_unhandled(rout) {
++        return rout;
++    }
++
++    // ─── Default: panic for unknown runtime functions ───
++    // Matches src/interp.rs:6165 — ExecOutcome::Panic("Unknown runtime
++    // function: {name}"). is_runtime_func claims far more names than this
++    // dispatch implements; returning Int(0) fabricated results silently.
++    // A declared extern "C" function that reached here has no interpreter
++    // stub: report it as an FFI call that requires a native build.
++    var ei: i64 = 0;
++    while ei < self.module.extern_functions.len() {
++        if self.module.extern_functions.get(ei).name == name {
++            var c_name: str = name;
++            var di: i64 = 0;
++            while di < self.module.extern_decls.len() {
++                var d: ExternDecl = self.module.extern_decls.get(di);
++                if d.pledge_name == name {
++                    c_name = d.c_name;
++                }
++                di = di + 1;
++            }
++            // The C library calls the interpreter's own runtime can make
++            // for real (stdlib/os.fd); others have no source of truth here
++            var lout: ExecOutcome = Interpreter_libc_call(self, c_name, args);
++            if !outcome_is_unhandled(lout) {
++                return lout;
++            }
++            return ExecOutcome::Panic("FFI function '" + name + "' (extern \"C\" " + c_name + ") is not available in the interpreter — this program requires native FFI; build it with `fid ccompile` instead of `fid run`");
++        }
++        ei = ei + 1;
++    }
++    return ExecOutcome::Panic("Unknown runtime function: " + name);
++}
++
++/// Part of Interpreter_call_runtime: the tensor, KV-cache, quantization
++/// and string builtins. Jump(-99) when `name` is none of them.
++fn Interpreter_call_runtime_b(self: &mut Interpreter, name: str, args: &mut Vec<Value>) -> ExecOutcome {
+     // ─── Tensor builtins (Phase 5C.1) — wired to compiler::tensor ───
+     // Value::Ptr(addr) stands in for Rust's Value::Tensor (see file header).
+     if name == "p_tensor_zeros" {
+@@ -8878,7 +8931,12 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
+         }
+         return ExecOutcome::Value(Value::Str(""));
+     }
++    return ExecOutcome::Jump(-99);
++}
+ 
++/// Part of Interpreter_call_runtime: the Vec, map, clock, memory, file,
++/// directory and process builtins. Jump(-99) when `name` is none of them.
++fn Interpreter_call_runtime_c(self: &mut Interpreter, name: str, args: &mut Vec<Value>) -> ExecOutcome {
+     // ─── Vec extra runtime functions (ported from src/interp.rs ~2868-3554) ───
+     if name == "p_vec_to_str" {
+         if args.len() > 0 {
+@@ -9740,41 +9798,7 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
+             return ExecOutcome::Value(Value::Void);
+         }
+     }
+-
+-    var rout: ExecOutcome = Interpreter_call_runtime2(self, name, args);
+-    if !outcome_is_unhandled(rout) {
+-        return rout;
+-    }
+-
+-    // ─── Default: panic for unknown runtime functions ───
+-    // Matches src/interp.rs:6165 — ExecOutcome::Panic("Unknown runtime
+-    // function: {name}"). is_runtime_func claims far more names than this
+-    // dispatch implements; returning Int(0) fabricated results silently.
+-    // A declared extern "C" function that reached here has no interpreter
+-    // stub: report it as an FFI call that requires a native build.
+-    var ei: i64 = 0;
+-    while ei < self.module.extern_functions.len() {
+-        if self.module.extern_functions.get(ei).name == name {
+-            var c_name: str = name;
+-            var di: i64 = 0;
+-            while di < self.module.extern_decls.len() {
+-                var d: ExternDecl = self.module.extern_decls.get(di);
+-                if d.pledge_name == name {
+-                    c_name = d.c_name;
+-                }
+-                di = di + 1;
+-            }
+-            // The C library calls the interpreter's own runtime can make
+-            // for real (stdlib/os.fd); others have no source of truth here
+-            var lout: ExecOutcome = Interpreter_libc_call(self, c_name, args);
+-            if !outcome_is_unhandled(lout) {
+-                return lout;
+-            }
+-            return ExecOutcome::Panic("FFI function '" + name + "' (extern \"C\" " + c_name + ") is not available in the interpreter — this program requires native FFI; build it with `fid ccompile` instead of `fid run`");
+-        }
+-        ei = ei + 1;
+-    }
+-    return ExecOutcome::Panic("Unknown runtime function: " + name);
++    return ExecOutcome::Jump(-99);
+ }
+ 
+ // ===========================================================================

@@ -1,0 +1,2888 @@
+// kernel/desktop.fd — the graphical desktop and its windows, on the back buffer
+//
+// Started with `desktop [idle minutes]` (5 by default; 0: never locked for
+// idleness). Esc leaves it; the context menu and the keys do the rest:
+//
+//   windows       four of them (Files, Terminal, Virtual keyboard, System
+//                 info): dragged by their title bar, resized by the grip at
+//                 their bottom right corner, brought to the front by a
+//                 click, minimized, maximized and closed by their buttons;
+//                 Tab moves the focus from one to the next; the taskbar's
+//                 tabs show them, hide them and show them again
+//   Files         the folder that is the shell's current one: a click
+//                 selects, a second click opens (a folder is entered, ".."
+//                 goes up, an image is shown until a key is pressed,
+//                 anything else is read); the arrow keys and Enter do the
+//                 same, PageUp and PageDown turn the pages, and so does the
+//                 bar at the right; a name too long for its row is cut and
+//                 marked ">"; Rename, Delete and Properties are in the
+//                 context menu
+//   Terminal      the end of the text screen (a line longer than the window
+//                 is folded), and a line to type: Enter gives it to the
+//                 shell (as if it were typed there; a chain with ";" goes
+//                 command by command, a pipe is not had), and what the
+//                 command says is shown after it; Control+V pastes. Keys
+//                 go to this line only while the Terminal is in front
+//   tray          the tabs, the battery, the volume, the network and the
+//                 firewall or the kill-switch, and the clock
+//   keys          Alt+W the next wallpaper (four colours, or an image: the
+//                 context menu asks for a JPEG or PNG file); Alt+H the size
+//                 of the characters (1x or 2x); Alt+K the virtual keyboard;
+//                 Alt+L the lock; Control+V a paste; Control+C a copy of
+//                 what is being typed. A letter without Alt is a letter of
+//                 the line being typed wherever it is typed: with Files in
+//                 front the Terminal comes forward and takes it (until
+//                 December 7, 2026, W, H, K and L alone were the desktop's
+//                 while Files or the info window was in front, so `ls`
+//                 typed there locked the screen). The context menu has the
+//                 same four things
+//   lock          the screen is covered until the passphrase is typed: one
+//                 is asked for the first time; after so many minutes
+//                 without a key or a click the screen locks by itself.
+//                 (The passphrase's salted digest is kept in memory while
+//                 the desktop runs, and wiped from it with the rest at
+//                 power-off. The lock keeps a keyboard and a mouse out; it
+//                 is not a boundary against someone who restarts the
+//                 machine.)
+//
+// How it answers: every key that waits is taken, then the screen is drawn
+// once; a click is not lost while the screen is drawn (mouse.fd remembers
+// the buttons let go); the cursor of the terminal blinks by its own cell;
+// the screen is copied and its rectangles filled two pixels at a time.
+// Leaving puts the console's picture back (fb_console_reset).
+//
+// What was run: QEMU on 2026-12-06, each line above by its screenshots
+// (docs/feature-roadmap.md, 1 to 10). Not run: the scroll bar of Files, a
+// battery, an address and a firewall's mark in the tray, and anything on
+// hardware. At 2x the rows of Files keep their height and the names
+// overprint each other: a canvas of half the resolution, magnified as a
+// whole, is the way to do it.
+
+module desktop;
+
+use layout;
+use console;
+use framebuffer;
+use keyboard;
+use mouse;
+use i2chid;
+use clock;
+use hda;
+use power;
+use net;
+use netfilter;
+use fs;
+use vfs;
+use filecmds;
+use vm;
+use user;
+use clipboard;
+use crypt;
+use rng;
+use isr;
+use jpeg;
+use png;
+use settings;
+use timesync;
+use netdev2;
+use shell;
+use theme;
+use pagefont;
+
+// The colours are theme.fd's since December 22, 2026 (one table for the
+// interface of the whole system: light by default), and when the volume has
+// a font (FONT.TTF, pagefont.fd) the writing is drawn in it (dt_text_font),
+// not in the kernel's font alone
+
+var dt_pw: i64 = 0;          // physical framebuffer width
+var dt_ph: i64 = 0;          // physical framebuffer height
+var dt_w: i64 = 0;           // logical canvas width (dt_pw / dt_scale)
+var dt_h: i64 = 0;           // logical canvas height (dt_ph / dt_scale)
+var dt_pitch: i64 = 0;
+var dt_fb: i64 = 0;
+var dt_mx: i64 = 160;
+var dt_my: i64 = 120;
+var dt_scale: i64 = 1;       // 1 = native canvas, 2 = half-res canvas blitted 2x2 (HiDPI)
+var dt_set_row: i64 = 0;     // focused row in Settings window (0..8)
+var dt_set_msg: i64 = 0;     // 0=none, 1=saved FIDES.CFG, 2=mount rw to save
+var dt_wall: i64 = 0;        // 0=slate, 1=midnight, 2=forest, 3=ocean, 4=an image
+var dt_wall_buf: i64 = 0;    // the image, scaled to the screen
+var dt_wall_pages: i64 = 0;
+var dt_locked: i64 = 0;      // 1: covered
+var dt_lock_set: i64 = 0;    // 1: a passphrase is set
+var dt_lock_setting: i64 = 0;    // 1: the passphrase is being typed to be set
+var dt_lock_wrong: i64 = 0;
+var dt_alt: i64 = 0;          // 1 while an Alt key is held
+var dt_ask: i64 = 0;         // what a prompt asks: 0 nothing, 1 a new name,
+                             // 2 to confirm a delete, 3 a wallpaper image,
+                             // 4 the name of a new folder
+var dt_ctx_open: i64 = 0;
+var dt_ctx_x: i64 = 0;
+var dt_ctx_y: i64 = 0;
+
+// Everything the desktop keeps while it runs: two pages
+//   0      the windows: 4 of 16 fields (open, min, max, x, y, w, h, the four
+//          saved when maximized, the first row shown, the row selected)
+//   512    the windows from the back to the front
+//   2048  the line typed in the terminal (256)
+//   2304  the lock's salt (8) and the digest (32)
+//   2400  what is typed at a prompt, or at the lock (320)
+//   2720  the passphrase being set (320)
+//   3040  the line given to the shell (256)
+//   3400  the context menu: the code of each entry (12)
+//   3500  the name of the file a prompt is about (256)
+//   3760  where the menu is (24), how long that name is
+//   3800  the clock (16), a geometry (32), texts being made (to 4700)
+var dt_m: i64 = 0;
+var dt_files: i64 = 0;       // two pages: 128 entries of 64 bytes ([0] a
+                             // folder, [8] the size, [16] the name)
+var dt_fn: i64 = 0;
+var dt_files_dirty: i64 = 1;
+var dt_term_len: i64 = 0;
+var dt_ask_len: i64 = 0;
+var dt_pass_len: i64 = 0;
+var dt_menu_n: i64 = 0;
+var dt_drag: i64 = -1;       // the window being dragged (-1: none)
+var dt_drag_kind: i64 = 0;   // 0 moved, 1 resized
+var dt_drag_ox: i64 = 0;
+var dt_drag_oy: i64 = 0;
+var dt_dnd_cand: i64 = -1;   // Files entry index pressed for potential drag-and-drop
+var dt_dnd_sx: i64 = 0;
+var dt_dnd_sy: i64 = 0;
+var dt_dnd_active: i64 = 0;  // 1 while actively dragging a file pill across windows
+var dt_prev_left: i64 = 0;
+var dt_click_tick: i64 = -10000;
+var dt_click_row: i64 = -9;
+var dt_idle_ms: i64 = 300000;
+var dt_last_event: i64 = 0;
+var dt_last_draw: i64 = -10000;
+var dt_last_blink: i64 = 0;
+var dt_blink_on: i64 = 1;    // 1: the terminal's cursor is on the screen
+var dt_bat_tick: i64 = -100000;
+var dt_exit: i64 = 0;
+var dt_info_sel: i64 = -2;   // the entry the info window tells of
+
+fn dt_pix(x: i64, y: i64, col: i64) -> void {
+    if x < 0 || y < 0 || x >= dt_w || y >= dt_h { return; }
+    p_mem_write32(fb_backbuf() + (y * dt_w + x) * 4, col);
+}
+
+// A rectangle, cut to the screen; its rows are filled two pixels at a
+// time (the wallpaper alone is 786,432 of them)
+fn dt_rect(x: i64, y: i64, w: i64, h: i64, col: i64) -> void {
+    var x0: i64 = x;
+    var y0: i64 = y;
+    var x1: i64 = x + w;
+    var y1: i64 = y + h;
+    if x0 < 0 { x0 = 0; }
+    if y0 < 0 { y0 = 0; }
+    if x1 > dt_w { x1 = dt_w; }
+    if y1 > dt_h { y1 = dt_h; }
+    if x0 >= x1 || y0 >= y1 { return; }
+    var pair: i64 = col | (col << 32);
+    var r: i64 = y0;
+    while r < y1 {
+        var at: i64 = fb_backbuf() + (r * dt_w) * 4;
+        var c: i64 = x0;
+        if (c & 1) == 1 {
+            p_mem_write32(at + c * 4, col);
+            c = c + 1;
+        }
+        while c + 1 < x1 {
+            p_mem_write64(at + c * 4, pair);
+            c = c + 2;
+        }
+        if c < x1 {
+            p_mem_write32(at + c * 4, col);
+        }
+        r = r + 1;
+    }
+}
+
+// Render one Unicode codepoint into the logical canvas (1x1 per glyph pixel;
+// when dt_scale == 2, dt_present() magnifies the whole logical canvas 2x2 cleanly)
+fn dt_char(x: i64, y: i64, ch: i64, fg: i64) -> void {
+    var glyph: i64 = fb_glyph_addr(ch);
+    var row: i64 = 0;
+    while row < 16 {
+        var bits: i64 = p_mem_read8(glyph + row);
+        var col: i64 = 0;
+        while col < 8 {
+            if ((bits >> (7 - col)) & 1) != 0 {
+                dt_pix(x + col, y + row, fg);
+            }
+            col = col + 1;
+        }
+        row = row + 1;
+    }
+}
+
+fn dt_text(x: i64, y: i64, s: i64, fg: i64) -> void {
+    if pf_on == 1 {
+        dt_text_font(x, y, s, dt_zlen(s), fg);
+        return;
+    }
+    var i: i64 = 0;
+    var gx: i64 = x;
+    while p_mem_read8(s + i) != 0 {
+        var b: i64 = p_mem_read8(s + i);
+        var cp: i64 = b;
+        if (b == 0xC2 || b == 0xC3) && p_mem_read8(s + i + 1) != 0 {
+            var b2: i64 = p_mem_read8(s + i + 1);
+            if (b2 & 0xC0) == 0x80 {
+                cp = ((b & 0x1F) << 6) | (b2 & 0x3F);
+                i = i + 1;
+            }
+        } else if b == 0xE2 && p_mem_read8(s + i + 1) == 0x82 && p_mem_read8(s + i + 2) == 0xAC {
+            cp = 0x20AC;
+            i = i + 2;
+        }
+        dt_char(gx, y, cp, fg);
+        gx = gx + 8;
+        i = i + 1;
+    }
+}
+
+fn dt_textn(x: i64, y: i64, s: i64, n: i64, fg: i64) -> void {
+    if pf_on == 1 {
+        dt_text_font(x, y, s, n, fg);
+        return;
+    }
+    var i: i64 = 0;
+    var gx: i64 = x;
+    while i < n {
+        var b: i64 = p_mem_read8(s + i);
+        var cp: i64 = b;
+        if (b == 0xC2 || b == 0xC3) && i + 1 < n {
+            var b2: i64 = p_mem_read8(s + i + 1);
+            if (b2 & 0xC0) == 0x80 {
+                cp = ((b & 0x1F) << 6) | (b2 & 0x3F);
+                i = i + 1;
+            }
+        } else if b == 0xE2 && i + 2 < n && p_mem_read8(s + i + 1) == 0x82 && p_mem_read8(s + i + 2) == 0xAC {
+            cp = 0x20AC;
+            i = i + 2;
+        }
+        dt_char(gx, y, cp, fg);
+        gx = gx + 8;
+        i = i + 1;
+    }
+}
+
+// How long a text ending in 0 is (at most 2048)
+fn dt_zlen(s: i64) -> i64 {
+    var n: i64 = 0;
+    while n < 2048 && p_mem_read8(s + n) != 0 { n = n + 1; }
+    return n;
+}
+
+var dt_glyph: i64 = 0;         // a page: what pagefont.fd says of one glyph (48 bytes)
+
+// A mask of w by h (8 bits of coverage a pixel) at (x, y) of the canvas, in
+// `color`, blended over what is there, cut to the screen
+fn dt_blend(x: i64, y: i64, w: i64, h: i64, mask: i64, color: i64) -> void {
+    var x0: i64 = 0;
+    var y0: i64 = 0;
+    var x1: i64 = w;
+    var y1: i64 = h;
+    if x < 0 { x0 = 0 - x; }
+    if y < 0 { y0 = 0 - y; }
+    if x + w > dt_w { x1 = w - (x + w - dt_w); }
+    if y + h > dt_h { y1 = h - (y + h - dt_h); }
+    if x1 <= x0 || y1 <= y0 { return; }
+    var sr: i64 = (color >> 16) & 255;
+    var sg: i64 = (color >> 8) & 255;
+    var sb: i64 = color & 255;
+    var j: i64 = y0;
+    while j < y1 {
+        var line: i64 = fb_backbuf() + ((y + j) * dt_w + (x + x0)) * 4;
+        var i: i64 = x0;
+        while i < x1 {
+            var c: i64 = p_mem_read8(mask + j * w + i);
+            if c == 255 {
+                p_mem_write32(line + (i - x0) * 4, color);
+            } else if c != 0 {
+                var d: i64 = p_mem_read32(line + (i - x0) * 4);
+                var dr: i64 = (d >> 16) & 255;
+                var dg: i64 = (d >> 8) & 255;
+                var db: i64 = d & 255;
+                var r: i64 = dr + ((sr - dr) * c) / 255;
+                var g: i64 = dg + ((sg - dg) * c) / 255;
+                var b: i64 = db + ((sb - db) * c) / 255;
+                p_mem_write32(line + (i - x0) * 4, (r << 16) | (g << 8) | b);
+            }
+            i = i + 1;
+        }
+        j = j + 1;
+    }
+}
+
+// Text in the font of the volume (pagefont.fd), `n` bytes of it, at (x, y):
+// each letter as its glyph, blended over what is there. The places of the
+// desktop are counted in the kernel's font (8 pixels a letter), so a text is
+// never drawn wider than that font would draw it: one with many wide letters
+// is set a size smaller until it fits, but not under 11 pixels to the em (a
+// writing too small to read is worth less than a name cut at the edge of a
+// letter). (December 22, 2026: until then the desktop had the kernel's font
+// alone, whatever the browser could show; and the first rule of this went
+// down to 8 pixels, which with a wide font made a smear of every name)
+fn dt_text_font(x: i64, y: i64, s: i64, n: i64, fg: i64) -> void {
+    if n <= 0 { return; }
+    if dt_glyph == 0 {
+        dt_glyph = vm_alloc_page();
+        if dt_glyph == 0 { return; }
+    }
+    var ppem: i64 = 16;
+    var room: i64 = n * 8;
+    while ppem > 11 && pf_text_w(s, n, ppem) > room {
+        ppem = ppem - 1;
+    }
+    var base: i64 = y + pf_ascent(ppem);
+    var i: i64 = 0;
+    var px: i64 = x;
+    while i < n {
+        var cp: i64 = pf_char(s, n, i, dt_glyph + 32);
+        var took: i64 = p_mem_read64(dt_glyph + 32);
+        if took <= 0 { took = 1; }
+        var adv: i64 = pf_advance(cp, ppem);
+        // (a letter that would cross the room's edge ends the writing; the
+        // first is drawn whatever its width: an empty place is worse)
+        if i > 0 && px + adv > x + room { break; }
+        if pf_glyph(cp, ppem, dt_glyph, dt_glyph + 40) == 1 {
+            dt_blend(px + p_mem_read64(dt_glyph + 16), base - p_mem_read64(dt_glyph + 24), p_mem_read64(dt_glyph), p_mem_read64(dt_glyph + 8), p_mem_read64(dt_glyph + 40), fg);
+        }
+        px = px + adv;
+        i = i + took;
+    }
+}
+
+// Logical canvas to physical framebuffer: 1x direct qword copy, or 2x magnified 2x2 blocks
+fn dt_present() -> void {
+    if dt_scale == 2 {
+        var y: i64 = 0;
+        while y < dt_h {
+            var src: i64 = fb_backbuf() + y * dt_w * 4;
+            var dst0: i64 = dt_fb + (y * 2) * dt_pitch;
+            var dst1: i64 = dt_fb + (y * 2 + 1) * dt_pitch;
+            var x: i64 = 0;
+            while x < dt_w {
+                var col: i64 = p_mem_read32(src + x * 4) & 0xFFFFFFFF;
+                var pair: i64 = col | (col << 32);
+                p_mem_write64(dst0 + x * 8, pair);
+                p_mem_write64(dst1 + x * 8, pair);
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+        return;
+    }
+    var wide: i64 = 0;
+    if (dt_pitch & 7) == 0 && (dt_w & 1) == 0 { wide = 1; }
+    var q: i64 = dt_w / 2;
+    var y: i64 = 0;
+    while y < dt_h {
+        var src: i64 = fb_backbuf() + y * dt_w * 4;
+        var dst: i64 = dt_fb + y * dt_pitch;
+        var x: i64 = 0;
+        if wide == 1 {
+            while x < q {
+                p_mem_write64(dst + x * 8, p_mem_read64(src + x * 8));
+                x = x + 1;
+            }
+        } else {
+            while x < dt_w {
+                p_mem_write32(dst + x * 4, p_mem_read32(src + x * 4));
+                x = x + 1;
+            }
+        }
+        y = y + 1;
+    }
+}
+
+fn dt_apply_scale() -> void {
+    if dt_scale != 2 { dt_scale = 1; }
+    ui_scale = dt_scale;
+    dt_w = dt_pw / dt_scale;
+    dt_h = dt_ph / dt_scale;
+    if dt_mx >= dt_w { dt_mx = dt_w - 4; }
+    if dt_my >= dt_h { dt_my = dt_h - 4; }
+    if dt_m == 0 { return; }
+    var i: i64 = 0;
+    while i < 5 {
+        var w: i64 = dt_g(i, 5);
+        var h: i64 = dt_g(i, 6);
+        if w > dt_w - 8 { w = dt_w - 8; if w < 160 { w = 160; } dt_s(i, 5, w); }
+        if h > dt_h - 38 { h = dt_h - 38; if h < 100 { h = 100; } dt_s(i, 6, h); }
+        var x: i64 = dt_g(i, 3);
+        var y: i64 = dt_g(i, 4);
+        if x + w > dt_w { x = dt_w - w; if x < 0 { x = 0; } dt_s(i, 3, x); }
+        if y + h > dt_h - 30 { y = dt_h - 30 - h; if y < 0 { y = 0; } dt_s(i, 4, y); }
+        i = i + 1;
+    }
+}
+
+// A number as text at `out`: its length
+fn dt_num(out: i64, v: i64) -> i64 {
+    var tmp: i64 = dt_m + 3856;
+    var n: i64 = 0;
+    var x: i64 = v;
+    if x < 0 { x = 0 - x; }
+    while x >= 10 {
+        p_mem_write8(tmp + n, 48 + x % 10);
+        x = x / 10;
+        n = n + 1;
+    }
+    p_mem_write8(tmp + n, 48 + x);
+    n = n + 1;
+    var i: i64 = 0;
+    while i < n {
+        p_mem_write8(out + i, p_mem_read8(tmp + n - 1 - i));
+        i = i + 1;
+    }
+    p_mem_write8(out + n, 0);
+    return n;
+}
+
+// Whether the pointer is in a rectangle
+fn dt_in(x0: i64, y0: i64, x1: i64, y1: i64) -> i64 {
+    if dt_mx < x0 || dt_my < y0 || dt_mx >= x1 || dt_my >= y1 { return 0; }
+    return 1;
+}
+
+// ─── The windows ──────────────────────────────────────────────────────────
+
+fn dt_g(id: i64, f: i64) -> i64 {
+    return p_mem_read64(dt_m + (id * 16 + f) * 8);
+}
+
+fn dt_s(id: i64, f: i64, v: i64) -> void {
+    p_mem_write64(dt_m + (id * 16 + f) * 8, v);
+}
+
+const DT_ZORD: i64 = 1024;    // 5 windows x 8 B Z-order (leaves 0..639 for 5 window structs)
+
+fn dt_init_windows() -> void {
+    dt_s(0, 0, 1); dt_s(0, 3, 24);  dt_s(0, 4, 32);  dt_s(0, 5, 290); dt_s(0, 6, 250); dt_s(0, 12, -2);
+    dt_s(1, 0, 1); dt_s(1, 3, 330); dt_s(1, 4, 32);  dt_s(1, 5, 420); dt_s(1, 6, 290); dt_s(1, 12, -2);
+    dt_s(2, 0, 0); dt_s(2, 3, 120); dt_s(2, 4, 330); dt_s(2, 5, 430); dt_s(2, 6, 130); dt_s(2, 12, -2);
+    dt_s(3, 0, 0); dt_s(3, 3, 200); dt_s(3, 4, 100); dt_s(3, 5, 380); dt_s(3, 6, 210); dt_s(3, 12, -2);
+    dt_s(4, 0, 0); dt_s(4, 3, 90);  dt_s(4, 4, 48);  dt_s(4, 5, 390); dt_s(4, 6, 272); dt_s(4, 12, -2);
+    var i: i64 = 0;
+    while i < 5 {
+        dt_s(i, 1, 0);
+        dt_s(i, 2, 0);
+        dt_s(i, 7, 0); dt_s(i, 8, 0); dt_s(i, 9, 0); dt_s(i, 10, 0);
+        dt_s(i, 11, 0);
+        // From the back to the front: Settings(4), Keyboard(2), Info(3), Files(0), Terminal(1)
+        var order: i64 = 3;
+        if i == 1 { order = 4; }
+        if i == 2 { order = 1; }
+        if i == 3 { order = 2; }
+        if i == 4 { order = 0; }
+        p_mem_write64(dt_m + DT_ZORD + order * 8, i);
+        i = i + 1;
+    }
+}
+
+// The window shown in front
+fn dt_top() -> i64 {
+    var z: i64 = 4;
+    while z >= 0 {
+        var id: i64 = p_mem_read64(dt_m + DT_ZORD + z * 8);
+        if dt_g(id, 0) == 1 && dt_g(id, 1) == 0 { return id; }
+        z = z - 1;
+    }
+    return p_mem_read64(dt_m + DT_ZORD + 4 * 8);
+}
+
+// A window brought to the front
+fn dt_bring(id: i64) -> void {
+    var i: i64 = 0;
+    var at: i64 = -1;
+    while i < 5 {
+        if p_mem_read64(dt_m + DT_ZORD + i * 8) == id { at = i; }
+        i = i + 1;
+    }
+    if at < 0 { return; }
+    while at < 4 {
+        p_mem_write64(dt_m + DT_ZORD + at * 8, p_mem_read64(dt_m + DT_ZORD + at * 8 + 8));
+        at = at + 1;
+    }
+    p_mem_write64(dt_m + DT_ZORD + 4 * 8, id);
+}
+
+// The next window shown (open, not minimized) after the one in front
+fn dt_cycle() -> void {
+    var start: i64 = dt_top();
+    var id: i64 = start;
+    var tries: i64 = 0;
+    while tries < 5 {
+        id = id + 1;
+        if id > 4 { id = 0; }
+        if dt_g(id, 0) == 1 && dt_g(id, 1) == 0 && id != start {
+            dt_bring(id);
+            ui_cue(660);
+            return;
+        }
+        if id == start { return; }
+        tries = tries + 1;
+    }
+}
+
+// Where a window is on the screen (maximized: all that lies above the
+// taskbar): x, y, w, h at dt_m + 3824
+fn dt_geo(id: i64) -> void {
+    var x: i64 = dt_g(id, 3);
+    var y: i64 = dt_g(id, 4);
+    var w: i64 = dt_g(id, 5);
+    var h: i64 = dt_g(id, 6);
+    if dt_g(id, 2) == 1 {
+        x = 0;
+        y = 0;
+        w = dt_w;
+        h = dt_h - 30;
+    }
+    p_mem_write64(dt_m + 3824, x);
+    p_mem_write64(dt_m + 3832, y);
+    p_mem_write64(dt_m + 3840, w);
+    p_mem_write64(dt_m + 3848, h);
+}
+
+// The window under the pointer, the one in front first: its number, or -1
+fn dt_window_at() -> i64 {
+    var z: i64 = 4;
+    while z >= 0 {
+        var id: i64 = p_mem_read64(dt_m + DT_ZORD + z * 8);
+        if dt_g(id, 0) == 1 && dt_g(id, 1) == 0 {
+            dt_geo(id);
+            var x: i64 = p_mem_read64(dt_m + 3824);
+            var y: i64 = p_mem_read64(dt_m + 3832);
+            var w: i64 = p_mem_read64(dt_m + 3840);
+            var h: i64 = p_mem_read64(dt_m + 3848);
+            if dt_in(x, y, x + w, y + h) == 1 { return id; }
+        }
+        z = z - 1;
+    }
+    return -1;
+}
+
+// ─── Drawing ──────────────────────────────────────────────────────────────
+
+fn dt_wall_color() -> i64 {
+    if ui_contrast == 1 { return 0x00000000; }
+    if dt_wall == 1 { return 0x00101024; }
+    if dt_wall == 2 { return 0x00102418; }
+    if dt_wall == 3 { return 0x000C2233; }
+    return th(TH_WALL);
+}
+
+// The whole screen: the wallpaper, an image when one was loaded
+fn dt_draw_wall() -> void {
+    if ui_contrast == 0 && dt_wall == 4 && dt_wall_buf != 0 && dt_scale == 1 {
+        var q: i64 = dt_w * dt_h / 2;
+        var i: i64 = 0;
+        while i < q {
+            p_mem_write64(fb_backbuf() + i * 8, p_mem_read64(dt_wall_buf + i * 8));
+            i = i + 1;
+        }
+        if (dt_w * dt_h) % 2 == 1 {
+            p_mem_write32(fb_backbuf() + (dt_w * dt_h - 1) * 4, p_mem_read32(dt_wall_buf + (dt_w * dt_h - 1) * 4));
+        }
+        return;
+    }
+    dt_rect(0, 0, dt_w, dt_h, dt_wall_color());
+}
+
+fn dt_draw_win_frame(id: i64) -> void {
+    var x: i64 = p_mem_read64(dt_m + 3824);
+    var y: i64 = p_mem_read64(dt_m + 3832);
+    var w: i64 = p_mem_read64(dt_m + 3840);
+    var h: i64 = p_mem_read64(dt_m + 3848);
+    var bg: i64 = th(TH_WIN);
+    var tb: i64 = th(TH_TITLE);
+    var tfg: i64 = th(TH_TITLE_INK);
+    if dt_top() == id { tb = th(TH_ACCENT); }
+    if ui_contrast == 1 {
+        bg = 0x00000000;
+        tb = 0x00333333;
+        if dt_top() == id { tb = 0x00FFFF00; tfg = 0x00000000; }
+        dt_rect(x - 1, y - 1, w + 2, h + 2, 0x00FFFFFF);
+    } else {
+        dt_rect(x + 2, y + 2, w, h, 0x00000000);
+    }
+    dt_rect(x, y, w, h, bg);
+    dt_rect(x, y, w, 24, tb);
+    var title: i64 = "Files" as i64;
+    if id == 1 { title = "Terminal" as i64; }
+    if id == 2 { title = "Virtual keyboard" as i64; }
+    if id == 3 { title = "System info" as i64; }
+    if id == 4 { title = "Settings" as i64; }
+    dt_text(x + 8, y + 4, title, tfg);
+    // Minimize [-], Maximize [+], Close [X]
+    dt_rect(x + w - 66, y + 3, 18, 18, th(TH_EDGE));
+    dt_text(x + w - 61, y + 4, "-" as i64, th(TH_INK));
+    dt_rect(x + w - 44, y + 3, 18, 18, th(TH_EDGE));
+    if dt_g(id, 2) == 1 {
+        dt_text(x + w - 41, y + 4, "[]" as i64, th(TH_INK));
+    } else {
+        dt_text(x + w - 39, y + 4, "+" as i64, th(TH_INK));
+    }
+    dt_rect(x + w - 22, y + 3, 18, 18, th(TH_WARN));
+    dt_text(x + w - 17, y + 4, "X" as i64, 0x00FFFFFF);
+    // The grip to resize by, at the bottom right corner
+    dt_rect(x + w - 10, y + h - 10, 10, 10, th(TH_EDGE));
+    dt_rect(x + w - 8, y + h - 6, 6, 2, th(TH_INK_DIM));
+    dt_rect(x + w - 8, y + h - 3, 6, 2, th(TH_INK_DIM));
+}
+
+// The folder listed into dt_files (the first 128 names)
+fn dt_refresh_files() -> void {
+    dt_fn = 0;
+    user_lock = 1;
+    var ok: i64 = fs_dir_open("." as i64, 1);
+    user_lock = 0;
+    if ok != 0 {
+        dt_fn = -1;
+        dt_files_dirty = 0;
+        return;
+    }
+    while dt_fn < 128 {
+        var e: i64 = dt_files + dt_fn * 64;
+        user_lock = 1;
+        var l: i64 = fs_dir_next(e + 16);
+        var isd: i64 = fs_entry_dir();
+        user_lock = 0;
+        if l <= 0 { break; }
+        if l > 46 { l = 46; }
+        p_mem_write8(e + 16 + l, 0);
+        p_mem_write64(e, isd);
+        var sz: i64 = 0;
+        if isd == 0 {
+            user_lock = 1;
+            var k: i64 = fs_lookup(e + 16, l);
+            if k != FS_NONE { sz = p_mem_read64(LM_FS_SIZE); }
+            user_lock = 0;
+        }
+        p_mem_write64(e + 8, sz);
+        dt_fn = dt_fn + 1;
+    }
+    dt_files_dirty = 0;
+}
+
+// How far down the list may begin, its last entry still on show (the
+// ".." row is not an entry: `rows` of them are entries 1 to `rows`). (It was
+// dt_fn, a place where nothing but ".." is: PageDown twice left the window
+// looking empty.)
+fn dt_top_max() -> i64 {
+    var m: i64 = dt_fn + 1 - dt_files_rows();
+    if m < 0 { m = 0; }
+    return m;
+}
+
+// How many rows the Files window shows (of the window as it is now, whoever
+// drew last)
+fn dt_files_rows() -> i64 {
+    dt_geo(0);
+    var h: i64 = p_mem_read64(dt_m + 3848);
+    // A row of 18 pixels, and room for the footer line below them
+    var rows: i64 = (h - 50) / 18;
+    if rows < 1 { rows = 1; }
+    return rows;
+}
+
+// The row of the Files window under the pointer (-1: none); 0 is ".."
+fn dt_files_row_at() -> i64 {
+    var x: i64 = p_mem_read64(dt_m + 3824);
+    var y: i64 = p_mem_read64(dt_m + 3832);
+    var w: i64 = p_mem_read64(dt_m + 3840);
+    if dt_mx < x + 4 || dt_mx >= x + w - 16 { return -1; }
+    var r: i64 = (dt_my - (y + 28)) / 18;
+    if dt_my < y + 28 || r >= dt_files_rows() { return -1; }
+    return r;
+}
+
+// The entry a row of the Files window shows: -1 for "..", the entry's
+// number, or -2 for a row past the end
+fn dt_files_entry(r: i64) -> i64 {
+    if r == 0 { return -1; }
+    var e: i64 = dt_g(0, 11) + r - 1;
+    if e >= dt_fn { return -2; }
+    return e;
+}
+
+// The selected entry kept where the first row shown lets it be seen
+fn dt_files_see() -> void {
+    var sel: i64 = dt_g(0, 12);
+    var top: i64 = dt_g(0, 11);
+    var rows: i64 = dt_files_rows();
+    var r: i64 = sel + 1;
+    if r < top { top = r; }
+    if r >= top + rows { top = r - rows + 1; }
+    if top < 0 { top = 0; }
+    if top > dt_top_max() { top = dt_top_max(); }
+    dt_s(0, 11, top);
+}
+
+fn dt_draw_files() -> void {
+    var x: i64 = p_mem_read64(dt_m + 3824);
+    var y: i64 = p_mem_read64(dt_m + 3832);
+    var w: i64 = p_mem_read64(dt_m + 3840);
+    var h: i64 = p_mem_read64(dt_m + 3848);
+    if dt_files_dirty == 1 { dt_refresh_files(); }
+    if dt_fn < 0 {
+        dt_text(x + 10, y + 34, "(no volume mounted)" as i64, th(TH_INK_DIM));
+        return;
+    }
+    var top: i64 = dt_g(0, 11);
+    var sel: i64 = dt_g(0, 12);
+    var rows: i64 = dt_files_rows();
+    var r: i64 = 0;
+    while r < rows {
+        var e: i64 = dt_files_entry(r);
+        if e == -2 { break; }
+        var ry: i64 = y + 28 + r * 18;
+        var chosen: i64 = 0;
+        if (e == -1 && sel == -1) || e == sel { chosen = 1; }
+        if chosen == 1 { dt_rect(x + 4, ry - 1, w - 22, 17, th(TH_ACCENT)); }
+        var name: i64 = ".." as i64;
+        var isd: i64 = 1;
+        var sz: i64 = 0;
+        if e >= 0 {
+            name = dt_files + e * 64 + 16;
+            isd = p_mem_read64(dt_files + e * 64);
+            sz = p_mem_read64(dt_files + e * 64 + 8);
+        }
+        var col: i64 = th(TH_INK);
+        if chosen == 1 { col = th(TH_ON_ACCENT); }
+        var nl: i64 = 0;
+        while nl < 46 && p_mem_read8(name + nl) != 0 { nl = nl + 1; }
+        // Room for the name: the row before the size and the bar, one
+        // character kept for the mark of a name cut short (it was drawn
+        // whole once, over the window's edge and whatever lay beyond)
+        var room: i64 = (w - 140) / 8;
+        if room > 46 { room = 46; }
+        if room < 4 { room = 4; }
+        var shown: i64 = nl;
+        var mark: i64 = 0;
+        if nl > room - 1 {
+            shown = room - 1;
+            mark = 1;
+        }
+        if isd == 1 {
+            dt_textn(x + 10, ry, name, shown, th(TH_VALUE));
+            if chosen == 1 { dt_textn(x + 10, ry, name, shown, th(TH_ON_ACCENT)); }
+            if mark == 0 { dt_text(x + 10 + shown * 8, ry, "/" as i64, col); }
+        } else {
+            dt_textn(x + 10, ry, name, shown, col);
+            var st: i64 = dt_m + 3888;
+            var sl: i64 = dt_num(st + 1, sz);
+            p_mem_write8(st, 32);
+            dt_textn(x + w - 24 - (sl + 1) * 8, ry, st, sl + 1, th(TH_INK_DIM));
+        }
+        if mark == 1 {
+            dt_text(x + 10 + shown * 8, ry, ">" as i64, th(TH_INK_DIM));
+        }
+        r = r + 1;
+    }
+    // A scroll bar: where the rows shown are among all the entries
+    if dt_fn + 1 > rows {
+        var bar_h: i64 = h - 32;
+        var thumb_h: i64 = bar_h * rows / (dt_fn + 1);
+        if thumb_h < 12 { thumb_h = 12; }
+        var thumb_y: i64 = y + 28 + (bar_h - thumb_h) * top / (dt_fn + 1 - rows);
+        dt_rect(x + w - 10, y + 28, 6, bar_h, th(TH_PANEL));
+        dt_rect(x + w - 10, thumb_y, 6, thumb_h, th(TH_EDGE));
+    }
+    var foot: i64 = dt_m + 3952;
+    var p: i64 = 0;
+    p_mem_write8(foot + p, 40); p = p + 1;
+    p = p + dt_num(foot + p, dt_fn);
+    p_mem_write8(foot + p, 32); p = p + 1;
+    p_mem_write8(foot + p, 101); p_mem_write8(foot + p + 1, 110); p_mem_write8(foot + p + 2, 116); p_mem_write8(foot + p + 3, 114); p_mem_write8(foot + p + 4, 105); p_mem_write8(foot + p + 5, 101); p_mem_write8(foot + p + 6, 115); p = p + 7;
+    p_mem_write8(foot + p, 32); p = p + 1;
+    if dt_fn >= 128 {
+        p_mem_write8(foot + p, 43); p = p + 1;
+    }
+    p_mem_write8(foot + p, 0);
+    if h - 28 - rows * 18 >= 16 {
+        dt_textn(x + 10, y + h - 18, foot, p, th(TH_INK_DIM));
+    }
+}
+
+// The end of the text screen (the last lines the kernel wrote), each line
+// folded where the window ends, and the line being typed
+//
+// The screen's shadow (vga.fd) is 25 rows of 80 cells, a cell a character
+// and its colour: every other byte. (It was read byte by byte, and every
+// second character was left out.)
+fn dt_draw_term() -> void {
+    var x: i64 = p_mem_read64(dt_m + 3824);
+    var y: i64 = p_mem_read64(dt_m + 3832);
+    var w: i64 = p_mem_read64(dt_m + 3840);
+    var h: i64 = p_mem_read64(dt_m + 3848);
+    var fit: i64 = (h - 28 - 24) / 16;
+    var cols: i64 = (w - 20) / 8;
+    if cols > 80 { cols = 80; }
+    if cols < 8 { cols = 8; }
+    // What the window shows, its last row first: the line's number in the
+    // screen (times 256) and which part of it (a line longer than `cols`
+    // is folded into parts of that many)
+    var rows: i64 = dt_m + 4800;
+    var n: i64 = 0;
+    var line: i64 = 25;
+    while line > 0 && n < fit {
+        line = line - 1;
+        var at: i64 = LM_SHADOW_TEXT + line * 160;
+        // How long the line is: to its last character that is not blank
+        var len: i64 = 1;
+        var c: i64 = 80;
+        while c > 0 {
+            c = c - 1;
+            var ch: i64 = p_mem_read8(at + c * 2);
+            if ch != 0 && ch != 32 {
+                len = c + 1;
+                break;
+            }
+        }
+        var parts: i64 = (len + cols - 1) / cols;
+        while parts > 0 && n < fit {
+            parts = parts - 1;
+            p_mem_write64(rows + n * 8, line * 256 + parts);
+            n = n + 1;
+        }
+    }
+    // Drawn from the top: the oldest first, the characters gathered side
+    // by side (dt_textn reads them one byte apart)
+    var buf: i64 = dt_m + 6000;
+    var i: i64 = n;
+    while i > 0 {
+        i = i - 1;
+        var e: i64 = p_mem_read64(rows + i * 8);
+        var from: i64 = LM_SHADOW_TEXT + (e >> 8) * 160 + (e & 0xFF) * cols * 2;
+        var k: i64 = 0;
+        while k < cols {
+            p_mem_write8(buf + k, p_mem_read8(from + k * 2));
+            k = k + 1;
+        }
+        dt_textn(x + 10, y + 28 + (n - 1 - i) * 16, buf, cols, th(TH_INK_2));
+    }
+    var ly: i64 = y + h - 22;
+    dt_rect(x + 4, ly - 3, w - 8, 20, th(TH_PANEL));
+    dt_text(x + 10, ly, "fides>" as i64, th(TH_OK));
+    var room: i64 = (w - 70) / 8;
+    var from: i64 = 0;
+    if dt_term_len > room { from = dt_term_len - room; }
+    dt_textn(x + 60, ly, dt_m + 2048 + from, dt_term_len - from, th(TH_INK));
+    var cx: i64 = x + 60 + (dt_term_len - from) * 8;
+    // (The cursor is drawn made; dt_blink undoes it and makes it again.)
+    dt_rect(cx, ly, 8, 16, th(TH_OK));
+    dt_blink_on = 1;
+}
+
+// The virtual keyboard: four rows of keys (18 by 20 pixels, ten at most)
+fn dt_draw_kbd() -> void {
+    var x: i64 = p_mem_read64(dt_m + 3824);
+    var y: i64 = p_mem_read64(dt_m + 3832);
+    var row0: i64 = "QWERTYUIOP" as i64;
+    var row1: i64 = "ASDFGHJKL" as i64;
+    var row2: i64 = "ZXCVBNM" as i64;
+    // The three rows of characters, drawn key by key
+    var r: i64 = 0;
+    while r < 3 {
+        var c: i64 = 0;
+        while c < 10 {
+            var kx: i64 = x + 8 + c * 18;
+            var ky: i64 = y + 30 + r * 22;
+            dt_rect(kx, ky, 16, 18, th(TH_BUTTON));
+            var label: i64 = 0;
+            var lab_len: i64 = 1;
+            var lit: i64 = 0;
+            if r == 0 { label = p_mem_read8(row0 + c); }
+            if r == 1 {
+                if c < 9 { label = p_mem_read8(row1 + c); } else { lit = "BS" as i64; lab_len = 2; }
+            }
+            if r == 2 {
+                if c < 7 { label = p_mem_read8(row2 + c); }
+                if c == 7 { lit = "," as i64; }
+                if c == 8 { lit = "." as i64; }
+                if c == 9 { lit = "OK" as i64; lab_len = 2; }
+            }
+            if lit != 0 {
+                dt_text(kx + 8 - lab_len * 4, ky + 1, lit, th(TH_INK));
+            } else {
+                p_mem_write8(dt_m + 3984, label);
+                p_mem_write8(dt_m + 3985, 0);
+                dt_text(kx + 4, ky + 1, dt_m + 3984, th(TH_INK));
+            }
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    // The fourth row: a space bar, a paste, and Esc
+    var ky4: i64 = y + 30 + 3 * 22;
+    // (Until December 8, 2026 the space bar was 106 wide, "paste" a key of
+    // 34 (its five letters ran over the next key), and the last words ran
+    // past the window's edge.)
+    dt_rect(x + 8, ky4, 80, 18, th(TH_BUTTON));
+    dt_text(x + 32, ky4 + 1, "space" as i64, th(TH_INK));
+    dt_rect(x + 92, ky4, 56, 18, th(TH_BUTTON));
+    dt_text(x + 100, ky4 + 1, "paste" as i64, th(TH_INK));
+    dt_rect(x + 152, ky4, 34, 18, th(TH_BUTTON));
+    dt_text(x + 157, ky4 + 1, "Esc" as i64, th(TH_INK));
+    dt_text(x + 192, ky4 + 1, "(keys go to the line typed)" as i64, th(TH_INK_DIM));
+}
+
+fn dt_draw_info() -> void {
+    var x: i64 = p_mem_read64(dt_m + 3824);
+    var y: i64 = p_mem_read64(dt_m + 3832);
+    var t: i64 = dt_m + 4016;
+    var ty: i64 = y + 34;
+    dt_text(x + 12, ty, "Fides OS desktop" as i64, th(TH_INK));
+    ty = ty + 22;
+    // A file the context menu asked about
+    if dt_info_sel >= 0 && dt_info_sel < dt_fn {
+        dt_text(x + 12, ty, dt_files + dt_info_sel * 64 + 16, th(TH_NOTE));
+        ty = ty + 20;
+        var p: i64 = 0;
+        var lit: i64 = "a folder" as i64;
+        if p_mem_read64(dt_files + dt_info_sel * 64) == 1 {
+            while p_mem_read8(lit + p) != 0 {
+                p_mem_write8(t + p, p_mem_read8(lit + p));
+                p = p + 1;
+            }
+        } else {
+            p = dt_num(t, p_mem_read64(dt_files + dt_info_sel * 64 + 8));
+            p_mem_write8(t + p, 32); p_mem_write8(t + p + 1, 98); p_mem_write8(t + p + 2, 121); p_mem_write8(t + p + 3, 116); p_mem_write8(t + p + 4, 101); p_mem_write8(t + p + 5, 115); p = p + 6;
+        }
+        p_mem_write8(t + p, 0);
+        dt_textn(x + 12, ty, t, p, th(TH_INK));
+        ty = ty + 20;
+    }
+    var p2: i64 = 0;
+    var lits: i64 = "screen " as i64;
+    while p_mem_read8(lits + p2) != 0 {
+        p_mem_write8(t + p2, p_mem_read8(lits + p2));
+        p2 = p2 + 1;
+    }
+    p2 = p2 + dt_num(t + p2, dt_w);
+    p_mem_write8(t + p2, 120); p2 = p2 + 1;
+    p2 = p2 + dt_num(t + p2, dt_h);
+    p_mem_write8(t + p2, 44); p_mem_write8(t + p2 + 1, 32); p_mem_write8(t + p2 + 2, 99); p_mem_write8(t + p2 + 3, 104); p_mem_write8(t + p2 + 4, 97); p_mem_write8(t + p2 + 5, 114); p_mem_write8(t + p2 + 6, 97); p_mem_write8(t + p2 + 7, 99); p_mem_write8(t + p2 + 8, 116); p_mem_write8(t + p2 + 9, 101); p_mem_write8(t + p2 + 10, 114); p_mem_write8(t + p2 + 11, 115); p_mem_write8(t + p2 + 12, 32); p2 = p2 + 13;
+    p2 = p2 + dt_num(t + p2, dt_scale);
+    p_mem_write8(t + p2, 120); p_mem_write8(t + p2 + 1, 0);
+    dt_textn(x + 12, ty, t, p2 + 1, th(TH_INK_2));
+    ty = ty + 20;
+    dt_text(x + 12, ty, "Esc leaves; Tab changes the window" as i64, th(TH_INK_DIM));
+    ty = ty + 18;
+    dt_text(x + 12, ty, "Alt+S Settings  Alt+H 1x/2x  Alt+C Contrast" as i64, th(TH_INK_DIM));
+    ty = ty + 18;
+    dt_text(x + 12, ty, "Alt+K keyboard  Alt+W wall  Alt+L lock" as i64, th(TH_INK_DIM));
+}
+
+// Interactive Settings window (window 4): Volume, Brightness, Keymap, Scale,
+// Theme (light, dark, high contrast and the dark ones of a colour), Audio
+// Cues, Wallpaper, Time zone, Save FIDES.CFG (mouse + keyboard
+// Up/Down/Left/Right/Enter)
+// The themes in the order the settings window steps through them: light,
+// dark, high contrast, then the dark ones of a colour (amber, green, blue).
+// The theme one step from `cur` (dir 1 or -1; 0 is 1)
+fn dt_theme_step(cur: i64, dir: i64) -> i64 {
+    var place: i64 = 1;
+    if cur == 5 { place = 0; }
+    if cur == 4 { place = 2; }
+    if cur == 1 { place = 3; }
+    if cur == 2 { place = 4; }
+    if cur == 3 { place = 5; }
+    var d: i64 = dir;
+    if d == 0 { d = 1; }
+    place = place + d;
+    if place < 0 { place = 5; }
+    if place > 5 { place = 0; }
+    if place == 0 { return 5; }
+    if place == 1 { return 0; }
+    if place == 2 { return 4; }
+    if place == 3 { return 1; }
+    if place == 4 { return 2; }
+    return 3;
+}
+
+fn dt_set_action(row: i64, dir: i64) -> void {
+    dt_set_msg = 0;
+    if row == 0 {
+        if dir == 0 {
+            if hda_mute == 0 { hda_mute = 1; } else { hda_mute = 0; }
+        } else {
+            hda_volume = hda_volume + dir * 10;
+            if hda_volume < 0 { hda_volume = 0; }
+            if hda_volume > 100 { hda_volume = 100; }
+            hda_mute = 0;
+        }
+        ui_cue(740);
+    } else if row == 1 {
+        var nv: i64 = bright_pct + dir * 10;
+        if dir == 0 { nv = 80; }
+        if nv < 0 { nv = 0; }
+        if nv > 100 { nv = 100; }
+        bright_set(nv);
+        ui_cue(740);
+    } else if row == 2 {
+        var nk: i64 = km_layout + dir;
+        if dir == 0 { nk = km_layout + 1; }
+        if nk < 0 { nk = 2; }
+        if nk > 2 { nk = 0; }
+        st_apply_keymap(nk);
+        ui_cue(740);
+    } else if row == 3 {
+        if dt_scale == 1 { dt_scale = 2; } else { dt_scale = 1; }
+        dt_apply_scale();
+        ui_cue(880);
+    } else if row == 4 {
+        // The theme after this one (dir 1) or the one before (-1; 0: the
+        // one after). (Until December 22, 2026 the row went from the theme
+        // on to high contrast and back, and to no other)
+        st_apply_theme(dt_theme_step(ui_theme, dir));
+        ui_cue(880);
+    } else if row == 5 {
+        if ui_audio_cues == 0 { ui_audio_cues = 1; ui_cue(880); } else { ui_audio_cues = 0; }
+    } else if row == 6 {
+        dt_wall = dt_wall + 1;
+        if dt_wall > 3 { dt_wall = 0; }
+        ui_cue(740);
+    } else if row == 7 {
+        // The time zone: an hour back (dir -1) or on (1), round the world's
+        // (twelve hours west of UTC to fourteen east); 0: the half hour comes
+        // or goes. (December 22, 2026: until then the clock could be set to
+        // the zone by `clock zone` only)
+        var z: i64 = tm_zone_get();
+        if dir == 0 {
+            if z % 60 == 0 { z = z + 30; } else { z = z - 30; }
+        } else {
+            z = z + dir * 60;
+            if z < -720 { z = 840; }
+            if z > 840 { z = -720; }
+        }
+        tm_zone_set(z);
+        ui_cue(740);
+    } else if row == 8 {
+        if cfg_save() == 0 { dt_set_msg = 1; ui_cue(1040); }
+        else { dt_set_msg = 2; ui_cue(320); }
+    }
+}
+
+fn dt_draw_settings() -> void {
+    var x: i64 = p_mem_read64(dt_m + 3824);
+    var y: i64 = p_mem_read64(dt_m + 3832);
+    var w: i64 = p_mem_read64(dt_m + 3840);
+    var t: i64 = dt_m + 4016;
+    var r: i64 = 0;
+    while r < 9 {
+        var ry: i64 = y + 30 + r * 24;
+        var hl: i64 = 0;
+        if dt_set_row == r { hl = 1; }
+        var rbg: i64 = th(TH_WIN);
+        var fg: i64 = th(TH_INK);
+        var vfg: i64 = th(TH_VALUE);
+        if ui_contrast == 1 {
+            rbg = 0x00000000; fg = 0x00FFFFFF; vfg = 0x00FFFF00;
+            if hl == 1 { rbg = 0x00FFFF00; fg = 0x00000000; vfg = 0x00000000; }
+        } else if hl == 1 {
+            rbg = th(TH_ACCENT); fg = 0x00FFFFFF; vfg = th(TH_NOTE);
+        }
+        dt_rect(x + 6, ry - 2, w - 12, 20, rbg);
+        var bbg: i64 = th(TH_TITLE);
+        if ui_contrast == 1 { bbg = 0x00222222; }
+        if r == 0 {
+            dt_text(x + 12, ry, "Volume" as i64, fg);
+            dt_rect(x + 150, ry - 1, 24, 18, bbg); dt_text(x + 158, ry, "-" as i64, th(TH_INK));
+            var n: i64 = dt_num(t, hda_volume);
+            p_mem_write8(t + n, 37); p_mem_write8(t + n + 1, 0);
+            dt_text(x + 182, ry, t, vfg);
+            dt_rect(x + 226, ry - 1, 24, 18, bbg); dt_text(x + 234, ry, "+" as i64, th(TH_INK));
+            dt_rect(x + 258, ry - 1, 56, 18, bbg);
+            if hda_mute == 1 { dt_text(x + 264, ry, "Muted" as i64, th(TH_WARN)); }
+            else { dt_text(x + 268, ry, "Mute" as i64, th(TH_INK)); }
+        } else if r == 1 {
+            dt_text(x + 12, ry, "Brightness" as i64, fg);
+            dt_rect(x + 150, ry - 1, 24, 18, bbg); dt_text(x + 158, ry, "-" as i64, th(TH_INK));
+            var n2: i64 = dt_num(t, bright_pct);
+            p_mem_write8(t + n2, 37); p_mem_write8(t + n2 + 1, 0);
+            dt_text(x + 182, ry, t, vfg);
+            dt_rect(x + 226, ry - 1, 24, 18, bbg); dt_text(x + 234, ry, "+" as i64, th(TH_INK));
+        } else if r == 2 {
+            dt_text(x + 12, ry, "Keyboard" as i64, fg);
+            var kl: i64 = "US (QWERTY)" as i64;
+            if km_layout == 1 { kl = "FR (AZERTY)" as i64; }
+            if km_layout == 2 { kl = "DE (QWERTZ)" as i64; }
+            dt_text(x + 150, ry, kl, vfg);
+            dt_rect(x + 258, ry - 1, 56, 18, bbg); dt_text(x + 268, ry, "Next" as i64, th(TH_INK));
+        } else if r == 3 {
+            dt_text(x + 12, ry, "Text scale" as i64, fg);
+            if dt_scale == 2 { dt_text(x + 150, ry, "2x (HiDPI)" as i64, vfg); }
+            else { dt_text(x + 150, ry, "1x (Normal)" as i64, vfg); }
+            dt_rect(x + 258, ry - 1, 56, 18, bbg); dt_text(x + 262, ry, "Toggle" as i64, th(TH_INK));
+        } else if r == 4 {
+            dt_text(x + 12, ry, "Theme" as i64, fg);
+            var tn: i64 = "Light" as i64;
+            if ui_theme == 0 { tn = "Dark" as i64; }
+            if ui_theme == 4 { tn = "High contrast" as i64; }
+            if ui_theme == 1 { tn = "Amber" as i64; }
+            if ui_theme == 2 { tn = "Green" as i64; }
+            if ui_theme == 3 { tn = "Blue" as i64; }
+            dt_text(x + 150, ry, tn, vfg);
+            dt_rect(x + 262, ry - 1, 24, 18, bbg); dt_text(x + 270, ry, "<" as i64, th(TH_INK));
+            dt_rect(x + 292, ry - 1, 24, 18, bbg); dt_text(x + 300, ry, ">" as i64, th(TH_INK));
+        } else if r == 5 {
+            dt_text(x + 12, ry, "Audio cues" as i64, fg);
+            if ui_audio_cues == 1 { dt_text(x + 150, ry, "ON" as i64, vfg); }
+            else { dt_text(x + 150, ry, "OFF" as i64, vfg); }
+            dt_rect(x + 258, ry - 1, 56, 18, bbg); dt_text(x + 262, ry, "Toggle" as i64, th(TH_INK));
+        } else if r == 6 {
+            dt_text(x + 12, ry, "Wallpaper" as i64, fg);
+            var wn: i64 = "Slate" as i64;
+            if dt_wall == 1 { wn = "Midnight" as i64; }
+            if dt_wall == 2 { wn = "Forest" as i64; }
+            if dt_wall == 3 { wn = "Ocean" as i64; }
+            if dt_wall == 4 { wn = "Image" as i64; }
+            dt_text(x + 150, ry, wn, vfg);
+            dt_rect(x + 258, ry - 1, 56, 18, bbg); dt_text(x + 268, ry, "Next" as i64, th(TH_INK));
+        } else if r == 7 {
+            dt_text(x + 12, ry, "Time zone" as i64, fg);
+            var zl: i64 = tm_zone_text(t + 48, tm_zone_get());
+            p_mem_write8(t + 48 + zl, 0);
+            dt_text(x + 150, ry, t + 48, vfg);
+            dt_rect(x + 262, ry - 1, 24, 18, bbg); dt_text(x + 270, ry, "<" as i64, th(TH_INK));
+            dt_rect(x + 292, ry - 1, 24, 18, bbg); dt_text(x + 300, ry, ">" as i64, th(TH_INK));
+        } else if r == 8 {
+            dt_text(x + 12, ry, "Save FIDES.CFG" as i64, fg);
+            dt_rect(x + 150, ry - 1, 64, 18, bbg); dt_text(x + 164, ry, "Save" as i64, th(TH_INK));
+            if dt_set_msg == 1 { dt_text(x + 222, ry, "Saved!" as i64, th(TH_OK)); }
+            if dt_set_msg == 2 { dt_text(x + 222, ry, "Mount rw" as i64, th(TH_WARN)); }
+        }
+        r = r + 1;
+    }
+    dt_text(x + 12, y + 248, "Up/Down: select  Left/Right/Enter: adjust" as i64, th(TH_INK_DIM));
+}
+
+fn dt_draw_window(id: i64) -> void {
+    if dt_g(id, 0) == 0 || dt_g(id, 1) == 1 { return; }
+    dt_geo(id);
+    dt_draw_win_frame(id);
+    if id == 0 { dt_draw_files(); }
+    if id == 1 { dt_draw_term(); }
+    if id == 2 { dt_draw_kbd(); }
+    if id == 3 { dt_draw_info(); }
+    if id == 4 { dt_draw_settings(); }
+}
+
+// ─── The context menu ─────────────────────────────────────────────────────
+
+// What there is to do where the pointer is: the entries' codes
+//   1 copy  2 paste  3 open  4 rename  5 delete  6 properties
+//   7 next wallpaper  8 wallpaper image  9 characters 1x/2x
+//   10 virtual keyboard  11 lock
+//   14 new folder (the Files window in front and the volume writable;
+//   Alt+N the same. December 22, 2026: until then a folder could be made
+//   from the shell only)
+fn dt_menu_build() -> void {
+    dt_menu_n = 0;
+    var top: i64 = dt_top();
+    var sel: i64 = dt_g(0, 12);
+    if dt_ask == 0 {
+        if top == 1 || (top == 0 && sel >= 0) {
+            p_mem_write64(dt_m + 3400 + dt_menu_n * 8, 1);
+            dt_menu_n = dt_menu_n + 1;
+        }
+        if clip_len() > 0 && top != 3 {
+            p_mem_write64(dt_m + 3400 + dt_menu_n * 8, 2);
+            dt_menu_n = dt_menu_n + 1;
+        }
+    }
+    if top == 0 && sel != -2 && dt_ask == 0 {
+        p_mem_write64(dt_m + 3400 + dt_menu_n * 8, 3);
+        dt_menu_n = dt_menu_n + 1;
+    }
+    if top == 0 && dt_ask == 0 && vfs_writable() == 1 {
+        p_mem_write64(dt_m + 3400 + dt_menu_n * 8, 14);
+        dt_menu_n = dt_menu_n + 1;
+    }
+    if top == 0 && sel >= 0 && dt_ask == 0 {
+        if vfs_writable() == 1 {
+            p_mem_write64(dt_m + 3400 + dt_menu_n * 8, 4);
+            dt_menu_n = dt_menu_n + 1;
+            p_mem_write64(dt_m + 3400 + dt_menu_n * 8, 5);
+            dt_menu_n = dt_menu_n + 1;
+        }
+        p_mem_write64(dt_m + 3400 + dt_menu_n * 8, 6);
+        dt_menu_n = dt_menu_n + 1;
+    }
+    p_mem_write64(dt_m + 3400 + dt_menu_n * 8, 12);
+    p_mem_write64(dt_m + 3400 + dt_menu_n * 8 + 8, 7);
+    p_mem_write64(dt_m + 3400 + dt_menu_n * 8 + 16, 9);
+    p_mem_write64(dt_m + 3400 + dt_menu_n * 8 + 24, 13);
+    p_mem_write64(dt_m + 3400 + dt_menu_n * 8 + 32, 10);
+    p_mem_write64(dt_m + 3400 + dt_menu_n * 8 + 40, 11);
+    dt_menu_n = dt_menu_n + 6;
+}
+
+fn dt_menu_text(code: i64) -> i64 {
+    if code == 1 { return "Copy" as i64; }
+    if code == 2 { return "Paste" as i64; }
+    if code == 3 { return "Open" as i64; }
+    if code == 4 { return "Rename..." as i64; }
+    if code == 5 { return "Delete" as i64; }
+    if code == 6 { return "Properties" as i64; }
+    if code == 7 { return "Next wallpaper" as i64; }
+    if code == 8 { return "Wallpaper image..." as i64; }
+    if code == 9 { return "Scale 1x / 2x" as i64; }
+    if code == 10 { return "Virtual keyboard" as i64; }
+    if code == 12 { return "Settings..." as i64; }
+    if code == 13 { return "High contrast" as i64; }
+    if code == 14 { return "New folder..." as i64; }
+    return "Lock screen" as i64;
+}
+
+fn dt_draw_menu() -> void {
+    if dt_ctx_open == 0 { return; }
+    var mh: i64 = dt_menu_n * 20 + 8;
+    var mx: i64 = dt_ctx_x;
+    var my: i64 = dt_ctx_y;
+    if mx + 170 > dt_w { mx = dt_w - 170; }
+    if my + mh > dt_h - 30 { my = dt_h - 30 - mh; }
+    dt_rect(mx + 2, my + 2, 164, mh, 0x00000000);
+    dt_rect(mx, my, 164, mh, th(TH_PANEL));
+    var i: i64 = 0;
+    while i < dt_menu_n {
+        var code: i64 = p_mem_read64(dt_m + 3400 + i * 8);
+        var col: i64 = th(TH_INK);
+        if code == 5 || code == 11 { col = th(TH_WARN); }
+        if dt_in(mx + 2, my + 4 + i * 20, mx + 162, my + 24 + i * 20) == 1 {
+            dt_rect(mx + 2, my + 4 + i * 20, 160, 20, th(TH_ACCENT));
+            col = th(TH_ON_ACCENT);
+        }
+        dt_text(mx + 10, my + 6 + i * 20, dt_menu_text(code), col);
+        i = i + 1;
+    }
+    // Where the menu is, for a click on it
+    p_mem_write64(dt_m + 3760, mx);
+    p_mem_write64(dt_m + 3768, my);
+    p_mem_write64(dt_m + 3776, mh);
+}
+
+// ─── The taskbar, the lock, the whole ─────────────────────────────────────
+
+fn dt_tab_x(id: i64) -> i64 {
+    return 4 + id * 54;
+}
+
+fn dt_draw_tray() -> void {
+    var ty: i64 = dt_h - 30;
+    var bar_bg: i64 = th(TH_TRAY);
+    if ui_contrast == 1 {
+        bar_bg = 0x00000000;
+        dt_rect(0, ty - 1, dt_w, 1, 0x00FFFFFF);
+    }
+    dt_rect(0, ty, dt_w, 30, bar_bg);
+    var id: i64 = 0;
+    while id < 5 {
+        var x: i64 = dt_tab_x(id);
+        var col: i64 = th(TH_INK_DIM);
+        var fg: i64 = th(TH_ON_ACCENT);
+        if dt_g(id, 0) == 1 { col = th(TH_TITLE); }
+        if dt_g(id, 0) == 1 && dt_g(id, 1) == 0 && dt_top() == id {
+            col = th(TH_ACCENT);
+            if ui_contrast == 1 { col = 0x00FFFF00; fg = 0x00000000; }
+        } else if ui_contrast == 1 {
+            col = 0x00222222;
+        }
+        // (a tab on the face of a window's bar is written in that bar's ink)
+        if col == th(TH_TITLE) { fg = th(TH_TITLE_INK); }
+        dt_rect(x, ty + 4, 50, 22, col);
+        var label: i64 = "Files" as i64;
+        if id == 1 { label = "Term" as i64; }
+        if id == 2 { label = "Keys" as i64; }
+        if id == 3 { label = "Info" as i64; }
+        if id == 4 { label = "Set" as i64; }
+        dt_text(x + 5, ty + 7, label, fg);
+        id = id + 1;
+    }
+    // The indicators, from the right of the tabs towards the clock
+    var ix: i64 = dt_w - 260;
+    if dt_w < 700 { ix = 270; }
+    var t: i64 = dt_m + 4304;
+    var p: i64 = 0;
+    // The battery (read once a minute: the firmware is asked)
+    p_mem_write8(t + p, 66); p_mem_write8(t + p + 1, 65); p_mem_write8(t + p + 2, 84); p_mem_write8(t + p + 3, 32); p = p + 4;
+    if pw_bat_pct < 0 {
+        p_mem_write8(t + p, 45); p_mem_write8(t + p + 1, 45); p = p + 2;
+    } else {
+        p = p + dt_num(t + p, pw_bat_pct);
+        p_mem_write8(t + p, 37); p = p + 1;
+        if pw_bat_state == 2 {
+            p_mem_write8(t + p, 43); p = p + 1;
+        }
+        if pw_bat_state == 1 {
+            p_mem_write8(t + p, 45); p = p + 1;
+        }
+    }
+    p_mem_write8(t + p, 32); p = p + 1;
+    // The volume
+    p_mem_write8(t + p, 86); p_mem_write8(t + p + 1, 79); p_mem_write8(t + p + 2, 76); p_mem_write8(t + p + 3, 32); p = p + 4;
+    p = p + dt_num(t + p, hda_volume);
+    p_mem_write8(t + p, 32); p = p + 1;
+    // The network, and the firewall or the kill-switch
+    if net_card_present() == 1 {
+        p_mem_write8(t + p, 78); p_mem_write8(t + p + 1, 69); p_mem_write8(t + p + 2, 84); p = p + 3;
+        var ip: i64 = OUR_IP;
+        p_mem_write8(t + p, 32); p = p + 1;
+        var sh: i64 = 24;
+        while sh >= 0 {
+            p = p + dt_num(t + p, (ip >> sh) & 0xFF);
+            if sh > 0 { p_mem_write8(t + p, 46); p = p + 1; }
+            sh = sh - 8;
+        }
+    } else {
+        p_mem_write8(t + p, 45); p_mem_write8(t + p + 1, 45); p = p + 2;
+    }
+    if nf_mode == 1 {
+        p_mem_write8(t + p, 32); p_mem_write8(t + p + 1, 70); p_mem_write8(t + p + 2, 87); p = p + 3;
+    }
+    if nf_mode == 2 {
+        p_mem_write8(t + p, 32); p_mem_write8(t + p + 1, 75); p_mem_write8(t + p + 2, 73); p_mem_write8(t + p + 3, 76); p_mem_write8(t + p + 4, 76); p = p + 5;
+    }
+    p_mem_write8(t + p, 32); p = p + 1;
+    p_mem_write8(t + p, 0);
+    // Before the clock ("YYYY-MM-DD HH:MM": 16 chars = 128 px, 134 from edge)
+    var tx: i64 = dt_w - 142 - (p + 1) * 8;
+    if tx < 280 { tx = 280; }
+    var tcol: i64 = th(TH_INK_DIM);
+    if ui_contrast == 1 { tcol = 0x00FFFFFF; }
+    if nf_mode == 2 { tcol = th(TH_WARN); }
+    if dt_w >= 540 { dt_text(tx, ty + 7, t, tcol); }
+    // The clock
+    var clk: i64 = dt_m + 3800;
+    clk_text(clk);
+    dt_text(dt_w - 134, ty + 7, clk, th(TH_VALUE));
+}
+
+fn dt_draw_lock() -> void {
+    dt_rect(0, 0, dt_w, dt_h, 0x00080D14);
+    var cx: i64 = (dt_w - 240) / 2;
+    var cy: i64 = (dt_h - 150) / 2;
+    dt_ctext(cy, "Fides OS" as i64, 0x00FFFFFF);
+    var clk: i64 = dt_m + 3800;
+    clk_text(clk);
+    dt_ctext(cy + 28, clk, 0x0038BDF8);
+    if dt_lock_setting == 1 {
+        dt_ctext(cy + 70, "A passphrase for the lock (it is not shown);" as i64, 0x00CBD5E1);
+        dt_ctext(cy + 88, "Enter sets it, Esc does not lock." as i64, 0x00CBD5E1);
+    } else {
+        dt_ctext(cy + 70, "Locked. The passphrase unlocks it." as i64, 0x00CBD5E1);
+        if dt_lock_wrong == 1 {
+            dt_ctext(cy + 88, "That was not it." as i64, 0x00F87171);
+        }
+    }
+    dt_rect(cx, cy + 112, 240, 22, 0x001E293B);
+    var len: i64 = dt_ask_len;
+    if dt_lock_setting == 1 { len = dt_pass_len; }
+    var i: i64 = 0;
+    while i < len && i < 28 {
+        dt_text(cx + 6 + i * 8, cy + 115, "*" as i64, 0x00FFFFFF);
+        i = i + 1;
+    }
+    if len == 0 {
+        dt_text(cx + 6, cy + 115, "type here" as i64, 0x0064748B);
+    }
+}
+
+// A text centred on the screen
+fn dt_ctext(y: i64, s: i64, fg: i64) -> void {
+    var n: i64 = 0;
+    while p_mem_read8(s + n) != 0 { n = n + 1; }
+    dt_text((dt_w - n * 8) / 2, y, s, fg);
+}
+
+fn dt_draw_all() -> void {
+    if dt_locked == 1 {
+        dt_draw_lock();
+    } else {
+        dt_draw_wall();
+        var i: i64 = 0;
+        while i < 5 {
+            var id: i64 = p_mem_read64(dt_m + DT_ZORD + i * 8);
+            if id != dt_top() { dt_draw_window(id); }
+            i = i + 1;
+        }
+        dt_draw_window(dt_top());
+        dt_draw_snap_preview();
+        dt_draw_menu();
+        dt_draw_tray();
+        dt_draw_toast();
+        dt_draw_dnd();
+        // A prompt: a bar above everything
+        if dt_ask != 0 {
+            dt_rect(0, 0, dt_w, 26, th(TH_WIN));
+            var what: i64 = "New name: " as i64;
+            if dt_ask == 2 { what = "Delete it? (y + Enter, or Esc) " as i64; }
+            if dt_ask == 3 { what = "Wallpaper image (JPEG, PNG): " as i64; }
+            if dt_ask == 4 { what = "New folder: " as i64; }
+            dt_text(8, 5, what, th(TH_NOTE));
+            var wl: i64 = 0;
+            while p_mem_read8(what + wl) != 0 { wl = wl + 1; }
+            var aroom: i64 = (dt_w - 16) / 8 - wl;
+            if aroom < 4 { aroom = 4; }
+            var afrom: i64 = 0;
+            if dt_ask_len > aroom { afrom = dt_ask_len - aroom; }
+            dt_textn(8 + wl * 8, 5, dt_m + 2400 + afrom, dt_ask_len - afrom, th(TH_INK));
+            if dt_ask == 2 {
+                var name: i64 = dt_m + 3500;
+                var nl: i64 = 0;
+                while nl < 200 && p_mem_read8(name + nl) != 0 { nl = nl + 1; }
+                dt_textn(8 + (wl + dt_ask_len) * 8 + 8, 5, name, nl, th(TH_WARN));
+            }
+        }
+    }
+    // The mouse pointer (larger high-visibility yellow pointer in high-contrast mode)
+    var psz: i64 = 10;
+    var pcol: i64 = th(TH_INK);
+    if ui_contrast == 1 { psz = 16; pcol = 0x00FFFF00; }
+    var i2: i64 = 0;
+    while i2 < psz {
+        dt_rect(dt_mx, dt_my + i2, psz - i2, 1, pcol);
+        i2 = i2 + 1;
+    }
+    dt_present();
+    dt_last_draw = timer_ticks32();
+}
+
+// ─── What is typed, and where it goes ─────────────────────────────────────
+
+// A character put where it belongs: a prompt's answer, the passphrase being
+// set, or the line of the terminal
+fn dt_type(ch: i64) -> void {
+    if ch >= 160 && ch <= 255 {
+        var b1: i64 = 0xC0 | (ch >> 6);
+        var b2: i64 = 0x80 | (ch & 0x3F);
+        if dt_locked == 0 && dt_ask == 0 && dt_term_len + 2 <= 240 {
+            p_mem_write8(dt_m + 2048 + dt_term_len, b1); dt_term_len = dt_term_len + 1;
+            p_mem_write8(dt_m + 2048 + dt_term_len, b2); dt_term_len = dt_term_len + 1;
+        }
+        return;
+    }
+    if ch < 32 || ch > 126 { return; }
+    if dt_locked == 1 {
+        if dt_lock_setting == 1 {
+            if dt_pass_len < 300 {
+                p_mem_write8(dt_m + 2720 + dt_pass_len, ch);
+                dt_pass_len = dt_pass_len + 1;
+            }
+        } else {
+            if dt_ask_len < 300 {
+                p_mem_write8(dt_m + 2400 + dt_ask_len, ch);
+                dt_ask_len = dt_ask_len + 1;
+                dt_lock_wrong = 0;
+            }
+        }
+        return;
+    }
+    if dt_ask != 0 {
+        if dt_ask_len < 200 {
+            p_mem_write8(dt_m + 2400 + dt_ask_len, ch);
+            dt_ask_len = dt_ask_len + 1;
+        }
+        return;
+    }
+    if dt_term_len < 240 {
+        p_mem_write8(dt_m + 2048 + dt_term_len, ch);
+        dt_term_len = dt_term_len + 1;
+    }
+}
+
+fn dt_backspace() -> void {
+    if dt_locked == 1 {
+        if dt_lock_setting == 1 {
+            if dt_pass_len > 0 { dt_pass_len = dt_pass_len - 1; }
+        } else {
+            if dt_ask_len > 0 { dt_ask_len = dt_ask_len - 1; }
+        }
+        return;
+    }
+    if dt_ask != 0 {
+        if dt_ask_len > 0 { dt_ask_len = dt_ask_len - 1; }
+        return;
+    }
+    if dt_term_len > 0 { dt_term_len = dt_term_len - 1; }
+}
+
+// The clipboard put where a character goes
+fn dt_paste() -> void {
+    var i: i64 = 0;
+    while i < clip_len() {
+        var c: i64 = p_mem_read8(clip_buf() + i);
+        if c == 10 || c == 13 { c = 32; }
+        dt_type(c);
+        i = i + 1;
+    }
+}
+
+// What can be copied: the answer of a prompt, the line of the terminal, or
+// the name selected in Files
+fn dt_copy() -> void {
+    if dt_ask != 0 && dt_ask_len > 0 {
+        clip_set(dt_m + 2400, dt_ask_len);
+        return;
+    }
+    if dt_top() == 1 && dt_term_len > 0 {
+        clip_set(dt_m + 2048, dt_term_len);
+        return;
+    }
+    var sel: i64 = dt_g(0, 12);
+    if sel >= 0 && sel < dt_fn {
+        var nl: i64 = 0;
+        while nl < 46 && p_mem_read8(dt_files + sel * 64 + 16 + nl) != 0 { nl = nl + 1; }
+        clip_set(dt_files + sel * 64 + 16, nl);
+    }
+}
+
+// The lock's digest from a passphrase and the salt kept
+fn dt_digest(pass: i64, plen: i64, out: i64) -> void {
+    cr_pbkdf2(pass, plen, dt_m + 2304, 8, 1000, out);
+}
+
+fn dt_lock() -> void {
+    dt_ctx_open = 0;
+    dt_ask = 0;
+    dt_ask_len = 0;
+    dt_pass_len = 0;
+    dt_lock_wrong = 0;
+    if dt_lock_set == 0 {
+        dt_lock_setting = 1;
+    }
+    dt_locked = 1;
+}
+
+// Enter at the lock: the passphrase set, or the lock opened
+fn dt_lock_enter() -> void {
+    if dt_lock_setting == 1 {
+        if dt_pass_len == 0 {
+            // Nothing typed: not locked after all
+            dt_locked = 0;
+            dt_lock_setting = 0;
+            return;
+        }
+        p_mem_write64(dt_m + 2304, random64());
+        dt_digest(dt_m + 2720, dt_pass_len, dt_m + 2312);
+        var i: i64 = 0;
+        while i < 320 {
+            p_mem_write8(dt_m + 2720 + i, 0);
+            i = i + 1;
+        }
+        dt_pass_len = 0;
+        dt_lock_setting = 0;
+        dt_lock_set = 1;
+        return;
+    }
+    if dt_lock_set == 1 {
+        dt_digest(dt_m + 2400, dt_ask_len, dt_m + 4600);
+        if cr_eq_n(dt_m + 4600, dt_m + 2312, 32) == 1 {
+            var i2: i64 = 0;
+            while i2 < 320 {
+                p_mem_write8(dt_m + 2400 + i2, 0);
+                i2 = i2 + 1;
+            }
+            dt_ask_len = 0;
+            dt_locked = 0;
+            dt_lock_wrong = 0;
+            dt_last_event = timer_ticks32();
+        } else {
+            dt_ask_len = 0;
+            dt_lock_wrong = 1;
+        }
+    }
+}
+
+// A line given to the shell, as if it were typed at its prompt
+// A line given to the shell, as if it were typed at its prompt. A chain
+// (cmd1 ; cmd2) goes command by command: shell_run_line runs one command,
+// and the whole chain was one (`cd X ; ls` looked for a folder called
+// "X ; ls"). A pipe is not had here.
+fn dt_give(line: i64, len: i64) -> void {
+    if len <= 0 { return; }
+    con_putc(10);
+    var chained: i64 = 0;
+    var q: i64 = 0;
+    while q < len {
+        if p_mem_read8(line + q) == 59 { chained = 1; }
+        q = q + 1;
+    }
+    if chained == 1 {
+        var start: i64 = 0;
+        var at: i64 = 0;
+        while at <= len {
+            if at == len || p_mem_read8(line + at) == 59 {
+                var a: i64 = start;
+                var n: i64 = at - start;
+                while n > 0 && p_mem_read8(line + a) == 32 {
+                    a = a + 1;
+                    n = n - 1;
+                }
+                while n > 0 && p_mem_read8(line + a + n - 1) == 32 {
+                    n = n - 1;
+                }
+                if n > 0 { shell_run_line(line + a, n); }
+                start = at + 1;
+            }
+            at = at + 1;
+        }
+    } else {
+        shell_run_line(line, len);
+    }
+    con_flush();
+    dt_files_dirty = 1;
+    dt_s(0, 11, 0);
+    dt_s(0, 12, -2);
+}
+
+// Whether the line begins with the word `desktop` on its own
+fn dt_is_desktop(line: i64, len: i64) -> i64 {
+    var word: i64 = "desktop" as i64;
+    var i: i64 = 0;
+    while p_mem_read8(word + i) != 0 {
+        if i >= len { return 0; }
+        var a: i64 = p_mem_read8(line + i);
+        if a >= 65 && a <= 90 { a = a + 32; }
+        if a != p_mem_read8(word + i) { return 0; }
+        i = i + 1;
+    }
+    if i == len { return 1; }
+    if p_mem_read8(line + i) == 32 { return 1; }
+    return 0;
+}
+
+// Enter: a prompt answered, the line of the terminal run
+fn dt_enter() -> void {
+    if dt_locked == 1 {
+        dt_lock_enter();
+        return;
+    }
+    if dt_ask == 1 {
+        // Renamed
+        if dt_ask_len > 0 {
+            var sel: i64 = dt_g(0, 12);
+            var nl: i64 = 0;
+            while nl < 46 && p_mem_read8(dt_files + sel * 64 + 16 + nl) != 0 { nl = nl + 1; }
+            user_lock = 1;
+            var r: i64 = vfs_rename(dt_files + sel * 64 + 16, nl, dt_m + 2400, dt_ask_len);
+            user_lock = 0;
+            con_putc(10);
+            if r == 0 {
+                con_putn(dt_files + sel * 64 + 16, nl);
+                con_puts(" renamed ");
+                con_putn(dt_m + 2400, dt_ask_len);
+                con_putc(10);
+            } else {
+                con_puts("not renamed (is the volume writable, and the name free?)\n");
+            }
+            con_flush();
+        }
+        dt_files_dirty = 1;
+        dt_s(0, 12, -2);
+    } else if dt_ask == 2 {
+        if dt_ask_len == 1 && p_mem_read8(dt_m + 2400) == 121 {
+            user_lock = 1;
+            cmd_rm(dt_m + 3500, p_mem_read64(dt_m + 3784));
+            user_lock = 0;
+            con_flush();
+        } else {
+            con_putc(10);
+            con_puts("not deleted\n");
+            con_flush();
+        }
+        dt_files_dirty = 1;
+        dt_s(0, 12, -2);
+    } else if dt_ask == 4 {
+        // A folder made in the one shown, of the name typed (or said why
+        // not: the volume is not writable, or the name is taken)
+        if dt_ask_len > 0 {
+            user_lock = 1;
+            var mk: i64 = fat32_mkdir(dt_m + 2400, dt_ask_len);
+            user_lock = 0;
+            con_putc(10);
+            con_putn(dt_m + 2400, dt_ask_len);
+            if mk == 0 {
+                con_puts(" made\n");
+                dt_toast_lit("Folder made" as i64);
+            } else {
+                con_puts(" not made (is the volume writable, and the name free?)\n");
+                con_flush();
+                dt_toast_lit("Not made: is the volume writable, and the name free?" as i64);
+            }
+            con_flush();
+        }
+        dt_files_dirty = 1;
+    } else {
+        // The line run
+        if dt_term_len > 0 {
+            var len: i64 = dt_term_len;
+            var i: i64 = 0;
+            while i < len {
+                p_mem_write8(dt_m + 3040 + i, p_mem_read8(dt_m + 2048 + i));
+                i = i + 1;
+            }
+            p_mem_write8(dt_m + 3040 + len, 0);
+            dt_term_len = 0;
+            if dt_is_desktop(dt_m + 3040, len) == 1 {
+                con_putc(10);
+                con_puts("desktop: it is up already (Esc leaves it)\n");
+                con_flush();
+            } else {
+                dt_give(dt_m + 3040, len);
+            }
+        }
+    }
+    dt_ask = 0;
+    dt_ask_len = 0;
+}
+
+// The entry selected in Files opened
+fn dt_open_sel() -> void {
+    var sel: i64 = dt_g(0, 12);
+    if sel == -2 { return; }
+    if sel == -1 {
+        dt_give("cd .." as i64, 5);
+        return;
+    }
+    if sel >= dt_fn { return; }
+    var name: i64 = dt_files + sel * 64 + 16;
+    var nl: i64 = 0;
+    while nl < 46 && p_mem_read8(name + nl) != 0 { nl = nl + 1; }
+    var line: i64 = dt_m + 3040;
+    var cmd: i64 = "read " as i64;
+    var shown: i64 = 0;     // an image: it stays until a key is pressed
+    if p_mem_read64(dt_files + sel * 64) == 1 {
+        cmd = "cd " as i64;
+    } else {
+        // A JPEG or a PNG by the end of its name
+        var e: i64 = name + nl;
+        var image: i64 = 0;
+        if nl >= 4 {
+            var c1: i64 = p_mem_read8(e - 4) | 32;
+            var c2: i64 = p_mem_read8(e - 3) | 32;
+            var c3: i64 = p_mem_read8(e - 2) | 32;
+            var c4: i64 = p_mem_read8(e - 1) | 32;
+            if c1 == 46 && c2 == 106 && c3 == 112 && c4 == 103 { image = 1; }
+            if c1 == 46 && c2 == 112 && c3 == 110 && c4 == 103 { image = 1; }
+        }
+        if nl >= 5 {
+            var d1: i64 = p_mem_read8(e - 5) | 32;
+            var d2: i64 = p_mem_read8(e - 4) | 32;
+            var d3: i64 = p_mem_read8(e - 3) | 32;
+            var d4: i64 = p_mem_read8(e - 2) | 32;
+            var d5: i64 = p_mem_read8(e - 1) | 32;
+            if d1 == 46 && d2 == 106 && d3 == 112 && d4 == 101 && d5 == 103 { image = 1; }
+        }
+        if image == 1 {
+            cmd = "view " as i64;
+            shown = 1;
+        }
+    }
+    var p: i64 = 0;
+    while p_mem_read8(cmd + p) != 0 {
+        p_mem_write8(line + p, p_mem_read8(cmd + p));
+        p = p + 1;
+    }
+    var i: i64 = 0;
+    while i < nl {
+        p_mem_write8(line + p + i, p_mem_read8(name + i));
+        i = i + 1;
+    }
+    dt_give(line, p + nl);
+    if shown == 1 { dt_wait_key(); }
+}
+
+// Wait for a key to be pressed (releases and the modifier keys are not
+// one): `view` draws the image and returns, and the desktop drew over it
+// at once.
+fn dt_wait_key() -> void {
+    var guard: i64 = 0;
+    while guard < 2000000000 {
+        var sc: i64 = kbd_poll_scancode();
+        if sc >= 0 {
+            sc = kbd_process_modifiers(sc);
+            if sc >= 0 && (sc & 0xFF) < 0x80 { return; }
+        }
+        p_hlt();
+        guard = guard + 1;
+    }
+}
+
+// An image of the volume (JPEG or PNG, 8 MB at most) as the wallpaper,
+// scaled to the screen. 0, or -1
+fn dt_load_wall(name: i64, nlen: i64) -> i64 {
+    user_lock = 1;
+    var kind: i64 = fs_lookup(name, nlen);
+    user_lock = 0;
+    if kind == FS_NONE { return -1; }
+    var ref: i64 = p_mem_read64(LM_FS_REF);
+    var size: i64 = p_mem_read64(LM_FS_SIZE);
+    if size > 8388608 || size <= 0 { return -1; }
+    var pages: i64 = (size + 4095) / 4096;
+    var buf: i64 = vm_alloc_pages(pages);
+    if buf == 0 { return -1; }
+    var off: i64 = 0;
+    while off < size {
+        user_lock = 1;
+        var got: i64 = fs_read_at(kind, ref, size, off, buf + off, size - off);
+        user_lock = 0;
+        if got <= 0 { break; }
+        off = off + got;
+    }
+    var r: i64 = -1;
+    if off == size {
+        if j_is_png_data(buf, size) == 1 {
+            r = png_decode(buf, size);
+        } else {
+            r = jpeg_decode(buf, size);
+        }
+    }
+    var f: i64 = 0;
+    while f < pages {
+        vm_free_page(buf + f * 4096);
+        f = f + 1;
+    }
+    if r != 0 { return -1; }
+    var iw: i64 = j_width();
+    var ih: i64 = j_height();
+    var orient: i64 = j_orientation();
+    var src: i64 = j_image_buf();
+    if iw <= 0 || ih <= 0 { return -1; }
+    var vw: i64 = iw;
+    var vh: i64 = ih;
+    if orient >= 5 { vw = ih; vh = iw; }
+    var wpages: i64 = (dt_w * dt_h * 4 + 4095) / 4096;
+    var nb: i64 = vm_alloc_pages(wpages);
+    if nb == 0 { return -1; }
+    var y: i64 = 0;
+    while y < dt_h {
+        var dy: i64 = y * vh / dt_h;
+        if dy >= vh { dy = vh - 1; }
+        var x: i64 = 0;
+        while x < dt_w {
+            var dx: i64 = x * vw / dt_w;
+            if dx >= vw { dx = vw - 1; }
+            // Where the pixel comes from, by how the image is to be turned
+            // (5 and 7, mirrors of a turn, are shown as the turn alone)
+            var sx: i64 = dx;
+            var sy: i64 = dy;
+            if orient == 2 { sx = vw - 1 - dx; }
+            if orient == 3 { sx = vw - 1 - dx; sy = vh - 1 - dy; }
+            if orient == 4 { sy = vh - 1 - dy; }
+            if orient == 6 || orient == 7 { sx = dy; sy = vw - 1 - dx; }
+            if orient == 8 || orient == 5 { sx = vh - 1 - dy; sy = dx; }
+            var at: i64 = (sy * iw + sx) * 3;
+            var col: i64 = (p_mem_read8(src + at + 2) << 16) | (p_mem_read8(src + at + 1) << 8) | p_mem_read8(src + at);
+            p_mem_write32(nb + (y * dt_w + x) * 4, col);
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    if dt_wall_buf != 0 {
+        var i: i64 = 0;
+        while i < dt_wall_pages {
+            vm_free_page(dt_wall_buf + i * 4096);
+            i = i + 1;
+        }
+    }
+    dt_wall_buf = nb;
+    dt_wall_pages = wpages;
+    dt_wall = 4;
+    return 0;
+}
+
+// ─── Clicks ───────────────────────────────────────────────────────────────
+
+// An entry of the context menu
+fn dt_menu_run(code: i64) -> void {
+    dt_ctx_open = 0;
+    if code == 1 { dt_copy(); }
+    if code == 2 { dt_paste(); }
+    if code == 3 { dt_open_sel(); }
+    if code == 4 {
+        var sel: i64 = dt_g(0, 12);
+        if sel >= 0 && sel < dt_fn {
+            var nl: i64 = 0;
+            while nl < 46 && p_mem_read8(dt_files + sel * 64 + 16 + nl) != 0 { nl = nl + 1; }
+            p_mem_write64(dt_m + 3784, nl);
+            var i: i64 = 0;
+            while i < nl {
+                p_mem_write8(dt_m + 3500 + i, p_mem_read8(dt_files + sel * 64 + 16 + i));
+                i = i + 1;
+            }
+            p_mem_write8(dt_m + 3500 + nl, 0);
+            dt_ask = 1;
+            dt_ask_len = 0;
+        }
+    }
+    if code == 5 {
+        var sel2: i64 = dt_g(0, 12);
+        if sel2 >= 0 && sel2 < dt_fn {
+            var nl2: i64 = 0;
+            while nl2 < 46 && p_mem_read8(dt_files + sel2 * 64 + 16 + nl2) != 0 { nl2 = nl2 + 1; }
+            p_mem_write64(dt_m + 3784, nl2);
+            var i2: i64 = 0;
+            while i2 < nl2 {
+                p_mem_write8(dt_m + 3500 + i2, p_mem_read8(dt_files + sel2 * 64 + 16 + i2));
+                i2 = i2 + 1;
+            }
+            p_mem_write8(dt_m + 3500 + nl2, 0);
+            dt_ask = 2;
+            dt_ask_len = 0;
+        }
+    }
+    if code == 6 {
+        dt_info_sel = dt_g(0, 12);
+        dt_s(3, 0, 1);
+        dt_s(3, 1, 0);
+        dt_bring(3);
+    }
+    if code == 7 {
+        dt_wall = dt_wall + 1;
+        if dt_wall > 3 { dt_wall = 0; }
+    }
+    if code == 8 {
+        dt_ask = 3;
+        dt_ask_len = 0;
+    }
+    if code == 14 {
+        dt_ask = 4;
+        dt_ask_len = 0;
+    }
+    if code == 9 {
+        if dt_scale == 1 { dt_scale = 2; } else { dt_scale = 1; }
+        dt_apply_scale();
+        ui_cue(880);
+    }
+    if code == 10 {
+        if dt_g(2, 0) == 0 {
+            dt_s(2, 0, 1);
+            dt_s(2, 1, 0);
+            dt_bring(2);
+        } else {
+            dt_s(2, 0, 0);
+        }
+    }
+    if code == 11 { dt_lock(); }
+    if code == 12 {
+        dt_s(4, 0, 1); dt_s(4, 1, 0); dt_bring(4); ui_cue(740);
+    }
+    if code == 13 {
+        if ui_contrast == 0 { st_apply_theme(4); } else { st_apply_theme(5); }
+        ui_cue(880);
+    }
+}
+
+// A key of the virtual keyboard under the pointer (-1: none): the key as
+// a character, 8 for the backspace, 10 for Enter, and -2 for the paste,
+// -3 for Esc
+fn dt_kbd_key_at() -> i64 {
+    var x: i64 = p_mem_read64(dt_m + 3824);
+    var y: i64 = p_mem_read64(dt_m + 3832);
+    var row0: i64 = "QWERTYUIOP" as i64;
+    var row1: i64 = "ASDFGHJKL" as i64;
+    var row2: i64 = "ZXCVBNM" as i64;
+    // The three rows of characters
+    var r: i64 = 0;
+    while r < 3 {
+        var c: i64 = 0;
+        while c < 10 {
+            var kx: i64 = x + 8 + c * 18;
+            var ky: i64 = y + 30 + r * 22;
+            if dt_in(kx, ky, kx + 16, ky + 18) == 1 {
+                if r == 0 { return p_mem_read8(row0 + c); }
+                if r == 1 {
+                    if c < 9 { return p_mem_read8(row1 + c); }
+                    return 8;
+                }
+                if c < 7 { return p_mem_read8(row2 + c); }
+                // The third row's last three: a comma, a dot, Enter
+                if c == 7 { return 44; }
+                if c == 8 { return 46; }
+                return 10;
+            }
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    var ky4: i64 = y + 30 + 3 * 22;
+    if dt_in(x + 8, ky4, x + 88, ky4 + 18) == 1 { return 32; }
+    if dt_in(x + 92, ky4, x + 148, ky4 + 18) == 1 { return -2; }
+    if dt_in(x + 152, ky4, x + 186, ky4 + 18) == 1 { return -3; }
+    return -1;
+}
+
+// A click of the left button
+fn dt_click() -> void {
+    if dt_locked == 1 { return; }
+    // The context menu first: an entry, or anywhere closes it
+    if dt_ctx_open == 1 {
+        dt_ctx_open = 0;
+        var mx: i64 = p_mem_read64(dt_m + 3760);
+        var my: i64 = p_mem_read64(dt_m + 3768);
+        var mh: i64 = p_mem_read64(dt_m + 3776);
+        if dt_in(mx, my, mx + 164, my + mh) == 1 {
+            var row: i64 = (dt_my - my - 4) / 20;
+            if row >= 0 && row < dt_menu_n {
+                dt_menu_run(p_mem_read64(dt_m + 3400 + row * 8));
+            }
+            return;
+        }
+    }
+    // A prompt is answered with the keyboard: a click is nothing
+    if dt_ask != 0 { return; }
+    // The taskbar
+    if dt_my >= dt_h - 30 {
+        var id: i64 = (dt_mx - 4) / 54;
+        if id >= 0 && id < 5 && dt_mx >= 4 {
+            if dt_g(id, 0) == 1 && dt_g(id, 1) == 0 && dt_top() == id {
+                // The window in front: hidden
+                dt_s(id, 1, 1);
+            } else {
+                dt_s(id, 0, 1);
+                dt_s(id, 1, 0);
+                dt_bring(id);
+            }
+        }
+        return;
+    }
+    // A window under the pointer
+    var id2: i64 = dt_window_at();
+    if id2 < 0 { return; }
+    dt_bring(id2);
+    dt_geo(id2);
+    var x: i64 = p_mem_read64(dt_m + 3824);
+    var y: i64 = p_mem_read64(dt_m + 3832);
+    var w: i64 = p_mem_read64(dt_m + 3840);
+    var h: i64 = p_mem_read64(dt_m + 3848);
+    // The grip at the bottom right corner: resized
+    if dt_g(id2, 2) == 0 && dt_in(x + w - 12, y + h - 12, x + w, y + h) == 1 {
+        dt_drag = id2;
+        dt_drag_kind = 1;
+        // (the pointer's distance to the corner: a window is not always at
+        // the origin, where w and h less the pointer would be the same)
+        dt_drag_ox = x + w - dt_mx;
+        dt_drag_oy = y + h - dt_my;
+        return;
+    }
+    // The title bar: dragged (its buttons pressed)
+    if dt_my < y + 24 {
+        if dt_my >= y && dt_mx >= x {
+            if dt_in(x + w - 22, y + 3, x + w - 4, y + 21) == 1 {
+                dt_s(id2, 0, 0);
+                return;
+            }
+            if dt_in(x + w - 44, y + 3, x + w - 26, y + 21) == 1 {
+                if dt_g(id2, 2) == 1 {
+                    dt_s(id2, 2, 0);
+                    dt_s(id2, 3, dt_g(id2, 7));
+                    dt_s(id2, 4, dt_g(id2, 8));
+                    dt_s(id2, 5, dt_g(id2, 9));
+                    dt_s(id2, 6, dt_g(id2, 10));
+                } else {
+                    dt_s(id2, 7, x);
+                    dt_s(id2, 8, y);
+                    dt_s(id2, 9, w);
+                    dt_s(id2, 10, h);
+                    dt_s(id2, 2, 1);
+                }
+                return;
+            }
+            if dt_in(x + w - 66, y + 3, x + w - 48, y + 21) == 1 {
+                dt_s(id2, 1, 1);
+                return;
+            }
+            if dt_g(id2, 2) == 0 {
+                dt_drag = id2;
+                dt_drag_kind = 0;
+                dt_drag_ox = dt_mx - x;
+                dt_drag_oy = dt_my - y;
+            }
+            return;
+        }
+    }
+    // Inside a window
+    if id2 == 0 {
+        var row: i64 = dt_files_row_at();
+        if row >= 0 {
+            var e: i64 = dt_files_entry(row);
+            var now: i64 = timer_ticks32();
+            var twice: i64 = 0;
+            if row == dt_click_row && now - dt_click_tick < 450 { twice = 1; }
+            dt_click_row = row;
+            dt_click_tick = now;
+            dt_s(0, 12, e);
+            dt_files_see();
+            if twice == 1 {
+                dt_open_sel();
+                dt_click_row = -9;
+                dt_dnd_cand = -1;
+            } else if e >= 0 {
+                dt_dnd_cand = e;
+                dt_dnd_sx = dt_mx;
+                dt_dnd_sy = dt_my;
+                dt_dnd_active = 0;
+            }
+        } else if dt_mx >= x + w - 12 && dt_fn + 1 > dt_files_rows() {
+            // The scroll bar: above its thumb a page up, below a page down
+            var bar_h: i64 = h - 32;
+            var rows: i64 = dt_files_rows();
+            var thumb_h: i64 = bar_h * rows / (dt_fn + 1);
+            if thumb_h < 12 { thumb_h = 12; }
+            var top: i64 = dt_g(0, 11);
+            var thumb_y: i64 = y + 28 + (bar_h - thumb_h) * top / (dt_fn + 1 - rows);
+            if dt_my < thumb_y {
+                dt_s(0, 11, top - rows);
+            } else {
+                if dt_my >= thumb_y + thumb_h { dt_s(0, 11, top + rows); }
+            }
+            dt_files_see();
+        }
+    } else if id2 == 2 {
+        var k: i64 = dt_kbd_key_at();
+        if k == -2 { dt_paste(); }
+        if k == -3 { dt_ctx_open = 0; dt_exit = 1; }
+        if k == 8 { dt_backspace(); }
+        if k == 10 { dt_enter(); }
+        if k >= 32 { dt_type(k); }
+    } else if id2 == 4 {
+        // Click inside Settings window (rows 0..7)
+        var srow: i64 = (dt_my - (y + 28)) / 24;
+        if dt_my >= y + 28 && srow >= 0 && srow < 9 {
+            dt_set_row = srow;
+            if srow == 0 || srow == 1 {
+                if dt_mx >= x + 150 && dt_mx < x + 174 { dt_set_action(srow, -1); }
+                else if dt_mx >= x + 226 && dt_mx < x + 250 { dt_set_action(srow, 1); }
+                else if srow == 0 && dt_mx >= x + 258 && dt_mx < x + 316 { dt_set_action(0, 0); }
+            } else if srow == 4 {
+                // The theme before by the left button, the one after by the
+                // right, and by a click elsewhere in the row
+                if dt_mx >= x + 262 && dt_mx < x + 286 { dt_set_action(4, -1); }
+                else { dt_set_action(4, 1); }
+            } else if srow == 7 {
+                // The zone an hour back by the left button, an hour on by
+                // the right, and the half hour by a click elsewhere in the row
+                if dt_mx >= x + 262 && dt_mx < x + 286 { dt_set_action(7, -1); }
+                else if dt_mx >= x + 292 && dt_mx < x + 316 { dt_set_action(7, 1); }
+                else { dt_set_action(7, 0); }
+            } else {
+                dt_set_action(srow, 1);
+            }
+        }
+    }
+}
+
+// ─── Window Snapping, Drag-and-Drop & Toast Notifications ────────────────
+
+fn dt_toast_lit(lit: i64) -> void {
+    var l: i64 = 0;
+    while p_mem_read8(lit + l) != 0 { l = l + 1; }
+    fc_say_toast(lit, l);
+}
+
+// The battery running down: a toast at 20 per cent and at 10, each once
+// until the adapter is back in (power.fd says what is new). (December 22,
+// 2026: until then the battery was in the taskbar, and nothing said it)
+fn dt_bat_warn() -> void {
+    var w: i64 = power_bat_check();
+    if w != 0 {
+        fc_say_toast(power_low_text(w), power_low_len(w));
+        // (it stays twelve seconds: the four of the others is short for a
+        // word that matters)
+        fc_toast_until = timer_ticks32() + 12000;
+        dt_draw_all();
+    }
+}
+
+fn dt_snap_zone() -> i64 {
+    if dt_drag < 0 || dt_drag_kind != 0 { return 0; }
+    if dt_mx < 14 { return 1; }
+    if dt_mx >= dt_w - 14 { return 2; }
+    if dt_my < 10 { return 3; }
+    return 0;
+}
+
+fn dt_outline(x: i64, y: i64, w: i64, h: i64, col: i64) -> void {
+    dt_rect(x, y, w, 2, col);
+    dt_rect(x, y + h - 2, w, 2, col);
+    dt_rect(x, y, 2, h, col);
+    dt_rect(x + w - 2, y, 2, h, col);
+}
+
+fn dt_draw_snap_preview() -> void {
+    var z: i64 = dt_snap_zone();
+    if z == 0 { return; }
+    var col: i64 = th(TH_VALUE);
+    if ui_contrast == 1 { col = 0x00FFFF00; }
+    var uh: i64 = dt_h - 30;
+    if z == 1 { dt_outline(2, 2, dt_w / 2 - 4, uh - 4, col); }
+    else if z == 2 { dt_outline(dt_w / 2 + 2, 2, dt_w - dt_w / 2 - 4, uh - 4, col); }
+    else if z == 3 { dt_outline(2, 2, dt_w - 4, uh - 4, col); }
+}
+
+// Snap window `id`: 1=left, 2=right, 3=maximize, 4=restore, 5..8=quadrants TL/TR/BL/BR
+fn dt_snap_win(id: i64, z: i64) -> void {
+    if id < 0 || id >= 5 { return; }
+    var uh: i64 = dt_h - 30;
+    var hw: i64 = dt_w / 2;
+    var hh: i64 = uh / 2;
+    if z == 4 {
+        dt_s(id, 2, 0);
+        if dt_g(id, 9) >= 160 && dt_g(id, 10) >= 100 {
+            dt_s(id, 3, dt_g(id, 7));
+            dt_s(id, 4, dt_g(id, 8));
+            dt_s(id, 5, dt_g(id, 9));
+            dt_s(id, 6, dt_g(id, 10));
+        }
+        dt_toast_lit("Window restored" as i64);
+        return;
+    }
+    if dt_g(id, 2) == 0 && dt_g(id, 9) == 0 {
+        dt_s(id, 7, dt_g(id, 3));
+        dt_s(id, 8, dt_g(id, 4));
+        dt_s(id, 9, dt_g(id, 5));
+        dt_s(id, 10, dt_g(id, 6));
+    }
+    if z == 3 {
+        dt_s(id, 2, 1);
+        dt_toast_lit("Window maximized" as i64);
+        return;
+    }
+    dt_s(id, 2, 0);
+    if z == 1 { dt_s(id, 3, 0); dt_s(id, 4, 0); dt_s(id, 5, hw); dt_s(id, 6, uh); dt_toast_lit("Snapped left" as i64); }
+    else if z == 2 { dt_s(id, 3, hw); dt_s(id, 4, 0); dt_s(id, 5, dt_w - hw); dt_s(id, 6, uh); dt_toast_lit("Snapped right" as i64); }
+    else if z == 5 { dt_s(id, 3, 0); dt_s(id, 4, 0); dt_s(id, 5, hw); dt_s(id, 6, hh); dt_toast_lit("Snapped top-left" as i64); }
+    else if z == 6 { dt_s(id, 3, hw); dt_s(id, 4, 0); dt_s(id, 5, dt_w - hw); dt_s(id, 6, hh); dt_toast_lit("Snapped top-right" as i64); }
+    else if z == 7 { dt_s(id, 3, 0); dt_s(id, 4, hh); dt_s(id, 5, hw); dt_s(id, 6, uh - hh); dt_toast_lit("Snapped bottom-left" as i64); }
+    else if z == 8 { dt_s(id, 3, hw); dt_s(id, 4, hh); dt_s(id, 5, dt_w - hw); dt_s(id, 6, uh - hh); dt_toast_lit("Snapped bottom-right" as i64); }
+}
+
+fn dt_draw_toast() -> void {
+    if fc_toast == 0 || fc_toast_len <= 0 { return; }
+    if timer_ticks32() >= fc_toast_until { return; }
+    var tw: i64 = fc_toast_len * 8 + 20;
+    if tw > dt_w - 24 { tw = dt_w - 24; }
+    var tx: i64 = dt_w - tw - 12;
+    var ty: i64 = 10;
+    var bg: i64 = th(TH_WIN);
+    var bd: i64 = th(TH_VALUE);
+    var fg: i64 = th(TH_INK);
+    if ui_contrast == 1 { bg = 0x00000000; bd = 0x00FFFF00; fg = 0x00FFFF00; }
+    dt_rect(tx, ty, tw, 24, bg);
+    dt_outline(tx, ty, tw, 24, bd);
+    var maxc: i64 = (tw - 16) / 8;
+    var show: i64 = fc_toast_len;
+    if show > maxc { show = maxc; }
+    dt_textn(tx + 8, ty + 4, fc_toast, show, fg);
+    fc_toast_seen = 1;
+}
+
+fn dt_draw_dnd() -> void {
+    if dt_dnd_active != 1 || dt_dnd_cand < 0 || dt_dnd_cand >= dt_fn { return; }
+    var name: i64 = dt_files + dt_dnd_cand * 64 + 16;
+    var nl: i64 = 0;
+    while nl < 40 && p_mem_read8(name + nl) != 0 { nl = nl + 1; }
+    var pw: i64 = nl * 8 + 16;
+    var px: i64 = dt_mx + 12;
+    var py: i64 = dt_my + 8;
+    if px + pw > dt_w - 4 { px = dt_w - pw - 4; }
+    if py + 22 > dt_h - 34 { py = dt_h - 56; }
+    dt_rect(px, py, pw, 22, th(TH_ACCENT));
+    dt_outline(px, py, pw, 22, th(TH_ON_ACCENT));
+    dt_textn(px + 8, py + 3, name, nl, th(TH_ON_ACCENT));
+}
+
+fn dt_is_img_ext(name: i64, nl: i64) -> i64 {
+    if nl < 5 { return 0; }
+    var c1: i64 = p_mem_read8(name + nl - 3);
+    var c2: i64 = p_mem_read8(name + nl - 2);
+    var c3: i64 = p_mem_read8(name + nl - 1);
+    if c1 >= 65 && c1 <= 90 { c1 = c1 + 32; }
+    if c2 >= 65 && c2 <= 90 { c2 = c2 + 32; }
+    if c3 >= 65 && c3 <= 90 { c3 = c3 + 32; }
+    if p_mem_read8(name + nl - 4) == 46 {
+        if c1 == 106 && c2 == 112 && c3 == 103 { return 1; }
+        if c1 == 112 && c2 == 110 && c3 == 103 { return 1; }
+    }
+    return 0;
+}
+
+fn dt_dnd_drop() -> void {
+    var src: i64 = dt_dnd_cand;
+    dt_dnd_active = 0;
+    dt_dnd_cand = -1;
+    if src < 0 || src >= dt_fn { return; }
+    var sname: i64 = dt_files + src * 64 + 16;
+    var sl: i64 = 0;
+    while sl < 48 && p_mem_read8(sname + sl) != 0 { sl = sl + 1; }
+    if sl == 0 { return; }
+    var target: i64 = dt_window_at();
+    if target == 1 {
+        // Dropped onto Terminal: append filename into command input line
+        dt_bring(1);
+        if dt_term_len > 0 && dt_term_len < 240 && p_mem_read8(dt_m + 2048 + dt_term_len - 1) != 32 {
+            p_mem_write8(dt_m + 2048 + dt_term_len, 32);
+            dt_term_len = dt_term_len + 1;
+        }
+        var i: i64 = 0;
+        while i < sl && dt_term_len < 240 {
+            p_mem_write8(dt_m + 2048 + dt_term_len, p_mem_read8(sname + i));
+            dt_term_len = dt_term_len + 1;
+            i = i + 1;
+        }
+        dt_toast_lit("Dropped into Terminal" as i64);
+        return;
+    }
+    if target == 3 {
+        // Dropped onto Info: inspect file properties
+        dt_info_sel = src;
+        dt_bring(3);
+        dt_toast_lit("Inspecting file" as i64);
+        return;
+    }
+    if target == 0 {
+        // Dropped onto a subfolder row in Files: move file into subfolder
+        var row: i64 = dt_files_row_at();
+        if row >= 0 {
+            var dst_e: i64 = dt_files_entry(row);
+            if dst_e >= 0 && dst_e != src && p_mem_read64(dt_files + dst_e * 64) == 1 {
+                var dname: i64 = dt_files + dst_e * 64 + 16;
+                var dl: i64 = 0;
+                while dl < 48 && p_mem_read8(dname + dl) != 0 { dl = dl + 1; }
+                var dst: i64 = dt_m + 3500;
+                var p: i64 = 0;
+                var k: i64 = 0;
+                while k < dl { p_mem_write8(dst + p, p_mem_read8(dname + k)); p = p + 1; k = k + 1; }
+                p_mem_write8(dst + p, 47); p = p + 1;
+                k = 0;
+                while k < sl { p_mem_write8(dst + p, p_mem_read8(sname + k)); p = p + 1; k = k + 1; }
+                p_mem_write8(dst + p, 0);
+                user_lock = 1;
+                var r: i64 = vfs_rename(sname, sl, dst, p);
+                user_lock = 0;
+                if r == 0 {
+                    dt_files_dirty = 1;
+                    dt_toast_lit("Moved into folder" as i64);
+                } else {
+                    dt_toast_lit("Move failed (read-only?)" as i64);
+                }
+            }
+        }
+        return;
+    }
+    if target < 0 && p_mem_read64(dt_files + src * 64) == 0 && dt_is_img_ext(sname, sl) == 1 {
+        // Dropped JPEG/PNG onto desktop background: set wallpaper
+        if dt_load_wall(sname, sl) == 0 {
+            dt_wall = 4;
+            dt_toast_lit("Wallpaper updated" as i64);
+        } else {
+            dt_toast_lit("Could not load wallpaper" as i64);
+        }
+    }
+}
+
+// While the button is held: the window dragged or resized
+fn dt_drag_step() -> void {
+    if dt_drag < 0 { return; }
+    var id: i64 = dt_drag;
+    if dt_drag_kind == 0 {
+        var nx: i64 = dt_mx - dt_drag_ox;
+        var ny: i64 = dt_my - dt_drag_oy;
+        if nx < 8 - dt_g(id, 5) { nx = 8 - dt_g(id, 5); }
+        if nx > dt_w - 24 { nx = dt_w - 24; }
+        if ny < 0 { ny = 0; }
+        if ny > dt_h - 54 { ny = dt_h - 54; }
+        dt_s(id, 3, nx);
+        dt_s(id, 4, ny);
+    } else {
+        // The corner follows the pointer, its distance to it kept
+        var nw: i64 = dt_mx + dt_drag_ox - dt_g(id, 3);
+        var nh: i64 = dt_my + dt_drag_oy - dt_g(id, 4);
+        if nw < 200 { nw = 200; }
+        if nh < 120 { nh = 120; }
+        if dt_g(id, 3) + nw > dt_w { nw = dt_w - dt_g(id, 3); }
+        if dt_g(id, 4) + nh > dt_h - 30 { nh = dt_h - 30 - dt_g(id, 4); }
+        dt_s(id, 5, nw);
+        dt_s(id, 6, nh);
+    }
+}
+
+// ─── Keys ─────────────────────────────────────────────────────────────────
+
+// A key (0x2F is v, 0x2E is c): 1 when the desktop is left
+fn dt_key(sc: i64) -> i64 {
+    dt_last_event = timer_ticks32();
+    // A Control key: kept by the clipboard, nothing here
+    if clip_ctrl_key(sc) == 1 { return 0; }
+    // The Alt keys (the left one, and the right one with its 0xE0): kept
+    // here, and the desktop's own keys are theirs alone
+    if sc == 0x38 || sc == 0x138 { dt_alt = 1; return 0; }
+    if sc == 0xB8 || sc == 0x1B8 { dt_alt = 0; return 0; }
+    // Releases are nothing
+    if (sc & 0xFF) >= 0x80 { return 0; }
+    if dt_locked == 1 {
+        if sc == 1 {
+            // Esc: only while the passphrase is being set, and then it is
+            // not locked
+            if dt_lock_setting == 1 {
+                dt_locked = 0;
+                dt_lock_setting = 0;
+                dt_pass_len = 0;
+            }
+            return 0;
+        }
+        if clip_is_paste(sc) == 1 {
+            if dt_lock_setting == 1 { dt_paste(); }
+            return 0;
+        }
+        if sc == 14 { dt_backspace(); return 0; }
+        if sc == 28 { dt_lock_enter(); return 0; }
+        var ch: i64 = scancode_to_ascii(sc & 0xFF);
+        if ch >= 32 && ch < 127 { dt_type(ch); }
+        return 0;
+    }
+    if sc == 1 {
+        if dt_ask != 0 {
+            dt_ask = 0;
+            dt_ask_len = 0;
+            return 0;
+        }
+        if dt_ctx_open == 1 {
+            dt_ctx_open = 0;
+            return 0;
+        }
+        return 1;
+    }
+    if clip_is_paste(sc) == 1 {
+        dt_paste();
+        return 0;
+    }
+    if clip_is_copy(sc) == 1 {
+        dt_copy();
+        return 0;
+    }
+    if dt_ask != 0 {
+        if sc == 14 { dt_backspace(); return 0; }
+        if sc == 28 { dt_enter(); return 0; }
+        var cha: i64 = scancode_to_ascii(sc & 0xFF);
+        if cha >= 32 && cha < 127 { dt_type(cha); }
+        return 0;
+    }
+    // W, H, L and K with Alt held are the desktop's keys in every window
+    // (alone they are letters of the line being typed, so a command typed
+    // anywhere is a command), and the context menu has the same four things
+    if dt_alt == 1 {
+        if sc == 0x23 {
+            if dt_scale == 1 { dt_scale = 2; } else { dt_scale = 1; }
+            dt_apply_scale();
+            ui_cue(880);
+            return 0;
+        }
+        if sc == 0x11 {
+            dt_wall = dt_wall + 1;
+            if dt_wall > 3 { dt_wall = 0; }
+            return 0;
+        }
+        if sc == 0x26 { dt_lock(); ui_cue(520); return 0; }
+        if sc == 0x1F {
+            // Alt+S: toggle/focus Settings window
+            if dt_g(4, 0) == 1 && dt_g(4, 1) == 0 && dt_top() == 4 {
+                dt_s(4, 0, 0);
+            } else {
+                dt_s(4, 0, 1); dt_s(4, 1, 0); dt_bring(4);
+            }
+            ui_cue(740);
+            return 0;
+        }
+        if sc == 0x2E {
+            // Alt+C: toggle High-Contrast accessibility palette
+            if ui_contrast == 0 { st_apply_theme(4); } else { st_apply_theme(5); }
+            ui_cue(880);
+            return 0;
+        }
+        if sc == 0x25 {
+            if dt_g(2, 0) == 0 {
+                dt_s(2, 0, 1);
+                dt_s(2, 1, 0);
+                dt_bring(2);
+            } else {
+                dt_s(2, 0, 0);
+            }
+            return 0;
+        }
+        if sc == 0x31 && dt_top() == 0 && dt_ask == 0 {
+            // Alt+N: a new folder in the one the Files window shows
+            if vfs_writable() == 1 {
+                dt_ask = 4;
+                dt_ask_len = 0;
+            } else {
+                dt_toast_lit("Not made: the volume is read-only (mount it rw)" as i64);
+            }
+            return 0;
+        }
+        // Window snapping: Alt+Left / Right / Up / Down, Alt+1..4 quadrants
+        var topw: i64 = dt_top();
+        if sc == 0x14B { dt_snap_win(topw, 1); ui_cue(660); return 0; }
+        if sc == 0x14D { dt_snap_win(topw, 2); ui_cue(660); return 0; }
+        if sc == 0x148 { dt_snap_win(topw, 3); ui_cue(780); return 0; }
+        if sc == 0x150 { dt_snap_win(topw, 4); ui_cue(580); return 0; }
+        if sc == 2 { dt_snap_win(topw, 5); ui_cue(660); return 0; }
+        if sc == 3 { dt_snap_win(topw, 6); ui_cue(660); return 0; }
+        if sc == 4 { dt_snap_win(topw, 7); ui_cue(660); return 0; }
+        if sc == 5 { dt_snap_win(topw, 8); ui_cue(660); return 0; }
+        return 0;
+    }
+    if sc == 0x0F { dt_cycle(); return 0; }
+    // Keyboard navigation for Settings window (Up/Down/Left/Right/Enter/Space)
+    if dt_top() == 4 {
+        if sc == 0x148 { dt_set_row = dt_set_row - 1; if dt_set_row < 0 { dt_set_row = 8; } ui_cue(550); return 0; }
+        if sc == 0x150 { dt_set_row = dt_set_row + 1; if dt_set_row > 8 { dt_set_row = 0; } ui_cue(550); return 0; }
+        if sc == 0x14B { dt_set_action(dt_set_row, -1); return 0; }
+        if sc == 0x14D { dt_set_action(dt_set_row, 1); return 0; }
+        if sc == 28 || sc == 0x39 { dt_set_action(dt_set_row, 0); return 0; }
+        return 0;
+    }
+    // The arrow keys go to the window in front
+    if dt_top() == 0 && dt_fn > 0 {
+        var sel: i64 = dt_g(0, 12);
+        var rows: i64 = dt_files_rows();
+        if sc == 0x148 {
+            if sel == -2 { sel = -1; } else { sel = sel - 1; }
+            if sel < -1 { sel = -1; }
+            dt_s(0, 12, sel);
+            dt_files_see();
+            return 0;
+        }
+        if sc == 0x150 {
+            if sel < -1 { sel = -1; } else { if sel < dt_fn - 1 { sel = sel + 1; } }
+            dt_s(0, 12, sel);
+            dt_files_see();
+            return 0;
+        }
+        if sc == 0x149 || sc == 0x151 {
+            var top: i64 = dt_g(0, 11);
+            if sc == 0x149 { top = top - rows; } else { top = top + rows; }
+            if top < 0 { top = 0; }
+            if top > dt_top_max() { top = dt_top_max(); }
+            dt_s(0, 11, top);
+            return 0;
+        }
+        if sc == 0x14B {
+            dt_give("cd .." as i64, 5);
+            return 0;
+        }
+        if sc == 28 {
+            dt_open_sel();
+            return 0;
+        }
+    }
+    if dt_top() == 1 || dt_top() == 2 || dt_top() == 3 {
+        if sc == 14 { dt_backspace(); return 0; }
+        if sc == 28 {
+            if dt_top() == 1 { dt_enter(); }
+            return 0;
+        }
+        var ch2: i64 = scancode_to_ascii(sc & 0xFF);
+        if (ch2 >= 32 && ch2 < 127) || (ch2 >= 160 && ch2 <= 255) { dt_type(ch2); }
+    }
+    // A letter typed with Files in front goes to the line being typed: the
+    // Terminal comes forward for it (closed, it is opened)
+    if dt_top() == 0 {
+        var ch3: i64 = scancode_to_ascii(sc & 0xFF);
+        if (ch3 >= 32 && ch3 < 127) || (ch3 >= 160 && ch3 <= 255) {
+            if dt_g(1, 0) == 0 {
+                dt_s(1, 0, 1);
+                dt_s(1, 1, 0);
+            }
+            dt_bring(1);
+            dt_type(ch3);
+        }
+    }
+    return 0;
+}
+
+// The terminal's cursor undone or made again: its cell alone is drawn and
+// copied to the screen. (The whole screen was drawn twice a second for it,
+// which kept the desktop busy and slow to answer.)
+fn dt_blink() -> void {
+    if dt_locked == 1 || dt_ctx_open == 1 { return; }
+    if dt_top() != 1 { return; }
+    dt_geo(1);
+    if dt_g(1, 0) == 0 || dt_g(1, 1) == 1 { return; }
+    var x: i64 = p_mem_read64(dt_m + 3824);
+    var y: i64 = p_mem_read64(dt_m + 3832);
+    var w: i64 = p_mem_read64(dt_m + 3840);
+    var h: i64 = p_mem_read64(dt_m + 3848);
+    var ly: i64 = y + h - 22;
+    var room: i64 = (w - 70) / 8;
+    var from: i64 = 0;
+    if dt_term_len > room { from = dt_term_len - room; }
+    var cx: i64 = x + 60 + (dt_term_len - from) * 8;
+    var cw: i64 = 8;
+    var chh: i64 = 16;
+    if dt_mx + 10 > cx && dt_mx < cx + cw && dt_my + 10 > ly && dt_my < ly + chh { return; }
+    var col: i64 = th(TH_OK);
+    if dt_blink_on == 1 { col = th(TH_PANEL); }
+    dt_rect(cx, ly, cw, chh, col);
+    var r: i64 = 0;
+    while r < chh {
+        var c: i64 = 0;
+        while c < cw {
+            var px: i64 = p_mem_read32(fb_backbuf() + ((ly + r) * dt_w + cx + c) * 4) & 0xFFFFFFFF;
+            if dt_scale == 2 {
+                var pair: i64 = px | (px << 32);
+                p_mem_write64(dt_fb + ((ly + r) * 2) * dt_pitch + (cx + c) * 8, pair);
+                p_mem_write64(dt_fb + ((ly + r) * 2 + 1) * dt_pitch + (cx + c) * 8, pair);
+            } else {
+                p_mem_write32(dt_fb + (ly + r) * dt_pitch + (cx + c) * 4, px);
+            }
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    if dt_blink_on == 1 {
+        dt_blink_on = 0;
+    } else {
+        dt_blink_on = 1;
+    }
+}
+
+// ─── The desktop ──────────────────────────────────────────────────────────
+
+pub fn cmd_desktop(input_len: i64) -> void {
+    dt_fb = fb_read64(FB_ADDR);
+    dt_pw = fb_read64(FB_WIDTH);
+    dt_ph = fb_read64(FB_HEIGHT);
+    dt_pitch = fb_read64(FB_PITCH);
+    var bpp: i64 = fb_read64(FB_BPP);
+    if dt_fb == 0 || dt_pw == 0 || dt_ph == 0 || bpp != 32 || dt_pw * dt_ph > 16777216 {
+        con_puts("\ndesktop: requires a 32-bpp framebuffer (at most 16M pixels)\n");
+        return;
+    }
+    dt_scale = ui_scale;
+    if dt_scale != 2 { dt_scale = 1; }
+    dt_w = dt_pw / dt_scale;
+    dt_h = dt_ph / dt_scale;
+    // The font of the volume, if it has one (pagefont.fd): the writing is
+    // drawn in it
+    pf_load();
+    // Where a frame is drawn: the size of the display
+    if fb_backbuf() == 0 {
+        con_puts("\ndesktop: no room was found for a back buffer the size of the display\n");
+        return;
+    }
+    con_flush();
+    // `desktop [idle minutes]`
+    dt_idle_ms = 300000;
+    var s: i64 = 8;
+    while s < input_len && p_mem_read8(INPUT_BUF_ADDR + s) == 32 { s = s + 1; }
+    var mins: i64 = 0;
+    var any: i64 = 0;
+    while s < input_len && p_mem_read8(INPUT_BUF_ADDR + s) >= 48 && p_mem_read8(INPUT_BUF_ADDR + s) <= 57 {
+        mins = mins * 10 + p_mem_read8(INPUT_BUF_ADDR + s) - 48;
+        if mins > 1440 { mins = 1440; }
+        s = s + 1;
+        any = 1;
+    }
+    if any == 1 { dt_idle_ms = mins * 60000; }
+    // The first time (they are kept for the next one)
+    if dt_m == 0 {
+        dt_m = vm_alloc_pages(2);
+        if dt_m == 0 {
+            con_puts("desktop: out of memory\n");
+            return;
+        }
+        dt_init_windows();
+    }
+    if dt_files == 0 {
+        dt_files = vm_alloc_pages(2);
+        if dt_files == 0 {
+            con_puts("desktop: out of memory\n");
+            return;
+        }
+    }
+    dt_locked = 0;
+    dt_lock_setting = 0;
+    dt_lock_wrong = 0;
+    dt_ask = 0;
+    dt_ask_len = 0;
+    dt_term_len = 0;
+    dt_ctx_open = 0;
+    dt_drag = -1;
+    dt_prev_left = 0;
+    dt_exit = 0;
+    dt_files_dirty = 1;
+    dt_info_sel = -2;
+    dt_set_msg = 0;
+    dt_apply_scale();
+    // The mouse pointer, scaled from its 640 by 480 picture
+    dt_mx = mouse_get_x() * dt_w / 640;
+    dt_my = mouse_get_y() * dt_h / 480;
+    dt_last_event = timer_ticks32();
+    dt_bat_tick = dt_last_event - 3600000;
+    dt_exit = 0;
+    dt_draw_all();
+    while dt_exit == 0 {
+        // The mouse
+        var mx: i64 = mouse_get_x() * dt_w / 640;
+        var my: i64 = mouse_get_y() * dt_h / 480;
+        var btns: i64 = mouse_get_buttons();
+        var moved: i64 = 0;
+        if mx != dt_mx || my != dt_my { moved = 1; }
+        dt_mx = mx;
+        dt_my = my;
+        // The wheel of the mouse: the list of the Files window turned three
+        // names a step while the pointer is over it (December 22, 2026:
+        // until then it was read by the drivers and by nothing after them)
+        var wheel: i64 = mouse_take_wheel();
+        if wheel != 0 && dt_locked == 0 && dt_ask == 0 {
+            if dt_window_at() == 0 && dt_fn > 0 {
+                var wtop: i64 = dt_g(0, 11) - wheel * 3;
+                if wtop < 0 { wtop = 0; }
+                if wtop > dt_top_max() { wtop = dt_top_max(); }
+                if wtop != dt_g(0, 11) {
+                    dt_s(0, 11, wtop);
+                    dt_draw_all();
+                }
+            }
+        }
+        var left: i64 = btns & 1;
+        var right: i64 = (btns >> 1) & 1;
+        // A button that went down and up again between two looks (a click is
+        // shorter than a drawing of the screen takes): had as down now, or
+        // it is lost (five of six were, in the emulator)
+        var let_go: i64 = mouse_take_up();
+        if left == 0 && dt_prev_left == 0 && (let_go & 1) == 1 { left = 1; }
+        if right == 0 && dt_prev_right() == 0 && (let_go & 2) == 2 { right = 1; }
+        if right == 1 && dt_prev_right() == 0 && dt_locked == 0 {
+            // The right button pressed: the menu where the pointer is
+            dt_ctx_x = dt_mx;
+            dt_ctx_y = dt_my;
+            dt_menu_build();
+            dt_ctx_open = 1;
+            dt_last_event = timer_ticks32();
+            dt_draw_all();
+        }
+        dt_set_right(right);
+        if left == 1 && dt_prev_left == 0 {
+            dt_click();
+            dt_last_event = timer_ticks32();
+            dt_draw_all();
+        }
+        if left == 1 && dt_prev_left == 1 && moved == 1 {
+            if dt_drag >= 0 {
+                dt_drag_step();
+                dt_draw_all();
+            } else if dt_dnd_cand >= 0 {
+                var dx2: i64 = dt_mx - dt_dnd_sx; if dx2 < 0 { dx2 = -dx2; }
+                var dy2: i64 = dt_my - dt_dnd_sy; if dy2 < 0 { dy2 = -dy2; }
+                if dt_dnd_active == 1 || dx2 + dy2 >= 8 {
+                    dt_dnd_active = 1;
+                    dt_draw_all();
+                }
+            }
+        }
+        if left == 0 && dt_prev_left == 1 {
+            if dt_drag >= 0 && dt_drag_kind == 0 {
+                var sz: i64 = dt_snap_zone();
+                if sz != 0 {
+                    dt_snap_win(dt_drag, sz);
+                    dt_drag = -1;
+                    dt_draw_all();
+                } else {
+                    dt_drag = -1;
+                }
+            } else {
+                dt_drag = -1;
+            }
+            if dt_dnd_active == 1 {
+                dt_dnd_drop();
+                dt_draw_all();
+            } else {
+                dt_dnd_cand = -1;
+            }
+        }
+        dt_prev_left = left;
+        // A key: every key that waits is taken, and the screen is drawn
+        // once after them (drawn after each, a line typed quickly lost
+        // letters: the ring of scancodes holds sixteen places)
+        var drew: i64 = 0;
+        while dt_exit == 0 {
+            var sc: i64 = kbd_poll_scancode();
+            if sc < 0 { break; }
+            sc = kbd_process_modifiers(sc);
+            if sc >= 0 {
+                if dt_key(sc) == 1 {
+                    dt_exit = 1;
+                } else {
+                    drew = 1;
+                }
+            }
+        }
+        if drew == 1 { dt_draw_all(); }
+        if dt_exit == 1 { break; }
+        // The clock: shown again every two seconds; the terminal's cursor
+        // twice a second, by its own cell
+        var now: i64 = timer_ticks32();
+        if now - dt_last_draw >= 2000 {
+            dt_draw_all();
+        } else {
+            if now - dt_last_blink >= 500 {
+                dt_last_blink = now;
+                dt_blink();
+            }
+        }
+        // Automatic USB hot-plug polling inside desktop (refreshes Files + shows toast)
+        if fc_usb_idle() != 0 {
+            fc_usb_toast();
+            dt_files_dirty = 1;
+            dt_draw_all();
+        }
+        // The battery once a minute; and when it has come to 20 per cent
+        // or to 10, a word in the corner of the screen (each once, until
+        // the adapter is back in)
+        if now - dt_bat_tick >= 60000 {
+            dt_bat_tick = now;
+            power_bat_read();
+            dt_bat_warn();
+        }
+        // Idle: locked
+        if dt_idle_ms > 0 && dt_locked == 0 && now - dt_last_event >= dt_idle_ms {
+            dt_lock();
+            dt_draw_all();
+        }
+        // The network card is asked for what it brought, and the processor
+        // rests until the next interrupt
+        net_idle_poll();
+        i2chid_poll();
+        p_hlt();
+    }
+    // Leaving: the passphrase's digest is not kept
+    var i: i64 = 0;
+    while i < 48 {
+        p_mem_write8(dt_m + 2304 + i, 0);
+        i = i + 1;
+    }
+    dt_lock_set = 0;
+    con_flush();
+    // The console's own picture again, as the browser and the games leave
+    // it (without this the desktop's last one stayed, written over)
+    fb_console_reset();
+}
+
+var dt_prev_r: i64 = 0;
+
+fn dt_prev_right() -> i64 {
+    return dt_prev_r;
+}
+
+fn dt_set_right(v: i64) -> void {
+    dt_prev_r = v;
+}

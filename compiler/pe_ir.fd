@@ -8700,7 +8700,8 @@ fn PeirGen_block_cold(self: &PeirGen, func: &IrFunction, blk: BasicBlock) -> boo
     return false;
 }
 
-/// OP15: the order the blocks are laid out in: the entry first, the other
+/// OP15: the order the blocks are laid out in: the entry first, hot blocks
+/// ordered by PGO weight (most frequently entered first), then unknown
 /// blocks in IR order, cold blocks last. A block moves only when it and
 /// the block before it in the IR both end in a jump, a branch, a return
 /// or Unreachable (nothing falls into it, and it falls into nothing);
@@ -8715,8 +8716,14 @@ fn PeirGen_block_order(self: &PeirGen, func: &IrFunction) -> Vec<i64> {
         var moved: bool = false;
         if on && bi > 0 {
             var blk: BasicBlock = func.blocks.get(bi);
-            if peir_block_ends(func, blk) && peir_block_ends(func, func.blocks.get(bi - 1)) && PeirGen_block_cold(self, func, blk) {
-                moved = true;
+            if peir_block_ends(func, blk) && peir_block_ends(func, func.blocks.get(bi - 1)) {
+                // Movable block: classify by PGO weight.
+                // weight == 0 -> cold (rarely entered); > 0 -> hot (sort by weight);
+                // -1 -> unknown (no profile), keep in IR order.
+                var w: i64 = pgo_block_weight(func.name, blk.id);
+                if w == 0 {
+                    moved = true;
+                }
             }
         }
         if moved {
@@ -8725,6 +8732,29 @@ fn PeirGen_block_order(self: &PeirGen, func: &IrFunction) -> Vec<i64> {
             hot.push(bi);
         }
         bi = bi + 1;
+    }
+    // Sort hot blocks by PGO weight descending (most frequent first).
+    // Stable insertion sort: blocks with equal weight keep IR order.
+    var i: i64 = 0;
+    while i < hot.len() {
+        var j: i64 = i + 1;
+        while j < hot.len() {
+            var wi: i64 = pgo_block_weight(func.name, func.blocks.get(hot.get(i)).id);
+            var wj: i64 = pgo_block_weight(func.name, func.blocks.get(hot.get(j)).id);
+            if wi < 0 {
+                wi = 0;
+            }
+            if wj < 0 {
+                wj = 0;
+            }
+            if wj > wi {
+                var tmp: i64 = hot.get(i);
+                hot.set(i, hot.get(j));
+                hot.set(j, tmp);
+            }
+            j = j + 1;
+        }
+        i = i + 1;
     }
     var ci: i64 = 0;
     while ci < cold.len() {

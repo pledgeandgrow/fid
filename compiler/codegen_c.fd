@@ -41,15 +41,17 @@ pub fn ValueNameEntry_new(id: i64, name: str) -> ValueNameEntry {
     };
 }
 
-// string_consts: original string - _strN name
+// string_consts: original string - _strN name (or SSO data word)
 pub struct StringConstEntry {
     pub key: str,
     pub val: str,
+    pub is_sso: bool,   // true when val is unused and data holds inline bytes
+    pub data: i64,      // packed inline bytes (little-endian) for SSO strings
 }
 
 pub fn StringConstEntry_new(key: str, val: str) -> StringConstEntry {
     return StringConstEntry {
-        key: key, val: val
+        key: key, val: val, is_sso: false, data: 0
     };
 }
 
@@ -2406,11 +2408,12 @@ fn cg_libc_clash(name: str) -> bool {
             || name == "tanh" || name == "fmin" || name == "fmax" {
         return true;
     }
-    // unistd.h, fcntl.h, sys/stat.h, sys/wait.h, sys/mman.h, dirent.h
+    // unistd.h, fcntl.h, sched.h, sys/stat.h, sys/wait.h, sys/mman.h, dirent.h
     if name == "read" || name == "write" || name == "open" || name == "close" || name == "lseek"
             || name == "unlink" || name == "rmdir" || name == "chdir" || name == "getcwd"
             || name == "sleep" || name == "usleep" || name == "getpid" || name == "fork"
             || name == "pipe" || name == "dup" || name == "dup2" || name == "access"
+            || name == "clone"
             || name == "isatty" || name == "stat" || name == "mkdir" || name == "chmod"
             || name == "wait" || name == "waitpid" || name == "mmap" || name == "munmap"
             || name == "opendir" || name == "readdir" || name == "closedir" || name == "alloca"
@@ -2563,6 +2566,31 @@ fn string_consts_get(self: &CCodeGen, key: str) -> OptStr {
         return OptStr::Some(self.string_consts.get(idx - 1).val);
     }
     return OptStr::None;
+}
+
+/// Lookup a string constant, returning name (for non-SSO), is_sso flag,
+/// packed data word, and byte length (for SSO).
+fn string_consts_lookup(self: &CCodeGen, key: str) -> OptStringConstInfo {
+    var idx: i64 = HashMap_get(self.string_const_index, key);
+    if idx > 0 {
+        var e: StringConstEntry = self.string_consts.get(idx - 1);
+        return OptStringConstInfo::Some(StringConstInfo {
+            name: e.val, is_sso: e.is_sso, data: e.data, len: str_len(e.key)
+        });
+    }
+    return OptStringConstInfo::None;
+}
+
+pub struct StringConstInfo {
+    pub name: str,
+    pub is_sso: bool,
+    pub data: i64,
+    pub len: i64,
+}
+
+pub enum OptStringConstInfo {
+    Some(StringConstInfo),
+    None,
 }
 
 fn string_consts_set(self: &mut CCodeGen, key: str, val: str) -> void {
@@ -2846,6 +2874,14 @@ fn CCodeGen_insert_runtime_sigs(self: &mut CCodeGen) -> void {
     fn_param_types_set(self, "p_simd_scale", t2(IrType::I64, IrType::F64));
     fn_param_types_set(self, "p_simd_from_vec", t1(IrType::I64));
     fn_param_types_set(self, "p_simd_to_str", t1(IrType::I64));
+    // SIMD f32 lanes
+    fn_param_types_set(self, "p_simd_f32_add", t2(IrType::I64, IrType::I64));
+    fn_param_types_set(self, "p_simd_f32_sub", t2(IrType::I64, IrType::I64));
+    fn_param_types_set(self, "p_simd_f32_mul", t2(IrType::I64, IrType::I64));
+    // SIMD i64 lanes
+    fn_param_types_set(self, "p_simd_i64_add", t2(IrType::I64, IrType::I64));
+    fn_param_types_set(self, "p_simd_i64_sub", t2(IrType::I64, IrType::I64));
+    fn_param_types_set(self, "p_simd_i64_mul", t2(IrType::I64, IrType::I64));
 
     // Tensor
     fn_param_types_set(self, "p_tensor_new", t2(IrType::I64, ptr_u8()));
@@ -3147,6 +3183,14 @@ fn CCodeGen_insert_runtime_sigs(self: &mut CCodeGen) -> void {
     fn_ret_types_set(self, "p_simd_scale", IrType::I64);
     fn_ret_types_set(self, "p_simd_from_vec", IrType::I64);
     fn_ret_types_set(self, "p_rc_incr", IrType::I64);
+    // SIMD f32 lanes return types
+    fn_ret_types_set(self, "p_simd_f32_add", IrType::I64);
+    fn_ret_types_set(self, "p_simd_f32_sub", IrType::I64);
+    fn_ret_types_set(self, "p_simd_f32_mul", IrType::I64);
+    // SIMD i64 lanes return types
+    fn_ret_types_set(self, "p_simd_i64_add", IrType::I64);
+    fn_ret_types_set(self, "p_simd_i64_sub", IrType::I64);
+    fn_ret_types_set(self, "p_simd_i64_mul", IrType::I64);
     fn_ret_types_set(self, "p_tp_init", IrType::I64);
     fn_ret_types_set(self, "p_tp_rank", IrType::I64);
     fn_ret_types_set(self, "p_tp_world_size", IrType::I64);
@@ -4309,6 +4353,14 @@ fn emit_runtime_types(self: &mut CCodeGen) -> void {
         wln(self, "int64_t p_simd_scale(int64_t a, double s);");
         wln(self, "int64_t p_simd_from_vec(int64_t v);");
         wln(self, "char* p_simd_to_str(int64_t a);");
+        // SIMD f32 lanes
+        wln(self, "int64_t p_simd_f32_add(int64_t a, int64_t b);");
+        wln(self, "int64_t p_simd_f32_sub(int64_t a, int64_t b);");
+        wln(self, "int64_t p_simd_f32_mul(int64_t a, int64_t b);");
+        // SIMD i64 lanes
+        wln(self, "int64_t p_simd_i64_add(int64_t a, int64_t b);");
+        wln(self, "int64_t p_simd_i64_sub(int64_t a, int64_t b);");
+        wln(self, "int64_t p_simd_i64_mul(int64_t a, int64_t b);");
     }
     wln(self, "void* p_tensor_new(int64_t ndim, int64_t* shape);");
     wln(self, "void* p_tensor_from(void* data, int64_t ndim, int64_t* shape);");
@@ -5063,16 +5115,34 @@ fn emit_string_consts(self: &mut CCodeGen, module: IrModule) -> void {
                         match it {
                             Inst::ConstStr(value) => {
                                 if !string_consts_contains(self, value) {
-                                    var name: str = "_str" + int_to_str(idx);
-                                    idx = idx + 1;
-                                    var escaped: str = escape_c_string(value);
-                                    // [static magic][length] before the bytes (D16)
-                                    wln(self, "static const struct { int64_t m; int64_t l; char s["
-                                        + int_to_str(str_len(value) + 1) + "]; } " + name
-                                        + "_h = { P_STR_STATIC_C, " + int_to_str(str_len(value))
-                                        + "LL, \"" + escaped + "\" };");
-                                    wln(self, "#define " + name + " (" + name + "_h.s)");
-                                    string_consts_set(self, value, name);
+                                    var slen: i64 = str_len(value);
+                                    if slen <= 7 {
+                                        // Short string (≤ 7 bytes): SSO — pack bytes into i64,
+                                        // no static struct, no heap data buffer.
+                                        var data: i64 = 0;
+                                        var k: i64 = 0;
+                                        while k < slen {
+                                            var b: i64 = str_byte_at(value, k);
+                                            data = data | (b << (k * 8));
+                                            k = k + 1;
+                                        }
+                                        var sse: StringConstEntry = StringConstEntry_new(value, "");
+                                        sse.is_sso = true;
+                                        sse.data = data;
+                                        self.string_consts.push(sse);
+                                        HashMap_insert(self.string_const_index, value, self.string_consts.len());
+                                    } else {
+                                        var name: str = "_str" + int_to_str(idx);
+                                        idx = idx + 1;
+                                        var escaped: str = escape_c_string(value);
+                                        // [static magic][length] before the bytes (D16)
+                                        wln(self, "static const struct { int64_t m; int64_t l; char s["
+                                            + int_to_str(slen + 1) + "]; } " + name
+                                            + "_h = { P_STR_STATIC_C, " + int_to_str(slen)
+                                            + "LL, \"" + escaped + "\" };");
+                                        wln(self, "#define " + name + " (" + name + "_h.s)");
+                                        string_consts_set(self, value, name);
+                                    }
                                 }
                             }
                             Inst::ConstFnRef(name) => {
@@ -11953,11 +12023,17 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
             }
         }
         Inst::ConstStr(value) => {
-            match string_consts_get(self, value) {
-                OptStr::Some(name) => {
-                    wln(self, "    " + dst + " = " + name + ";");
+            match string_consts_lookup(self, value) {
+                OptStringConstInfo::Some(info) => {
+                    if info.is_sso {
+                        // SSO string: Vec_new_sso packs inline bytes, no heap data buffer.
+                        wln(self, "    " + dst + " = Vec_new_sso(" + int_to_str(info.data)
+                            + "LL, " + int_to_str(info.len) + "LL);");
+                    } else {
+                        wln(self, "    " + dst + " = " + info.name + ";");
+                    }
                 }
-                OptStr::None => {
+                OptStringConstInfo::None => {
                     var escaped: str = escape_c_string(value);
                     wln(self, "    " + dst + " = \"" + escaped + "\";");
                 }
@@ -25081,6 +25157,8 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
         wln(self,
             "    union { double d; int64_t i; } u; u.d = d; PVec *p = (PVec*)v; p_vec_push(p, 0); ((int64_t*)(intptr_t)p->data)[p->len - 1] = u.i;");
         wln(self, "}");
+        wln(self, "static int64_t _fvec_get_i64(int64_t v, int i) { return ((int64_t*)(intptr_t)((PVec*)v)->data)[i]; }");
+        wln(self, "static void _fvec_push_i64(int64_t v, int64_t d) { PVec *p = (PVec*)v; p_vec_push(p, 0); ((int64_t*)(intptr_t)p->data)[p->len - 1] = d; }");
         // SSE2-accelerated element-wise p_simd_* on x86-64 with SSE2 (perf
         // batch Dec 20). The result buffer is allocated before the vector loop
         // writes it: the first version set the length over the fresh empty
@@ -25154,6 +25232,128 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
             "    for (; i < n; i++) { union { double d; int64_t w; } u; u.d = _fvec_get_f64(a,i) * _fvec_get_f64(b,i); ((int64_t*)(intptr_t)ra->data)[i] = u.w; }");
         wln(self, "    return r;");
         wln(self, "}");
+        // SIMD f32 lanes (4 f32 per 128-bit SSE register)
+        wln(self, "int64_t p_simd_f32_add(int64_t a, int64_t b) {");
+        wln(self, "    int64_t r = _fvec_new();");
+        wln(self,
+            "    PVec *ra = (PVec*)(intptr_t)r, *pa = (PVec*)(intptr_t)a, *pb = (PVec*)(intptr_t)b;");
+        wln(self, "    int n = (int)p_vec_len((PVec*)a);");
+        wln(self,
+            "    if (n > 0) { ra->data = (void*)p_malloc((size_t)n * 4); ra->len = n; ra->cap = n; }");
+        wln(self, "    int i = 0;");
+        wln(self, "    for (; i + 3 < n; i += 4) {");
+        wln(self,
+            "        __m128 va = _mm_loadu_ps((const float*)((int64_t*)(intptr_t)pa->data + i));");
+        wln(self,
+            "        __m128 vb = _mm_loadu_ps((const float*)((int64_t*)(intptr_t)pb->data + i));");
+        wln(self, "        __m128 vr = _mm_add_ps(va, vb);");
+        wln(self, "        _mm_storeu_ps((float*)((int64_t*)(intptr_t)ra->data + i), vr);");
+        wln(self, "    }");
+        wln(self,
+            "    for (; i < n; i++) { union { float f; int64_t w; } u; u.f = _fvec_get_f32(a,i) + _fvec_get_f32(b,i); ((int64_t*)(intptr_t)ra->data)[i] = u.w; }");
+        wln(self, "    return r;");
+        wln(self, "}");
+        wln(self, "int64_t p_simd_f32_sub(int64_t a, int64_t b) {");
+        wln(self, "    int64_t r = _fvec_new();");
+        wln(self,
+            "    PVec *ra = (PVec*)(intptr_t)r, *pa = (PVec*)(intptr_t)a, *pb = (PVec*)(intptr_t)b;");
+        wln(self, "    int n = (int)p_vec_len((PVec*)a);");
+        wln(self,
+            "    if (n > 0) { ra->data = (void*)p_malloc((size_t)n * 4); ra->len = n; ra->cap = n; }");
+        wln(self, "    int i = 0;");
+        wln(self, "    for (; i + 3 < n; i += 4) {");
+        wln(self,
+            "        __m128 va = _mm_loadu_ps((const float*)((int64_t*)(intptr_t)pa->data + i));");
+        wln(self,
+            "        __m128 vb = _mm_loadu_ps((const float*)((int64_t*)(intptr_t)pb->data + i));");
+        wln(self, "        __m128 vr = _mm_sub_ps(va, vb);");
+        wln(self, "        _mm_storeu_ps((float*)((int64_t*)(intptr_t)ra->data + i), vr);");
+        wln(self, "    }");
+        wln(self,
+            "    for (; i < n; i++) { union { float f; int64_t w; } u; u.f = _fvec_get_f32(a,i) - _fvec_get_f32(b,i); ((int64_t*)(intptr_t)ra->data)[i] = u.w; }");
+        wln(self, "    return r;");
+        wln(self, "}");
+        wln(self, "int64_t p_simd_f32_mul(int64_t a, int64_t b) {");
+        wln(self, "    int64_t r = _fvec_new();");
+        wln(self,
+            "    PVec *ra = (PVec*)(intptr_t)r, *pa = (PVec*)(intptr_t)a, *pb = (PVec*)(intptr_t)b;");
+        wln(self, "    int n = (int)p_vec_len((PVec*)a);");
+        wln(self,
+            "    if (n > 0) { ra->data = (void*)p_malloc((size_t)n * 4); ra->len = n; ra->cap = n; }");
+        wln(self, "    int i = 0;");
+        wln(self, "    for (; i + 3 < n; i += 4) {");
+        wln(self,
+            "        __m128 va = _mm_loadu_ps((const float*)((int64_t*)(intptr_t)pa->data + i));");
+        wln(self,
+            "        __m128 vb = _mm_loadu_ps((const float*)((int64_t*)(intptr_t)pb->data + i));");
+        wln(self, "        __m128 vr = _mm_mul_ps(va, vb);");
+        wln(self, "        _mm_storeu_ps((float*)((int64_t*)(intptr_t)ra->data + i), vr);");
+        wln(self, "    }");
+        wln(self,
+            "    for (; i < n; i++) { union { float f; int64_t w; } u; u.f = _fvec_get_f32(a,i) * _fvec_get_f32(b,i); ((int64_t*)(intptr_t)ra->data)[i] = u.w; }");
+        wln(self, "    return r;");
+        wln(self, "}");
+        // SIMD i64 lanes (2 i64 per 128-bit SSE register)
+        wln(self, "int64_t p_simd_i64_add(int64_t a, int64_t b) {");
+        wln(self, "    int64_t r = _fvec_new();");
+        wln(self,
+            "    PVec *ra = (PVec*)(intptr_t)r, *pa = (PVec*)(intptr_t)a, *pb = (PVec*)(intptr_t)b;");
+        wln(self, "    int n = (int)p_vec_len((PVec*)a);");
+        wln(self,
+            "    if (n > 0) { ra->data = (void*)p_malloc((size_t)n * 8); ra->len = n; ra->cap = n; }");
+        wln(self, "    int i = 0;");
+        wln(self, "    for (; i + 1 < n; i += 2) {");
+        wln(self,
+            "        __m128i va = _mm_loadu_si128((const __m128i*)((int64_t*)(intptr_t)pa->data + i));");
+        wln(self,
+            "        __m128i vb = _mm_loadu_si128((const __m128i*)((int64_t*)(intptr_t)pb->data + i));");
+        wln(self, "        __m128i vr = _mm_add_epi64(va, vb);");
+        wln(self, "        _mm_storeu_si128((__m128i*)((int64_t*)(intptr_t)ra->data + i), vr);");
+        wln(self, "    }");
+        wln(self,
+            "    for (; i < n; i++) { union { int64_t d; int64_t w; } u; u.d = _fvec_word(a,i) + _fvec_word(b,i); ((int64_t*)(intptr_t)ra->data)[i] = u.w; }");
+        wln(self, "    return r;");
+        wln(self, "}");
+        wln(self, "int64_t p_simd_i64_sub(int64_t a, int64_t b) {");
+        wln(self, "    int64_t r = _fvec_new();");
+        wln(self,
+            "    PVec *ra = (PVec*)(intptr_t)r, *pa = (PVec*)(intptr_t)a, *pb = (PVec*)(intptr_t)b;");
+        wln(self, "    int n = (int)p_vec_len((PVec*)a);");
+        wln(self,
+            "    if (n > 0) { ra->data = (void*)p_malloc((size_t)n * 8); ra->len = n; ra->cap = n; }");
+        wln(self, "    int i = 0;");
+        wln(self, "    for (; i + 1 < n; i += 2) {");
+        wln(self,
+            "        __m128i va = _mm_loadu_si128((const __m128i*)((int64_t*)(intptr_t)pa->data + i));");
+        wln(self,
+            "        __m128i vb = _mm_loadu_si128((const __m128i*)((int64_t*)(intptr_t)pb->data + i));");
+        wln(self, "        __m128i vr = _mm_sub_epi64(va, vb);");
+        wln(self, "        _mm_storeu_si128((__m128i*)((int64_t*)(intptr_t)ra->data + i), vr);");
+        wln(self, "    }");
+        wln(self,
+            "    for (; i < n; i++) { union { int64_t d; int64_t w; } u; u.d = _fvec_word(a,i) - _fvec_word(b,i); ((int64_t*)(intptr_t)ra->data)[i] = u.w; }");
+        wln(self, "    return r;");
+        wln(self, "}");
+        wln(self, "int64_t p_simd_i64_mul(int64_t a, int64_t b) {");
+        wln(self, "    int64_t r = _fvec_new();");
+        wln(self,
+            "    PVec *ra = (PVec*)(intptr_t)r, *pa = (PVec*)(intptr_t)a, *pb = (PVec*)(intptr_t)b;");
+        wln(self, "    int n = (int)p_vec_len((PVec*)a);");
+        wln(self,
+            "    if (n > 0) { ra->data = (void*)p_malloc((size_t)n * 8); ra->len = n; ra->cap = n; }");
+        wln(self, "    int i = 0;");
+        wln(self, "    for (; i + 1 < n; i += 2) {");
+        wln(self,
+            "        __m128i va = _mm_loadu_si128((const __m128i*)((int64_t*)(intptr_t)pa->data + i));");
+        wln(self,
+            "        __m128i vb = _mm_loadu_si128((const __m128i*)((int64_t*)(intptr_t)pb->data + i));");
+        wln(self, "        __m128i vr = _mm_mul_epi64(va, vb);");
+        wln(self, "        _mm_storeu_si128((__m128i*)((int64_t*)(intptr_t)ra->data + i), vr);");
+        wln(self, "    }");
+        wln(self,
+            "    for (; i < n; i++) { union { int64_t d; int64_t w; } u; u.d = _fvec_word(a,i) * _fvec_word(b,i); ((int64_t*)(intptr_t)ra->data)[i] = u.w; }");
+        wln(self, "    return r;");
+        wln(self, "}");
         wln(self, "int64_t p_simd_scale(int64_t a, double s) {");
         wln(self, "    int64_t r = _fvec_new();");
         wln(self, "    PVec *ra = (PVec*)(intptr_t)r, *pa = (PVec*)(intptr_t)a;");
@@ -25198,6 +25398,28 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
         wln(self, "    int64_t r = _fvec_new();");
         wln(self, "    int n = (int)p_vec_len((PVec*)a);");
         wln(self, "    for (int i = 0; i < n; i++) _fvec_push_f64(r, _fvec_get_f64(a,i) * s);");
+        wln(self, "    return r;");
+        wln(self, "}");
+        // SIMD i64 lanes - non-SSE2 fallback
+        wln(self, "int64_t p_simd_i64_add(int64_t a, int64_t b) {");
+        wln(self, "    int64_t r = _fvec_new();");
+        wln(self, "    int n = (int)p_vec_len((PVec*)a);");
+        wln(self,
+            "    for (int i = 0; i < n; i++) _fvec_push_i64(r, _fvec_word(a,i) + _fvec_word(b,i));");
+        wln(self, "    return r;");
+        wln(self, "}");
+        wln(self, "int64_t p_simd_i64_sub(int64_t a, int64_t b) {");
+        wln(self, "    int64_t r = _fvec_new();");
+        wln(self, "    int n = (int)p_vec_len((PVec*)a);");
+        wln(self,
+            "    for (int i = 0; i < n; i++) _fvec_push_i64(r, _fvec_word(a,i) - _fvec_word(b,i));");
+        wln(self, "    return r;");
+        wln(self, "}");
+        wln(self, "int64_t p_simd_i64_mul(int64_t a, int64_t b) {");
+        wln(self, "    int64_t r = _fvec_new();");
+        wln(self, "    int n = (int)p_vec_len((PVec*)a);");
+        wln(self,
+            "    for (int i = 0; i < n; i++) _fvec_push_i64(r, _fvec_word(a,i) * _fvec_word(b,i));");
         wln(self, "    return r;");
         wln(self, "}");
         wln(self, "#endif");

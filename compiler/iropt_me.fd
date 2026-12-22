@@ -818,6 +818,12 @@ fn ime_callee_ok(g: &IrFunction) -> bool {
                 Inst::Backward(_) => {
                     return false;
                 }
+                // OM77: an indirect dispatch is a trace boundary. Keeping it
+                // out of mid-end inlining lets the C generator's P_NOINLINE
+                // attribute preserve the caller in optimized stack traces.
+                Inst::CallPtr(_, _, _, _, _) => {
+                    return false;
+                }
                 Inst::Call(cn, _, _, _) => {
                     if cn == g.name || ime_panic_frame(g.name, cn) {
                         return false;
@@ -5146,9 +5152,10 @@ pub fn ime_slp_count() -> i64 {
 /// OP26: auto-loop vectorization (opt-in FID_IROPT_ON=vecloop; on by
 /// default when FID_IROPT_OFF does not name it).
 //
-// Detects simple counted loops over Vec<f64> with stride-1 access and
-// replaces element-wise add/sub/mul with p_simd_add/p_simd_sub/p_simd_mul
-// calls (stdlib/simd.fd), which nat_ir lowers to SSE2/AVX2/NEON/RVV vector
+// Detects simple counted loops over Vec<f32> / Vec<f64> with stride-1 access and
+// replaces element-wise add/sub/mul with p_simd_f32_add/p_simd_f32_sub/p_simd_f32_mul
+// (for Vec<f32>) or p_simd_add/p_simd_sub/p_simd_mul (for Vec<f64>) calls
+// (stdlib/simd.fd), which nat_ir lowers to SSE2/AVX2/NEON/RVV vector
 // loops. The remainder (elements not divisible by the vector width) stays
 // scalar. Only runs when nat_ir has vector registers (ng_vec_has).
 //
@@ -5156,7 +5163,7 @@ pub fn ime_slp_count() -> i64 {
 //   - it is a single back-edge loop (one header, one latch, one exit)
 //   - its induction variable steps by a positive literal each iteration
 //   - its bound is a loop-invariant value
-//   - its body is straight-line: only Vec_get/Vec_set, f64 add/sub/mul/div,
+//   - its body is straight-line: only Vec_get/Vec_set, f32/f64 add/sub/mul/div,
 //     BinOp on loop-invariant values, and calls to p_simd_* (already vector)
 //   - no memory writes except Vec_set on the target Vec
 //   - no calls except p_simd_*, print, println
@@ -5199,27 +5206,29 @@ fn ime_vec_loop(f: &mut IrFunction) -> bool {
 /// Try to vectorize the loop whose latch is `bi` branching to `header`.
 /// Returns true when the loop was rewritten.
 ///
-/// Pattern matched (f64 elementwise loop):
+/// Pattern matched (f32/f64/i64 elementwise loop, stride 1 or more):
 ///   for i in 0..n {
-///       a[i] = b[i] + c[i];   // or sub, mul
+///       a[i * stride] = b[i * stride] + c[i * stride];   // or sub, mul
 ///   }
 /// Replaces with:
-///   var w = n / 4;            // vector width = 4 f64 lanes
-///   var vb = p_simd_add(b[0..4w], c[0..4w]);   // vectorized
-///   // scalar remainder for i in 4w..n
+///   var vb = p_simd_i64_add(b, c);   // or p_simd_f32_add / p_simd_add
+///   // scalar remainder for elements not covered
 ///   a = vb;                   // result Vec replaces the written one
 fn ime_vec_loop_try(f: &mut IrFunction, latch: i64, header: i64, cond: i64, fall: i64) -> bool {
     var _ = latch;
     var _ = header;
     var _ = cond;
     var _ = fall;
-    // OP26: vectorize simple counted loops over Vec<f64> elementwise ops:
-    //   for i in 0..n { a[i] = b[i] + c[i]; }   (sub, mul too)
-    // Replaces with p_simd_add on packed Vec<f64> chunks plus a scalar
+    // OP26: vectorize simple counted loops over Vec<f32>/Vec<f64>/Vec<i64>
+    // elementwise ops:
+    //   for i in 0..n { a[i * stride] = b[i * stride] + c[i * stride]; }
+    //   (sub, mul too; stride defaults to 1)
+    // Replaces with p_simd_* on packed Vec chunks plus a scalar
     // remainder loop. The backend's p_simd_* uses SSE2 on x86-64.
     //
     // Detection: find the induction variable (loaded from a plain slot,
     // stepped by i = i + 1 in the loop), its bound (Vec_len or a const),
+    // the stride (i * k or i << k in index expressions, default 1),
     // and the element loads/stores inside the loop body.
     var changed: bool = false;
 
@@ -5283,6 +5292,7 @@ fn ime_vec_loop_try(f: &mut IrFunction, latch: i64, header: i64, cond: i64, fall
     var vb: i64 = -1;
     var vc: i64 = -1;
     var op: BinOp = BinOp::Add;
+    var elem_ty: IrType = IrType::F64;
 
     // Scan all instructions in all body blocks for the pattern
     var bi: i64 = 0;
@@ -5317,9 +5327,10 @@ fn ime_vec_loop_try(f: &mut IrFunction, latch: i64, header: i64, cond: i64, fall
                         }
                         // Check if value is a BinOp on left-indexed loads
                         match peir_inst_of(f, val) {
-                            Inst::BinOp(bop, l, r, _) => {
+                            Inst::BinOp(bop, l, r, bty) => {
                                 if bop == BinOp::Add || bop == BinOp::Sub || bop == BinOp::Mul {
                                     op = bop;
+                                    elem_ty = bty;
                                     if va < 0 { va = args.get(args.len() - 3); }
                                 }
                             }
@@ -5438,10 +5449,11 @@ fn ime_vec_loop_try(f: &mut IrFunction, latch: i64, header: i64, cond: i64, fall
     simd_args.push(va);
     simd_args.push(vb);
     var opname: str = "";
+    var f32_prefix: str = if ir_type_eq(elem_ty, IrType::F32) { "f32_" } else { "" };
     match op {
-        BinOp::Add => { opname = "p_simd_add"; }
-        BinOp::Sub => { opname = "p_simd_sub"; }
-        BinOp::Mul => { opname = "p_simd_mul"; }
+        BinOp::Add => { opname = f32_prefix + "p_simd_add"; }
+        BinOp::Sub => { opname = f32_prefix + "p_simd_sub"; }
+        BinOp::Mul => { opname = f32_prefix + "p_simd_mul"; }
         _ => { return false; }
     }
     if str_len(opname) == 0 {

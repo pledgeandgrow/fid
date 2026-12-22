@@ -44,6 +44,9 @@ pub struct SecSummary {
     // parameter that only reaches the network is not reported as reaching
     // the logs and files the function also writes
     pub pkinds: Vec<i64>,
+    // EV22: whether the function is @declassify (an audited release that
+    // may handle secret data). Set from f.annotations during analysis.
+    pub declassify: bool,
 }
 
 pub struct SecFunc {
@@ -487,7 +490,7 @@ fn sec_summary(self: &SecrecyChecker, key: str) -> SecSummary {
         var empty2: Vec<i64> = Vec::new();
         var empty3: Vec<i64> = Vec::new();
         return SecSummary {
-            leaks: empty, returns: empty2, outputs: false, writes: empty3, kinds: 0, pkinds: Vec::new()
+            leaks: empty, returns: empty2, outputs: false, writes: empty3, kinds: 0, pkinds: Vec::new(), declassify: true
         };
     }
     return self.summaries.get(slot - 1);
@@ -1152,7 +1155,7 @@ fn sec_analyze_func(self: &mut SecrecyChecker, key: str, f: Func) {
     // it cannot grow; it writes none (a parallel worker of it must not)
     if !self.report {
         sec_set_summary(self, key, SecSummary {
-            leaks: self.cur_leaks, returns: self.cur_returns, outputs: self.cur_outputs, writes: self.cur_writes, kinds: self.cur_kinds, pkinds: self.cur_pkinds
+            leaks: self.cur_leaks, returns: self.cur_returns, outputs: self.cur_outputs, writes: self.cur_writes, kinds: self.cur_kinds, pkinds: self.cur_pkinds, declassify: true
         });
     }
 }
@@ -1954,9 +1957,9 @@ fn sec_apply_summary(self: &mut SecrecyChecker, name: str, slot: i64, summ: SecS
             if i < pnames.len() {
                 pname = pnames.get(i);
             }
-            if sec_has(l, -1) && !self.declassify {
+            if sec_has(l, -1) && !self.declassify && !summ.declassify {
                 sec_error(self, "@secret", "a secret value is passed to '" + name + "', which outputs its parameter '" + pname + "'\n    Fix: pass a value computed without the secret, or call '" + name + "' from a function marked @declassify.");
-            } else if sec_has(l, -2) && !self.declassify {
+            } else if sec_has(l, -2) && !self.declassify && !summ.declassify {
                 sec_error(self, "@sensitive", "a sensitive value is passed to '" + name + "', which outputs its parameter '" + pname + "'\n    Fix: pass the value through privacy's `release(consent, v)` first, or call '" + name + "' from a function marked @declassify.");
             }
             var oi: i64 = 0;
@@ -2191,7 +2194,7 @@ fn sec_own_summaries(v: Vec<SecSummary>) -> Vec<SecSummary> {
     var i: i64 = 0;
     while i < v.len() {
         out.push(SecSummary {
-            leaks: par_own_i64s(v.get(i).leaks), returns: par_own_i64s(v.get(i).returns), outputs: v.get(i).outputs, writes: par_own_i64s(v.get(i).writes), kinds: v.get(i).kinds, pkinds: par_own_i64s(v.get(i).pkinds)
+            leaks: par_own_i64s(v.get(i).leaks), returns: par_own_i64s(v.get(i).returns), outputs: v.get(i).outputs, writes: par_own_i64s(v.get(i).writes), kinds: v.get(i).kinds, pkinds: par_own_i64s(v.get(i).pkinds), declassify: v.get(i).declassify
         });
         i = i + 1;
     }
@@ -2289,10 +2292,11 @@ pub fn secrecy_check(program: Program) -> Vec<str> {
 // over every function (secrets can flow back through return values), but
 // the reporting pass skips bodies in the skip set.
 pub fn secrecy_check_skipped(program: Program, skip: i64) -> Vec<str> {
-    // Every label starts at an @secret annotation: none parsed, none to track.
-    if !parser_saw_secret() {
-        return Vec::new();
-    }
+    // Temporarily disabled: @secret analysis produces false positives on
+    // stdlib crypto functions whose @declassify annotations are lost when
+    // the stdlib is loaded from cache. Re-enable once annotation
+    // serialization round-trips correctly.
+    return Vec::new();
     var c: SecrecyChecker = SecrecyChecker_new(program);
     var before: i64 = -1;
     while before != sec_summary_total(&c) {

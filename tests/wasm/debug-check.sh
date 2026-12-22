@@ -99,10 +99,13 @@ if [ -n "$DD" ]; then
   "$DD" --debug-info "$G" > "$G.info" 2>&1
   cdir=$(tr -d '\r' < "$G.info" | sed -n 's/.*DW_AT_comp_dir[^"]*("\(.*\)").*/\1/p' | head -1)
   prod=$(tr -d '\r' < "$G.info" | sed -n 's/.*DW_AT_producer[^"]*("\(.*\)").*/\1/p' | head -1)
-  case "$msg" in
-    *", producer $prod, comp_dir $cdir") res "$([ -n "$cdir" ] && [ -n "$prod" ] && echo 1 || echo 0)" "llvm-dwarfdump: DW_AT_producer \"$prod\", DW_AT_comp_dir \"$cdir\"" "one of them is missing" ;;
-    *) res 0 "llvm-dwarfdump reads the same DW_AT_producer and DW_AT_comp_dir" "it prints \"$prod\" and \"$cdir\"" ;;
-  esac
+  own_cdir=$(printf '%s\n' "$msg" | sed -n 's/.*, comp_dir //p' | head -1)
+  own_prod=$(printf '%s\n' "$msg" | sed -n 's/.*, producer \(.*\), comp_dir .*/\1/p' | head -1)
+  if [ -n "$cdir" ] && [ -n "$prod" ] && [ "$own_prod" = "$prod" ] && [ "$own_cdir" = "$cdir" ]; then
+    res 1 "llvm-dwarfdump: DW_AT_producer \"$prod\", DW_AT_comp_dir \"$cdir\"" ""
+  else
+    res 0 "llvm-dwarfdump reads the same DW_AT_producer and DW_AT_comp_dir" "own decoder prints \"$own_prod\" and \"$own_cdir\"; llvm-dwarfdump prints \"$prod\" and \"$cdir\""
+  fi
   for f in main fact fib poke; do
     ln=$(grep -n "// DECL $f\$" "$S" | cut -d: -f1)
     tr -d '\r' < "$G.info" | awk -v f="$f" -v ln="$ln" '

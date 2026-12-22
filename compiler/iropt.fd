@@ -91,7 +91,7 @@ pub fn iropt_native_pe(module: &mut IrModule) {
     iropt_native(module);
 }
 
-fn iro_pipe_has_main(module: &IrModule) -> bool {
+pub fn iro_pipe_has_main(module: &IrModule) -> bool {
     var i: i64 = 0;
     while i < module.functions.len() {
         if module.functions.get(i).name == "main" {
@@ -9051,8 +9051,27 @@ fn iro_dspec_recv(module: &IrModule, cf: &IrFunction, pid: i64, tname: str) -> O
 /// runtime, extern, name-called, address-taken or trait-target function;
 /// callees of at most 200 instructions. One clone per (callee, position,
 /// T); the original stays for every other caller. FID_IROPT_OFF=dynspec.
+/// Work ceiling for dynspec's clones (the e-graph's EG_MAX_NODES pattern,
+/// egraph.fd:62): bound how many `__dyn` specialisations one module may add, so
+/// a pathological call graph (a small callee specialised against very many dyn
+/// types) cannot blow the compile budget. Generous by default so real code never
+/// reaches it; FID_IROPT_MAX_DSPEC_CLONES overrides (registered in
+/// inc_build_env_names, so the IR cache never mixes the two). On hitting the
+/// ceiling dynspec stops cloning and leaves the remaining calls as dyn calls —
+/// correct, just less specialised — and says so on stderr.
+const IRO_DSPEC_MAX_CLONES: i64 = 16384;
+
 pub fn iro_dyn_specialize(module: &mut IrModule) -> i64 {
     var count: i64 = 0;
+    var max_clones: i64 = IRO_DSPEC_MAX_CLONES;
+    var mc_env = p_getenv("FID_IROPT_MAX_DSPEC_CLONES");
+    if (mc_env as i64) != 0 {
+        var mc_n: i64 = str_parse_int(mc_env);
+        if mc_n > 0 {
+            max_clones = mc_n;
+        }
+    }
+    var dspec_capped: bool = false;
     var fidx: i64 = HashMap_new();
     var nfn: i64 = module.functions.len();
     var fi: i64 = 0;
@@ -9156,7 +9175,9 @@ pub fn iro_dyn_specialize(module: &mut IrModule) -> i64 {
                                             OptIrType::None => {
                                             }
                                         }
-                                        if xv >= 0 && recv_ok {
+                                        if xv >= 0 && recv_ok && count >= max_clones {
+                                            dspec_capped = true;
+                                        } else if xv >= 0 && recv_ok {
                                             var cname: str = callee + "__dyn" + int_to_str(aj) + "_" + tname;
                                             if !HashMap_contains(fidx, cname) {
                                                 var nf: IrFunction = iro_clone_function(cf, cname);
@@ -9247,6 +9268,9 @@ pub fn iro_dyn_specialize(module: &mut IrModule) -> i64 {
             module.functions.set(fi, ent2);
         }
         fi = fi + 1;
+    }
+    if dspec_capped {
+        p_eprint_str("iropt: dynspec stopped at " + int_to_str(max_clones) + " clones (FID_IROPT_MAX_DSPEC_CLONES ceiling); later dyn calls stay dynamic. Raise the ceiling if this program needs more specialisation.\n");
     }
     return count;
 }

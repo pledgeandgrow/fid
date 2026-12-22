@@ -1,0 +1,201 @@
+diff --git a/compiler/build_info.fd b/compiler/build_info.fd
+index f7fa305b4d731de77a0f1a599e3cf6823d0c66ed..cdb515f72023b70724457bb0e4f393f0cf45999b 100644
+--- a/compiler/build_info.fd
++++ b/compiler/build_info.fd
+@@ -47,15 +47,15 @@ pub fn fid_version() -> str {
+ /// hash with the executable's size, instead of a hash of the whole
+ /// executable's bytes (a 50 MB read on every command).
+ pub fn fid_build_source() -> str {
+-    return "src-a5561252c5aa8604";
++    return "";
+ }
+ 
+ /// The commit fid was built from ("" in a development build).
+ pub fn fid_build_commit() -> str {
+-    return "5fa1581fa863+changes";
++    return "";
+ }
+ 
+ /// The date (UTC, YYYY-MM-DD) of that build ("" in a development build).
+ pub fn fid_build_date() -> str {
+-    return "2026-12-06";
++    return "";
+ }
+diff --git a/compiler/interp.fd b/compiler/interp.fd
+index 5a9ac5adfd2aac7150eb654dd4f2f579f7bbf9db..f5d60427a354fc8b95930b4aaea5bd4844c032f2 100644
+--- a/compiler/interp.fd
++++ b/compiler/interp.fd
+@@ -6408,6 +6408,11 @@ pub fn Interpreter_is_runtime_func_uncached(self: &Interpreter, name: str) -> bo
+     if str_starts_with(name, "p_thread_") {
+         return true;
+     }
++    // CN74: the task family — spawned by user code through task.fd's
++    // wrappers, so no lowering ever registers the extern (p_task_panicked)
++    if str_starts_with(name, "p_task_") {
++        return true;
++    }
+     if str_starts_with(name, "p_atomic_") {
+         return true;
+     }
+@@ -12201,6 +12206,33 @@ fn str_find_from(s: str, sub: str, from: i64) -> i64 {
+ /// thread's return value. A panic in it ends the program (status 1).
+ /// Run `func_name(targs)` as a thread or task of its own: with its own
+ /// thread-locals (CN79), its value at its end.
++// CN74: the panic the last run_eager contained, read and cleared at once
++// by the task boundary whose run it was (a nested task's boundary clears
++// its own before the outer one reads)
++var g_eager_panicked: bool = false;
++var g_eager_panic_msg: str = "";
++
++// CN74: a panic of the runtime itself is not confined (proposal 0012: the
++// deadlock detector, the scheduler, the allocator are process-level
++// facts). Set where it is raised; run_eager's boundary exits as before.
++var g_eager_fatal: bool = false;
++
++/// Move a panic run_eager just contained into task `idx` (none when the
++/// flag is clear). Clears the handoff either way.
++fn Interpreter_eager_panic_into(self: &mut Interpreter, idx: i64) {
++    if !g_eager_panicked {
++        return;
++    }
++    if idx >= 0 && idx < self.itasks.len() {
++        var pt: ITask = self.itasks.get(idx);
++        pt.panicked = true;
++        pt.panic_msg = g_eager_panic_msg;
++        self.itasks.set(idx, pt);
++    }
++    g_eager_panicked = false;
++    g_eager_panic_msg = "";
++}
++
+ pub fn Interpreter_run_eager(self: &mut Interpreter, func_name: str, targs: Vec<Value>, what: str) -> Value {
+     val outer_tl: i64 = g_itl_ctx;
+     g_itl_next = g_itl_next + 1;
+@@ -12225,10 +12257,14 @@ fn Interpreter_run_eager_body(self: &mut Interpreter, func_name: str, targs: Vec
+                     return v;
+                 }
+                 RunResult::Panic(msg) => {
+-                    // A panic in a task or thread ends the whole program,
+-                    // as on every backend (reference.md 8.2: no task
+-                    // survives another's panic)
+-                    interp_err_str("Panic: " + msg + "\n");
++                    // CN74: a panic in a task or thread is confined to it
++                    // (proposal 0012): it prints and is reported as before,
++                    // then the task ends — the program goes on. The task's
++                    // boundary frame moves it from g_eager_panic into the
++                    // ITask; an await of the task propagates it. A panic of
++                    // the runtime itself (g_eager_fatal) is not confined.
++                    interp_err_str("Panic: " + msg + "
++");
+                     var task_trace: str = "";
+                     match Interpreter_take_panic_stack_trace(self) {
+                         OptStr::Some(trace) => {
+@@ -12239,8 +12275,12 @@ fn Interpreter_run_eager_body(self: &mut Interpreter, func_name: str, targs: Vec
+                         }
+                     }
+                     interp_write_crash_report(msg, task_trace);
+-                    interp_rr_exiting(1);
+-                    p_exit(1);
++                    if g_eager_fatal {
++                        interp_rr_exiting(1);
++                        p_exit(1);
++                    }
++                    g_eager_panicked = true;
++                    g_eager_panic_msg = msg;
+                     return Value::Int(0);
+                 }
+                 RunResult::Paused => {
+@@ -12386,6 +12426,10 @@ pub struct ITask {
+     pub result: Value,
+     // CA7/CA8: its token slot (p_task_token), empty when it starts
+     pub token: i64,
++    // CN74: ended by a panic (its trace printed when it happened); the
++    // panic's message then, "" otherwise. await propagates it (proposal 0012)
++    pub panicked: bool,
++    pub panic_msg: str,
+ }
+ 
+ /// What belongs to one call chain: set aside while another task runs.
+@@ -12653,7 +12697,8 @@ pub fn Interpreter_mutex_held(self: &Interpreter, mk: i64) -> bool {
+ /// A new task of `func` with `targs`; not started.
+ pub fn Interpreter_itask_new(self: &mut Interpreter, func: str, targs: Vec<Value>, what: str) -> i64 {
+     self.itasks.push(ITask {
+-        func: func, args: targs, what: what, started: false, done: false, result: Value::Int(0), token: 0
++        func: func, args: targs, what: what, started: false, done: false, result: Value::Int(0), token: 0,
++        panicked: false, panic_msg: ""
+     });
+     // FC35: no executor's until p_executor_spawn says so
+     itask_exec_set(self.itasks.len() - 1, 0);
+@@ -12748,6 +12793,7 @@ fn Interpreter_itask_run_here(self: &mut Interpreter, idx: i64) {
+     // stack too; the caller's comes back after it
+     var outer_tok: i64 = Interpreter_tok_set(self, 0);
+     var rv: Value = Interpreter_run_eager(self, t.func, t.args, t.what);
++    Interpreter_eager_panic_into(self, idx);
+     Interpreter_tok_set(self, outer_tok);
+     var t2: ITask = self.itasks.get(idx);
+     t2.done = true;
+@@ -12776,6 +12822,7 @@ pub fn Interpreter_itask_body(self: &mut Interpreter, idx: i64) {
+     g_itask_top = itask_stack_here();
+     var t: ITask = self.itasks.get(idx);
+     var rv: Value = Interpreter_run_eager(self, t.func, t.args, t.what);
++    Interpreter_eager_panic_into(self, idx);
+     var t2: ITask = self.itasks.get(idx);
+     t2.done = true;
+     t2.result = rv;
+@@ -13131,6 +13178,7 @@ pub fn Interpreter_itask_builtin(self: &mut Interpreter, name: str, args: &mut V
+         // forever: a panic, as the C and native runtimes' deadlock checks
+         // give (it hung)
+         if Interpreter_itask_await_cycle(self, fi) {
++            g_eager_fatal = true;
+             return ExecOutcome::Panic("Tasks are deadlocked: each one awaits another");
+         }
+         val aw_cur: i64 = self.itask_cur;
+@@ -13144,6 +13192,13 @@ pub fn Interpreter_itask_builtin(self: &mut Interpreter, name: str, args: &mut V
+         if name == "p_thread_join" {
+             return ExecOutcome::Value(Value::Void);
+         }
++        // CN74: an await of a panicked task panics here with its panic —
++        // the failure travels the task chain one hop at a time, contained
++        // again at this task's own boundary (proposal 0012). p_thread_join
++        // above and p_co_result stay raw reads for supervisors.
++        if self.itasks.get(fi).done && self.itasks.get(fi).panicked {
++            return ExecOutcome::Panic(self.itasks.get(fi).panic_msg);
++        }
+         return ExecOutcome::Value(fv);
+     }
+     if name == "p_task_poll_nonblocking" || name == "p_task_is_ready" {
+@@ -13164,6 +13219,22 @@ pub fn Interpreter_itask_builtin(self: &mut Interpreter, name: str, args: &mut V
+         }
+         return ExecOutcome::Value(self.itasks.get(ni).result);
+     }
++    // CN74: the supervisor's read of a task's panic (proposal 0012).
++    // Neither propagates: looking at a failure is how one contains it.
++    if name == "p_task_panicked" {
++        val pni: i64 = Interpreter_itask_of(self, arg_value(args, 0), false);
++        if pni >= 0 && self.itasks.get(pni).panicked {
++            return ExecOutcome::Value(Value::Int(1));
++        }
++        return ExecOutcome::Value(Value::Int(0));
++    }
++    if name == "p_task_panic_message" {
++        val pmi: i64 = Interpreter_itask_of(self, arg_value(args, 0), false);
++        if pmi >= 0 && self.itasks.get(pmi).panicked {
++            return ExecOutcome::Value(Value::Str(self.itasks.get(pmi).panic_msg));
++        }
++        return ExecOutcome::Value(Value::Str(""));
++    }
+     if name == "p_co_done" || name == "p_co_result" {
+         var di: i64 = Interpreter_itask_of(self, arg_value(args, 0), false);
+         if name == "p_co_done" {
+@@ -13326,6 +13397,11 @@ pub fn Interpreter_call_runtime2(self: &mut Interpreter, name: str, args: &mut V
+             what = "Executor";
+         }
+         var res: Value = Interpreter_run_eager(self, func_name, targs, what);
++        // CN74: this path is the eager fallback, not a task boundary of the
++        // itask kind: drop the handoff (the panic printed already) so it is
++        // not misread as an enclosing task's own
++        g_eager_panicked = false;
++        g_eager_panic_msg = "";
+         var fidx2: i64 = self.future_values.len();
+         self.future_values.push(res);
+         if exec_idx >= 0 && exec_idx < self.executor_count {
