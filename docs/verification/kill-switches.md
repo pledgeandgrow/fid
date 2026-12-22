@@ -172,6 +172,8 @@ lendref (since Nov 17). `FID_IROPT_OFF=<name>` still turns one off when
 | `FID_IROPT_ON=soleown` | `vec_own` on a Vec nothing shares removed (LF16, `iro_vec_locals`), before inlining |
 | `FID_IROPT_ON=vecalias` | the alias rules of an owned Vec's elements (LF3: elements of two owners never overlap; a call writes a home slot's elements only when given something derived from it); `FID_IROPT_STATS` prints `iropt: vecalias N`; tests/tooling/vecalias-check.sh. On by default since Nov 17 (`IME_DEFAULT_ON`): `FID_IROPT_OFF=vecalias` |
 | `FID_IROPT_ON=vecdata` | the data pointer of a `Vec<i64>` a loop only reads moved out of the loop, its proven-in-bounds element reads become loads from it (OP9), then forwarding again (OP26) |
+| `FID_IROPT_ON=vecloop` | counted `Vec<f64>` elementwise loops and eligible reductions replaced by packed `p_simd_*` calls, with a scalar remainder (OP26, `ime_vec_loop_try`). On by default (`IME_DEFAULT_ON`): `FID_IROPT_OFF=vecloop` |
+| `FID_IROPT_ON=slp` | groups of 2-4 independent same-operation f64 expressions packed into `p_simd_*` calls, then extracted back to their scalar uses (`ime_slp`). On by default (`IME_DEFAULT_ON`): `FID_IROPT_OFF=slp` |
 | `FID_IROPT_ON=vecsroa` | a small local Vec of words becomes stack slots (LF14, `iro_vec_locals`), before inlining |
 | `FID_IROPT_ON=version` | loops versioned: a copy without the checks a counted loop proves, the original kept for the other case (ME25). On by default since Nov 17 (`IME_DEFAULT_ON`): `FID_IROPT_OFF=version` |
 
