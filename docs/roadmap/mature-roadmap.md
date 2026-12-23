@@ -188,7 +188,22 @@ continuously proven; compiler-wide evidence alone does not complete an item.
 
 - [ ] MM52. Lifecycle stage 2: design a compact canonical representation with explicit ownership and lifetime rules (M).
 
-- [ ] MM53. Lifecycle stage 3: prototype the hottest compiler path without changing output (M).
+- [~] MM53. Lifecycle stage 3: prototype the hottest compiler path without changing output (M).
+      Dec 23: `compiler/ser_index.fd` is a self-contained lazy artifact prototype:
+      a canonical magic/version/provenance header, 32-byte descriptors and
+      contiguous payloads in one shared byte vector; bounded cursors decode an
+      entry without materializing its payload vector. Per-entry FNV-1a checks
+      isolate corruption. `tests/tooling/mm_ser_index_unit.fd` passes on `fid run`
+      and native `emit --target x86_64-windows`: three entries / 139 bytes,
+      deterministic rewrites, word/byte/empty round trips, wrong header words,
+      all 139 truncation lengths, malformed count/offset/length/trailing data,
+      missing keys, overreads and corrupt-entry isolation. Both files pass
+      `fid fmt --check`. This is primitive evidence, not hottest-path adoption:
+      no cache call site or output changed, no compiler-sized memory was measured,
+      and MM53 remains partial. Integration requires an `ir_ser.fd` format/version
+      migration and its cache callers plus cold/warm/off and corruption parity
+      gates. The C backend typechecked and generated C, but no C binary/leak leg
+      ran because neither zig nor gcc is available in this shell.
 
 - [ ] MM54. Lifecycle stage 4: integrate the mechanism into the main copy/string/scan-heavy path (L).
 

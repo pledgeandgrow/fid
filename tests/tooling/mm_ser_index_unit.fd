@@ -1,0 +1,211 @@
+// MM53: indexed serialization keeps payload decoding bounded and lazy.
+// Expected output:
+// layout: 3 entries, 139 canonical bytes
+// decode: words, bytes and empty entries stay bounded
+// deterministic: repeated writes identical
+// reject: provenance, every truncation and malformed descriptors
+// checksum: corruption is lazy and isolated to its entry
+// missing and overread: poisoned cursors
+use core;
+use compiler::ser_index;
+
+const PROVENANCE: i64 = 0x1112131415161718;
+
+@wrapping
+fn word_payload(value: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var x: i64 = value;
+    var i: i64 = 0;
+    while i < 8 {
+        out.push(x & 255);
+        x = x >> 8;
+        i = i + 1;
+    }
+    return out;
+}
+
+fn copy_bytes(bytes: Vec<i64>, len: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < len {
+        out.push(bytes.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+@wrapping
+fn set_word(bytes: Vec<i64>, at: i64, value: i64) -> Vec<i64> {
+    var bytes = bytes;
+    var x: i64 = value;
+    var i: i64 = 0;
+    while i < 8 {
+        bytes.set(at + i, x & 255);
+        x = x >> 8;
+        i = i + 1;
+    }
+    return bytes;
+}
+
+fn make_artifact() -> Vec<i64> {
+    var entries: Vec<SerEntry> = Vec::new();
+    entries.push(SerEntry_new(11, word_payload(0x0102030405060708)));
+    var raw: Vec<i64> = Vec::new();
+    raw.push(9);
+    raw.push(8);
+    raw.push(7);
+    entries.push(SerEntry_new(22, raw));
+    entries.push(SerEntry_new(33, Vec::new()));
+    return ser_index_write(PROVENANCE, entries);
+}
+
+fn same_bytes(a: Vec<i64>, b: Vec<i64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if a.get(i) != b.get(i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn main() -> i64 {
+    var bytes: Vec<i64> = make_artifact();
+    if bytes.len() != 139 {
+        println("wrong canonical size");
+        return 1;
+    }
+    var index: SerIndex = ser_index_open(bytes, PROVENANCE);
+    if !ser_index_ok(&index) || ser_index_len(&index) != 3 {
+        println("valid index rejected");
+        return 1;
+    }
+    println("layout: 3 entries, 139 canonical bytes");
+
+    var word: SerCursor = ser_index_entry(&index, 11);
+    if ser_cursor_i64(&mut word) != 0x0102030405060708 || !ser_cursor_done(&word) {
+        println("word entry did not round trip");
+        return 1;
+    }
+    var raw: SerCursor = ser_index_entry(&index, 22);
+    if ser_cursor_u8(&mut raw) != 9 || ser_cursor_u8(&mut raw) != 8 || ser_cursor_u8(&mut raw) != 7
+            || !ser_cursor_done(&raw) {
+        println("byte entry did not round trip");
+        return 1;
+    }
+    var empty: SerCursor = ser_index_entry(&index, 33);
+    if !ser_cursor_ok(&empty) || !ser_cursor_done(&empty) {
+        println("empty entry rejected");
+        return 1;
+    }
+    println("decode: words, bytes and empty entries stay bounded");
+
+    if !same_bytes(bytes, make_artifact()) {
+        println("repeated writes differ");
+        return 1;
+    }
+    println("deterministic: repeated writes identical");
+
+    if ser_index_ok(&ser_index_open(bytes, PROVENANCE + 1)) {
+        println("wrong provenance accepted");
+        return 1;
+    }
+    var bad: Vec<i64> = set_word(bytes, 0, SER_INDEX_MAGIC + 1);
+    if ser_index_ok(&ser_index_open(bad, PROVENANCE)) {
+        println("wrong magic accepted");
+        return 1;
+    }
+    bad = set_word(bytes, 8, SER_INDEX_VERSION + 1);
+    if ser_index_ok(&ser_index_open(bad, PROVENANCE)) {
+        println("wrong version accepted");
+        return 1;
+    }
+    var n: i64 = 0;
+    while n < bytes.len() {
+        if ser_index_ok(&ser_index_open(copy_bytes(bytes, n), PROVENANCE)) {
+            println("truncation accepted at " + int_to_str(n));
+            return 1;
+        }
+        n = n + 1;
+    }
+    bad = set_word(bytes, 24, -1);
+    if ser_index_ok(&ser_index_open(bad, PROVENANCE)) {
+        println("negative count accepted");
+        return 1;
+    }
+    bad = set_word(bytes, 40, 129);
+    if ser_index_ok(&ser_index_open(bad, PROVENANCE)) {
+        println("non-canonical first offset accepted");
+        return 1;
+    }
+    bad = set_word(bytes, 72, 128);
+    if ser_index_ok(&ser_index_open(bad, PROVENANCE)) {
+        println("overlapping second entry accepted");
+        return 1;
+    }
+    bad = set_word(bytes, 48, 1000);
+    if ser_index_ok(&ser_index_open(bad, PROVENANCE)) {
+        println("out-of-bounds length accepted");
+        return 1;
+    }
+    bad = copy_bytes(bytes, bytes.len());
+    bad.push(0);
+    if ser_index_ok(&ser_index_open(bad, PROVENANCE)) {
+        println("trailing payload accepted");
+        return 1;
+    }
+    println("reject: provenance, every truncation and malformed descriptors");
+
+    bad = copy_bytes(bytes, bytes.len());
+    bad.set(128, bad.get(128) ^ 1);
+    var damaged: SerIndex = ser_index_open(bad, PROVENANCE);
+    if !ser_index_ok(&damaged) {
+        println("payload corruption prevented lazy index open");
+        return 1;
+    }
+    var damaged_word: SerCursor = ser_index_entry(&damaged, 11);
+    if ser_cursor_ok(&damaged_word) {
+        println("bad checksum accepted");
+        return 1;
+    }
+    var intact: SerCursor = ser_index_entry(&damaged, 22);
+    if ser_cursor_u8(&mut intact) != 9 || ser_cursor_u8(&mut intact) != 8
+            || ser_cursor_u8(&mut intact) != 7 || !ser_cursor_done(&intact) {
+        println("one corrupt entry poisoned another");
+        return 1;
+    }
+    bad = copy_bytes(bytes, bytes.len());
+    bad.set(128, 300);
+    damaged = ser_index_open(bad, PROVENANCE);
+    damaged_word = ser_index_entry(&damaged, 11);
+    if ser_cursor_ok(&damaged_word) {
+        println("non-byte payload accepted");
+        return 1;
+    }
+    println("checksum: corruption is lazy and isolated to its entry");
+
+    var missing: SerCursor = ser_index_entry(&index, 99);
+    if ser_cursor_ok(&missing) {
+        println("missing key accepted");
+        return 1;
+    }
+    var overread: SerCursor = ser_index_entry(&index, 22);
+    ser_cursor_u8(&mut overread);
+    ser_cursor_u8(&mut overread);
+    ser_cursor_u8(&mut overread);
+    if ser_cursor_u8(&mut overread) != 0 || ser_cursor_ok(&overread) || ser_cursor_done(&overread) {
+        println("entry overread was not poisoned");
+        return 1;
+    }
+    var short_word: SerCursor = ser_index_entry(&index, 22);
+    if ser_cursor_i64(&mut short_word) != 0 || ser_cursor_ok(&short_word) {
+        println("short word read was not poisoned");
+        return 1;
+    }
+    println("missing and overread: poisoned cursors");
+    return 0;
+}

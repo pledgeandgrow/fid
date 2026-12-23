@@ -1,0 +1,254 @@
+// ser_index.fd -- bounded, lazy entry decoding for persistent compiler artifacts.
+//
+// MM53 prototype: an artifact owns one byte vector. Its index owns only fixed-
+// size entry descriptors; opening an entry shares that vector in a cursor whose
+// reads cannot escape the entry. No payload vector is materialized on lookup.
+// The canonical layout is the common cache header, entry count, fixed-size
+// descriptors {key, offset, length, FNV-1a}, then contiguous payload bytes.
+// Descriptor order is byte order. Non-canonical offsets, overlap, trailing
+// bytes, truncation and integer overflow are rejected before any entry is read.
+
+module compiler::ser_index;
+use core;
+use vec;
+use string;
+
+pub const SER_INDEX_MAGIC: i64 = 0x58444953;
+pub const SER_INDEX_VERSION: i64 = 1;
+const SER_INDEX_HEADER: i64 = 32;
+const SER_INDEX_DESCRIPTOR: i64 = 32;
+
+@wrapping
+fn ser_put_i64(bytes: &mut Vec<i64>, value: i64) {
+    var x: i64 = value;
+    var i: i64 = 0;
+    while i < 8 {
+        bytes.push(x & 255);
+        x = x >> 8;
+        i = i + 1;
+    }
+}
+
+/// The caller has already checked that the whole word is in bounds.
+@wrapping
+fn ser_word_at(bytes: Vec<i64>, at: i64) -> i64 {
+    var value: i64 = 0;
+    var j: i64 = 7;
+    while j >= 0 {
+        value = (value << 8) | bytes.get(at + j);
+        j = j - 1;
+    }
+    return value;
+}
+
+pub struct SerEntry {
+    pub key: i64,
+    pub payload: Vec<i64>,
+}
+
+pub fn SerEntry_new(key: i64, payload: Vec<i64>) -> SerEntry {
+    return SerEntry {
+        key: key, payload: payload
+    };
+}
+
+pub struct SerIndex {
+    bytes: Vec<i64>,
+    keys: Vec<i64>,
+    offsets: Vec<i64>,
+    lengths: Vec<i64>,
+    checks: Vec<i64>,
+    ok: bool,
+}
+
+pub struct SerCursor {
+    bytes: Vec<i64>,
+    pos: i64,
+    end: i64,
+    ok: bool,
+}
+
+fn SerCursor_bad() -> SerCursor {
+    return SerCursor {
+        bytes: Vec::new(), pos: 0, end: 0, ok: false
+    };
+}
+
+@wrapping
+fn ser_hash_range(bytes: Vec<i64>, at: i64, len: i64) -> i64 {
+    var hash: i64 = -3750763034362895579;
+    var i: i64 = 0;
+    while i < len {
+        hash = hash ^ bytes.get(at + i);
+        hash = hash * 1099511628211;
+        i = i + 1;
+    }
+    return hash;
+}
+
+fn ser_bytes_valid(bytes: Vec<i64>, at: i64, len: i64) -> bool {
+    var i: i64 = 0;
+    while i < len {
+        var byte: i64 = bytes.get(at + i);
+        if byte < 0 || byte > 255 {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+/// Serialize entries in their existing order. The caller retains ownership of
+/// each payload; the returned artifact is the only newly materialized buffer.
+pub fn ser_index_write(provenance: i64, entries: Vec<SerEntry>) -> Vec<i64> {
+    var bytes: Vec<i64> = Vec::new();
+    ser_put_i64(&mut bytes, SER_INDEX_MAGIC);
+    ser_put_i64(&mut bytes, SER_INDEX_VERSION);
+    ser_put_i64(&mut bytes, provenance);
+    ser_put_i64(&mut bytes, entries.len());
+    var payload_at: i64 = SER_INDEX_HEADER + entries.len() * SER_INDEX_DESCRIPTOR;
+    var offset: i64 = payload_at;
+    var i: i64 = 0;
+    while i < entries.len() {
+        var entry: SerEntry = entries.get(i);
+        ser_put_i64(&mut bytes, entry.key);
+        ser_put_i64(&mut bytes, offset);
+        ser_put_i64(&mut bytes, entry.payload.len());
+        ser_put_i64(&mut bytes, ser_hash_range(entry.payload, 0, entry.payload.len()));
+        offset = offset + entry.payload.len();
+        i = i + 1;
+    }
+    i = 0;
+    while i < entries.len() {
+        var payload: Vec<i64> = entries.get(i).payload;
+        var j: i64 = 0;
+        while j < payload.len() {
+            bytes.push(payload.get(j) & 255);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return bytes;
+}
+
+fn SerIndex_invalid(bytes: Vec<i64>) -> SerIndex {
+    return SerIndex {
+        bytes: bytes, keys: Vec::new(), offsets: Vec::new(), lengths: Vec::new(),
+        checks: Vec::new(), ok: false
+    };
+}
+
+/// Validate the common header and the complete descriptor table. Payload bytes
+/// are neither copied nor decoded here; their hash and byte range are checked
+/// only if that entry is opened. `provenance` is the caller's dependency key.
+pub fn ser_index_open(bytes: Vec<i64>, provenance: i64) -> SerIndex {
+    var out: SerIndex = SerIndex_invalid(bytes);
+    if out.bytes.len() < SER_INDEX_HEADER || ser_word_at(out.bytes, 0) != SER_INDEX_MAGIC
+            || ser_word_at(out.bytes, 8) != SER_INDEX_VERSION
+            || ser_word_at(out.bytes, 16) != provenance {
+        return out;
+    }
+    var count: i64 = ser_word_at(out.bytes, 24);
+    if count < 0 {
+        return out;
+    }
+    // This bound also makes HEADER + count * DESCRIPTOR overflow-free.
+    if count > (out.bytes.len() - SER_INDEX_HEADER) / SER_INDEX_DESCRIPTOR {
+        return out;
+    }
+    var payload_at: i64 = SER_INDEX_HEADER + count * SER_INDEX_DESCRIPTOR;
+    var offset: i64 = payload_at;
+    var i: i64 = 0;
+    while i < count {
+        var descriptor: i64 = SER_INDEX_HEADER + i * SER_INDEX_DESCRIPTOR;
+        var key: i64 = ser_word_at(out.bytes, descriptor);
+        var entry_at: i64 = ser_word_at(out.bytes, descriptor + 8);
+        var len: i64 = ser_word_at(out.bytes, descriptor + 16);
+        var check: i64 = ser_word_at(out.bytes, descriptor + 24);
+        if len < 0 || entry_at != offset || offset > out.bytes.len()
+                || len > out.bytes.len() - offset {
+            out.ok = false;
+            return out;
+        }
+        out.keys.push(key);
+        out.offsets.push(entry_at);
+        out.lengths.push(len);
+        out.checks.push(check);
+        offset = offset + len;
+        i = i + 1;
+    }
+    if offset != out.bytes.len() {
+        return out;
+    }
+    out.ok = true;
+    return out;
+}
+
+pub fn ser_index_ok(index: &SerIndex) -> bool {
+    return index.ok;
+}
+
+pub fn ser_index_len(index: &SerIndex) -> i64 {
+    return index.keys.len();
+}
+
+/// Open one bounded view. A missing key, bad byte or payload-hash mismatch
+/// returns a poisoned cursor and does not poison other entries in the index.
+pub fn ser_index_entry(index: &SerIndex, key: i64) -> SerCursor {
+    if !index.ok {
+        return SerCursor_bad();
+    }
+    var i: i64 = 0;
+    while i < index.keys.len() {
+        if index.keys.get(i) == key {
+            var at: i64 = index.offsets.get(i);
+            var len: i64 = index.lengths.get(i);
+            if !ser_bytes_valid(index.bytes, at, len)
+                    || ser_hash_range(index.bytes, at, len) != index.checks.get(i) {
+                return SerCursor_bad();
+            }
+            return SerCursor {
+                bytes: index.bytes, pos: at, end: at + len, ok: true
+            };
+        }
+        i = i + 1;
+    }
+    return SerCursor_bad();
+}
+
+pub fn ser_cursor_ok(cursor: &SerCursor) -> bool {
+    return cursor.ok;
+}
+
+pub fn ser_cursor_u8(cursor: &mut SerCursor) -> i64 {
+    if !cursor.ok || cursor.pos < 0 || cursor.pos >= cursor.end {
+        cursor.ok = false;
+        return 0;
+    }
+    var byte: i64 = cursor.bytes.get(cursor.pos);
+    cursor.pos = cursor.pos + 1;
+    return byte;
+}
+
+/// Read one little-endian two's-complement word without leaving this entry.
+@wrapping
+pub fn ser_cursor_i64(cursor: &mut SerCursor) -> i64 {
+    if !cursor.ok || cursor.pos < 0 || cursor.pos > cursor.end || cursor.end - cursor.pos < 8 {
+        cursor.ok = false;
+        return 0;
+    }
+    var value: i64 = 0;
+    var j: i64 = 7;
+    while j >= 0 {
+        value = (value << 8) | cursor.bytes.get(cursor.pos + j);
+        j = j - 1;
+    }
+    cursor.pos = cursor.pos + 8;
+    return value;
+}
+
+/// True only when every byte was consumed and no read failed. Callers use this
+/// to reject both truncated payloads and payloads with unrecognized suffixes.
+pub fn ser_cursor_done(cursor: &SerCursor) -> bool {
+    return cursor.ok && cursor.pos == cursor.end;
+}
