@@ -426,6 +426,24 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       shift loop prints the same on pe_ir, --nat and the interpreter.
       The EFW_ unification is still open (nat_enc.fd uses its own
       constants, disasm.fd has all 411 EFW_ references).
+      Dec 24: image disassembly now filters symbols before making code
+      extents. ELF accepts STT_FUNC, plus STT_NOTYPE in an SHF_EXECINSTR
+      section, and excludes sized STT_OBJECT data. PE/COFF accepts only
+      section 1 (.text), type 0x20 symbols and skips auxiliary records.
+      The new tests/nattools/disasm_image_unit.fd constructs synthetic ELF
+      and PE images covering accepted functions and labels, rejected data
+      symbols, whole-image listings and named lookups. A native pre-fix run
+      failed exactly five checks: "ELF object symbol is not disassembled",
+      "ELF object lookup reports no function", "COFF non-function .text
+      symbol is not disassembled", "COFF symbol outside .text is not
+      disassembled", and "COFF data lookup reports no function". The
+      post-fix native x86_64-windows run exited 0 with "disasm image symbols
+      ok". The native enc_table_unit run printed "table ok", "a64 ok" and
+      "rv64 ok", then exited 1 with "no row `bt {rm}, {ib}`": the checked-in
+      test requests that row while the checked-in table has
+      "bt {rms}, {ib}"; that template mismatch is in unchanged code.
+      No llvm-objdump comparison was run because it was unavailable. The
+      encoder-side EFW_ unification remains open; nat_enc.fd was not touched.
 - [~] TG11. SIMD as MIR vector operations: SSE2/AVX2, NEON, RVV, for the `simd`
       module and loops the vectorizer picks (XL).
       Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
