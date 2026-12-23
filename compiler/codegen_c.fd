@@ -12119,7 +12119,16 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
                         src = val_name(self, st - 1);
                     }
                 }
-                wln(self, "    " + dst + " = " + src + ";");
+                var load_cast: str = "";
+                // An optimized call can leave a pointer-typed value reading
+                // the integer word forwarded from a scalar slot. Convert the
+                // word through intptr_t; a bare integer-to-pointer assignment
+                // is invalid C (and was rejected by clang on wasm32).
+                if str_ends_with(c_type(value_ty_for_id(func, id)), "*")
+                        && str_len(c_int_helper(ty)) > 0 {
+                    load_cast = "(void*)(intptr_t)";
+                }
+                wln(self, "    " + dst + " = " + load_cast + src + ";");
             } else {
                 wln(self, "#ifdef __wasi__");
                 wln(self, "    __p_wasi_deref((const void*)(uintptr_t)(" + p + "));");
@@ -13049,10 +13058,14 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
                     }
                     ci = ci + 1;
                 }
-                wln(self, "    { struct { const char* type_name; void* ptr; }* _dyn = (void*)"
+                // Trait objects are two 64-bit IR words on every target.
+                // Native pointers as fields made them 8 bytes on wasm32,
+                // while devirtualized IR reads the receiver at word offset 1.
+                wln(self, "    { struct { int64_t type_name; int64_t ptr; }* _dyn = (void*)"
                     + type_arg + ";");
-                wln(self, "    const char* _t = _dyn ? _dyn->type_name : \"\";");
-                wln(self, "    void* _recv = _dyn ? _dyn->ptr : NULL;");
+                wln(self,
+                    "    const char* _t = _dyn ? (const char*)(intptr_t)_dyn->type_name : \"\";");
+                wln(self, "    void* _recv = _dyn ? (void*)(intptr_t)_dyn->ptr : NULL;");
                 wln(self, "    if (false) {}");
                 var ci2: i64 = 0;
                 while ci2 < candidates.len() {
@@ -13089,9 +13102,9 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
             var val_str: str = val_name(self, value);
             wln(self, "    { /* make dyn " + type_name + " as " + trait_name + " */");
             wln(self,
-                "        struct { const char* type_name; void* ptr; }* _dyn = p_malloc(sizeof(*_dyn));");
-            wln(self, "        _dyn->type_name = \"" + type_name + "\";");
-            wln(self, "        _dyn->ptr = (void*)" + val_str + ";");
+                "        struct { int64_t type_name; int64_t ptr; }* _dyn = p_malloc(sizeof(*_dyn));");
+            wln(self, "        _dyn->type_name = (int64_t)(intptr_t)\"" + type_name + "\";");
+            wln(self, "        _dyn->ptr = (int64_t)(intptr_t)" + val_str + ";");
             wln(self, "        " + dst + " = (void*)_dyn;");
             wln(self, "    }");
         }
