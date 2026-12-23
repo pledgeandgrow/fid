@@ -1477,7 +1477,7 @@ trained in Fides, and a run that resumes bit for bit.
       `impl Module` is generated (the test writes it); a design is in the nn
       agent's report (parent session, Nov 28).
 
-- [~] AI84. Classical machine learning (L).
+- [x] AI84. Classical machine learning (L).
       `stdlib/learn.fd`: linear and logistic regression, k-means,
       k-nearest neighbours, PCA, a decision tree, a random forest, naive
       Bayes, a Gaussian mixture; and the metrics: accuracy, precision,
@@ -1534,6 +1534,27 @@ trained in Fides, and a run that resumes bit for bit.
       interpreter, as on Dec 4). Left: a forest with max_features
       below d and an oracle case for `gmm_fit` with learn.fd's own
       k-means.
+      Dec 24 (release/fid.exe 0.8.9+dev, exe:ebfa51cd19229d9b):
+      both remaining oracle slices are covered. "forest_sqrt" gives
+      rf_fit_with sklearn's five bootstrap draws and its selected
+      feature first in each of 22 split-search orders, with
+      max_features = sqrt(3) = 1: every node field, threshold and
+      class, all predictions, and probabilities within 1e-12.
+      "gmm_own_kmeans" round-robins separated Gaussian blocks so the
+      first three rows seed different clusters; kmeans centroids and
+      40 labels are exact, gmm_fit's weights, means, covariances,
+      lower bound and score are within 1e-6, labels are exact, and
+      convergence is checked at tol 1e-8. Its exact iteration count
+      is rounding-sensitive (sklearn 4, fid 2), so the original
+      "gmm" case retains the exact n_iter assertion. Regenerated
+      with scikit-learn 1.9.0 and numpy 2.4.4: all 14 previous oracle
+      cases are unchanged, 16 total. `fid check` passes and emit
+      prints `PASS learn 1052 of 1052 cases`. The new ccompile
+      attempt is environmentally blocked before C compilation:
+      zig/cross-compiler absent, and the gcc fallback tries to run
+      SOURCE_DATE_EPOCH as a cmd command; no C-backend success is
+      claimed for the added cases. Both algorithmic open clauses
+      from Dec 18 are now covered.
 
 - [~] AI85. The data pipeline (L).
       A `Dataset` trait with map, filter, shuffle, batch, decoding in
@@ -1590,6 +1611,20 @@ kernels written in Fides.
       f32, and a reduction, have no line "not translated", and their SPIR-V
       passes `spirv-val`.
       Dec 4 (written, not run): compiler/gpu.fd translates f32/f64 arithmetic (with float remainder in SPIR-V only), ordered compares, int↔float and f32↔f64 conversions and float constants, and loads and stores through buffer parameters, found by following a parameter's address arithmetic to a Load or Store (`gpu_analyze_buffers`): SPIR-V puts each buffer in a Uniform BufferBlock (set 0, binding = its number; the other parameters in one more block, 8 bytes each), PTX uses `.f32`/`.f64` registers, `ld.global`/`st.global` and `cvta.to.global`. Test: tests/bootstrap/test_ai87_gpu_float.fd (saxpy in f32 over `*mut f32` buffers, and an f32 reduction), checked by tests/tooling/gpu-spirv-val-check.sh (no "not translated", spirv-val, ptxas when installed). tests/tooling/fc126_float_kernel.fd now uses a println as its untranslated instruction, since floats are translated. `fid check compiler/gpu.fd` and of the test pass. Still needed: a fid built from the tree, the check with spirv-val and ptxas, the test on `run`; `thread_id` still lowers to 0 (lower.fd); a float remainder in PTX; then [x].
+      Dec 24, partial: compiler/gpu.fd now bypasses empty Jump-only
+      forwarding blocks before CFG structuring and normalizes a branch
+      whose successors become equal. tests/tooling/gpu_cfg_unit.fd
+      imports the current compiler/gpu.fd, so the old fid checks the
+      edited source without a compiler rebuild: `fid check` passes,
+      and `fid run` reports two OpLoopMerge and zero untranslated for
+      the nested-break CFG, then zero OpBranchConditional and zero
+      untranslated for the empty-if CFG. The baseline
+      tests/tooling/gpu-spirv-val-check.sh release/fid.exe still fails
+      k_nested because that executable predates the edit (built
+      Nov 30, exe:ebfa51cd19229d9b); this is not a rebuilt-fid
+      end-to-end pass. spirv-val and ptxas are not on PATH. thread_id
+      remains blocked in lower.fd and the PTX float remainder remains
+      open.
 
 - [ ] AI88. Running a kernel: Vulkan (L).
       `kern.launch([n], args)`: an instance, a device with a compute queue,

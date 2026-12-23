@@ -167,19 +167,13 @@ out["cases"]["dtree"] = {
 }
 
 # --- random forest (AI84 second slice) ---
-# sklearn's RandomForestClassifier draws its bootstrap rows from numpy's
-# MT19937 and, per node, shuffles the features with the tree's own RNG;
-# learn.fd does not reproduce either generator. The comparison is made
-# deterministic instead: the forest is sklearn's own RandomForestClassifier
-# with max_features=None (every feature at every node, so the feature draw
-# only orders the candidates) and its bootstrap rows are read back with
-# sklearn's _generate_sample_indices; learn.fd's rf_fit_with takes those
-# rows. Each tree must then be the same CART tree on the bootstrap weights.
-# The feature order only matters on an exact tie between two features'
-# splits; the oracle refits every tree under several random_states and
-# requires the same structure, so the data has no such tie. LIMIT: a
-# forest with max_features < d (sklearn's default 'sqrt') is not compared:
-# its per-node feature subsets come from sklearn's tree RNG.
+# sklearn draws bootstrap rows from numpy's MT19937 and per-node features
+# from the tree's own RNG; learn.fd's rf_fit(seed) reproduces neither. The
+# deterministic comparison gives rf_fit_with sklearn's bootstrap rows. The
+# "forest" case searches every feature and needs no order; "forest_sqrt"
+# reads back sklearn's selected feature at every node and puts it first in
+# that node's explicit order. Both compare every tree and the soft vote.
+# This proves max_features < d without claiming parity of the random draws.
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.ensemble._forest import _generate_sample_indices, _get_n_samples_bootstrap
 
@@ -196,6 +190,36 @@ def tree_dump(t):
 def tree_key(t):
     return (tuple(t.feature), tuple(t.threshold), tuple(t.children_left),
             tuple(t.children_right))
+
+def selected_feature_orders(t, x, idx, max_depth):
+    # rf_fit_with takes the draw order explicitly. Put sklearn's selected
+    # feature first at each split-search node; max_features=1 then sees the
+    # same candidate without claiming to reproduce sklearn's private RNG.
+    d = x.shape[1]
+    out = []
+    def visit(node, rows, depth):
+        pre_leaf = (depth >= max_depth or t.n_node_samples[node] < 2 or
+                    t.impurity[node] <= np.finfo(np.float64).eps)
+        if t.children_left[node] == -1 and pre_leaf:
+            return
+        perm = list(range(d))
+        if t.children_left[node] != -1:
+            a = int(t.feature[node])
+            perm.remove(a)
+            perm.insert(0, a)
+        else:
+            # A post-split leaf still consumes one permutation. It is a leaf
+            # because every feature is constant on this node's rows.
+            xf = x[rows].astype(np.float32)
+            assert np.all(xf.max(axis=0) <= xf.min(axis=0) + 1e-7)
+        out.extend(perm)
+        if t.children_left[node] == -1:
+            return
+        mask = x[rows].astype(np.float32)[:, t.feature[node]] <= t.threshold[node]
+        visit(t.children_left[node], rows[mask], depth + 1)
+        visit(t.children_right[node], rows[~mask], depth + 1)
+    visit(0, idx, 0)
+    return out
 
 rng = np.random.RandomState(19)
 xr = np.concatenate([rng.randn(8, 3) * 0.9 + np.array([0.0, 0.0, 0.0]),
@@ -241,6 +265,26 @@ out["cases"]["forest"] = {
     "pred": [int(v) for v in rf.predict(xq)],
 }
 
+# max_features='sqrt' is one feature here. Reuse the same five bootstrap
+# draws and give rf_fit_with sklearn's selected feature at every node.
+rf_sqrt = RandomForestClassifier(n_estimators=rf_trees, max_features="sqrt",
+                                 max_depth=rf_depth, bootstrap=True,
+                                 random_state=9).fit(xr, yr_)
+sqrt_orders, sqrt_trees = [], []
+for ti, est in enumerate(rf_sqrt.estimators_):
+    idx = np.asarray(samples[ti], dtype=np.intp)
+    sqrt_orders.append(selected_feature_orders(est.tree_, xr, idx, rf_depth))
+    sqrt_trees.append(tree_dump(est.tree_))
+sqrt_proba = rf_sqrt.predict_proba(xq)
+out["cases"]["forest_sqrt"] = {
+    "x": fv(xr), "y": [int(v) for v in yr_], "n": n_r, "d": d_r, "k": k_r,
+    "max_depth": rf_depth, "trees": rf_trees, "max_features": 1,
+    "samples": samples, "forders": sqrt_orders, "tree": sqrt_trees,
+    "xq": fv(xq), "nq": int(xq.shape[0]),
+    "proba": fv(sqrt_proba),
+    "pred": [int(v) for v in rf_sqrt.predict(xq)],
+}
+
 # --- gaussian mixture, full covariance, EM ---
 # sklearn's init_params='kmeans' takes the hard labels of
 # KMeans(n_init=1, random_state) as the first responsibilities. The oracle
@@ -275,6 +319,71 @@ out["cases"]["gmm"] = {
     "n_iter": int(gmm.n_iter_),
     "lower_bound": f(gmm.lower_bound_),
     "score": f(gmm.score(xg)),
+}
+
+# Exercise gmm_fit itself: first-k Lloyd initialisation, not a means0
+# supplied by sklearn. Round-robin rows make the first three belong to
+# different Gaussian blocks, with extra separation to avoid a borderline
+# stopping decision. This scalar Python port has learn.fd's loop and
+# summation order; the resulting centres seed sklearn's GaussianMixture.
+# At tol=1e-8 all parameters agree, but the exact iteration count remains
+# rounding-sensitive (the test checks convergence; the "gmm" case above
+# checks its iteration count exactly).
+def learn_kmeans(x, k, iters):
+    n, d = x.shape
+    rows = [[float(v) for v in row] for row in x]
+    cent = [rows[c].copy() for c in range(k)]
+    assign = [-1] * n
+    for _ in range(iters):
+        moved = False
+        for i in range(n):
+            best, bestd = 0, 0.0
+            for c in range(k):
+                dist = 0.0
+                for a in range(d):
+                    diff = rows[i][a] - cent[c][a]
+                    dist = dist + diff * diff
+                if c == 0 or dist < bestd:
+                    best, bestd = c, dist
+            if assign[i] != best:
+                assign[i] = best
+                moved = True
+        sums = [[0.0] * d for _ in range(k)]
+        counts = [0.0] * k
+        for i in range(n):
+            g = assign[i]
+            counts[g] = counts[g] + 1.0
+            for a in range(d):
+                sums[g][a] = sums[g][a] + rows[i][a]
+        for c in range(k):
+            if counts[c] > 0.0:
+                for a in range(d):
+                    cent[c][a] = sums[c][a] / counts[c]
+        if not moved:
+            break
+    return np.asarray(cent), np.asarray(assign)
+
+xg_blocks = [xg[:15], xg[15:27], xg[27:]]
+xg_own_blocks = [xg_blocks[0], xg_blocks[1] + np.array([3.0, 0.0]),
+                 xg_blocks[2] + np.array([0.0, 3.0])]
+xg_own = np.stack([block[i] for i in range(15) for block in xg_own_blocks if i < len(block)])
+m0_own, km_labels_own = learn_kmeans(xg_own, kg, 300)
+near_own = np.argmin(((xg_own[:, None, :] - m0_own[None, :, :]) ** 2).sum(axis=2), axis=1)
+assert np.array_equal(near_own, km_labels_own)
+gmm_own = GaussianMixture(n_components=kg, covariance_type="full",
+                          init_params="kmeans", means_init=m0_own,
+                          tol=1e-8, random_state=0).fit(xg_own)
+assert gmm_own.converged_
+out["cases"]["gmm_own_kmeans"] = {
+    "x": fv(xg_own), "n": int(xg_own.shape[0]), "d": 2, "k": kg,
+    "means0": fv(m0_own), "kmeans_labels": [int(v) for v in km_labels_own],
+    "weights": fv(gmm_own.weights_),
+    "means": fv(gmm_own.means_),
+    "covariances": fv(gmm_own.covariances_),
+    "labels": [int(v) for v in gmm_own.predict(xg_own)],
+    "n_iter": int(gmm_own.n_iter_),
+    "lower_bound": f(gmm_own.lower_bound_),
+    "score": f(gmm_own.score(xg_own)),
 }
 
 with open("tests/ml/oracle/learn.json", "w") as fp:

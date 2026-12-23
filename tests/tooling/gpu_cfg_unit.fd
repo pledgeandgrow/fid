@@ -1,0 +1,117 @@
+// Regression for AI87/FC127: a break from a nested loop still has one exit
+// per loop and can be structured. This hand-made CFG is the control flow of
+// tests/bootstrap/test_fc127_gpu_structured.fd's k_nested. Importing the
+// current compiler/gpu.fd lets `fid run` test it without rebuilding fid.
+use core;
+use vec;
+use string;
+use compiler::ast;
+use compiler::ir;
+use compiler::gpu;
+
+fn at(f: &mut IrFunction, b: i64) {
+    f.current_block_idx = b;
+}
+
+fn jump(f: &mut IrFunction, to: i64) {
+    IrFunction_emit(f, Inst::Jump(to));
+}
+
+fn branch(f: &mut IrFunction, cond: i64, yes: i64, no: i64) {
+    IrFunction_emit(f, Inst::Branch(cond, yes, no));
+}
+
+fn nested_module() -> IrModule {
+    var f: IrFunction = IrFunction_new("k_nested", IrType::Void);
+    f.is_kernel = true;
+    var c: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::Bool));
+    f.params.push(ValueIdType_new(c, IrType::Bool));
+    var b1: i64 = IrFunction_new_block(&mut f);
+    var b2: i64 = IrFunction_new_block(&mut f);
+    var exit: i64 = IrFunction_new_block(&mut f);
+    var inner: i64 = IrFunction_new_block(&mut f);
+    var if_break: i64 = IrFunction_new_block(&mut f);
+    var outer_next: i64 = IrFunction_new_block(&mut f);
+    var do_break: i64 = IrFunction_new_block(&mut f);
+    var inner_next: i64 = IrFunction_new_block(&mut f);
+    var body: i64 = IrFunction_new_block(&mut f);
+
+    // outer: while c { while c { if c { break; } } }
+    at(&mut f, 0);
+    jump(&mut f, b1);
+    at(&mut f, b1);
+    branch(&mut f, c, b2, exit);
+    at(&mut f, b2);
+    jump(&mut f, inner);
+    at(&mut f, exit);
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::None));
+    at(&mut f, inner);
+    branch(&mut f, c, if_break, outer_next);
+    at(&mut f, if_break);
+    branch(&mut f, c, do_break, inner_next);
+    at(&mut f, outer_next);
+    jump(&mut f, b1);
+    at(&mut f, do_break);
+    jump(&mut f, outer_next);
+    at(&mut f, inner_next);
+    jump(&mut f, body);
+    at(&mut f, body);
+    jump(&mut f, inner);
+
+    var m: IrModule = IrModule_new();
+    IrModule_add_function(&mut m, f);
+    return m;
+}
+
+fn empty_if_module() -> IrModule {
+    var f: IrFunction = IrFunction_new("k_empty_if", IrType::Void);
+    f.is_kernel = true;
+    var c: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::Bool));
+    f.params.push(ValueIdType_new(c, IrType::Bool));
+    var yes: i64 = IrFunction_new_block(&mut f);
+    var no: i64 = IrFunction_new_block(&mut f);
+    var join: i64 = IrFunction_new_block(&mut f);
+
+    // Both empty arms forward to the same block. Once they are bypassed,
+    // the entry's conditional branch must become an unconditional jump.
+    at(&mut f, 0);
+    branch(&mut f, c, yes, no);
+    at(&mut f, yes);
+    jump(&mut f, join);
+    at(&mut f, no);
+    jump(&mut f, join);
+    at(&mut f, join);
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::None));
+
+    var m: IrModule = IrModule_new();
+    IrModule_add_function(&mut m, f);
+    return m;
+}
+
+fn main() -> i64 {
+    var m: IrModule = nested_module();
+    val text: str = generate_spirv_text(&m);
+    val loops: i64 = str_split(text, "OpLoopMerge").len() - 1;
+    val selections: i64 = str_split(text, "OpSelectionMerge").len() - 1;
+    println("loops " + int_to_str(loops));
+    println("selections " + int_to_str(selections));
+    println("untranslated " + int_to_str(gpu_untranslated()));
+    var ok: bool = loops == 2 && gpu_untranslated() == 0;
+    if !ok {
+        println("FAIL gpu nested CFG");
+        return 1;
+    }
+    println("PASS gpu nested CFG");
+
+    m = empty_if_module();
+    val empty_text: str = generate_spirv_text(&m);
+    val conditionals: i64 = str_split(empty_text, "OpBranchConditional").len() - 1;
+    println("empty-if conditionals " + int_to_str(conditionals));
+    println("untranslated " + int_to_str(gpu_untranslated()));
+    if conditionals == 0 && gpu_untranslated() == 0 {
+        println("PASS gpu empty-if CFG");
+        return 0;
+    }
+    println("FAIL gpu empty-if CFG");
+    return 1;
+}
