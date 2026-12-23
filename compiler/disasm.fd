@@ -2490,6 +2490,33 @@ pub fn dsm_x64(b: &Vec<i64>, at: i64, addr: i64) -> DsmInsn {
         var relc: i64 = dsm_sext(dsm_u8(b, p), 8);
         return dsm_insn(start_len + 1, "j" + x64cc(op & 15) + " 0x" + dsm_hex(addr + start_len + 1 + relc, 1));
     }
+    // pe_ir writes these x87 forms directly for floating-point remainder.
+    // Decode their ModRM byte as one instruction instead of losing the
+    // instruction boundary on raw .byte output.
+    if op == 0xD9 && dsm_u8(b, p) == 0xF8 {
+        return dsm_insn(start_len + 1, "fprem");
+    }
+    if op == 0xDD && dsm_u8(b, p) == 0xD9 {
+        return dsm_insn(start_len + 1, "fstp st(1)");
+    }
+    if op == 0xDF && dsm_u8(b, p) == 0xE0 {
+        return dsm_insn(start_len + 1, "fnstsw ax");
+    }
+    if op == 0xD9 || op == 0xDD {
+        var xm: DsmModrm = x64_modrm(b, p, rex);
+        if xm.rm_reg < 0 && (xm.reg == 0 || xm.reg == 3) {
+            var xname: str = "fld ";
+            if xm.reg == 3 {
+                xname = "fstp ";
+            }
+            var xsize: i64 = 4;
+            if op == 0xDD {
+                xsize = 8;
+            }
+            return dsm_insn(start_len + xm.len, xname + x64size_word(xsize) + xm.mem);
+        }
+    }
+
     if op != 0x0F {
         var id: i64 = ef_match_x64(0, 0, op, mand, (dsm_u8(b, p) >> 3) & 7, wide);
         if id >= 0 {
