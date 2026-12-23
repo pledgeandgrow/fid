@@ -2,7 +2,7 @@
 
 > Practical guide to booting, configuring, and working in Fides OS. Every
 > feature listed here is built into the kernel and verified in QEMU; nothing
-> has yet been verified on real hardware (see [Limits](#honest-limits)).
+> has yet been verified on real hardware (see [Limits](#7-honest-limits)).
 > Inside Fides OS, run `manual` (or `manual start|disks|net|security|desktop|live|keys`)
 > for the offline reference.
 
