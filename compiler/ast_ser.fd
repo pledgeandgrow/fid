@@ -49,6 +49,25 @@ pub fn ar_cache_header(r: &mut ArBuf, magic: i64, version: i64, provenance: i64)
 }
 pub struct AwBuf {
     pub bytes: Vec<i64>,
+    // Ordinary cache entries keep source locations. EV26's semantic writer
+    // clears them without changing the long-standing cache wire format.
+    pub include_locations: bool,
+}
+
+/// A statement/function source location. Most locations carry no meaning and
+/// disappear from a semantic hash. Defer is the exception: the parser encodes
+/// `errdefer` with a negative line, and no_grad uses synthetic ids at 2^40 and
+/// above. Preserve both kinds of non-source information.
+pub fn aw_source_line(b: &mut AwBuf, line: i64) {
+    if b.include_locations || line < 0 || line >= 1099511627776 {
+        if !b.include_locations && line < 0 {
+            aw_i64(b, -1);
+        } else {
+            aw_i64(b, line);
+        }
+    } else {
+        aw_i64(b, 0);
+    }
 }
 
 pub struct ArBuf {
@@ -1623,13 +1642,13 @@ pub fn aw_stmt(b: &mut AwBuf, s: Stmt) {
             aw_bool(b, m);
             aw_bool(b, st);
             aw_annotations(b, anns);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::LetTuple(ns, e, ln, tm) => {
             aw_u8(b, 1);
             aw_strs(b, ns);
             aw_expr(b, e);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
             // BG290: `var (a, b)` (true) or `val (a, b)`
             aw_bool(b, tm);
         }
@@ -1638,14 +1657,14 @@ pub fn aw_stmt(b: &mut AwBuf, s: Stmt) {
             aw_str(b, n);
             aw_type(b, ty);
             aw_annotations(b, anns);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::Assign(n, op, e, ln) => {
             aw_u8(b, 3);
             aw_str(b, n);
             aw_assignop(b, op);
             aw_expr(b, e);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::IndexAssign(n, idx, op, e, ln) => {
             aw_u8(b, 4);
@@ -1653,14 +1672,14 @@ pub fn aw_stmt(b: &mut AwBuf, s: Stmt) {
             aw_expr(b, idx);
             aw_assignop(b, op);
             aw_expr(b, e);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::DerefAssign(x, op, e, ln) => {
             aw_u8(b, 5);
             aw_expr(b, x);
             aw_assignop(b, op);
             aw_expr(b, e);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::FieldAssign(x, n, op, e, ln) => {
             aw_u8(b, 6);
@@ -1668,81 +1687,81 @@ pub fn aw_stmt(b: &mut AwBuf, s: Stmt) {
             aw_str(b, n);
             aw_assignop(b, op);
             aw_expr(b, e);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::Expr(e, ln) => {
             aw_u8(b, 7);
             aw_expr(b, e);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::Return(x, ln) => {
             aw_u8(b, 8);
             aw_optexpr(b, x);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::If(c, then, els, ln) => {
             aw_u8(b, 9);
             aw_expr(b, c);
             aw_stmts(b, then);
             aw_optstmts(b, els);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::While(c, body, ln) => {
             aw_u8(b, 10);
             aw_expr(b, c);
             aw_stmts(b, body);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::For(n, it, body, ln) => {
             aw_u8(b, 11);
             aw_str(b, n);
             aw_expr(b, it);
             aw_stmts(b, body);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::Loop(body, ln) => {
             aw_u8(b, 12);
             aw_stmts(b, body);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::Break(x, ln) => {
             aw_u8(b, 13);
             aw_optexpr(b, x);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::Continue(ln) => {
             aw_u8(b, 14);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::Defer(body, ln) => {
             aw_u8(b, 15);
             aw_stmts(b, body);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::Match(x, arms, ln) => {
             aw_u8(b, 16);
             aw_expr(b, x);
             aw_matcharms(b, arms);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::Use(n, items, ln) => {
             aw_u8(b, 17);
             aw_str(b, n);
             aw_strs(b, items);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::Handle(body, hs, ln) => {
             aw_u8(b, 18);
             aw_stmts(b, body);
             aw_effecthandlers(b, hs);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::Do(a, c, args, ln) => {
             aw_u8(b, 19);
             aw_str(b, a);
             aw_str(b, c);
             aw_exprs(b, args);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::RegionBlock(n, cp, is_s, is_t, lim, body, ln) => {
             aw_u8(b, 20);
@@ -1752,50 +1771,50 @@ pub fn aw_stmt(b: &mut AwBuf, s: Stmt) {
             aw_bool(b, is_t);
             aw_opti64(b, lim);
             aw_stmts(b, body);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::Sandbox(body, ln) => {
             aw_u8(b, 21);
             aw_stmts(b, body);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::Unsafe(body, ln) => {
             aw_u8(b, 22);
             aw_stmts(b, body);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::Txn(body, ln) => {
             aw_u8(b, 23);
             aw_stmts(b, body);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::ComptimeGen(body, ln) => {
             aw_u8(b, 24);
             aw_stmts(b, body);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::GradBlock(n, body, ln) => {
             aw_u8(b, 25);
             aw_str(b, n);
             aw_stmts(b, body);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::Backward(x, ln) => {
             aw_u8(b, 26);
             aw_expr(b, x);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::Query(ns, body, ln) => {
             aw_u8(b, 27);
             aw_strs(b, ns);
             aw_stmts(b, body);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::Select(cs, els, ln) => {
             aw_u8(b, 28);
             aw_selectcases(b, cs);
             aw_optstmts(b, els);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::Parallel(bs, ln) => {
             aw_u8(b, 29);
@@ -1805,22 +1824,22 @@ pub fn aw_stmt(b: &mut AwBuf, s: Stmt) {
                 aw_stmts(b, bs.get(i));
                 i = i + 1;
             }
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::Resume(a, c, ln) => {
             aw_u8(b, 30);
             aw_expr(b, a);
             aw_expr(b, c);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::SpawnScope(body, ln) => {
             aw_u8(b, 31);
             aw_stmts(b, body);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
         Stmt::CancelScope(ln) => {
             aw_u8(b, 32);
-            aw_i64(b, ln);
+            aw_source_line(b, ln);
         }
     }
 }
@@ -2020,8 +2039,8 @@ pub fn aw_func(b: &mut AwBuf, f: Func) {
     aw_exprs(b, f.preconditions);
     aw_exprs(b, f.postconditions);
     aw_bool(b, f.is_async);
-    // TL2: the line of its `fn`
-    aw_i64(b, f.line);
+    // TL2: the line of its `fn`; omitted by the EV26 semantic writer.
+    aw_source_line(b, f.line);
 }
 
 pub fn ar_func(r: &mut ArBuf) -> Func {
@@ -2316,7 +2335,8 @@ pub fn aw_importdef(b: &mut AwBuf, d: ImportDef) {
 }
 
 pub fn ar_importdef(r: &mut ArBuf) -> ImportDef {
-    return ImportDef_new_full(ar_str(r), ar_strs(r), ar_strs(r), ar_optstr(r), ar_optstr(r), ar_bool(r), ar_bool(r));
+    return ImportDef_new_full(ar_str(r), ar_strs(r), ar_strs(r), ar_optstr(r), ar_optstr(r),
+        ar_bool(r), ar_bool(r));
 }
 
 pub fn aw_attribute(b: &mut AwBuf, a: Attribute) {
@@ -2722,16 +2742,32 @@ pub fn ar_program(r: &mut ArBuf) -> Program {
 
 // --- entry points ------------------------------------------------------------
 
+pub const CACHE_AST_SEMANTIC_MAGIC: i64 = 4473426;
+pub const CACHE_AST_SEMANTIC_VERSION: i64 = 1;
+
 // Serialize a Program to a byte vector: "FIDA" + version(i64) + payload.
 // The caller writes the hash/stamp header around this payload.
 pub fn ast_ser_program(p: Program) -> Vec<i64> {
     var b: AwBuf = AwBuf {
-        bytes: Vec::new()
+        bytes: Vec::new(), include_locations: true
     };
     aw_i64(&mut b, CACHE_AST_PROGRAM_MAGIC);
     // "FID" magic (versioned below)
     aw_i64(&mut b, CACHE_AST_PROGRAM_VERSION);
     // format version (3: Func.line, TL2; 4: GlobalVar.thread_local, CN79)
+    aw_program(&mut b, p);
+    return b.bytes;
+}
+
+// EV26: a source-location-independent AST payload. Its domain and version are
+// separate from the persistent cache: adding a cache field need not invalidate
+// semantic identities, and changing semantic normalization must be explicit.
+pub fn ast_semantic_bytes(p: Program) -> Vec<i64> {
+    var b: AwBuf = AwBuf {
+        bytes: Vec::new(), include_locations: false
+    };
+    aw_i64(&mut b, CACHE_AST_SEMANTIC_MAGIC);
+    aw_i64(&mut b, CACHE_AST_SEMANTIC_VERSION);
     aw_program(&mut b, p);
     return b.bytes;
 }
@@ -2765,7 +2801,7 @@ pub fn ast_deser_ok(v: Vec<i64>) -> bool {
 
 pub fn awbuf_new() -> AwBuf {
     return AwBuf {
-        bytes: Vec::new()
+        bytes: Vec::new(), include_locations: true
     };
 }
 pub fn arbuf_new(v: Vec<i64>) -> ArBuf {

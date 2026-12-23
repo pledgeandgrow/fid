@@ -508,7 +508,7 @@ predictable native code. These parts fit Fides:
       Left here: declared abilities, effect sets losing the handled
       ability, polymorphism through generics and function values.
 
-- [ ] EV26. Hash-addressed semantic artifacts (M-L). From Unison.
+- [~] EV26. Hash-addressed semantic artifacts (M-L). From Unison.
       Keep files and Git, but hash a normalized AST/typechecked module so
       semantic identity is separate from bytes. Uses: skip work when only
       formatting or comments change, key pure-test caches, record
@@ -531,6 +531,20 @@ predictable native code. These parts fit Fides:
       (ml-determinism.md and the MM track own that half); this goal is
       the other half — given deterministic serialization, stop
       invalidating work for reasons that are not semantic.
+      Dec 24: the first parsed-AST slice is implemented. `ast_semantic_hash`
+      (compiler/ast_hash.fd) returns `sha256:` plus 64 hex digits over the
+      separately versioned `ast_semantic_bytes` payload (compiler/ast_ser.fd).
+      The payload ignores comments, formatting whitespace, redundant
+      parentheses and ordinary function/statement source lines, while keeping
+      the negative-line `errdefer` marker and synthetic `no_grad` markers;
+      ordinary AST cache serialization still keeps locations. Verified with
+      `release/fid.exe run` and `emit --target x86_64-windows` on
+      tests/bootstrap/test_ev26_semantic_ast_hash.fd (both print `ev26
+      semantic AST hash: ok`); the existing test_ast_ser_words and
+      mm_type_unit regression tests also pass on `run`. Not wired into stamps
+      or the pure-test cache yet. Typechecked/import/@cfg/comptime identity and
+      canonicalization of parser-generated fresh names (such as `no_grad`)
+      remain open.
 
 - [ ] EV28. Typed service boundaries (M-L). From Unison's typed service
       calls, without mobile computation.

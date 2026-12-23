@@ -1,0 +1,92 @@
+// EV26: formatting and comments do not change a parsed module's semantic AST
+// identity, redundant parentheses do not either, and real program changes do.
+// Source lines are deliberately different in the equal pair. The defer pair
+// guards the AST's negative-line errdefer marker from over-normalization.
+use core;
+use vec;
+use string;
+use compiler::token;
+use compiler::lexer;
+use compiler::ast;
+use compiler::parser;
+use compiler::ast_ser;
+use compiler::ast_hash;
+
+fn parse_program(source: str) -> Program {
+    var lex: Lexer = Lexer::new(source);
+    var tokens: Vec<Token> = lex.tokenize();
+    var parser: Parser = Parser_new(tokens);
+    match parser.parse() {
+        ParseResultProgram::Ok(p) => {
+            return p;
+        }
+        ParseResultProgram::Err(_) => {
+            println("parse failed");
+            return program_new();
+        }
+    }
+}
+
+fn same_bytes(a: Vec<i64>, b: Vec<i64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if a.get(i) != b.get(i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn main() -> i64 {
+    val plain: Program = parse_program(
+        "fn main() -> i64 {\n    val x: i64 = (40 + 2);\n    return x;\n}\n");
+    val reformatted: Program = parse_program(
+        "// moved and reformatted\nfn main() -> i64 { val x: i64 = 40 + 2;\n\n    return (x); }\n");
+    val changed_literal: Program = parse_program(
+        "fn main() -> i64 {\n    val x: i64 = 40 + 3;\n    return x;\n}\n");
+    val changed_name: Program = parse_program(
+        "fn renamed() -> i64 {\n    val x: i64 = 40 + 2;\n    return x;\n}\n");
+    if plain.funcs.len() != 1 || reformatted.funcs.len() != 1 || changed_literal.funcs.len() != 1
+            || changed_name.funcs.len() != 1 {
+        println("missing test function");
+        return 1;
+    }
+
+    val plain_bytes: Vec<i64> = ast_semantic_bytes(plain);
+    val reformatted_bytes: Vec<i64> = ast_semantic_bytes(reformatted);
+    val plain_hash: str = ast_semantic_hash(plain);
+    if !same_bytes(plain_bytes, reformatted_bytes) || plain_hash != ast_semantic_hash(reformatted) {
+        println("formatting changed semantic identity");
+        return 1;
+    }
+    if same_bytes(ast_ser_program(plain), ast_ser_program(reformatted)) {
+        println("test did not exercise source locations");
+        return 1;
+    }
+    if plain_hash != ast_semantic_hash(plain) || str_len(plain_hash) != 71
+            || !str_starts_with(plain_hash, "sha256:") {
+        println("digest is not repeatable SHA-256");
+        return 1;
+    }
+    if plain_hash == ast_semantic_hash(changed_literal)
+            || plain_hash == ast_semantic_hash(changed_name) {
+        println("different programs merged");
+        return 1;
+    }
+
+    val defer_plain: Program = parse_program(
+        "fn f() -> i64 {\n    defer { println(1); }\n    return 0;\n}\n");
+    val defer_error: Program = parse_program(
+        "fn f() -> i64 {\n    errdefer { println(1); }\n    return 0;\n}\n");
+    if defer_plain.funcs.len() != 1 || defer_error.funcs.len() != 1
+            || ast_semantic_hash(defer_plain) == ast_semantic_hash(defer_error) {
+        println("defer and errdefer merged");
+        return 1;
+    }
+    println("ev26 semantic AST hash: ok");
+    return 0;
+}
