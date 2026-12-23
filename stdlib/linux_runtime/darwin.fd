@@ -92,6 +92,15 @@ fn pe_m(k: i64, a: i64, b: i64, c: i64) -> i64 {
     return nat_mac_call(k, a, b, c, 0, 0, 0);
 }
 
+/// Linux's AT_FDCWD is -100; libSystem's is -2. Other directory descriptors
+/// are process descriptors on both sides and pass through unchanged.
+fn pe_mac_dirfd(fd: i64) -> i64 {
+    if fd == 0 - 100 {
+        return 0 - 2;
+    }
+    return fd;
+}
+
 /// libc's int -1 can be zero-extended by the eax/w0 result write. Recognize
 /// that word as an error too; pointer and 64-bit results keep their full value.
 fn pe_mac_is_error(r: i64) -> bool {
@@ -301,14 +310,24 @@ fn pe_mac_mprotect(addr: i64, len: i64, prot: i64) -> i64 {
 /// (timespec) at 48. The shared runtime reads st_mode at 16 (generic) or 24
 /// (x86-64), st_size at 48, st_mtime at 88. It also compares st_dev/st_ino
 /// to protect a file copied onto itself from truncation.
-fn pe_mac_stat(path: i64, st: i64) -> i64 {
+/// Keep the directory descriptor: relative paths are relative to it, not
+/// always to the process's cwd. Linux AT_SYMLINK_NOFOLLOW is 0x100, Darwin's
+/// is 0x20; no other Linux newfstatat flag has a Darwin equivalent here.
+fn pe_mac_stat(dirfd: i64, path: i64, st: i64, flags: i64) -> i64 {
+    var mf: i64 = 0;
+    if (flags & 0x100) != 0 {
+        mf = 0x20;
+    }
+    if (flags & (0 - 257)) != 0 {
+        return 0 - 22;
+    }  // EINVAL
     var buf: i64 = pert_malloc(160);
     pe_zero(buf, 160);
-    // fstatat(AT_FDCWD = -2, path, buf, 0)
-    var r: i64 = nat_mac_call(PE_M_FSTATAT, 0 - 2, path, buf, 0, 0, 0);
+    var r: i64 = nat_mac_call(PE_M_FSTATAT, pe_mac_dirfd(dirfd), path, buf, mf, 0, 0);
     if pe_mac_is_error(r) {
+        var err: i64 = pe_mac_errno_ret(r);
         pert_free(buf);
-        return 0 - 2;
+        return err;
     }
     var mode: i64 = pe_ld(buf + 4) & 0xFFFF;
     var size: i64 = pe_ld(buf + 96);
@@ -1552,8 +1571,7 @@ pub fn pe_mac_syscall(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) ->
         return pe_mac_errno_ret(pe_m(PE_M_WRITE, a, b, c));
     }
     if n == 56 {  // openat
-        // openat(AT_FDCWD=-2, path, macOS flags, mode)
-        var fd: i64 = nat_mac_call(PE_M_OPEN, 0 - 2, b, pe_mac_oflags(c), d, 0, 0);
+        var fd: i64 = nat_mac_call(PE_M_OPEN, pe_mac_dirfd(a), b, pe_mac_oflags(c), d, 0, 0);
         return pe_mac_errno_ret(fd);
     }
     if n == 57 {  // close
@@ -1569,7 +1587,7 @@ pub fn pe_mac_syscall(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) ->
         return pe_mac_errno_ret(pe_m(PE_M_LSEEK, a, b, c));
     }  // lseek
     if n == 79 {
-        return pe_mac_stat(b, c);
+        return pe_mac_stat(a, b, c, d);
     }  // newfstatat
     if n == 61 {
         return pe_mac_getdents(a, b, c);
@@ -1580,13 +1598,14 @@ pub fn pe_mac_syscall(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) ->
         if (c & 0x200) != 0 {
             uf = 0x80;
         }
-        return pe_mac_errno_ret(nat_mac_call(PE_M_UNLINKAT, 0 - 2, b, uf, 0, 0, 0));
+        return pe_mac_errno_ret(nat_mac_call(PE_M_UNLINKAT, pe_mac_dirfd(a), b, uf, 0, 0, 0));
     }
     if n == 34 {  // mkdirat
-        return pe_mac_errno_ret(nat_mac_call(PE_M_MKDIRAT, 0 - 2, b, c, 0, 0, 0));
+        return pe_mac_errno_ret(nat_mac_call(PE_M_MKDIRAT, pe_mac_dirfd(a), b, c, 0, 0, 0));
     }
     if n == 276 || n == 38 {  // renameat2 / renameat
-        return pe_mac_errno_ret(nat_mac_call(PE_M_RENAMEAT, 0 - 2, b, 0 - 2, d, 0, 0));
+        return pe_mac_errno_ret(nat_mac_call(PE_M_RENAMEAT, pe_mac_dirfd(a), b, pe_mac_dirfd(c), d,
+            0, 0));
     }
     if n == 222 && (d & 16) != 0 {  // mmap MAP_FIXED
         // RT7 (base.fd pe_decommit): fresh zero pages over [a, a + b);

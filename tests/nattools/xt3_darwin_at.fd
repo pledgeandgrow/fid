@@ -1,0 +1,82 @@
+// XT3: Darwin's libSystem *at wrappers must preserve their directory fds.
+// Cross-host check: tests/nattools/xt3_darwin_at_check.sh emits both Macs.
+// On macOS the same script runs the native image and expects these lines:
+// open directory ok
+// create relative directory ok
+// create relative file ok
+// stat relative file ok
+// rename relative file ok
+// remove relative file ok
+// directories removed ok
+
+extern "C" {
+    fn nat_syscall(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64;
+}
+
+var failures: i64 = 0;
+
+fn ck(ok: bool, name: str) {
+    if ok {
+        println(name + " ok");
+    } else {
+        println(name + " BAD");
+        failures = failures + 1;
+    }
+}
+
+@unsafe
+fn ld(addr: i64) -> i64 {
+    return *(addr as *i64);
+}
+
+@unsafe
+fn sc4(n: i64, a: i64, b: i64, c: i64, d: i64) -> i64 {
+    return nat_syscall(n, a, b, c, d, 0, 0);
+}
+
+@unsafe
+fn main() -> i64 {
+    val AT_FDCWD: i64 = 0 - 100;  // Linux AT_FDCWD, not Darwin's -2
+    val AT_REMOVEDIR: i64 = 0x200;
+    val pid: i64 = nat_syscall(172, 0, 0, 0, 0, 0, 0);
+    val root: str = ".fid-xt3-at-" + int_to_str(pid);
+    if nat_syscall(34, AT_FDCWD, root as i64, 448, 0, 0, 0) != 0 {
+        println("root directory BAD");
+        return 1;
+    }
+
+    // Generic Linux O_RDONLY | O_DIRECTORY. darwin.fd translates the latter
+    // for each architecture before calling libSystem's openat.
+    val dirfd: i64 = sc4(56, AT_FDCWD, root as i64, 0x4000, 0);
+    ck(dirfd >= 0, "open directory");
+    if dirfd < 0 {
+        nat_syscall(35, AT_FDCWD, root as i64, AT_REMOVEDIR, 0, 0, 0);
+        return 1;
+    }
+    ck(nat_syscall(34, dirfd, "sub" as i64, 448, 0, 0, 0) == 0, "create relative directory");
+
+    // O_WRONLY | O_CREAT | O_EXCL, mode 0644. This path exists only below
+    // dirfd, so discarding dirfd makes the open fail.
+    val fd: i64 = sc4(56, dirfd, "sub/file" as i64, 0xC1, 420);
+    var made: bool = fd >= 0;
+    if made {
+        made = nat_syscall(64, fd, "payload" as i64, 7, 0, 0, 0) == 7;
+        nat_syscall(57, fd, 0, 0, 0, 0, 0);
+    }
+    ck(made, "create relative file");
+
+    val st: i64 = p_malloc(144);
+    val stat_rc: i64 = sc4(79, dirfd, "sub/file" as i64, st, 0);
+    ck(stat_rc == 0 && ld(st + 48) == 7, "stat relative file");
+    p_free(st);
+
+    val renamed: i64 = sc4(38, dirfd, "sub/file" as i64, dirfd, "sub/renamed" as i64);
+    ck(renamed == 0, "rename relative file");
+    ck(nat_syscall(35, dirfd, "sub/renamed" as i64, 0, 0, 0, 0) == 0, "remove relative file");
+
+    var removed: bool = nat_syscall(35, dirfd, "sub" as i64, AT_REMOVEDIR, 0, 0, 0) == 0;
+    nat_syscall(57, dirfd, 0, 0, 0, 0, 0);
+    removed = nat_syscall(35, AT_FDCWD, root as i64, AT_REMOVEDIR, 0, 0, 0) == 0 && removed;
+    ck(removed, "directories removed");
+    return failures;
+}

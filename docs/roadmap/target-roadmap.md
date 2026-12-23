@@ -33,9 +33,24 @@
       failure with its cause.
 - [ ] XT2. The same on macOS x64 (M). The macos-15-intel runner;
       `x86_64-macos`.
-- [ ] XT3. Fix the darwin runtime gaps the suite finds (L).
+- [~] XT3. Fix the darwin runtime gaps the suite finds (L).
       stdlib/linux_runtime/darwin.fd: files, directories, processes,
       environment, time, sockets, `select`/kqueue for async.
+      Dec 24 (cross-emitted, not run on a Mac): `pe_mac_dirfd` translates
+      Linux `AT_FDCWD` (-100) to Darwin's (-2), and openat, newfstatat,
+      unlinkat, mkdirat and renameat/renameat2 now forward their directory
+      descriptors instead of silently using the process cwd. newfstatat
+      translates `AT_SYMLINK_NOFOLLOW`, rejects unsupported flags and
+      returns libSystem's actual errno rather than always `ENOENT`.
+      tests/nattools/xt3_darwin_at.fd covers directory-relative create,
+      stat, rename and removal, including cleanup;
+      xt3_darwin_at_check.sh type-checks it, emits both macOS targets with
+      `FID_VERIFY=1`, validates both signatures and runs the native image
+      on macOS. On Windows the script passes both emit/signature lanes and
+      skips only the runtime run; the existing tests/bootstrap/test_fs.fd
+      also emits and signature-checks on both targets. Still needed: run
+      the script on arm64 and x86-64 macOS, then the suite to find the
+      remaining runtime gaps; the goal stays partial.
 - [ ] XT4. Threads and green tasks on Darwin (M). pthread-free threads
       through `bsdthread_create` or libSystem; the task and channel tests
       (test_spawn*, test_chan*, test_task*, test_async*) pass.
