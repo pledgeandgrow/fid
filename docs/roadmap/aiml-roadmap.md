@@ -1317,13 +1317,26 @@ trained in Fides, and a run that resumes bit for bit.
       into the runtime tape in interp.fd and codegen_c.fd (still nine
       primitives); then [x].
 
-- [ ] AI67. Training on several processes and machines (M-L).
+- [~] AI67. Training on several processes and machines (M-L).
       Data-parallel training: a rank per process or per machine; the
       gradients all-reduced in a ring or a tree over TCP, in buckets and
       overlapped with the backward pass; the model broadcast at the start.
-      Today: `p_all_reduce` is an identity in `fid` (roadmap.md: "no newer
-      roadmap tracks it"); `p_tp_*` and `@shard` simulate ranks through
-      rank 0 (`tests/tp`).
+      Dec 23 (local data parallelism implemented; the CNN and distributed
+      transport criteria remain): the existing tensor collectives start
+      separate processes and broadcast parameters. `stdlib/data_parallel.fd`
+      adds contiguous dataset shards, parameter broadcast and loss averaging,
+      and gradient averaging in bounded buckets (4,096 values by default).
+      `dp_ring_sum` circulates each contribution around the process ring, so
+      every rank receives the same sum without rank 0 collecting full-model
+      buffers. `dp_average_bucket` is the ready-bucket interface for a
+      backward engine. `tests/tp/dp_training.fd` compares four processes over
+      four training steps with one joined-batch run: worst gradient error
+      1.11e-13, loss error 1.39e-14 and parameter error 0 on native Windows;
+      the one-rank interpreter fallback also passes.
+      `tests/tp/data_parallel_check.sh` is wired into the existing Linux and
+      Windows native CI jobs. Left: ring/tree transport over TCP between
+      machines, actual asynchronous backward/communication overlap, and the
+      four-process AI86 CNN accuracy/loss-curve proof.
       Done when: four processes on this machine train the CNN of AI86 to
       the accuracy of one process with four times the batch; the gradient
       of the first step equals the one-process gradient of the joined

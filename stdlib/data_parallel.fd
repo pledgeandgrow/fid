@@ -1,0 +1,158 @@
+// Data-parallel training over the process collectives of shard.fd (AI67).
+//
+// Gradients are reduced in bounded buckets with a ring: at each round a rank
+// sends the contribution it received in the previous round and adds the new
+// contribution to its own sum. After world - 1 rounds every rank has the sum
+// in the same rank order. Keeping each bucket at or below 4096 f64 values
+// (32 KiB) also keeps the blocking send_tensor/recv_tensor pair from filling
+// the transport's pipe before its peer receives.
+//
+// dp_average_grads is called after backward. dp_average_bucket is the ready-
+// bucket form for a training engine that produces gradient buckets during
+// backward; communication itself is synchronous (overlap is still AI67 work).
+
+module data_parallel;
+
+use tensor;
+use shard;
+
+pub const DP_BUCKET_VALUES: i64 = 4096;
+
+pub struct DpShard {
+    pub start: i64,
+    pub count: i64,
+}
+
+fn dp_shape(n: i64) -> Vec<i64> {
+    var shape: Vec<i64> = Vec::new();
+    shape.push(n);
+    return shape;
+}
+
+fn dp_index(i: i64) -> Vec<i64> {
+    var index: Vec<i64> = Vec::new();
+    index.push(i);
+    return index;
+}
+
+fn dp_bucket_tensor(values: &Vec<f64>, start: i64, count: i64) -> Tensor {
+    val out: Tensor = zeros(dp_shape(count));
+    var i: i64 = 0;
+    while i < count {
+        set(out, dp_index(i), values.get(start + i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn dp_copy_bucket(t: Tensor, out: &mut Vec<f64>, start: i64) {
+    val n: i64 = size(t);
+    var i: i64 = 0;
+    while i < n {
+        out.set(start + i, get(t, dp_index(i)));
+        i = i + 1;
+    }
+}
+
+/// Start data-parallel ranks and return this process's rank.
+pub fn dp_init(world: i64) -> i64 {
+    return tp_init(world);
+}
+
+/// The contiguous shard owned by this rank. The first n % world ranks own one
+/// extra sample, so every input belongs to exactly one rank.
+pub fn dp_shard(n: i64) -> DpShard {
+    val world: i64 = tp_world_size();
+    val rank: i64 = tp_rank();
+    if n < 0 || world <= 0 || rank < 0 || rank >= world {
+        return DpShard { start: 0, count: 0 };
+    }
+    val base: i64 = n / world;
+    val extra: i64 = n % world;
+    var start: i64 = rank * base;
+    var count: i64 = base;
+    if rank < extra {
+        start = start + rank;
+        count = count + 1;
+    } else {
+        start = start + extra;
+    }
+    return DpShard { start: start, count: count };
+}
+
+/// Sum one tensor around the process ring. Every rank receives the same
+/// result. A bucket should contain at most DP_BUCKET_VALUES elements.
+pub fn dp_ring_sum(t: Tensor) -> Tensor {
+    val world: i64 = tp_world_size();
+    if world <= 1 {
+        return t;
+    }
+    var token: Tensor = t;
+    var total: Tensor = add(t, scale(t, 0.0));
+    var round: i64 = 0;
+    while round < world - 1 {
+        send_tensor(token);
+        val incoming: Tensor = recv_tensor(shape(token));
+        total = add(total, incoming);
+        token = incoming;
+        round = round + 1;
+    }
+    return total;
+}
+
+/// Average one ready gradient bucket. A backward engine can call this as soon
+/// as the bucket is complete instead of retaining a full gradient history.
+pub fn dp_average_bucket(bucket: Tensor) -> Tensor {
+    val world: i64 = tp_world_size();
+    return scale(dp_ring_sum(bucket), 1.0 / (world as f64));
+}
+
+/// Average a flat gradient vector in bounded ring-reduction buckets. With
+/// equally sized local batches this is exactly the gradient of the joined
+/// batch (apart from floating-point summation order).
+pub fn dp_average_grads(grads: &Vec<f64>, bucket_values: i64) -> Vec<f64> {
+    var width: i64 = bucket_values;
+    if width <= 0 || width > DP_BUCKET_VALUES {
+        width = DP_BUCKET_VALUES;
+    }
+    var out: Vec<f64> = Vec::filled(grads.len(), 0.0);
+    var start: i64 = 0;
+    while start < grads.len() {
+        var count: i64 = grads.len() - start;
+        if count > width {
+            count = width;
+        }
+        val reduced: Tensor = dp_average_bucket(dp_bucket_tensor(grads, start, count));
+        dp_copy_bucket(reduced, &mut out, start);
+        start = start + count;
+    }
+    return out;
+}
+
+/// Broadcast rank 0's flat model parameters to every rank, in the same
+/// bounded buckets used by dp_average_grads.
+pub fn dp_broadcast_parameters(parameters: &Vec<f64>, bucket_values: i64) -> Vec<f64> {
+    var width: i64 = bucket_values;
+    if width <= 0 || width > DP_BUCKET_VALUES {
+        width = DP_BUCKET_VALUES;
+    }
+    var out: Vec<f64> = Vec::filled(parameters.len(), 0.0);
+    var start: i64 = 0;
+    while start < parameters.len() {
+        var count: i64 = parameters.len() - start;
+        if count > width {
+            count = width;
+        }
+        val value: Tensor = broadcast(dp_bucket_tensor(parameters, start, count));
+        dp_copy_bucket(value, &mut out, start);
+        start = start + count;
+    }
+    return out;
+}
+
+/// The mean loss over equally sized local batches.
+pub fn dp_average_loss(local_loss: f64) -> f64 {
+    var values: Vec<f64> = Vec::new();
+    values.push(local_loss);
+    return dp_average_grads(&values, 1).get(0);
+}

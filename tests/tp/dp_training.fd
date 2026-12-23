@@ -1,0 +1,125 @@
+// AI67: four data-parallel processes equal one process on the joined batch.
+// Run with tests/tp/data_parallel_check.sh (compiled or native backend).
+use shard;
+use data_parallel;
+
+fn absf(x: f64) -> f64 {
+    if x < 0.0 {
+        return 0.0 - x;
+    }
+    return x;
+}
+
+fn feature(sample: i64, column: i64) -> f64 {
+    if column == 0 {
+        return (((sample * 7 + 3) % 11) as f64) / 5.0 - 1.0;
+    }
+    return (((sample * 5 + 1) % 13) as f64) / 6.0 - 1.0;
+}
+
+fn target(sample: i64) -> f64 {
+    return 0.8 * feature(sample, 0) - 0.3 * feature(sample, 1) + 0.2;
+}
+
+fn linear_loss_grad(p: &Vec<f64>, start: i64, n: i64, grads: &mut Vec<f64>) -> f64 {
+    var i: i64 = 0;
+    while i < 3 {
+        grads.set(i, 0.0);
+        i = i + 1;
+    }
+    var loss: f64 = 0.0;
+    var row: i64 = 0;
+    while row < n {
+        val sample: i64 = start + row;
+        val x0: f64 = feature(sample, 0);
+        val x1: f64 = feature(sample, 1);
+        val error: f64 = p.get(0) * x0 + p.get(1) * x1 + p.get(2) - target(sample);
+        loss = loss + error * error;
+        grads.set(0, grads.get(0) + 2.0 * error * x0);
+        grads.set(1, grads.get(1) + 2.0 * error * x1);
+        grads.set(2, grads.get(2) + 2.0 * error);
+        row = row + 1;
+    }
+    i = 0;
+    while i < 3 {
+        grads.set(i, grads.get(i) / (n as f64));
+        i = i + 1;
+    }
+    return loss / (n as f64);
+}
+
+fn update(p: &mut Vec<f64>, grads: &Vec<f64>) {
+    var i: i64 = 0;
+    while i < 3 {
+        p.set(i, p.get(i) - 0.1 * grads.get(i));
+        i = i + 1;
+    }
+}
+
+fn main() -> i64 {
+    val rank: i64 = dp_init(4);
+    val world: i64 = tp_world_size();
+    var initial: Vec<f64> = Vec::new();
+    initial.push(0.25);
+    initial.push(0.0 - 0.5);
+    initial.push(0.1);
+    if rank != 0 {
+        initial.set(0, -99.0);
+        initial.set(1, -99.0);
+        initial.set(2, -99.0);
+    }
+    var model: Vec<f64> = dp_broadcast_parameters(&initial, 2);
+    var reference: Vec<f64> = Vec::new();
+    reference.push(0.25);
+    reference.push(0.0 - 0.5);
+    reference.push(0.1);
+    var grads: Vec<f64> = Vec::filled(3, 0.0);
+    var joined_grads: Vec<f64> = Vec::filled(3, 0.0);
+    var worst_grad: f64 = 0.0;
+    var worst_loss: f64 = 0.0;
+    var step: i64 = 0;
+    while step < 4 {
+        val part: DpShard = dp_shard(8);
+        val local_loss: f64 = linear_loss_grad(&model, part.start, part.count, &mut grads);
+        val averaged: Vec<f64> = dp_average_grads(&grads, 2);
+        val loss: f64 = dp_average_loss(local_loss);
+        val expected_loss: f64 = linear_loss_grad(&reference, 0, 8, &mut joined_grads);
+        var i: i64 = 0;
+        while i < 3 {
+            val error: f64 = absf(averaged.get(i) - joined_grads.get(i));
+            if error > worst_grad {
+                worst_grad = error;
+            }
+            i = i + 1;
+        }
+        val loss_error: f64 = absf(loss - expected_loss);
+        if loss_error > worst_loss {
+            worst_loss = loss_error;
+        }
+        update(&mut model, &averaged);
+        update(&mut reference, &joined_grads);
+        step = step + 1;
+    }
+    var worst_parameter: f64 = 0.0;
+    var i: i64 = 0;
+    while i < 3 {
+        val error: f64 = absf(model.get(i) - reference.get(i));
+        if error > worst_parameter {
+            worst_parameter = error;
+        }
+        i = i + 1;
+    }
+    if rank == 0 {
+        println("world " + int_to_str(world));
+        println("gradient error " + float_to_str(worst_grad));
+        println("loss error " + float_to_str(worst_loss));
+        println("parameter error " + float_to_str(worst_parameter));
+        if (world == 1 || world == 4) && worst_grad < 0.000001 && worst_loss < 0.000001 && worst_parameter < 0.000001 {
+            println("PASS data_parallel " + int_to_str(world) + " rank(s)");
+            return 0;
+        }
+        println("FAIL data_parallel");
+        return 1;
+    }
+    return 0;
+}
