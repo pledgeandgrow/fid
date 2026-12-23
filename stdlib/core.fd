@@ -4957,44 +4957,6 @@ pub fn p_str_equal(a: i64, b: i64) -> bool {
     if b == 0 {
         return false;
     }
-    // SSO: check cap word at offset 16 for P_SSO_FLAG on both strings.
-    if (a & 7) == 0 && (b & 7) == 0 {
-        var pa16: *mut i64 = a + 16;
-        var pb16: *mut i64 = b + 16;
-        unsafe {
-            var a_sso: bool = (*pa16 & P_SSO_FLAG) != 0;
-            var b_sso: bool = (*pb16 & P_SSO_FLAG) != 0;
-            if a_sso && b_sso {
-                var pa8: *mut i64 = a + 8;
-                var pb8: *mut i64 = b + 8;
-                var la: i64 = *pa8;
-                var lb: i64 = *pb8;
-                if la != lb {
-                    return false;
-                }
-                if la == 0 {
-                    return true;
-                }
-                var pa0: *mut i64 = a;
-                var pb0: *mut i64 = b;
-                var da: i64 = *pa0;
-                var db: i64 = *pb0;
-                var i: i64 = 0;
-                while i < la {
-                    var ba: i64 = (da >> (i * 8)) & 255;
-                    var bb: i64 = (db >> (i * 8)) & 255;
-                    if ba != bb {
-                        return false;
-                    }
-                    i = i + 1;
-                }
-                return true;
-            }
-            if a_sso || b_sso {
-                return false;
-            }
-        }
-    }
     // Both carry their length (D16): different lengths differ at once, and
     // equal ones compare their bytes, zero bytes included (p_bytes_eq: a
     // byte loop for the interpreter, which cannot read a string's first
@@ -8691,17 +8653,6 @@ fn p_str_length(s: i64) -> i64 {
     if s == 0 {
         return 0;
     }
-    // SSO: Vec_new_sso stores [data][len][P_SSO_FLAG][code][tid]; check
-    // cap word at offset 16 for P_SSO_FLAG.
-    if (s & 7) == 0 {
-        var p16: *mut i64 = s + 16;
-        unsafe {
-            if (*p16 & P_SSO_FLAG) != 0 {
-                var p8: *mut i64 = s + 8;
-                return *p8;
-            }
-        }
-    }
     var hl: i64 = p_str_hdr_len(s);
     if hl >= 0 {
         return hl;
@@ -9692,23 +9643,6 @@ pub fn String_byte_at(s: i64, idx: i64) -> i64 {
     // the overflow branches zig cc inlines it into fileread's loop, 10%
     // faster through C, but pe_ir's build was 15-25% slower; Dec 2.)
     if s != 0 && (s & 7) == 0 && idx >= 0 {
-        // SSO: Vec_new_sso stores [data][len][P_SSO_FLAG][code][tid]; check
-        // cap word at offset 16 for P_SSO_FLAG.
-        var p16: *mut i64 = s + 16;
-        unsafe {
-            if (*p16 & P_SSO_FLAG) != 0 {
-                var p8: *mut i64 = s + 8;
-                var l: i64 = *p8;
-                if idx < l {
-                    var p0: *mut i64 = s;
-                    var data: i64 = *p0;
-                    var shift: i64 = idx * 8;
-                    var b: i64 = (data >> shift) & 255;
-                    return b;
-                }
-                return 0;
-            }
-        }
         var w: i64 = 0;
         var l: i64 = 0;
         // SAFETY: s != 0 and 8-aligned: the two words before it are a
