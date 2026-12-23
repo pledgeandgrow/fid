@@ -1,0 +1,38 @@
+// BG514: drive the current self-hosted type checker without rebuilding fid.
+// A comparison whose operands contain only integer literals is an i64
+// expression, just like arithmetic containing only literals (reference §3.4).
+// Expected output:
+// bg514 literal comparison: PASS
+use core;
+use compiler::lexer;
+use compiler::token;
+use compiler::ast;
+use compiler::parser;
+use compiler::typechecker;
+
+fn main() -> i64 {
+    var source: str = "fn main() -> i64 {\n    if 87 > 214 { return 1; }\n    if 200 < 100000 { return 2; }\n    if 100 + 100 < 100000 { return 3; }\n    if -32769 < -200 { return 4; }\n    val x: i8 = 100;\n    if x < 127 { return 5; }\n    return 0;\n}\n";
+    var lex: Lexer = Lexer::new(source);
+    var tokens: Vec<Token> = lex.tokenize();
+    var p: Parser = Parser::new(tokens);
+    match p.parse() {
+        ParseResultProgram::Ok(program) => {
+            var tc: TypeChecker = TypeChecker::new();
+            TypeChecker_register_program(&mut tc, program, "main");
+            TypeChecker_check_bodies(&mut tc, program);
+            if tc.errors.len() != 0 {
+                var i: i64 = 0;
+                while i < tc.errors.len() {
+                    println(tc.errors.get(i));
+                    i = i + 1;
+                }
+                p_panic("literal comparisons were rejected");
+            }
+        }
+        ParseResultProgram::Err(e) => {
+            p_panic("parse error: " + e);
+        }
+    }
+    println("bg514 literal comparison: PASS");
+    return 0;
+}

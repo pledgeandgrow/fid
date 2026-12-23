@@ -1593,7 +1593,7 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
 While closing small goals with a compiler built from the working tree
 (build/wide12, 10:24). The reproducer is in the entry.
 
-- [ ] BG514. A comparison of two integer literals is typed by the
+- [~] BG514. A comparison of two integer literals is typed by the
   narrower one (S, wrong rejection). `fn main() { if 87 > 214 {
   println(1); } }` does not compile: error[E079], "the literal
   does not fit in i8" (`if 200 > 100000`: i16), while `87 > 100`
@@ -1607,6 +1607,16 @@ While closing small goals with a compiler built from the working tree
   of Dec 18. Repro: the line above under `fid check`. Left: the
   rule first (i64 for a comparison of two literals, as for `+`),
   then the comparison's typing in the type checker.
+      Dec 24: both literal-only operands now get an i64 hint; a literal
+      compared with a typed operand keeps the existing adaptation rule.
+      `release/fid.exe check compiler/typechecker.fd --target
+      x86_64-windows`: no errors (80.921 s). `release/fid.exe run
+      tests/tooling/bg514_literal_comparison_unit.fd --target
+      x86_64-windows`: PASS, covering 87 > 214, 200 < 100000,
+      100 + 100 < 100000, -32769 < -200 and a typed-i8 comparison.
+      Added tests/conformance/s3_4_literal_comparison_i64.fd (five output
+      checks). Left: run that conformance test with a fid built from this
+      tree; release/fid.exe predates the fix and this lane built no compiler.
 - [ ] BG515. A file read into bytes costs one word per byte in a
   vector that doubles (M, slow and large). `fs_read_bytes`
   gives a `Vec<i64>` with one element per byte: 8 bytes for
