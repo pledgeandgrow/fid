@@ -553,13 +553,25 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       main.fd; the onnxruntime oracle; the bert-tiny comparison; the
       timing under ccompile/emit; then [x].
 
-- [ ] AI31. The PyTorch exporter (L).
+- [~] AI31. The PyTorch exporter (L).
       A Python package, `fides-export` on PyPI: `fides.export(module,
       sample_inputs, "model/")` traces the module with `torch.export`,
       writes Fides source (AI30's writer), weights in safetensors (AI25)
       and a `config.json`. This is the user's face of the roadmap: the
       guide "Train in PyTorch, serve in Fides" is written around it.
-      Today: nothing moves a model from Python to Fides.
+      Dec 23 (implemented; one of the five model families verified):
+      `python/fides-export` provides `fides.export`, traces with
+      `torch.export`, converts through the dynamo ONNX exporter and AI30,
+      and stages model.onnx, model.fd, model.safetensors and config.json
+      before publishing them. AI30's `--weights-path` keeps the generated
+      default loader pointed at the final directory rather than the staging
+      directory. Seven dependency-free unit tests pass and run in the
+      existing static-rust CI job; an installable wheel builds. With real
+      CPU PyTorch 2.16, `integration_mlp.py` matched an MLP on 20 random
+      inputs with maximum error 4.12e-8. Left: the CNN, ResNet-18, small
+      transformer and GPT-2 block comparisons (20 inputs each), wheel
+      installation on Linux and macOS as well as Windows, and publication
+      to PyPI.
       Done when: `pip install fides-export` works on Windows, Linux and
       macOS; five models (an MLP, a CNN, ResNet-18, a small transformer,
       one GPT-2 block) give PyTorch's outputs within 1e-4 on 20 random
