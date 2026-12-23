@@ -10,7 +10,7 @@
 // the tape. The loss subtracts with add and a negative scale: the C
 // runtime's tape gives no gradient through `sub` (known-bugs 2g.122).
 // The tape is the interpreter's and the C runtime's.
-//@ backends: run,ccompile
+//@ backends: run,ccompile,emit,nat
 // Expected: PASS
 
 use tensor;
@@ -128,11 +128,12 @@ fn main() -> i64 {
         m = m4;
     }
 
+    val nonzero: bool = sum(mul(g_w1, g_w1)) > 0.0 && sum(mul(g_w2, g_w2)) > 0.0;
     println("tape records, compiled step: " + int_to_str(records_ct));
     println("tape records, tape step: " + int_to_str(records_tape));
     println("same loss: " + yes(l_ct == l_tape));
     println("gradients within 1e-12: " + yes(m < 0.000000000001));
-    println("gradients are not all zero: " + yes(sum(mul(g_w1, g_w1)) > 0.0 && sum(mul(g_w2, g_w2)) > 0.0));
+    println("gradients are not all zero: " + yes(nonzero));
 
     // the update
     val lr: f64 = 0.5;
@@ -140,6 +141,12 @@ fn main() -> i64 {
     val n_b1 = add(b1, scale(g_b1, 0.0 - lr));
     val n_w2 = add(w2, scale(g_w2, 0.0 - lr));
     val n_b2 = add(b2, scale(g_b2, 0.0 - lr));
-    println("loss falls: " + yes(loss_fn(x, y, n_w1, n_b1, n_w2, n_b2) < l_ct));
-    return 0;
+    val falls: bool = loss_fn(x, y, n_w1, n_b1, n_w2, n_b2) < l_ct;
+    println("loss falls: " + yes(falls));
+    if records_ct == 0 && records_tape > 0 && l_ct == l_tape && m < 0.000000000001 && nonzero && falls {
+        println("PASS");
+        return 0;
+    }
+    println("FAIL");
+    return 1;
 }

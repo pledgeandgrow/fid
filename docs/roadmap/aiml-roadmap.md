@@ -1342,7 +1342,7 @@ trained in Fides, and a run that resumes bit for bit.
       of the first step equals the one-process gradient of the joined
       batch within 1e-6, and so does the loss curve.
 
-- [ ] AI68. Autograd at compile time (L).
+- [~] AI68. Autograd at compile time (L).
       `grad(x) { … backward(loss); }` is rewritten by the compiler
       (comptime, from source to source) into the forward function and its
       transpose: no tape, no history kept per operation, and the fused
@@ -1350,8 +1350,19 @@ trained in Fides, and a run that resumes bit for bit.
       the interpreter as the oracle of the transform. This closes
       roadmap.md's Issue 7, and `@differentiable` gets its meaning: a
       backward pass was generated.
-      Today: `compiler/autograd.fd` is a no-op of 38 lines; the tape lives
-      in the interpreter and in the C runtime.
+      Dec 23 (transform and native tape parity implemented; final gates
+      remain): `compiler/autograd.fd` builds backward twins, including
+      nested calls and multiple parameter gradients. The MLP training step
+      records zero tape entries in its compiled step, matches the tape's
+      four gradients within 1e-12, has nonzero gradients and lowers the
+      loss on run, emit and --nat. The ten-case tape comparison also
+      agrees on emit. Fixing this exposed the native runtime's product
+      backward rules: pe_runtime now saves both forward inputs and computes
+      elementwise and matrix product gradients instead of all ones;
+      `native_tape_product_grad.fd` checks exact values on run, emit and
+      --nat, and is annotated for ccompile as well.
+      Left: a clean full `check compiler/main.fd` and the complete
+      `test_autodiff*.fd` / `tests/ml` three-backend gate.
       Done when: `check compiler/main.fd` is clean; the training step of an
       MLP compiled this way allocates nothing for history (counted) and
       gives the tape's gradients within 1e-12; `test_autodiff*.fd` and the

@@ -1,0 +1,96 @@
+// Native autograd tape product rules: d sum(x*w) uses the other input and
+// d sum(x@w) is (ones@w.T, x.T@ones), not all ones. Forward inputs are saved
+// for the backward pass, matching the C runtime's FC128.
+// Expected: PASS
+//@ backends: run,ccompile,emit,nat
+
+use tensor;
+
+fn v2(a: i64, b: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(a);
+    v.push(b);
+    return v;
+}
+
+fn mat(a: f64, b: f64, c: f64, d: f64) -> Tensor {
+    val t = zeros(v2(2, 2));
+    set(t, v2(0, 0), a);
+    set(t, v2(0, 1), b);
+    set(t, v2(1, 0), c);
+    set(t, v2(1, 1), d);
+    return t;
+}
+
+fn same(a: Tensor, b: Tensor) -> bool {
+    var i: i64 = 0;
+    while i < 2 {
+        var j: i64 = 0;
+        while j < 2 {
+            var d: f64 = get(a, v2(i, j)) - get(b, v2(i, j));
+            if d < 0.0 {
+                d = 0.0 - d;
+            }
+            if d > 0.000000000001 {
+                return false;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn main() -> i64 {
+    val x0 = mat(1.5, -2.0, 0.25, 3.0);
+    val w0 = mat(0.5, 1.0, -1.5, 2.0);
+    val x = clone(x0);
+    val w = clone(w0);
+    // Reading the tape length keeps this block on the runtime tape.
+    grad(x) {
+        val before = p_ag_tape_len();
+        val loss = sum(mul(x, w));
+        backward(loss);
+    }
+    val mul_gx = p_grad_get(x);
+    val mul_gw = p_grad_get(w);
+    val mul_ok: bool = same(mul_gx, w0) && same(mul_gw, x0);
+
+    val a = clone(x0);
+    val b = clone(w0);
+    grad(a) {
+        val before = p_ag_tape_len();
+        val loss = sum(matmul(a, b));
+        backward(loss);
+    }
+    val da = mat(1.5, 0.5, 1.5, 0.5);
+    val db = mat(1.75, 1.75, 1.0, 1.0);
+    val mm_ga = p_grad_get(a);
+    val mm_gb = p_grad_get(b);
+    val mm_ok: bool = same(mm_ga, da) && same(mm_gb, db);
+
+    val mixed_x = clone(x0);
+    val mixed_w = clone(w0);
+    grad(mixed_x) {
+        val before = p_ag_tape_len();
+        val loss = sum(add(mixed_x, mul(mixed_x, mixed_w)));
+        backward(loss);
+    }
+    val mixed_gx = p_grad_get(mixed_x);
+    val mixed_gw = p_grad_get(mixed_w);
+    val mixed_dx = add(w0, ones(v2(2, 2)));
+    val mixed_ok: bool = same(mixed_gx, mixed_dx) && same(mixed_gw, x0);
+
+    if mul_ok && mm_ok && mixed_ok {
+        println("PASS");
+        return 0;
+    }
+    println("FAIL native tape product gradients");
+    println("mul gx " + to_str(mul_gx) + " expected " + to_str(w0));
+    println("mul gw " + to_str(mul_gw) + " expected " + to_str(x0));
+    println("matmul ga " + to_str(mm_ga) + " expected " + to_str(da));
+    println("matmul gb " + to_str(mm_gb) + " expected " + to_str(db));
+    println("mixed gx " + to_str(mixed_gx) + " expected " + to_str(mixed_dx));
+    println("mixed gw " + to_str(mixed_gw) + " expected " + to_str(x0));
+    return 1;
+}

@@ -976,10 +976,11 @@ pub fn pert_tensor_to_json(t: i64) -> str {
 
 // ─── Autograd ───────────────────────────────────────────────────────────
 //
-// A tape entry is 8 slots: [0] op (1 add, 2 sub, 3 mul, 4 matmul, 5 scale,
+// A tape entry is 10 slots: [0] op (1 add, 2 sub, 3 mul, 4 matmul, 5 scale,
 // 6 relu, 7 sigmoid, 8 sum, 9 mean)  [8] result (0 for a scalar)  [16] a
 // [24] b  [32] scalar (f64 bits)  [40] saved values  [48] their count
-// [56] 1 when the saved values are the input's (checkpoint mode).
+// [56] 1 when activation values are the input's (checkpoint mode), [64]
+// the second input's saved values for mul/matmul, [72] their count.
 
 fn pet_tape() -> i64 {
     if pet_ag_tape == 0 {
@@ -989,12 +990,12 @@ fn pet_tape() -> i64 {
 }
 
 fn pet_tape_len() -> i64 {
-    return pet_arr_len(pet_tape()) / 8;
+    return pet_arr_len(pet_tape()) / 10;
 }
 
 /// The address of entry i.
 fn pet_tape_entry(i: i64) -> i64 {
-    return pet_ld(pet_tape()) + i * 64;
+    return pet_ld(pet_tape()) + i * 80;
 }
 
 /// Records an op when the tape is on; the entry's address (0 when off).
@@ -1011,7 +1012,18 @@ fn pet_ag_record(op: i64, result: i64, a: i64, b: i64, s: f64) -> i64 {
     pet_arr_push(tape, 0);
     pet_arr_push(tape, 0);
     pet_arr_push(tape, 0);
-    return pet_tape_entry(pet_tape_len() - 1);
+    pet_arr_push(tape, 0);
+    pet_arr_push(tape, 0);
+    var e: i64 = pet_tape_entry(pet_tape_len() - 1);
+    // Product rules read the values from the forward pass, not values a
+    // later in-place operation may have changed (the C runtime's FC128).
+    if op == 3 || op == 4 {
+        pet_st(e + 40, pet_copy_data(a));
+        pet_st(e + 48, pet_t_len(a));
+        pet_st(e + 64, pet_copy_data(b));
+        pet_st(e + 72, pet_t_len(b));
+    }
+    return e;
 }
 
 fn pet_grads_init() {
@@ -1121,6 +1133,77 @@ fn pet_activation_grad(e: i64, g: i64) -> i64 {
     return r;
 }
 
+/// d(a*b) for one input, using the other input's forward values.
+fn pet_mul_grad(e: i64, g: i64, a: i64, b: i64, for_a: bool) -> i64 {
+    var like: i64 = b;
+    var saved: i64 = pet_ld(e + 40);
+    var ns: i64 = pet_ld(e + 48);
+    if for_a {
+        like = a;
+        saved = pet_ld(e + 64);
+        ns = pet_ld(e + 72);
+    }
+    var r: i64 = pet_t_shaped_like(like, pet_t_len(like));
+    var n: i64 = pet_t_len(r);
+    if pet_t_len(g) < n {
+        n = pet_t_len(g);
+    }
+    if ns < n {
+        n = ns;
+    }
+    var i: i64 = 0;
+    while i < n {
+        pet_t_put(r, i, pet_t_at(g, i) * pet_ldf(saved + i * 8));
+        i = i + 1;
+    }
+    return r;
+}
+
+/// d(a@b) for one input, using both inputs' forward values.
+fn pet_matmul_grad(e: i64, g: i64, a: i64, b: i64, for_a: bool) -> i64 {
+    var m: i64 = pet_t_dim(a, 0);
+    var k: i64 = pet_t_dim(a, 1);
+    var n: i64 = pet_t_dim(b, 1);
+    if for_a {
+        var da: i64 = pet_t_shaped_like(a, pet_t_len(a));
+        var saved_b: i64 = pet_ld(e + 64);
+        var row: i64 = 0;
+        while row < m {
+            var col: i64 = 0;
+            while col < k {
+                var s: f64 = 0.0;
+                var j: i64 = 0;
+                while j < n {
+                    s = s + pet_t_at(g, row * n + j) * pet_ldf(saved_b + (col * n + j) * 8);
+                    j = j + 1;
+                }
+                pet_t_put(da, row * k + col, s);
+                col = col + 1;
+            }
+            row = row + 1;
+        }
+        return da;
+    }
+    var db: i64 = pet_t_shaped_like(b, pet_t_len(b));
+    var saved_a: i64 = pet_ld(e + 40);
+    var row: i64 = 0;
+    while row < k {
+        var col: i64 = 0;
+        while col < n {
+            var s: f64 = 0.0;
+            var i: i64 = 0;
+            while i < m {
+                s = s + pet_ldf(saved_a + (i * k + row) * 8) * pet_t_at(g, i * n + col);
+                i = i + 1;
+            }
+            pet_t_put(db, row * n + col, s);
+            col = col + 1;
+        }
+        row = row + 1;
+    }
+    return db;
+}
+
 /// grad(x) { ... }: a new tape, no gradients.
 pub fn pert_autograd_begin() {
     pet_ag_on = 1;
@@ -1186,15 +1269,18 @@ pub fn pert_autograd_backward(loss: i64) {
         var found: i64 = pet_grad_find(res);
         if found != 0 {
             var g: i64 = pet_t_clone(found);
-            if op == 1 || op == 3 {
+            if op == 1 {
                 pet_grad_accum(a, g);
                 pet_grad_accum(b, g);
             } else if op == 2 {
                 pet_grad_accum(a, g);
                 pet_grad_accum(b, pet_t_times(g, -1.0));
+            } else if op == 3 {
+                pet_grad_accum(a, pet_mul_grad(e, g, a, b, true));
+                pet_grad_accum(b, pet_mul_grad(e, g, a, b, false));
             } else if op == 4 {
-                pet_grad_accum(a, pet_t_filled_like(a, 1.0));
-                pet_grad_accum(b, pet_t_filled_like(b, 1.0));
+                pet_grad_accum(a, pet_matmul_grad(e, g, a, b, true));
+                pet_grad_accum(b, pet_matmul_grad(e, g, a, b, false));
             } else if op == 5 {
                 pet_grad_accum(a, pet_t_times(g, pet_f(pet_ld(e + 32))));
             } else if op == 6 || op == 7 {
