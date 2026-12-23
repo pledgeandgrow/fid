@@ -655,12 +655,26 @@ subject roadmaps.
       .github/workflows/verify-nightly.yml; scripts/ci-wiring-check.sh: every
       gate is wired. Left: the first nightly run after a push, then [x].
 
-- [ ] OM92. Differential fuzzing covers optimized C output (L).
+- [~] OM92. Differential fuzzing covers optimized C output (L).
       Today: fuzzing exists elsewhere, but optimized/unoptimized C-output
       equivalence is not continuously fuzzed.
       Done when: generated or mutated programs compare whole versus optimized
       C behavior for a fixed large seed corpus, minimize failures, and file
       miscompile rows with reproducing pass modes.
+      Dec 23: `scripts/fuzz/end_om92_c_fuzz.py` gives each deterministic
+      `gen_programs` seed a whole-C reference and an `--iropt` lane with the
+      same pruning and C optimization settings, compares stdout and exit
+      status, and retains build/program results for every difference. It can
+      rerun named `FID_IROPT_OFF` modes to identify passes that mask a failure
+      and shrink the program while preserving both sides' original results.
+      Findings keep source, commands, per-mode logs, a JSON manifest, pass
+      attribution and the optional reduced repro.
+      `scripts/fuzz/test_end_om92_c_fuzz.py`: 6/6 offline tests pass;
+      `py_compile` and `git diff --check` pass. There is no real corpus result
+      yet: this host has no zig, gcc or clang on PATH, which the driver now
+      rejects up front rather than reporting every seed as invalid. Left: run
+      fixed large plain/rich corpora with a C toolchain, triage and file any
+      findings with their reproducing pass modes, and keep the reduced cases.
 
 - [ ] OM93. Every optimization has a proof or validator story (L).
       Today: some native passes have translation validation, rules or SMT
