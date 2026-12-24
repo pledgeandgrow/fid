@@ -53,21 +53,17 @@ fn iw_bytes(b: &mut AwBuf, v: Vec<i64>) {
     }
 }
 
-/// SP13: reads what iw_bytes wrote; a length past the end of the buffer
-/// sets r.ok false (a damaged cache file, not a huge allocation).
-fn ir_bytes(r: &mut ArBuf) -> Vec<i64> {
+/// SP13/MM53: open a byte buffer as a bounded view into its parent artifact.
+/// The parent advances past the record, but no payload Vec is materialized.
+fn ir_byte_reader(r: &mut ArBuf) -> ArBuf {
     var n: i64 = ar_i64(r);
-    var v: Vec<i64> = Vec::new();
-    if !r.ok || n < 0 || n > r.v.len() {
+    if !r.ok || n < 0 || r.pos > r.end || n > r.end - r.pos {
         r.ok = false;
-        return v;
+        return arbuf_poisoned(r.v);
     }
-    var i: i64 = 0;
-    while i < n {
-        v.push(ar_u8(r));
-        i = i + 1;
-    }
-    return v;
+    var out: ArBuf = arbuf_bounded(r.v, r.pos, n);
+    r.pos = r.pos + n;
+    return out;
 }
 
 pub fn iw_irtype(b: &mut AwBuf, t: IrType) {
@@ -140,6 +136,7 @@ pub fn iw_irtype(b: &mut AwBuf, t: IrType) {
         }
     }
 }
+
 fn ir_irtype_uninterned(r: &mut ArBuf) -> IrType {
     var t: i64 = ar_i64(r);
     if t == 0 {
@@ -1169,6 +1166,21 @@ pub fn iw_irfunc(b: &mut AwBuf, f: IrFunction) {
     // OM128 (ver 6): generic-instance provenance.
     aw_str(b, f.generic_origin);
     aw_str(b, f.generic_args);
+    // EV30 (ver 7): source proof plus its lowering-time CFG witnesses.
+    aw_i64(b, f.independent_loops.len());
+    i = 0;
+    while i < f.independent_loops.len() {
+        var fact: IrIndependentLoop = f.independent_loops.get(i);
+        aw_i64(b, fact.proof_version);
+        aw_i64(b, fact.source_line);
+        aw_i64(b, fact.condition_block);
+        aw_i64(b, fact.body_block);
+        aw_i64(b, fact.increment_block);
+        aw_i64(b, fact.exit_block);
+        i = i + 1;
+    }
+    // EV18 (ver 8): preserve the redundant channel's pipeline selection.
+    iw_bool(b, f.skip_function_passes);
 }
 
 /// Deserialize an IrFunction; r.ok is false on any truncation/desync.
@@ -1261,6 +1273,14 @@ pub fn ir_irfunc(r: &mut ArBuf) -> IrFunction {
     }
     f.generic_origin = ar_str(r);
     f.generic_args = ar_str(r);
+    n = ar_i64(r);
+    i = 0;
+    while i < n && r.ok {
+        f.independent_loops.push(IrIndependentLoop_new(ar_i64(r), ar_i64(r), ar_i64(r),
+            ar_i64(r), ar_i64(r), ar_i64(r)));
+        i = i + 1;
+    }
+    f.skip_function_passes = ir_bool(r);
     return f;
 }
 
@@ -1480,7 +1500,7 @@ fn irc_rentry(r: &mut ArBuf) -> IrcEntry {
     var name: str = ar_str(r);
     var len: i64 = ar_i64(r);
     var e: IrcEntry = IrcEntry_new(key, name, Vec::new());
-    if !r.ok || !irc_slice_valid(r.v.len(), r.pos, len) {
+    if !r.ok || !irc_slice_valid(r.end, r.pos, len) {
         r.ok = false;
         return e;
     }
@@ -1642,16 +1662,50 @@ pub fn irc_lookup(key: i64, name: str) -> Vec<i64> {
     return irc_entry_copy_payload(&e);
 }
 
+/// MM53/MM54: return a bounded reader over the cached record itself. File hits
+/// share g_irc_buf; in-memory hits share their owned Vec. No outer payload copy
+/// is made, and a miss is a poisoned reader rather than an ambiguous empty Vec.
+pub fn irc_lookup_reader(key: i64, name: str) -> ArBuf {
+    var at: i64 = HashMap_get_i(g_irc_ix, key);
+    if at == 0 {
+        return arbuf_poisoned(Vec::new());
+    }
+    var e: IrcEntry = g_irc_old.get(at - 1);
+    if e.name != name {
+        return arbuf_poisoned(Vec::new());
+    }
+    g_irc_new.push(e);
+    g_irc_hits = g_irc_hits + 1;
+    // Representation-only A/B fallback for MM57 measurements and regression
+    // isolation. It retains the old per-hit payload copy without changing the
+    // cache format, key, hit accounting or decoded bytes.
+    if env_or_empty("FID_IRCACHE_BORROW") == "0" {
+        return arbuf_new(irc_entry_copy_payload(&e));
+    }
+    if e.off == -1 {
+        return arbuf_new(e.bytes);
+    }
+    return arbuf_bounded(g_irc_buf, e.off, e.len);
+}
+
 /// Record a just-lowered function for the finish write. `spawned` holds
 /// the functions its body-lower synthesized (__own_drop/dup_N and friends):
-/// on a later hit they are replayed back into the module too.
-pub fn irc_record(key: i64, f: IrFunction, spawned: Vec<IrFunction>, types: Vec<Type>) {
+/// on a later hit they are replayed back into the module too. `strings` is
+/// the ordered list of module string constants that lowering actually added.
+pub fn irc_record(key: i64, f: IrFunction, spawned: Vec<IrFunction>, types: Vec<Type>,
+        strings: Vec<str>) {
     var b: AwBuf = awbuf_new();
     aw_i64(&mut b, types.len());
     var ti: i64 = 0;
     while ti < types.len() {
         aw_type(&mut b, types.get(ti));
         ti = ti + 1;
+    }
+    aw_i64(&mut b, strings.len());
+    var stri: i64 = 0;
+    while stri < strings.len() {
+        aw_str(&mut b, strings.get(stri));
+        stri = stri + 1;
     }
     aw_i64(&mut b, spawned.len());
     var i: i64 = 0;
@@ -1668,16 +1722,13 @@ pub fn irc_record(key: i64, f: IrFunction, spawned: Vec<IrFunction>, types: Vec<
     g_irc_new.push(IrcEntry_new(key, f.name, awbuf_bytes(&b)));
 }
 
-/// Re-intern the string constants a fresh lower would have registered.
-/// (Lowerer interns ConstStr operands at emit; Panic/Asm strings stay
-/// inside their insts and are not interned.)
+/// Recreate module globals a fresh lower would have registered. String
+/// interning is replayed from the record's ordered additions instead: not
+/// every ConstStr is interned by fresh lowering (spawn names are not).
 pub fn irc_reintern(module: &mut IrModule, f: IrFunction) {
     var i: i64 = 0;
     while i < f.insts.len() {
         match f.insts.get(i).inst {
-            Inst::ConstStr(s) => {
-                var _l: str = IrModule_intern_string(module, s);
-            }
             Inst::GlobalAddr(gname, _) => {
                 // Lowerer_make_fn_env creates this module global as a side
                 // effect of lowering a capture-less function value. A cache
@@ -1689,7 +1740,9 @@ pub fn irc_reintern(module: &mut IrModule, f: IrFunction) {
                     zeros.push(Expr::IntLit(0));
                     zeros.push(Expr::IntLit(0));
                     zeros.push(Expr::IntLit(0));
-                    module.globals.push(GlobalEntry_new(gname, IrType::Array(Box::new(IrType::I64), 4), Expr::ArrayLit(Box::new(Type::I64), zeros)));
+                    module.globals.push(GlobalEntry_new(gname,
+                        IrType::Array(Box::new(IrType::I64), 4),
+                        Expr::ArrayLit(Box::new(Type::I64), zeros)));
                 }
             }
             _ => {
@@ -1712,14 +1765,29 @@ pub fn irc_replay(r: &mut ArBuf, module: &mut IrModule, l: &mut Lowerer) -> IrFu
         }
         ti = ti + 1;
     }
+    // CACHE_IR_VERSION 5: the exact ordered module-string additions made by
+    // the fresh lower. Scanning ConstStr here would incorrectly intern
+    // synthetic task names and retain otherwise unreachable workers.
+    var nstr: i64 = ar_i64(r);
+    var stri: i64 = 0;
+    while stri < nstr {
+        var interned: str = ar_str(r);
+        if !r.ok {
+            return IrFunction_new("", IrType::Void);
+        }
+        var _label: str = IrModule_intern_string(module, interned);
+        stri = stri + 1;
+    }
     var nsp: i64 = ar_i64(r);
     var i: i64 = 0;
     while i < nsp {
         var nm: str = ar_str(r);
-        var sb: Vec<i64> = ir_bytes(r);
-        var sr: ArBuf = arbuf_new(sb);
+        var sr: ArBuf = ir_byte_reader(r);
+        if !arbuf_ok(&sr) {
+            return IrFunction_new("", IrType::Void);
+        }
         var sf: IrFunction = ir_irfunc(&mut sr);
-        if !sr.ok {
+        if !arbuf_done(&sr) {
             r.ok = false;
             return sf;
         }
@@ -1727,10 +1795,12 @@ pub fn irc_replay(r: &mut ArBuf, module: &mut IrModule, l: &mut Lowerer) -> IrFu
         IrModule_add_function(module, sf);
         i = i + 1;
     }
-    var mb: Vec<i64> = ir_bytes(r);
-    var mr: ArBuf = arbuf_new(mb);
+    var mr: ArBuf = ir_byte_reader(r);
+    if !arbuf_ok(&mr) {
+        return IrFunction_new("", IrType::Void);
+    }
     var f: IrFunction = ir_irfunc(&mut mr);
-    if !mr.ok {
+    if !arbuf_done(&mr) {
         r.ok = false;
     }
     return f;
@@ -1820,7 +1890,8 @@ pub struct MecEntry {
     pub delta: Vec<i64>,
 }
 
-pub fn MecEntry_new(key: i64, name_h: i64, post: i64, c1: i64, c2: i64, c3: i64, delta: Vec<i64>) -> MecEntry {
+pub fn MecEntry_new(key: i64, name_h: i64, post: i64, c1: i64, c2: i64, c3: i64,
+        delta: Vec<i64>) -> MecEntry {
     return MecEntry {
         key: key, name_h: name_h, post: post, c1: c1, c2: c2, c3: c3, delta: delta
     };
@@ -2209,7 +2280,8 @@ fn mh_inst(h0: i64, x: Inst) -> i64 {
             h = mh_effects(mh_ty(mh_vec(mh_s(mec_mix(h, 18), n), args), ty), fx);
         }
         Inst::CallPtr(p, args, ty, fx, tail) => {
-            h = mec_mix(mh_effects(mh_ty(mh_vec(mec_mix(mec_mix(h, 19), p), args), ty), fx), mec_b(tail));
+            h = mec_mix(mh_effects(mh_ty(mh_vec(mec_mix(mec_mix(h, 19), p), args), ty), fx),
+                mec_b(tail));
         }
         Inst::DynCall(t, m, args, ty, fx) => {
             h = mh_effects(mh_ty(mh_vec(mh_s(mh_s(mec_mix(h, 20), t), m), args), ty), fx);
@@ -2320,7 +2392,8 @@ pub fn mec_fn_hash(f: IrFunction) -> i64 {
     }
     h = mh_vec(h, f.inst_at);
     h = mh_effects(h, f.effects);
-    h = mec_mix(mec_mix(mec_mix(mec_mix(h, f.next_value), f.next_block), f.current_block_idx), f.entry);
+    h = mec_mix(mec_mix(mec_mix(mec_mix(h, f.next_value), f.next_block), f.current_block_idx),
+        f.entry);
     h = mh_strvids(h, f.locals);
     h = mec_mix(mec_mix(h, mec_b(f.is_interrupt)), f.interrupt_vector);
     h = mh_strvids(h, f.persist_vars);
@@ -2330,7 +2403,8 @@ pub fn mec_fn_hash(f: IrFunction) -> i64 {
         h = mh_s(mec_mix(h, f.drop_locals.get(i).id), f.drop_locals.get(i).name);
         i = i + 1;
     }
-    h = mec_mix(mec_mix(mec_mix(h, mec_b(f.is_wrapping)), mec_b(f.is_deterministic)), mec_b(f.is_crashfree));
+    h = mec_mix(mec_mix(mec_mix(h, mec_b(f.is_wrapping)), mec_b(f.is_deterministic)),
+        mec_b(f.is_crashfree));
     h = mh_optu64(h, f.gas_limit);
     h = mec_mix(mec_mix(mec_mix(h, mec_b(f.is_no_alloc)), mec_b(f.is_medical)), mec_b(f.is_kernel));
     h = mec_mix(mh_vec(h, f.workgroup_size), mec_b(f.is_simd));
@@ -2340,10 +2414,24 @@ pub fn mec_fn_hash(f: IrFunction) -> i64 {
         h = mec_mix(mec_mix(h, f.zeroize_locals.get(i).id), f.zeroize_locals.get(i).val);
         i = i + 1;
     }
-    h = mec_mix(mec_mix(mec_mix(h, mec_b(f.internal_conv)), mec_b(f.is_constant_time)), mec_b(f.has_secret));
+    h = mec_mix(mec_mix(mec_mix(h, mec_b(f.internal_conv)), mec_b(f.is_constant_time)),
+        mec_b(f.has_secret));
     h = mh_vec(h, f.secret_values);
     h = mh_strvids(h, f.dbg_locals);
     h = mh_s(mh_s(h, f.generic_origin), f.generic_args);
+    h = mec_mix(h, f.independent_loops.len());
+    i = 0;
+    while i < f.independent_loops.len() {
+        var fact: IrIndependentLoop = f.independent_loops.get(i);
+        h = mec_mix(h, fact.proof_version);
+        h = mec_mix(h, fact.source_line);
+        h = mec_mix(h, fact.condition_block);
+        h = mec_mix(h, fact.body_block);
+        h = mec_mix(h, fact.increment_block);
+        h = mec_mix(h, fact.exit_block);
+        i = i + 1;
+    }
+    h = mec_mix(h, mec_b(f.skip_function_passes));
     return h;
 }
 
@@ -2396,7 +2484,7 @@ fn mec_path() -> str {
 /// per-word Vec ar_i64 builds.
 @wrapping
 fn mec_rd(r: &mut ArBuf) -> i64 {
-    if r.pos < 0 || r.pos + 8 > r.v.len() {
+    if !r.ok || r.pos < 0 || r.pos > r.end || r.end - r.pos < 8 {
         r.ok = false;
         return 0;
     }
@@ -2448,7 +2536,7 @@ fn mec_rentry(r: &mut ArBuf) -> MecEntry {
     var c3: i64 = mec_rd(r);
     var n: i64 = mec_rd(r);
     var delta: Vec<i64> = Vec::new();
-    if !r.ok || n < 0 || r.pos + n > r.v.len() {
+    if !r.ok || n < 0 || r.pos > r.end || n > r.end - r.pos {
         r.ok = false;
         return MecEntry_new(0, 0, 0, 0, 0, 0, delta);
     }
@@ -2523,7 +2611,9 @@ pub fn mec_pass_begin() {
 pub fn mec_pass_end(name: str) {
     var st: str = env_or_empty("FID_MECACHE_STATS");
     if str_len(st) > 0 && st != "0" {
-        p_eprint_str("[mecache] " + name + ": " + int_to_str(g_mec_pass_hits) + " hits, " + int_to_str(g_mec_pass_misses) + " misses, " + int_to_str(g_mec_pass_kept) + " recorded\n");
+        p_eprint_str("[mecache] " + name + ": " + int_to_str(g_mec_pass_hits) + " hits, "
+            + int_to_str(g_mec_pass_misses) + " misses, " + int_to_str(g_mec_pass_kept)
+            + " recorded\n");
     }
 }
 
@@ -2574,7 +2664,7 @@ pub fn mec_log_block(bi: i64) {
 fn mec_rvec(r: &mut ArBuf) -> Vec<i64> {
     var v: Vec<i64> = Vec::new();
     var n: i64 = ar_i64(r);
-    if !r.ok || n < 0 || n > r.v.len() {
+    if !r.ok || n < 0 || r.pos > r.end || n > (r.end - r.pos) / 8 {
         r.ok = false;
         return v;
     }
@@ -2647,7 +2737,8 @@ fn mec_delta(f: &IrFunction, pre_len: i64) -> Vec<i64> {
             var vid: i64 = ids2.get(k2);
             if vid >= 0 && vid < f.inst_at.len() {
                 var vat: i64 = f.inst_at.get(vid) - 1;
-                if vat >= pre_len && vat < f.insts.len() && mark.get(vat) == 0 && f.insts.get(vat).id == vid {
+                if vat >= pre_len && vat < f.insts.len() && mark.get(vat) == 0
+                        && f.insts.get(vat).id == vid {
                     mark.set(vat, 1);
                     pos.push(vat);
                 }
@@ -2828,7 +2919,8 @@ fn mec_apply(f: &mut IrFunction, delta: Vec<i64>) -> bool {
         i = 0;
         while i < mids.len() {
             while f.value_metas.len() <= mids.get(i) {
-                f.value_metas.push(ValueIdMeta_new(f.value_metas.len(), ValueMeta_new(IrType::Void)));
+                f.value_metas.push(ValueIdMeta_new(f.value_metas.len(),
+                    ValueMeta_new(IrType::Void)));
             }
             f.value_metas.set(mids.get(i), ValueIdMeta_new(mids.get(i), mts.get(i)));
             i = i + 1;
@@ -2869,7 +2961,8 @@ pub fn mec_apply_at(at: i64, f: &mut IrFunction) -> bool {
 /// is now `f`; `changed` as the pass reported (when it reported nothing
 /// the caller keeps `pre`). Records the entry when its replay gives `f`
 /// exactly; returns f's hash.
-pub fn mec_note(key: i64, pre: IrFunction, pre_h: i64, f: IrFunction, changed: bool, c1: i64, c2: i64, c3: i64) -> i64 {
+pub fn mec_note(key: i64, pre: IrFunction, pre_h: i64, f: IrFunction, changed: bool, c1: i64,
+        c2: i64, c3: i64) -> i64 {
     g_mec_pass_misses = g_mec_pass_misses + 1;
     if !changed {
         g_mec_new.push(MecEntry_new(key, hash_source(f.name), pre_h, c1, c2, c3, Vec::new()));
@@ -3082,7 +3175,8 @@ pub struct ImcEntry {
     pub bytes: Vec<i64>,
 }
 
-pub fn ImcEntry_new(key: i64, name_h: i64, post: i64, same: i64, off: i64, len: i64, chk: i64, bytes: Vec<i64>) -> ImcEntry {
+pub fn ImcEntry_new(key: i64, name_h: i64, post: i64, same: i64, off: i64, len: i64, chk: i64,
+        bytes: Vec<i64>) -> ImcEntry {
     return ImcEntry {
         key: key, name_h: name_h, post: post, same: same, off: off, len: len, chk: chk, bytes: bytes
     };
@@ -3093,13 +3187,13 @@ var g_imc_state: i64 = 0;
 var g_imc_path: str = "";
 /// The file as read (or as this process last wrote it): the old entries'
 /// bytes stay in it until a hit reads them.
-var g_imc_buf: Vec<i64> = Vec::new();
-var g_imc_old: Vec<ImcEntry> = Vec::new();
-var g_imc_used: Vec<i64> = Vec::new();
-var g_imc_ix: i64 = 0;
-var g_imc_new: Vec<ImcEntry> = Vec::new();
+pub var g_imc_buf: Vec<i64> = Vec::new();
+pub var g_imc_old: Vec<ImcEntry> = Vec::new();
+pub var g_imc_used: Vec<i64> = Vec::new();
+pub var g_imc_ix: i64 = 0;
+pub var g_imc_new: Vec<ImcEntry> = Vec::new();
 /// This build's counts (imc_begin resets them).
-var g_imc_hits: i64 = 0;
+pub var g_imc_hits: i64 = 0;
 var g_imc_misses: i64 = 0;
 var g_imc_kept: i64 = 0;
 var g_imc_rec_bytes: i64 = 0;
@@ -3203,7 +3297,8 @@ fn imc_path() -> str {
 }
 
 /// The check word of an entry whose bytes are data[off .. off + len].
-fn imc_check_of(key: i64, name_h: i64, post: i64, same: i64, len: i64, data: &Vec<i64>, off: i64) -> i64 {
+fn imc_check_of(key: i64, name_h: i64, post: i64, same: i64, len: i64, data: &Vec<i64>,
+        off: i64) -> i64 {
     var h: i64 = mec_mix(mec_mix(mec_mix(IMC_MAGIC, key), name_h), post);
     h = mec_mix(mec_mix(h, same), len);
     var i: i64 = 0;
@@ -3238,7 +3333,7 @@ fn imc_parse(vb: Vec<i64>) {
         var post: i64 = mec_rd(&mut r);
         var same: i64 = mec_rd(&mut r);
         var len: i64 = mec_rd(&mut r);
-        if !r.ok || len < 0 || r.pos + len + 8 > vb.len() {
+        if !r.ok || len < 0 || r.pos > r.end || r.end - r.pos < 8 || len > r.end - r.pos - 8 {
             return;
         }
         var off: i64 = r.pos;
@@ -3338,22 +3433,32 @@ pub fn imc_nokey_note(name: str) {
 
 /// The function entry `at` recorded (named `name`), when its bytes are
 /// whole: None when they are not (a damaged file), and the caller runs the
-/// passes. Marks the entry used.
+/// passes. Marks the entry used. File entries decode through a bounded view;
+/// fresh owned entries remain reusable in a long-lived process too.
 pub fn imc_take(at: i64, name: str) -> OptIrFunction {
     var e: ImcEntry = g_imc_old.get(at - 1);
-    if e.same == 1 || e.off < 0 || e.len <= 0 || e.off + e.len > g_imc_buf.len() {
+    if e.same == 1 || e.len <= 0 {
         return OptIrFunction::None;
     }
-    var buf: Vec<i64> = g_imc_buf;
-    if imc_check_of(e.key, e.name_h, e.post, e.same, e.len, &buf, e.off) != e.chk {
-        return OptIrFunction::None;
+    var r: ArBuf = arbuf_poisoned(Vec::new());
+    if e.off == -1 {
+        if e.len != e.bytes.len() || imc_check_of(e.key, e.name_h, e.post, e.same, e.len, &e.bytes,
+                0) != e.chk {
+            return OptIrFunction::None;
+        }
+        r = arbuf_new(e.bytes);
+    } else {
+        if e.off < 0 || e.off > g_imc_buf.len() || e.len > g_imc_buf.len() - e.off
+                || imc_check_of(e.key, e.name_h, e.post, e.same, e.len, &g_imc_buf,
+                e.off) != e.chk {
+            return OptIrFunction::None;
+        }
+        r = arbuf_bounded(g_imc_buf, e.off, e.len);
     }
-    var r: ArBuf = arbuf_new(buf);
-    r.pos = e.off;
     var g: IrFunction = ir_irfunc(&mut r);
     // (the key holds the function's IR before the passes, its name too;
     // `name` was checked by imc_lookup)
-    if !r.ok || r.pos != e.off + e.len {
+    if !arbuf_done(&r) {
         return OptIrFunction::None;
     }
     imc_use(at);
@@ -3369,7 +3474,8 @@ pub fn imc_note(key: i64, name: str, pre_h: i64, f: IrFunction, changed: bool) -
     var nh: i64 = hash_source(name);
     var none: Vec<i64> = Vec::new();
     if !changed {
-        g_imc_new.push(ImcEntry_new(key, nh, pre_h, 1, 0 - 1, 0, imc_check_of(key, nh, pre_h, 1, 0, &none, 0), Vec::new()));
+        g_imc_new.push(ImcEntry_new(key, nh, pre_h, 1, 0 - 1, 0,
+            imc_check_of(key, nh, pre_h, 1, 0, &none, 0), Vec::new()));
         g_imc_kept = g_imc_kept + 1;
         return pre_h;
     }
@@ -3443,7 +3549,9 @@ pub fn imc_finish() {
     }
     var st: str = env_or_empty("FID_IROCACHE_STATS");
     if str_len(st) > 0 && st != "0" {
-        p_eprint_str("[irocache] " + int_to_str(g_imc_hits) + " hits, " + int_to_str(g_imc_misses) + " misses, " + int_to_str(g_imc_kept) + " recorded, " + int_to_str(g_imc_nokey) + " unkeyed, " + int_to_str(g_imc_bad) + " mismatches\n");
+        p_eprint_str("[irocache] " + int_to_str(g_imc_hits) + " hits, " + int_to_str(g_imc_misses)
+            + " misses, " + int_to_str(g_imc_kept) + " recorded, " + int_to_str(g_imc_nokey)
+            + " unkeyed, " + int_to_str(g_imc_bad) + " mismatches\n");
         // CB3: which functions went through the mid-end again (the line
         // above stays the first [irocache] line: scripts read it)
         if g_imc_ran.len() > 0 {
@@ -3527,8 +3635,8 @@ pub fn imc_finish() {
     // big memo: a Vec<i64> of bytes costs 8 bytes of memory per byte, so the
     // one-shot buffer above out-of-memory's at compiler scale. Stream instead:
     // small fixed fields plus small entries through a bounded scratch, big new
-    // entries appended whole. Entries written this way are not re-parsed, so a
-    // process that compiles again only reuses what the file held at the start.
+    // entries appended whole. Old entries stay backed by the input buffer and
+    // fresh entries retain their owned bytes; imc_take replays either form.
     var hdr: Vec<i64> = Vec::new();
     imc_le(&mut hdr, IMC_MAGIC);
     imc_le(&mut hdr, IMC_VERSION);
@@ -3613,7 +3721,7 @@ fn imc_flush(path: str, v: &mut Vec<i64>) {
 // tables are written as they are and re-indexed on reading.
 
 pub const IR_FILE_MAGIC: i64 = 0x31524946;
-pub const IR_FILE_VERSION: i64 = 6;  // 2: has_secret; 3: secret_values; 4: TryUnwrap removed; 5: typed C callback adapters; 6: generic provenance
+pub const IR_FILE_VERSION: i64 = 8;  // 2: has_secret; 3: secret_values; 4: TryUnwrap removed; 5: typed C callback adapters; 6: generic provenance; 7: independent-loop facts; 8: per-function pass diversity
 
 /// The serialized module (with the target it was lowered for).
 pub fn ir_module_bytes(m: &IrModule, target: str) -> Vec<i64> {
@@ -3769,11 +3877,13 @@ pub fn ir_module_load(path: str) -> IrModuleLoad {
     }
     var r: ArBuf = arbuf_new(vb);
     if ar_i64(&mut r) != IR_FILE_MAGIC {
-        return ir_load_fail(path + " is not a saved IR module (`fid emit <file> --save-ir <f>` writes one)");
+        return ir_load_fail(path
+            + " is not a saved IR module (`fid emit <file> --save-ir <f>` writes one)");
     }
     var ver: i64 = ar_i64(&mut r);
     if ver != IR_FILE_VERSION {
-        return ir_load_fail(path + " is IR file version " + int_to_str(ver) + "; this fid reads version " + int_to_str(IR_FILE_VERSION));
+        return ir_load_fail(path + " is IR file version " + int_to_str(ver)
+            + "; this fid reads version " + int_to_str(IR_FILE_VERSION));
     }
     var target: str = ar_str(&mut r);
     var m: IrModule = IrModule_new();
@@ -4008,7 +4118,8 @@ fn irf_push_all(dst: &mut Vec<i64>, src: &Vec<i64>) {
 /// Statements into `out`: `count` of them, if/else up to `depth` deep,
 /// a loop only when not inside one, heap reads and writes when `mem`,
 /// calls to fz_h0..fz_h<ncall - 1>.
-fn irf_gen_list(s: &mut Vec<i64>, out: &mut Vec<i64>, count: i64, depth: i64, in_loop: bool, mem: bool, ncall: i64) {
+fn irf_gen_list(s: &mut Vec<i64>, out: &mut Vec<i64>, count: i64, depth: i64, in_loop: bool,
+        mem: bool, ncall: i64) {
     var c: i64 = 0;
     while c < count {
         // 0..4 v op v, 5..8 and 15 v op k, 9..10 f64 from v, 11 v from
@@ -4368,7 +4479,8 @@ fn irf_compare(cmp: i64, x: i64, y: i64) -> bool {
 
 /// Statements p[from..to) on the variables v, w and the buffer `mem`;
 /// a call works out the called unit of `seed` the same way.
-fn irf_eval_list(p: &Vec<i64>, from: i64, to: i64, v: &mut Vec<i64>, w: &mut IrfW, mem: &mut Vec<i64>, seed: i64) {
+fn irf_eval_list(p: &Vec<i64>, from: i64, to: i64, v: &mut Vec<i64>, w: &mut IrfW,
+        mem: &mut Vec<i64>, seed: i64) {
     var pos: i64 = from;
     while pos < to {
         var kind: i64 = p.get(pos);
@@ -4396,7 +4508,8 @@ fn irf_eval_list(p: &Vec<i64>, from: i64, to: i64, v: &mut Vec<i64>, w: &mut Irf
                 t = t + 1;
             }
         } else if kind == 5 {
-            var x5: f64 = irf_fapply(p.get(pos + 3), irf_mask_f(v.get(p.get(pos + 2))), irf_fconst(p.get(pos + 4)));
+            var x5: f64 = irf_fapply(p.get(pos + 3), irf_mask_f(v.get(p.get(pos + 2))),
+                irf_fconst(p.get(pos + 4)));
             irf_wset(w, p.get(pos + 1), x5);
         } else if kind == 6 {
             var wa: f64 = w.w0;
@@ -4422,7 +4535,8 @@ fn irf_eval_list(p: &Vec<i64>, from: i64, to: i64, v: &mut Vec<i64>, w: &mut Irf
                 v.set(p.get(pos + 1), mem.get(at));
             }
         } else {
-            var r9: i64 = irf_eval_unit(seed, p.get(pos + 2), v.get(p.get(pos + 3)), v.get(p.get(pos + 4)));
+            var r9: i64 = irf_eval_unit(seed, p.get(pos + 2), v.get(p.get(pos + 3)),
+                v.get(p.get(pos + 4)));
             v.set(p.get(pos + 1), r9);
         }
         pos = pos + irf_stmt_len(p, pos);
@@ -4525,14 +4639,17 @@ fn irf_src_list(p: &Vec<i64>, from: i64, to: i64, ind: str, nloop: &mut Vec<i64>
         var kind: i64 = p.get(pos);
         var d: str = int_to_str(p.get(pos + 1));
         if kind == 1 {
-            out = out + ind + "v" + d + " = v" + int_to_str(p.get(pos + 2)) + " " + irf_op_src(p.get(pos + 3)) + " v" + int_to_str(p.get(pos + 4)) + ";\n";
+            out = out + ind + "v" + d + " = v" + int_to_str(p.get(pos + 2)) + " "
+                + irf_op_src(p.get(pos + 3)) + " v" + int_to_str(p.get(pos + 4)) + ";\n";
         } else if kind == 2 {
-            out = out + ind + "v" + d + " = v" + int_to_str(p.get(pos + 2)) + " " + irf_op_src(p.get(pos + 3)) + " " + irf_int_src(p.get(pos + 4)) + ";\n";
+            out = out + ind + "v" + d + " = v" + int_to_str(p.get(pos + 2)) + " "
+                + irf_op_src(p.get(pos + 3)) + " " + irf_int_src(p.get(pos + 4)) + ";\n";
         } else if kind == 3 {
             var nt: i64 = p.get(pos + 4);
             var ne: i64 = p.get(pos + 5);
             var body: i64 = pos + 6;
-            out = out + ind + "if v" + d + " " + irf_cmp_src(p.get(pos + 2)) + " v" + int_to_str(p.get(pos + 3)) + " {\n";
+            out = out + ind + "if v" + d + " " + irf_cmp_src(p.get(pos + 2)) + " v"
+                + int_to_str(p.get(pos + 3)) + " {\n";
             out = out + irf_src_list(p, body, body + nt, ind + "    ", nloop);
             out = out + ind + "} else {\n";
             out = out + irf_src_list(p, body + nt, body + nt + ne, ind + "    ", nloop);
@@ -4550,25 +4667,30 @@ fn irf_src_list(p: &Vec<i64>, from: i64, to: i64, ind: str, nloop: &mut Vec<i64>
             if p.get(pos + 3) == 3 {
                 fop = "/";
             }
-            out = out + ind + "w" + d + " = (((v" + int_to_str(p.get(pos + 2)) + " & 1048575) - 524288) as f64) " + fop + " " + irf_fconst_src(p.get(pos + 4)) + ";\n";
+            out = out + ind + "w" + d + " = (((v" + int_to_str(p.get(pos + 2))
+                + " & 1048575) - 524288) as f64) " + fop + " " + irf_fconst_src(p.get(pos + 4))
+                + ";\n";
         } else if kind == 6 {
             var ga: str = "w" + int_to_str(p.get(pos + 2));
             var gb: str = "w" + int_to_str(p.get(pos + 4));
             var gop: i64 = p.get(pos + 3);
             if gop < 2 {
-                out = out + ind + "v" + d + " = (" + ga + " " + irf_op_src(gop) + " " + gb + ") as i64;\n";
+                out = out + ind + "v" + d + " = (" + ga + " " + irf_op_src(gop) + " " + gb
+                    + ") as i64;\n";
             } else {
                 var gc: str = "<";
                 if gop == 3 {
                     gc = "<=";
                 }
-                out = out + ind + "if " + ga + " " + gc + " " + gb + " {\n" + ind + "    v" + d + " = 1;\n" + ind + "} else {\n" + ind + "    v" + d + " = 0;\n" + ind + "}\n";
+                out = out + ind + "if " + ga + " " + gc + " " + gb + " {\n" + ind + "    v" + d
+                    + " = 1;\n" + ind + "} else {\n" + ind + "    v" + d + " = 0;\n" + ind + "}\n";
             }
         } else if kind == 7 || kind == 8 {
             // the buffer as a Vec<i64> `mem` (irfuzz_unit_source of fz_target)
             var at: str = irf_int_src(p.get(pos + 3) & (IRFUZZ_MEM - 1));
             if p.get(pos + 2) < IRFUZZ_VARS {
-                at = "(v" + int_to_str(p.get(pos + 2)) + " + " + irf_int_src(p.get(pos + 3)) + ") & " + int_to_str(IRFUZZ_MEM - 1);
+                at = "(v" + int_to_str(p.get(pos + 2)) + " + " + irf_int_src(p.get(pos + 3))
+                    + ") & " + int_to_str(IRFUZZ_MEM - 1);
             }
             if kind == 7 {
                 out = out + ind + "mem.set(" + at + ", v" + d + ");\n";
@@ -4576,7 +4698,8 @@ fn irf_src_list(p: &Vec<i64>, from: i64, to: i64, ind: str, nloop: &mut Vec<i64>
                 out = out + ind + "v" + d + " = mem.get(" + at + ");\n";
             }
         } else if kind == 9 {
-            out = out + ind + "v" + d + " = fz_h" + int_to_str(p.get(pos + 2)) + "(v" + int_to_str(p.get(pos + 3)) + ", v" + int_to_str(p.get(pos + 4)) + ");\n";
+            out = out + ind + "v" + d + " = fz_h" + int_to_str(p.get(pos + 2)) + "(v"
+                + int_to_str(p.get(pos + 3)) + ", v" + int_to_str(p.get(pos + 4)) + ");\n";
         }
         pos = pos + irf_stmt_len(p, pos);
     }
@@ -4600,7 +4723,8 @@ pub fn irfuzz_unit_source(seed: i64, unit: i64, name: str) -> str {
     var src: str = "@wrapping fn " + name + "(a: i64, b: i64) -> i64 {\n";
     src = src + "    var v0: i64 = a;\n    var v1: i64 = b;\n";
     if unit < 0 {
-        src = src + "    var mem: Vec<i64> = Vec::new();\n    while mem.len() < " + int_to_str(IRFUZZ_MEM) + " {\n        mem.push(0);\n    }\n";
+        src = src + "    var mem: Vec<i64> = Vec::new();\n    while mem.len() < "
+            + int_to_str(IRFUZZ_MEM) + " {\n        mem.push(0);\n    }\n";
     }
     src = src + "    var v2: i64 = " + irf_int_src(irfuzz_init(us, 2)) + ";\n";
     src = src + "    var v3: i64 = " + irf_int_src(irfuzz_init(us, 3)) + ";\n";
@@ -4630,7 +4754,8 @@ pub fn irfuzz_template(seed: i64) -> str {
         k = k + 1;
     }
     body = body + "    return keep.get(0) ^ keep.get(keep.len() - 1);\n}\n";
-    return src + body + "\nfn main() -> i64 {\n    println(fz_target(0 + " + a + ", 0 + " + b + "));\n    return 0;\n}\n";
+    return src + body + "\nfn main() -> i64 {\n    println(fz_target(0 + " + a + ", 0 + " + b
+        + "));\n    return 0;\n}\n";
 }
 
 fn irf_binop(op: i64) -> BinOp {
@@ -4707,7 +4832,8 @@ fn irf_load(f: &mut IrFunction, slots: &Vec<i64>, var_ix: i64) -> i64 {
 }
 
 fn irf_store(f: &mut IrFunction, slots: &Vec<i64>, var_ix: i64, value: i64) {
-    var _s: i64 = IrFunction_emit(f, Inst::Store(slots.get(var_ix), value, OptIrType::Some(IrType::I64)));
+    var _s: i64 = IrFunction_emit(f,
+        Inst::Store(slots.get(var_ix), value, OptIrType::Some(IrType::I64)));
 }
 
 fn irf_fload(f: &mut IrFunction, fslots: &Vec<i64>, var_ix: i64) -> i64 {
@@ -4715,7 +4841,8 @@ fn irf_fload(f: &mut IrFunction, fslots: &Vec<i64>, var_ix: i64) -> i64 {
 }
 
 fn irf_fstore(f: &mut IrFunction, fslots: &Vec<i64>, var_ix: i64, value: i64) {
-    var _s: i64 = IrFunction_emit(f, Inst::Store(fslots.get(var_ix), value, OptIrType::Some(IrType::F64)));
+    var _s: i64 = IrFunction_emit(f,
+        Inst::Store(fslots.get(var_ix), value, OptIrType::Some(IrType::F64)));
 }
 
 fn irf_fbinop(op: i64) -> BinOp {
@@ -4756,7 +4883,8 @@ fn irf_emit_flag(f: &mut IrFunction, slots: &Vec<i64>, d: i64, c: i64) {
 /// The IR of statements p[from..to) into `f`; `next_loop` holds the next
 /// loop's counter slot (an index into `slots`); `fslots` are w0, w1;
 /// `mem_ptr` is the buffer as *i64 (fz_target only).
-fn irf_emit_list(f: &mut IrFunction, p: &Vec<i64>, from: i64, to: i64, slots: &Vec<i64>, fslots: &Vec<i64>, mem_ptr: i64, next_loop: &mut Vec<i64>) {
+fn irf_emit_list(f: &mut IrFunction, p: &Vec<i64>, from: i64, to: i64, slots: &Vec<i64>,
+        fslots: &Vec<i64>, mem_ptr: i64, next_loop: &mut Vec<i64>) {
     var pos: i64 = from;
     while pos < to {
         var kind: i64 = p.get(pos);
@@ -4766,13 +4894,15 @@ fn irf_emit_list(f: &mut IrFunction, p: &Vec<i64>, from: i64, to: i64, slots: &V
         } else if kind == 1 {
             var x: i64 = irf_load(f, slots, p.get(pos + 2));
             var y: i64 = irf_load(f, slots, p.get(pos + 4));
-            var r: i64 = IrFunction_emit(f, Inst::BinOp(irf_binop(p.get(pos + 3)), x, y, IrType::I64));
+            var r: i64 = IrFunction_emit(f,
+                Inst::BinOp(irf_binop(p.get(pos + 3)), x, y, IrType::I64));
             irf_store(f, slots, p.get(pos + 1), r);
             pos = pos + 5;
         } else if kind == 2 {
             var x2: i64 = irf_load(f, slots, p.get(pos + 2));
             var k: i64 = IrFunction_emit(f, Inst::ConstInt(p.get(pos + 4), IrType::I64));
-            var r2: i64 = IrFunction_emit(f, Inst::BinOp(irf_binop(p.get(pos + 3)), x2, k, IrType::I64));
+            var r2: i64 = IrFunction_emit(f,
+                Inst::BinOp(irf_binop(p.get(pos + 3)), x2, k, IrType::I64));
             irf_store(f, slots, p.get(pos + 1), r2);
             pos = pos + 5;
         } else if kind == 3 {
@@ -4781,7 +4911,8 @@ fn irf_emit_list(f: &mut IrFunction, p: &Vec<i64>, from: i64, to: i64, slots: &V
             var body: i64 = pos + 6;
             var a: i64 = irf_load(f, slots, p.get(pos + 1));
             var b: i64 = irf_load(f, slots, p.get(pos + 3));
-            var c: i64 = IrFunction_emit(f, Inst::BinOp(irf_cmpop(p.get(pos + 2)), a, b, IrType::Bool));
+            var c: i64 = IrFunction_emit(f,
+                Inst::BinOp(irf_cmpop(p.get(pos + 2)), a, b, IrType::Bool));
             var tb: i64 = IrFunction_new_block(f);
             var eb: i64 = IrFunction_new_block(f);
             var jb: i64 = IrFunction_new_block(f);
@@ -4824,7 +4955,8 @@ fn irf_emit_list(f: &mut IrFunction, p: &Vec<i64>, from: i64, to: i64, slots: &V
 }
 
 /// The IR of statement p[pos] of kind 5 to 9 (f64, buffer, call).
-fn irf_emit_more(f: &mut IrFunction, p: &Vec<i64>, pos: i64, slots: &Vec<i64>, fslots: &Vec<i64>, mem_ptr: i64) {
+fn irf_emit_more(f: &mut IrFunction, p: &Vec<i64>, pos: i64, slots: &Vec<i64>, fslots: &Vec<i64>,
+        mem_ptr: i64) {
     var kind: i64 = p.get(pos);
     if kind == 5 {
         // w[e] = (((v[a] & 0xFFFFF) - 0x80000) as f64) fop C
@@ -4835,7 +4967,8 @@ fn irf_emit_more(f: &mut IrFunction, p: &Vec<i64>, pos: i64, slots: &Vec<i64>, f
         var c: i64 = IrFunction_emit(f, Inst::BinOp(BinOp::Sub, m, mid, IrType::I64));
         var xf: i64 = IrFunction_emit(f, Inst::IntToFloat(c, IrType::I64, IrType::F64));
         var kf: i64 = IrFunction_emit(f, Inst::ConstFloat(irf_fconst(p.get(pos + 4)), IrType::F64));
-        var r: i64 = IrFunction_emit(f, Inst::BinOp(irf_fbinop(p.get(pos + 3)), xf, kf, IrType::F64));
+        var r: i64 = IrFunction_emit(f,
+            Inst::BinOp(irf_fbinop(p.get(pos + 3)), xf, kf, IrType::F64));
         irf_fstore(f, fslots, p.get(pos + 1), r);
         return;
     }
@@ -4957,6 +5090,8 @@ fn irf_build(old: IrFunction, seed: i64, unit: i64) -> IrFunction {
     f.entry = 0;
     f.insts = Vec::new();
     f.inst_at = Vec::new();
+    // The generated body has none of the old loop's CFG witnesses.
+    f.independent_loops = Vec::new();
     f.locals = Vec::new();
     f.drop_locals = Vec::new();
     f.zeroize_locals = Vec::new();
@@ -5012,14 +5147,18 @@ fn irf_build(old: IrFunction, seed: i64, unit: i64) -> IrFunction {
         var aeff: EffectSet = EffectSet_new();
         EffectSet_add(&mut aeff, Effect::Alloc);
         EffectSet_add(&mut aeff, Effect::Write);
-        raw = IrFunction_emit(&mut f, Inst::Call("p_malloc", margs, IrType::Ptr(Box::new(IrType::U8)), aeff));
-        mem_ptr = IrFunction_emit(&mut f, Inst::BitCast(raw, IrType::Ptr(Box::new(IrType::U8)), IrType::Ptr(Box::new(IrType::I64))));
+        raw = IrFunction_emit(&mut f, Inst::Call("p_malloc", margs,
+            IrType::Ptr(Box::new(IrType::U8)), aeff));
+        mem_ptr = IrFunction_emit(&mut f,
+            Inst::BitCast(raw, IrType::Ptr(Box::new(IrType::U8)),
+            IrType::Ptr(Box::new(IrType::I64))));
         var zero: i64 = irf_const_i64(&mut f, 0);
         var j: i64 = 0;
         while j < IRFUZZ_MEM {
             var jx: i64 = irf_const_i64(&mut f, j);
             var jp: i64 = IrFunction_emit(&mut f, Inst::GetElemPtr(mem_ptr, jx, IrType::I64));
-            var _zs: i64 = IrFunction_emit(&mut f, Inst::Store(jp, zero, OptIrType::Some(IrType::I64)));
+            var _zs: i64 = IrFunction_emit(&mut f,
+                Inst::Store(jp, zero, OptIrType::Some(IrType::I64)));
             j = j + 1;
         }
     }

@@ -72,6 +72,10 @@ pub fn hash_str(s: str) -> i64 {
 var g_dep_files: Vec<str> = Vec::new();
 var g_dep_hashes: Vec<i64> = Vec::new();
 var g_dep_absent: Vec<str> = Vec::new();
+// EV26: optional parsed-AST identities, parallel by path rather than by file
+// position (a cached header/runtime parse may have no supported identity).
+var g_dep_parsed_files: Vec<str> = Vec::new();
+var g_dep_parsed_hashes: Vec<str> = Vec::new();
 var g_deps_init: bool = false;
 fn inc_deps_ensure() {
     if !g_deps_init {
@@ -81,6 +85,8 @@ fn inc_deps_ensure() {
         g_dep_files = files;
         g_dep_hashes = hashes;
         g_dep_absent = absent;
+        g_dep_parsed_files = Vec::new();
+        g_dep_parsed_hashes = Vec::new();
         g_deps_init = true;
     }
 }
@@ -110,6 +116,27 @@ pub fn inc_record_file(path: str) {
     }
     g_dep_files.push(path);
     g_dep_hashes.push(p_file_hash(path));
+}
+
+/// Record the parsed-AST identity produced by the real front end. This is
+/// metadata only: inc_up_to_date still requires every exact byte hash to match.
+/// A reparse with imported type names replaces the provisional identity.
+pub fn inc_record_parsed_ast(path: str, digest: str) {
+    inc_deps_ensure();
+    inc_record_file(path);
+    if str_len(path) == 0 || !inc_parsed_digest_ok(digest) {
+        return;
+    }
+    var i: i64 = 0;
+    while i < g_dep_parsed_files.len() {
+        if g_dep_parsed_files.get(i) == path {
+            g_dep_parsed_hashes.set(i, digest);
+            return;
+        }
+        i = i + 1;
+    }
+    g_dep_parsed_files.push(path);
+    g_dep_parsed_hashes.push(digest);
 }
 
 /// Record that the build looked for `path` and found nothing there.
@@ -152,6 +179,8 @@ pub struct IncStamp {
     pub files: Vec<str>,
     pub hashes: Vec<i64>,
     pub absent: Vec<str>,
+    pub parsed_files: Vec<str>,
+    pub parsed_hashes: Vec<str>,
 }
 
 fn IncStamp_none() -> IncStamp {
@@ -159,8 +188,23 @@ fn IncStamp_none() -> IncStamp {
     var hashes: Vec<i64> = Vec::new();
     var absent: Vec<str> = Vec::new();
     return IncStamp {
-        ok: false, key: 0, has_c: false, c_hash: 0, has_out: false, out_hash: 0, files: files, hashes: hashes, absent: absent
+        ok: false, key: 0, has_c: false, c_hash: 0, has_out: false, out_hash: 0,
+        files: files, hashes: hashes, absent: absent,
+        parsed_files: Vec::new(), parsed_hashes: Vec::new()
     };
+}
+
+/// Whether fid is running on Windows. OS is normally Windows_NT, but some
+/// launchers provide a stripped environment; a native Windows fid still has
+/// an .exe argv[0]. Keep host target selection and @cfg on this one test.
+pub fn host_is_windows() -> bool {
+    if env_or_empty("OS") == "Windows_NT" {
+        return true;
+    }
+    if c_file_exists("/proc/self/exe") {
+        return false;
+    }
+    return str_ends_with(str_to_lower(p_argv(0)), ".exe");
 }
 
 /// An environment variable's value, "" when it is not set (p_getenv
@@ -555,6 +599,7 @@ pub fn inc_build_env_names() -> Vec<str> {
     v.push("FID_NAT_DWARF");
     v.push("FID_NAT_LINES");
     v.push("FID_NAT_LIBPATH");
+    v.push("FID_OPENBSD_LIBC");
     v.push("FID_NAT_MUTATE");
     v.push("FID_NAT_REJECT");
     v.push("FID_RULES_ON");
@@ -562,6 +607,7 @@ pub fn inc_build_env_names() -> Vec<str> {
     v.push("FID_EGRAPH_OFF");
     v.push("FID_EGRAPH_MAX_NODES");
     v.push("FID_EGRAPH_MAX_WORK");
+    v.push("FID_EGRAPH_MAX_ROUNDS");
     v.push("FID_LIBFACTS");
     v.push("FID_LIBFACTS_IN");
     v.push("FID_VERIFY");
@@ -602,7 +648,10 @@ pub fn inc_build_env_names() -> Vec<str> {
     v.push("FID_LOCKCHECK");
     v.push("FID_CT_FALLBACK");
     v.push("FID_CT_FUEL");
+    v.push("FID_CT_MEMORY");
     v.push("FID_AUTOGRAD");
+    // 0018: inferred reference-result ties affect borrow acceptance.
+    v.push("FID_INFER_TIES");
     // the C generator
     v.push("FID_C_CT_OFF");
     v.push("FID_C_LT_OFF");
@@ -640,6 +689,7 @@ pub fn inc_build_env_names() -> Vec<str> {
     v.push("FID_REACH_ANN_ALL");
     // OM13: only the core functions the compiler names are roots (reach.fd)
     v.push("FID_REACH_CORE");
+    v.push("FID_REACH_SHARP");
     // pe_ir's switches (compiler/pe_ir.fd): passes off, the J7 check, the
     // COFF symbols, a debug build's line tables, pruning (FC104: its ELF
     // path, FID_ELF_PEIR, is gone)
@@ -648,6 +698,10 @@ pub fn inc_build_env_names() -> Vec<str> {
     v.push("FID_PE_SYMS");
     v.push("FID_PE_DEBUG");
     v.push("FID_PE_PRUNE");
+    // EV20: a requested sidecar must not be skipped by an executable/IR cache hit
+    v.push("FID_PE_FRAME_METADATA");
+    v.push("FID_PE88_SHARP");
+    v.push("FID_PE_HIDE");
     v.push("FID_PE_TEST_UNPLACED");
     // FC95: the PE header's NX_COMPAT and TERMINAL_SERVER_AWARE (pe_ir_enc.fd)
     v.push("FID_PE_NX");
@@ -657,6 +711,13 @@ pub fn inc_build_env_names() -> Vec<str> {
     v.push("FID_PDB_OUT");
     v.push("FID_HOST_ARCH");
     v.push("FID_IMAGE_ONLY");
+    // XT7: the Mach-O signing identity, hardened runtime and entitlements
+    // change the emitted CodeDirectory and special-slot blobs.
+    v.push("FID_MAC_IDENTIFIER");
+    v.push("FID_MAC_HARDENED");
+    v.push("FID_MAC_ENTITLEMENTS");
+    v.push("FID_MAC_SIGN_KEY");
+    v.push("FID_MAC_SIGN_CERT");
     v.push("FID_WASM_MIR");
     v.push("FID_WASM_SWITCH");
     return v;
@@ -675,6 +736,23 @@ pub fn inc_build_env_key() -> str {
     // applied it) changes how a file lexes (`yield` is a name in 2027)
     k = k + " EDITION=" + int_to_str(default_edition());
     return k;
+}
+
+/// Exact digest syntax for the labeled parsed-ast stamp record. Unknown
+/// algorithms, truncated payloads and non-hex digits poison the whole stamp.
+fn inc_parsed_digest_ok(digest: str) -> bool {
+    if str_len(digest) != 71 || !str_starts_with(digest, "sha256:") {
+        return false;
+    }
+    var i: i64 = 7;
+    while i < 71 {
+        var c: i64 = str_byte_at(digest, i);
+        if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
 }
 
 /// Read `<output>.fides-stamp` (ok = false when missing or unreadable).
@@ -721,9 +799,32 @@ pub fn inc_stamp_read(path: str) -> IncStamp {
             }
             st.hashes.push(str_parse_int(str_slice(rest, 0, sp)));
             st.files.push(str_slice(rest, sp + 1, str_len(rest)));
+        } else if str_starts_with(line, "parsed-ast ") {
+            var rest: str = str_slice(line, 11, str_len(line));
+            var sp: i64 = str_find(rest, " ");
+            if sp != 71 {
+                return IncStamp_none();
+            }
+            var digest: str = str_slice(rest, 0, sp);
+            var file: str = str_slice(rest, sp + 1, str_len(rest));
+            if !inc_parsed_digest_ok(digest) || str_len(file) == 0
+                    || inc_str_vec_has(st.parsed_files, file) {
+                return IncStamp_none();
+            }
+            st.parsed_hashes.push(digest);
+            st.parsed_files.push(file);
         } else if str_starts_with(line, "absent ") {
             st.absent.push(str_slice(line, 7, str_len(line)));
         } else if str_len(line) > 0 {
+            return IncStamp_none();
+        }
+        i = i + 1;
+    }
+    // Every semantic row must name an exact byte dependency. It is additional
+    // evidence, never a substitute for an unrecorded source file.
+    i = 0;
+    while i < st.parsed_files.len() {
+        if !inc_str_vec_has(st.files, st.parsed_files.get(i)) {
             return IncStamp_none();
         }
         i = i + 1;
@@ -747,6 +848,46 @@ pub fn inc_up_to_date(st: IncStamp, key: i64, output: str) -> bool {
         return false;
     }
     return inc_deps_unchanged(st.files, st.hashes, st.absent);
+}
+
+/// Opt-in transitive parsed-AST reuse. `current_*` is a fresh parse of every
+/// stamped file in the same order, never the previous build's registry. The
+/// ordinary byte hit remains valid for legacy stamps; promoting a byte miss
+/// requires complete parsed identities and exact matches for all of them.
+pub fn inc_parsed_ast_up_to_date(st: IncStamp, key: i64, output: str, current_files: Vec<str>, current_hashes: Vec<str>) -> bool {
+    if inc_up_to_date(st, key, output) {
+        return true;
+    }
+    if !st.ok || st.key != key || st.files.len() == 0 || !inc_output_intact(st, output) {
+        return false;
+    }
+    if st.parsed_files.len() != st.files.len() || st.parsed_hashes.len() != st.files.len()
+            || current_files.len() != st.files.len() || current_hashes.len() != st.files.len() {
+        return false;
+    }
+    var empty_files: Vec<str> = Vec::new();
+    var empty_hashes: Vec<i64> = Vec::new();
+    if !inc_deps_unchanged(empty_files, empty_hashes, st.absent) {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < st.files.len() {
+        if current_files.get(i) != st.files.get(i) {
+            return false;
+        }
+        var row: i64 = 0;
+        while row < st.parsed_files.len() && st.parsed_files.get(row) != st.files.get(i) {
+            row = row + 1;
+        }
+        if row == st.parsed_files.len() || current_hashes.get(i) != st.parsed_hashes.get(row) {
+            return false;
+        }
+        // Every byte-miss row must have a matching fresh parsed identity;
+        // exact-byte hits still need that identity for promotion when any
+        // other dependency changed, so the comparison above covers both.
+        i = i + 1;
+    }
+    return true;
 }
 
 /// The previous build produced `output` from exactly this C code.
@@ -791,6 +932,14 @@ pub fn inc_stamp_commit_hash(path: str, key: i64, c_hash: i64, main_input: str, 
     var i: i64 = 0;
     while i < g_dep_files.len() {
         s = s + "file " + int_to_str(g_dep_hashes.get(i)) + " " + g_dep_files.get(i) + "\n";
+        i = i + 1;
+    }
+    i = 0;
+    while i < g_dep_parsed_files.len() {
+        if inc_str_vec_has(g_dep_files, g_dep_parsed_files.get(i))
+                && inc_parsed_digest_ok(g_dep_parsed_hashes.get(i)) {
+            s = s + "parsed-ast " + g_dep_parsed_hashes.get(i) + " " + g_dep_parsed_files.get(i) + "\n";
+        }
         i = i + 1;
     }
     i = 0;

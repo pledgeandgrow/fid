@@ -199,6 +199,21 @@ pub fn infer_ret_note(name: str, t: Type) {
     g_infer_ret_types.push(t);
 }
 
+/// SP9/CS5: an isolated body-check worker returns the inferred signatures it
+/// used and produced. The parent replays them in source-chunk order. These
+/// accessors deliberately expose values, not the module's storage.
+pub fn infer_ret_count() -> i64 {
+    return g_infer_ret_names.len();
+}
+
+pub fn infer_ret_name_at(k: i64) -> str {
+    return g_infer_ret_names.get(k);
+}
+
+pub fn infer_ret_type_at(k: i64) -> Type {
+    return g_infer_ret_types.get(k);
+}
+
 /// The return type the type checker inferred for `name`, if any.
 pub fn infer_ret_of(name: str) -> OptType {
     var k: i64 = 0;
@@ -267,6 +282,44 @@ pub fn rt6_add(key: str, name: str, line: i64, depth: i64, state: i64) {
 pub fn rt6_add_map(key: str, name: str, line: i64, depth: i64, state: i64) {
     rt6_add(key, name, line, depth, state);
     g_rt6_maps.set(g_rt6_maps.len() - 1, true);
+}
+
+/// SP9/CS5: copy one finished worker record into the parent's lowering
+/// table. A report contains complete records (including scope closure), so
+/// replay must not run any of the checker's scope transitions a second time.
+pub fn rt6_replay(key: str, name: str, line: i64, depth: i64, state: i64, typ: Type, closed: bool, is_map: bool) {
+    g_rt6_fns.push(key);
+    g_rt6_names.push(name);
+    g_rt6_lines.push(line);
+    g_rt6_depths.push(depth);
+    g_rt6_states.push(state);
+    g_rt6_types.push(typ);
+    g_rt6_closed.push(closed);
+    g_rt6_maps.push(is_map);
+}
+
+pub fn rt6_fn_at(k: i64) -> str {
+    return g_rt6_fns.get(k);
+}
+
+pub fn rt6_name_at(k: i64) -> str {
+    return g_rt6_names.get(k);
+}
+
+pub fn rt6_line_at(k: i64) -> i64 {
+    return g_rt6_lines.get(k);
+}
+
+pub fn rt6_depth_at(k: i64) -> i64 {
+    return g_rt6_depths.get(k);
+}
+
+pub fn rt6_type_at(k: i64) -> Type {
+    return g_rt6_types.get(k);
+}
+
+pub fn rt6_closed_at(k: i64) -> bool {
+    return g_rt6_closed.get(k);
 }
 
 /// Whether record `k` is a map's (rt6_add_map).
@@ -445,6 +498,26 @@ pub fn edition_of(module: str) -> i64 {
         }
     }
     return g_default_edition;
+}
+
+// CN57/CN71: merged programs lose their per-file attributes, but generation
+// and splicing still need the edition of the definition that contains them.
+// Keys are `fn:name`, `fn:Type_method` and `const:name`, matching lowering's
+// method names while keeping constants in a separate namespace.
+var g_definition_editions: i64 = 0;
+
+pub fn definition_edition_set(key: str, edition: i64) {
+    if g_definition_editions == 0 {
+        g_definition_editions = HashMap_new();
+    }
+    HashMap_insert(g_definition_editions, key, edition);
+}
+
+pub fn definition_edition_of(key: str, fallback: i64) -> i64 {
+    if g_definition_editions != 0 && HashMap_contains(g_definition_editions, key) {
+        return HashMap_get(g_definition_editions, key);
+    }
+    return fallback;
 }
 
 /// The edition a program states (`#[edition(N)]`), 0 when none, -1 when the
@@ -1542,6 +1615,42 @@ pub fn program_new() -> Program {
     };
 }
 
+/// Record the source edition of every definition that can contain comptime
+/// generation or splicing. Import merging calls this before comptime_eval;
+/// generated declarations are registered with the edition that parsed them.
+pub fn definition_edition_register(prog: Program, edition: i64) {
+    var i: i64 = 0;
+    while i < prog.funcs.len() {
+        definition_edition_set("fn:" + prog.funcs.get(i).name, edition);
+        i = i + 1;
+    }
+    i = 0;
+    while i < prog.impls.len() {
+        val imp: ImplDef = prog.impls.get(i);
+        var m: i64 = 0;
+        while m < imp.methods.len() {
+            definition_edition_set("fn:" + imp.struct_name + "_" + imp.methods.get(m).name, edition);
+            m = m + 1;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < prog.trait_impls.len() {
+        val imp: TraitImpl = prog.trait_impls.get(i);
+        var m: i64 = 0;
+        while m < imp.methods.len() {
+            definition_edition_set("fn:" + imp.type_name + "_" + imp.methods.get(m).name, edition);
+            m = m + 1;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < prog.consts.len() {
+        definition_edition_set("const:" + prog.consts.get(i).name, edition);
+        i = i + 1;
+    }
+}
+
 // --- Stmt::line() helper --------------------------------------------------
 
 pub fn stmt_line(s: Stmt) -> i64 {
@@ -1914,6 +2023,16 @@ pub fn spec_match(pat: Type, t: Type, tps: Vec<str>, names: &mut Vec<str>, types
                 }
             }
         }
+        Type::RawPtr(pinner, pm) => {
+            match t {
+                Type::RawPtr(tinner, tm) => {
+                    return pm == tm && spec_match(box_type_unbox(pinner), box_type_unbox(tinner), tps, names, types);
+                }
+                _ => {
+                    return false;
+                }
+            }
+        }
         Type::Array(pe, pn2) => {
             match t {
                 Type::Array(te, tn2) => {
@@ -1989,6 +2108,9 @@ pub fn spec_freshen(t: Type, tps: Vec<str>) -> Type {
         }
         Type::Ref(inner, m) => {
             return Type::Ref(Box::new(spec_freshen(box_type_unbox(inner), tps)), m);
+        }
+        Type::RawPtr(inner, m) => {
+            return Type::RawPtr(Box::new(spec_freshen(box_type_unbox(inner), tps)), m);
         }
         Type::Array(e, n) => {
             return Type::Array(Box::new(spec_freshen(box_type_unbox(e), tps)), n);

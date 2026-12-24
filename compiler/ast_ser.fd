@@ -20,7 +20,7 @@ pub const CACHE_STDLIB_VERSION: i64 = 5;
 pub const CACHE_IMPORT_MAGIC: i64 = 4473417;
 pub const CACHE_IMPORT_VERSION: i64 = 1;
 pub const CACHE_IR_MAGIC: i64 = 5062211;
-pub const CACHE_IR_VERSION: i64 = 4;
+pub const CACHE_IR_VERSION: i64 = 5;
 pub const CACHE_MEC_MAGIC: i64 = 0x3143454D;
 pub const CACHE_MEC_VERSION: i64 = 1;
 pub const CACHE_IMC_MAGIC: i64 = 0x31434D49;
@@ -73,6 +73,9 @@ pub fn aw_source_line(b: &mut AwBuf, line: i64) {
 pub struct ArBuf {
     pub v: Vec<i64>,
     pub pos: i64,
+    // Exclusive read limit. Ordinary readers cover v; bounded readers share v
+    // but cannot consume bytes belonging to an adjacent cache entry.
+    pub end: i64,
     pub ok: bool,
 }
 
@@ -113,7 +116,7 @@ pub fn aw_f64(b: &mut AwBuf, v: f64) {
 }
 
 pub fn ar_u8(r: &mut ArBuf) -> i64 {
-    if r.pos < 0 || r.pos >= r.v.len() {
+    if !r.ok || r.pos < 0 || r.pos >= r.end {
         r.ok = false;
         return 0;
     }
@@ -127,7 +130,7 @@ pub fn ar_u8(r: &mut ArBuf) -> i64 {
 /// r.ok false, past the end; 0 once an earlier read failed, as before.
 @wrapping
 pub fn ar_i64(r: &mut ArBuf) -> i64 {
-    if !r.ok || r.pos < 0 || r.pos + 8 > r.v.len() {
+    if !r.ok || r.pos < 0 || r.pos > r.end || r.end - r.pos < 8 {
         r.ok = false;
         return 0;
     }
@@ -147,7 +150,7 @@ pub fn ar_bool(r: &mut ArBuf) -> bool {
 
 pub fn ar_str(r: &mut ArBuf) -> str {
     var n: i64 = ar_i64(r);
-    if !r.ok || n < 0 || n > r.v.len() {
+    if !r.ok || n < 0 || r.pos > r.end || n > r.end - r.pos {
         r.ok = false;
         return "";
     }
@@ -2774,9 +2777,7 @@ pub fn ast_semantic_bytes(p: Program) -> Vec<i64> {
 
 // Deserialize; returns OptProgram::None on any truncation/mismatch.
 pub fn ast_deser_program(v: Vec<i64>) -> Program {
-    var r: ArBuf = ArBuf {
-        v: v, pos: 0, ok: true
-    };
+    var r: ArBuf = arbuf_new(v);
     var magic: i64 = ar_i64(&mut r);
     var ver: i64 = ar_i64(&mut r);
     if magic != CACHE_AST_PROGRAM_MAGIC || ver != CACHE_AST_PROGRAM_VERSION {
@@ -2791,9 +2792,7 @@ pub fn ast_deser_program(v: Vec<i64>) -> Program {
 }
 
 pub fn ast_deser_ok(v: Vec<i64>) -> bool {
-    var r: ArBuf = ArBuf {
-        v: v, pos: 0, ok: true
-    };
+    var r: ArBuf = arbuf_new(v);
     var magic: i64 = ar_i64(&mut r);
     var ver: i64 = ar_i64(&mut r);
     return magic == CACHE_AST_PROGRAM_MAGIC && ver == CACHE_AST_PROGRAM_VERSION && r.ok;
@@ -2805,9 +2804,35 @@ pub fn awbuf_new() -> AwBuf {
     };
 }
 pub fn arbuf_new(v: Vec<i64>) -> ArBuf {
+    var end: i64 = v.len();
     return ArBuf {
-        v: v, pos: 0, ok: true
+        v: v, pos: 0, end: end, ok: true
     };
+}
+
+/// Share `v` through a checked half-open range. No payload bytes are copied.
+/// Invalid offsets and lengths return a poisoned reader rather than allowing
+/// an entry decoder to consume an adjacent record.
+pub fn arbuf_bounded(v: Vec<i64>, off: i64, len: i64) -> ArBuf {
+    if off < 0 || len < 0 || off > v.len() || len > v.len() - off {
+        return ArBuf {
+            v: v, pos: off, end: off, ok: false
+        };
+    }
+    return ArBuf {
+        v: v, pos: off, end: off + len, ok: true
+    };
+}
+
+pub fn arbuf_poisoned(v: Vec<i64>) -> ArBuf {
+    return ArBuf {
+        v: v, pos: 0, end: 0, ok: false
+    };
+}
+
+/// A bounded decoder must consume exactly its record, not merely stay in range.
+pub fn arbuf_done(r: &ArBuf) -> bool {
+    return r.ok && r.pos == r.end;
 }
 pub fn arbuf_ok(r: &ArBuf) -> bool {
     return r.ok;

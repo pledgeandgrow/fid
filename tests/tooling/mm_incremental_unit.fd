@@ -4,6 +4,8 @@
 // fresh entry: owned payload retained
 // invalid slices: rejected
 // hash: backed and owned agree
+// lookup reader: borrowed, bounded and hit-accounted
+// iropt reader: bounded file and owned replay
 use core;
 use compiler::ir_ser;
 
@@ -80,5 +82,114 @@ fn main() -> i64 {
         return 1;
     }
     println("hash: backed and owned agree");
+
+    // The hot-path lookup shares the backing store and records exactly one hit.
+    g_irc_old = Vec::new();
+    g_irc_new = Vec::new();
+    g_irc_ix = HashMap_new();
+    g_irc_hits = 0;
+    backed = IrcEntry_new(17, "cached", Vec::new());
+    backed.off = 1;
+    backed.len = 3;
+    g_irc_old.push(backed);
+    HashMap_insert_i(g_irc_ix, 17, 1);
+    var view: ArBuf = irc_lookup_reader(17, "cached");
+    if !arbuf_ok(&view) || ar_u8(&mut view) != 1 || ar_u8(&mut view) != 2 || ar_u8(&mut view) != 3
+            || !arbuf_done(&view) || g_irc_hits != 1 || g_irc_new.len() != 1 {
+        println("bounded lookup did not replay the exact backed entry");
+        return 1;
+    }
+    var overread: ArBuf = irc_lookup_reader(17, "cached");
+    ar_u8(&mut overread);
+    ar_u8(&mut overread);
+    ar_u8(&mut overread);
+    if ar_u8(&mut overread) != 0 || arbuf_ok(&overread) || arbuf_done(&overread) {
+        println("bounded lookup consumed the adjacent byte");
+        return 1;
+    }
+    var wrong_name: ArBuf = irc_lookup_reader(17, "other");
+    var missing: ArBuf = irc_lookup_reader(99, "cached");
+    if arbuf_ok(&wrong_name) || arbuf_ok(&missing) {
+        println("lookup collision or missing key accepted");
+        return 1;
+    }
+    g_irc_old = Vec::new();
+    g_irc_old.push(fresh);
+    g_irc_ix = HashMap_new();
+    HashMap_insert_i(g_irc_ix, 18, 1);
+    var owned_view: ArBuf = irc_lookup_reader(18, "fresh");
+    if ar_u8(&mut owned_view) != 1 || ar_u8(&mut owned_view) != 2 || ar_u8(&mut owned_view) != 3
+            || !arbuf_done(&owned_view) {
+        println("owned lookup reader changed the payload");
+        return 1;
+    }
+    println("lookup reader: borrowed, bounded and hit-accounted");
+
+    // MM53/MM54: the optimizer memo uses the same bounded replay contract.
+    // A fresh owned entry remains useful after a streaming cache write, and a
+    // file entry cannot consume the byte belonging to its neighbor.
+    g_imc_old = Vec::new();
+    g_imc_new = Vec::new();
+    g_imc_used = Vec::new();
+    g_imc_ix = HashMap_new();
+    g_imc_buf = Vec::new();
+    g_imc_hits = 0;
+    var memo_fresh: IrFunction = IrFunction_new("memo_fresh", IrType::I64);
+    var _memo_post: i64 = imc_note(31, "memo_fresh", 0, memo_fresh, true);
+    if g_imc_new.len() != 1 {
+        println("fresh optimizer memo entry was not recorded");
+        return 1;
+    }
+    var owned_imc: ImcEntry = g_imc_new.get(0);
+    g_imc_old.push(owned_imc);
+    g_imc_used.push(0);
+    match imc_take(1, "memo_fresh") {
+        OptIrFunction::Some(g) => {
+            if g.name != "memo_fresh" || g_imc_hits != 1 || g_imc_used.get(0) != 1 {
+                println("owned optimizer memo replay changed the function or accounting");
+                return 1;
+            }
+        }
+        _ => {
+            println("owned optimizer memo entry was not replayable");
+            return 1;
+        }
+    }
+
+    g_imc_buf.push(77);
+    var mi: i64 = 0;
+    while mi < owned_imc.bytes.len() {
+        g_imc_buf.push(owned_imc.bytes.get(mi));
+        mi = mi + 1;
+    }
+    g_imc_buf.push(88);
+    var backed_imc: ImcEntry = ImcEntry_new(owned_imc.key, owned_imc.name_h, owned_imc.post,
+        owned_imc.same, 1, owned_imc.len, owned_imc.chk, Vec::new());
+    g_imc_old.set(0, backed_imc);
+    g_imc_used.set(0, 0);
+    g_imc_hits = 0;
+    match imc_take(1, "memo_fresh") {
+        OptIrFunction::Some(g) => {
+            if g.name != "memo_fresh" || g_imc_hits != 1 {
+                println("backed optimizer memo replay changed the function or accounting");
+                return 1;
+            }
+        }
+        _ => {
+            println("bounded backed optimizer memo entry did not replay");
+            return 1;
+        }
+    }
+    backed_imc.len = g_imc_buf.len();
+    g_imc_old.set(0, backed_imc);
+    match imc_take(1, "memo_fresh") {
+        OptIrFunction::None => {
+        }
+        _ => {
+            println("invalid optimizer memo slice accepted");
+            return 1;
+        }
+    }
+    println("iropt reader: bounded file and owned replay");
     return 0;
 }

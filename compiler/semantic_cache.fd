@@ -1,0 +1,64 @@
+// EV26: opt-in reuse from a complete transitive parsed-AST identity set.
+// This is deliberately separate from inc.fd: cache storage must not depend on
+// the parser. A parse failure or a missing identity always falls back to the
+// ordinary build. This is not a configured/typechecked-module identity claim.
+module compiler::semantic_cache;
+use core;
+use compiler::ast;
+use compiler::token;
+use compiler::lexer;
+use compiler::parser;
+use compiler::ast_hash;
+use compiler::inc;
+
+/// Reparse every exact dependency and ask inc.fd whether the old artifact is
+/// reusable. FID_SEMANTIC_CACHE=1 is required for promotion after a byte miss;
+/// unchanged byte stamps retain their existing behavior in either mode.
+pub fn semantic_cache_up_to_date(stamp: IncStamp, key: i64, output: str) -> bool {
+    if inc_up_to_date(stamp, key, output) {
+        return true;
+    }
+    if env_or_empty("FID_SEMANTIC_CACHE") != "1" {
+        return false;
+    }
+    if !stamp.ok || stamp.key != key || stamp.files.len() == 0
+            || stamp.parsed_files.len() != stamp.files.len() {
+        return false;
+    }
+    var current_files: Vec<str> = Vec::new();
+    var current_hashes: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < stamp.files.len() {
+        val path: str = stamp.files.get(i);
+        var source: str = "";
+        var read_ok: bool = false;
+        match read_file(path) {
+            Option::Some(text) => {
+                source = text;
+                read_ok = true;
+            }
+            Option::None => {
+            }
+        }
+        if !read_ok {
+            return false;
+        }
+        var lex: Lexer = Lexer::new(source);
+        var tokens: Vec<Token> = lex.tokenize();
+        if lex.errors.len() != 0 {
+            return false;
+        }
+        var parser: Parser = Parser_with_names(tokens, Vec::new(), Vec::new());
+        match parser.parse() {
+            ParseResultProgram::Ok(program) => {
+                current_files.push(path);
+                current_hashes.push(ast_semantic_hash(program));
+            }
+            ParseResultProgram::Err(_) => {
+                return false;
+            }
+        }
+        i = i + 1;
+    }
+    return inc_parsed_ast_up_to_date(stamp, key, output, current_files, current_hashes);
+}

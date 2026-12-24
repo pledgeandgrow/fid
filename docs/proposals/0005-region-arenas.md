@@ -1,6 +1,6 @@
 # 0005: Regions freed in one step
 
-- **Status:** accepted; implemented on the C backend behind `FID_REGION_ARENA=1`; the native backends keep regions as scopes.
+- **Status:** accepted; implemented on C and both native backends behind `FID_REGION_ARENA=1`; the interpreter keeps regions as scopes.
 - **Decision:** accepted on 2026-11-16 with the recommended answers:
   D1 copy out automatically, D2 the region state saved per task (a region
   whose body awaits or yields gets no arena for now), D3 the C backend
@@ -61,21 +61,27 @@ R1–R3, R6, C1–C3 and C5 are as described.
   `Result` whose type the lowering does not know keeps its regions' memory
   instead of releasing it (op 11: each block becomes a never-freed block of
   no region), so the error stays valid at the cost of a leak on that path.
-- **Not done yet:** the native runtimes (nat_ir, pe_ir), waiting on the
-  other session's allocator rewrite there; `--checked-alloc` closing a
-  region's pages after its end. Raw pointers and `as i64` handles are not
-  followed (§8.5).
-- **CN53 (Dec 1): why the native runtimes need no copy-out.** There
-  `pert_region_word` is 0, so a region allocates nothing of its own and
-  every check of core above falls through: each block is an ordinary heap
-  block, freed only by its last owner's drop (proposal 0004), and a value
-  kept outside a region already has that owner. The arenas there would
-  make regions faster, not safer, so they stay a performance item.
-  Handles: making one (`x as i64`, `x as *mut T` of a str, collection,
-  struct or function value) inside a region needs `unsafe`
-  (TypeChecker_check_cast), so a handle into a region is made and followed
-  only in code that vouches for it. The escape paths are tested on every
-  backend (tests/bootstrap/regions/test_region_escape_paths.fd,
+- **Native runtimes (LF21, Dec 24):** `linux_runtime/base.fd` and
+  `pe_runtime/base.fd` now implement the same per-thread arena stack and all
+  `p_region_word` operations. Their allocators use the P_ARENA_TAGW header,
+  ignore individual frees of arena blocks, and release whole mappings in LIFO
+  order. Normal exits, contained task panics and thread teardown restore the
+  saved state; a panic message is copied to the heap before its arena goes.
+  The lowering still excludes regions that await or yield, so green-task
+  migration cannot carry an arena between OS threads.
+- **Not done yet:** `--checked-alloc` closing a region's pages after its end;
+  enabling arenas by default after the full platform gates. Raw pointers and
+  `as i64` handles are not followed (§8.5).
+- **CN53 (Dec 1), historical fallback:** before LF21 the native
+  `pert_region_word` was 0, so a region allocated nothing of its own and
+  ordinary ownership made the escape paths safe without copy-out. That remains
+  the behavior of a build without `FID_REGION_ARENA=1`; with the flag, native
+  arenas now use the same copy-out and dirty-drop rules as C. Handles: making
+  one (`x as i64`, `x as *mut T` of a str, collection, struct or function
+  value) inside a region needs `unsafe` (`TypeChecker_check_cast`), so a handle
+  into a region is made and followed only in code that vouches for it. The
+  escape paths are tested on every backend
+  (tests/bootstrap/regions/test_region_escape_paths.fd,
   tests/leaks/region_escapes.fd).
 
 ## Problem

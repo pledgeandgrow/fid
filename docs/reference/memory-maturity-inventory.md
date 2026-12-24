@@ -116,9 +116,9 @@ observability fragments remain future reduction targets.
 |---|---|---|---|---|
 | stdlib AST artifact (`fid-ast-<hash>.bin`) | `AwBuf` bytes: magic `4473414` (`FIDA`), format version 5 in `astcache_save`, library hash, `same` flag, core Program, optionally merged Program, then library file pairs. Key folds core text, each runtime file name/text and edition. | A hit deserializes a complete `Program` into process-global stdlib memo state (`g_stdlib_cache`, merged memo). `fid serve` can keep that Program alive across requests. | Truncation/desync sets `ArBuf.ok` false. Wrong magic/version/hash misses. `comptime splice` sources are excluded. Unlike the import cache, the save path writes the final file directly rather than through the temporary-file rename. | Avoids lexing/parsing but not the memory of a full AST. Both core and merged forms may coexist in memory in the server. No lazy per-module or per-item loading. |
 | imported-module AST cache (`fid-imp-<hash>.bin`) | magic `4473417`, version 1, content/word key, path, import names, qualified calls, serialized `Program`. Key includes module text plus words that are struct/enum/import names. | One-shot builds only; a hit returns a whole owned `Program`. Disabled after a cache inconsistency and off in server/module-cache modes. | Writes are atomic in practice: temporary file then rename (Windows replace fallback). Wrong magic/version/key/path or truncation misses. | Whole-module granularity. A one-line edit invalidates the module. Parser state must be replayed separately (`imp_replay_names`, qualified calls) — a fragile provenance boundary. |
-| lowered per-function IR cache (`FID_IRCACHE`, or server memory) | magic `5062211`, version 4, salt, then entries `{key,name,bytes,check}`. Each entry is a serialized `IrFunction` plus spawned functions and ownership types. Key is a hash of the source-level `Func`; salt folds program signatures, layouts/globals/externs, compiler identity and environment. | MM62: old file entries are checked `(off,len)` slices into one shared file buffer; new entries own whole byte vectors. Hits copy one payload for replay and re-record into the new generation. Server memory records remain per-entry owned. | Every entry carries a check word; loading stops at corruption. Salt mismatch rejects the file. Replay re-interns names into the live module. | Hello payload: 3,891,648 bytes for 478 entries. Loading/rewriting no longer duplicates every old payload into an entry vector, but the shared file buffer and final output buffer remain. No mmap or lazy IR decode. Line provenance in keys means edits can invalidate unrelated later functions. |
+| lowered per-function IR cache (`FID_IRCACHE`, or server memory) | magic `5062211`, version 5, salt, then entries `{key,name,bytes,check}`. Each entry is a serialized `IrFunction` plus spawned functions, ownership types and the ordered module strings that fresh lowering added. Key is a hash of the source-level `Func`; salt folds program signatures, layouts/globals/externs, compiler identity and environment. | File-backed old file entries are checked `(off,len)` slices into one shared file buffer; new entries own whole byte vectors. Hits open bounded readers over the existing payload, including nested function records; `FID_IRCACHE_BORROW=0` retains the former copy path for A/B checks. Server memory records remain per-entry owned. | Every entry carries a check word; loading stops at corruption. Salt mismatch rejects the file. Replay re-interns names into the live module. | Hello payload: 3,891,648 bytes for 478 entries. Loading/replay no longer copies every serialized payload, but retained IR objects, the shared file buffer and final output buffer remain. No mmap or lazy IR-object decode. Line provenance in keys means edits can invalidate unrelated later functions. |
 | mid-end memo cache (`FID_MECACHE`) | magic `MEC` (`0x3143454D`), version 1, compiler-identity salt, bounded to 20,000 entries. Entries hold rewrite/egraph results with check words. | In-memory old/new generations plus used-set; rewritten after the pass. | Salted by `inc_compiler_hash`; malformed entries stop loading. | Reduces pass recomputation but is another serialized representation of IR fragments. A memo cache, not a canonical IR storage boundary. |
-| iropt memo cache (`FID_IROCACHE`) | magic `IMC` (`0x31434D49`), version 2, compiler-identity salt; per-function pass results. Output-adjacent default file in native builds; `FID_IROCACHE_VERIFY=1` reruns passes and compares. | Old/new generations in memory; hit bytes decoded/replayed as needed. | Version, salt and entry checks; optional verify-mode mismatch detection. | Hello native emit wrote 3,154,191 bytes. A large second serialization of per-function IR beside the lowered-IR cache and the native function cache. |
+| iropt memo cache (`FID_IROCACHE`) | magic `IMC` (`0x31434D49`), version 2, compiler-identity salt; per-function pass results. Output-adjacent default file in native builds; `FID_IROCACHE_VERIFY=1` reruns passes and compares. | Old/new generations in memory. File hits decode through bounded `(off,len)` views; fresh owned entries remain replayable after large streaming writes. | Version, salt and entry checks; exact-consumption replay and overflow-safe descriptor ranges; optional verify-mode mismatch detection. | Hello native emit wrote 3,154,191 bytes. A large second serialization of per-function IR beside the lowered-IR cache and the native function cache. Replay still constructs retained IR objects. |
 | build stamps (`.fides-stamp`) and dependency records | text format `fides-stamp-fd 2`: build key, output/C hashes, input file hashes and absent-path records. | Small, output-adjacent, rewritten per build. Dependency records are process-global while a build runs. | Compiler identity, command line and selected environment in the key. Missing files are provenance too, so creating a previously missing import invalidates correctly. | Whole-output granularity. Avoids repeated work but does not lower memory on a changed input. |
 
 ### MM52 implementation note
@@ -154,13 +154,15 @@ unchanged. See [compiler-serialization.md](compiler-serialization.md) and
 
 ### MM51 ownership summary
 
-Serialization exists, but it is not yet a memory-frugal boundary. Every format
-is versioned and most are hash/check protected, with schema constants and
-common header validation now centralized as described above. Artifacts are
-still decoded into whole owned AST/IR values or retained as whole byte vectors.
-There is no lazy loading and no shared canonical string/type table across
-artifacts. The main memory risk is duplication across the AST artifact,
-lowered-IR cache, mid-end memo, iropt memo and native function cache.
+Serialization exists, but most boundaries are not yet memory-frugal. Every
+format is versioned and most are hash/check protected, with schema constants and
+common header validation centralized as described above. Lowered-IR serialized
+entries now use bounded zero-copy views, but replay still materializes retained
+IR objects. Other artifacts are decoded into whole owned AST/IR values or
+retained as whole byte vectors. There is no lazy per-module AST loading and no
+shared canonical string/type table across artifacts. The main remaining memory
+risk is duplication across the AST artifact, lowered-IR cache, mid-end memo,
+iropt memo and native function cache.
 
 ## MM61 — incremental function-level compilation inventory
 
@@ -168,7 +170,7 @@ lowered-IR cache, mid-end memo, iropt memo and native function cache.
 |---|---|---|---|---|
 | source and imports | File bytes, tokens and parsed modules are memoized in process. Imported modules can be reused from the on-disk AST cache. `fid serve` keeps module parses in memory. | File content hash/text equality; import key includes selected word identities and compiler identity. | Parallel prefetch lexing/parsing exists for imports, but cache ownership is process-local and mutable. | Whole modules, not functions. Parser side effects and qualified-name provenance must be replayed explicitly. |
 | checking | CB2 in `fid serve` skips unchanged function bodies using item token hashes and a dependency pool. | Function/method item keys (`fn:f`, `impl:T:m`, `trait:T:m`) plus names mentioned; changes propagate to a fixpoint. | Server-process memory. Whole-program passes still run on every request. | Effects, lock ordering, race/escape/secrecy summaries and other global passes remain whole-program. Incremental checking, not incremental compilation by itself. |
-| lowering | `FID_IRCACHE` reuses serialized lowered `IrFunction`s. | Per-function source key plus program-wide salt. Cache hit re-interns names into the current module. | File-backed old entries share one owned byte buffer through checked offsets; new entries own their payload vectors. Server memory records stay owned per entry. No designed parallel cache use. | The salt is necessarily broad (layouts, globals, externs, signatures are program-wide). Replay materializes complete functions and spawned copies before later passes. |
+| lowering | `FID_IRCACHE` reuses serialized lowered `IrFunction`s. | Per-function source key plus program-wide salt. Cache hit re-interns names into the current module and recreates missing capture-less `__fnenv_*` globals. | File-backed old entries share one owned byte buffer through checked offsets; new entries own their payload vectors. Server memory records stay owned per entry. No designed parallel cache use. | The salt is necessarily broad (layouts, globals, externs, signatures are program-wide). Replay materializes complete functions and spawned copies before later passes. |
 | optimization | `FID_MECACHE` memoizes rewrite/egraph work; `FID_IROCACHE` memoizes per-function iropt results. | Compiler identity, function/pass keys; iropt has a verify mode. | Separate old/new generations and files. | Multiple optimization artifacts duplicate related IR. Cross-function IPO and pass ordering limit independence. |
 | native backend | `FID_FNCACHE` reuses emitted function bytes before fixups; dependencies include callee clobber/effect/layout facts. `fid serve` can hold it in memory. | Per-function key plus configuration/module salts; dependent facts validated before replay. | Bytes are replayed at a new layout. Parallel emission is restricted with the function cache in parts of `nat_ir.fd`. | A hit still participates in whole-image layout/fixup resolution. RISC-V and object/universal/parallel modes often need fresh layouts. |
 | relinking | `fid serve --relink` reuses a kept layout: unchanged functions stay at addresses, changed ones reuse slots when possible, only fixups are redone. | Kept-layout identity includes cache path/salts, architecture, object format and code before functions. | Server-only memory ownership. Falls back to fresh layout when unsafe. | Not byte-identical to a fresh layout after edits (behavior is checked); fresh layout required in several modes. |
@@ -213,14 +215,18 @@ than a designed invariant.
 
 ### MM62 implementation note
 
-The lowered-IR cache now shares one owned file buffer across old entries.
+The lowered-IR cache shares one owned file buffer across old entries.
 Checked `(off, len)` slices replace one payload vector per old function; fresh
-entries retain owned vectors, hits copy only the function being replayed, and
-the finish writer streams either representation without an intermediate
-payload copy. `mm-incremental-check.sh` covers backend/leak behavior,
-deterministic cache bytes, edit reuse and corruption fallback. Whole-artifact
-buffers and whole-function IR replay remain, so this is not a claim that all
-MM62–MM66 lifecycle goals are complete.
+entries retain owned vectors. As of Dec 24, hits open bounded readers over the
+existing outer and nested payloads instead of copying the function being
+replayed, and the finish writer streams either representation without an
+intermediate payload copy. `mm-incremental-check.sh` covers backend/leak
+behavior, deterministic cache bytes, edit reuse, copying-versus-borrowed replay
+and corruption fallback. The same gate isolates optimizer-memo file hits and
+checks that replay recreates capture-less function-environment declarations,
+then compiles and runs the resulting warm C. Retained IR objects,
+whole-artifact buffers and broad dependency salts remain, so this is not a claim
+that all MM62–MM70 lifecycle goals are complete.
 
 ## MM1 — interned strings and symbols inventory
 

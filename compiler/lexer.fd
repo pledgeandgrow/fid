@@ -37,12 +37,15 @@ pub struct Lexer {
     /// integer past 64 bits that fits 128 (decimal digits, or `0x...`);
     /// "" otherwise. tokenize turns it into a call of stdlib/wide.fd.
     pub wide_lit: str,
+    /// CN57/CN71: an explicit source edition for generated expressions;
+    /// 0 selects the file attribute or compiler default as usual.
+    pub edition: i64,
 }
 
 impl Lexer {
     pub fn new(source: str) -> Lexer {
         return Lexer {
-            source: source, src_len: str_len(source), pos: 0, line: 1, col: 1, errors: Vec::new(), own_kw: 0, wide_lit: "",
+            source: source, src_len: str_len(source), pos: 0, line: 1, col: 1, errors: Vec::new(), own_kw: 0, wide_lit: "", edition: 0,
         };
     }
 
@@ -109,7 +112,7 @@ impl Lexer {
         }
 
         tokens.push(token_new(TokenKind::Eof, self.line, self.col));
-        lex_edition_words(&mut tokens);
+        lex_edition_words(&mut tokens, self.edition);
         return tokens;
     }
 
@@ -664,6 +667,18 @@ impl Lexer {
             i = i + 1;
         }
         val is_float_suffix: bool = suffix == "f32" || suffix == "f64";
+        var wide_text: str = "";
+        // wide_number replaced an integer past 64 bits by a literal call;
+        // its StringLit argument is the token before the closing parenthesis.
+        if token_kind_eq(lit.kind, TokenKind::RParen) && tokens.len() >= 2 {
+            match tokens.get(tokens.len() - 2).kind {
+                TokenKind::StringLit(text: str) => {
+                    wide_text = text;
+                }
+                _ => {
+                }
+            }
+        }
         match lit.kind {
             TokenKind::FloatLit(_) => {
                 if !is_float_suffix {
@@ -676,6 +691,12 @@ impl Lexer {
                 }
             }
             _ => {
+                // A wide literal no longer has an IntLit token to range-check.
+                // It is already past 64 bits, so only u128 takes all of them;
+                // i128 additionally requires the signed 128-bit range.
+                if str_len(wide_text) > 0 && !is_float_suffix && (bits < 128 || (suffix == "i128" && !lex_wide_fits_signed(wide_text))) {
+                    self.errors.push(lex_error(line, col, "integer literal " + wide_text + suffix + " does not fit in " + suffix + "\n    Fix: use a wider type, or a value in its range"));
+                }
             }
         }
         tokens.push(token_new(TokenKind::As, line, col));
@@ -1311,7 +1332,7 @@ pub fn lex_set_default_edition(e: i64) {
     g_lex_edition = e;
 }
 
-fn lex_default_edition() -> i64 {
+pub fn lex_default_edition() -> i64 {
     var e: i64 = 2026;
     // SAFETY: g_lex_edition is set by lex_set_default_edition on the main
     // thread before any lexing starts; the lex workers only read it
@@ -1321,16 +1342,16 @@ fn lex_default_edition() -> i64 {
     return e;
 }
 
-/// CN68: the words edition 2027 takes out of the language. In a file of
+/// CN68/CN71: the words edition 2027 takes out of the language. In a file of
 /// edition 2027 or later (its `#[edition(N)]`, else the default edition)
-/// `yield` is an ordinary name: its Yield tokens become identifiers. In an
-/// edition 2026 file `yield` stays reserved (a parse error that says what to
-/// write instead, parser.fd).
-fn lex_edition_words(tokens: &mut Vec<Token>) {
+/// `yield` and the unused `move` are ordinary names. In edition 2026 `yield`
+/// stays reserved and `move` keeps its closure-specific diagnostic. `where`
+/// is not removed: it introduces trait bounds (reference section 7.1).
+fn lex_edition_words(tokens: &mut Vec<Token>, source_edition: i64) {
     var has: bool = false;
     var i: i64 = 0;
     while i < tokens.len() && !has {
-        if token_kind_eq(tokens.get(i).kind, TokenKind::Yield) {
+        if token_kind_eq(tokens.get(i).kind, TokenKind::Yield) || token_kind_eq(tokens.get(i).kind, TokenKind::Move) {
             has = true;
         }
         i = i + 1;
@@ -1338,7 +1359,10 @@ fn lex_edition_words(tokens: &mut Vec<Token>) {
     if !has {
         return;
     }
-    var ed: i64 = lex_default_edition();
+    var ed: i64 = source_edition;
+    if ed == 0 {
+        ed = lex_default_edition();
+    }
     // the file's own `#[edition(N)]`
     i = 0;
     var found: bool = false;
@@ -1371,6 +1395,9 @@ fn lex_edition_words(tokens: &mut Vec<Token>) {
         var t: Token = tokens.get(i);
         if token_kind_eq(t.kind, TokenKind::Yield) {
             tokens.set(i, token_new(TokenKind::Ident("yield"), t.line, t.col));
+        }
+        if token_kind_eq(t.kind, TokenKind::Move) {
+            tokens.set(i, token_new(TokenKind::Ident("move"), t.line, t.col));
         }
         i = i + 1;
     }

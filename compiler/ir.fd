@@ -27,6 +27,8 @@ use vec;
 use string;
 use compiler::ast;
 use compiler::sym;
+use compiler::opt_policy;
+use compiler::opt_barriers;
 
 // Type equality (structural) on AST types. Used by the typechecker and the
 // lowerer; lives here so both can import it without a circular dependency
@@ -2944,6 +2946,27 @@ pub fn BasicBlock_new(id: i64) -> BasicBlock {
 // --- IrFunction ----------------------------------------------------------
 // HashMap<K,V> replaced with Vec-based storage + lookup helpers.
 
+/// EV30: a source-verified counted loop and the CFG blocks that witnessed it.
+/// This is metadata, not an instruction: every backend keeps its ordinary
+/// control flow, and mid-end passes may query it only after revalidation.
+pub struct IrIndependentLoop {
+    pub proof_version: i64,
+    pub source_line: i64,
+    pub condition_block: i64,
+    pub body_block: i64,
+    pub increment_block: i64,
+    pub exit_block: i64,
+}
+
+pub fn IrIndependentLoop_new(proof_version: i64, source_line: i64, condition_block: i64,
+        body_block: i64, increment_block: i64, exit_block: i64) -> IrIndependentLoop {
+    return IrIndependentLoop {
+        proof_version: proof_version, source_line: source_line,
+        condition_block: condition_block, body_block: body_block,
+        increment_block: increment_block, exit_block: exit_block,
+    };
+}
+
 pub struct IrFunction {
     pub name: str,
     pub params: Vec<ValueIdType>,
@@ -2993,6 +3016,11 @@ pub struct IrFunction {
     // Empty for a non-generic function; metadata only, never a semantic input.
     pub generic_origin: str,
     pub generic_args: str,
+    // EV30: verified source loops, tied to their lowering-time CFG witnesses.
+    pub independent_loops: Vec<IrIndependentLoop>,
+    // EV18: preserve this redundant channel through iropt's per-function passes.
+    // Earlier module-level passes and the selected backend still run.
+    pub skip_function_passes: bool,
 }
 
 pub struct ValueIdMeta {
@@ -3028,6 +3056,7 @@ pub fn IrFunction_new(name: str, ret_ty: IrType) -> IrFunction {
         is_medical: false, is_kernel: false, internal_conv: false, workgroup_size: Vec::new(),
         is_simd: false, zeroize_locals: Vec::new(), is_constant_time: false, has_secret: false,
         secret_values: Vec::new(), generic_origin: "", generic_args: "",
+        independent_loops: Vec::new(), skip_function_passes: false,
     };
     func.workgroup_size.push(1);
     func.workgroup_size.push(1);
@@ -3134,6 +3163,91 @@ pub fn IrFunction_get_inst(self: &IrFunction, id: i64) -> OptInst {
         }
     }
     return OptInst::None;
+}
+
+/// Check one recorded CFG edge. Block ids need not equal vector positions
+/// after a transform, so look them up by their explicit ids.
+fn ir_independent_edge(f: &IrFunction, from: i64, first: i64, second: i64,
+        conditional: bool) -> bool {
+    var bi: i64 = 0;
+    while bi < f.blocks.len() {
+        var block: BasicBlock = f.blocks.get(bi);
+        if block.id == from {
+            if block.instructions.len() == 0 {
+                return false;
+            }
+            var term: i64 = block.instructions.get(block.instructions.len() - 1);
+            match IrFunction_get_inst(f, term) {
+                OptInst::Some(inst) => {
+                    if conditional {
+                        match inst {
+                            Inst::Branch(_, yes, no) => {
+                                return yes == first && no == second;
+                            }
+                            _ => {
+                                return false;
+                            }
+                        }
+                    }
+                    match inst {
+                        Inst::Jump(target) => {
+                            return target == first;
+                        }
+                        _ => {
+                            return false;
+                        }
+                    }
+                }
+                OptInst::None => {
+                    return false;
+                }
+            }
+        }
+        bi = bi + 1;
+    }
+    return false;
+}
+
+fn ir_independent_block_exists(f: &IrFunction, id: i64) -> bool {
+    var bi: i64 = 0;
+    while bi < f.blocks.len() {
+        if f.blocks.get(bi).id == id {
+            return true;
+        }
+        bi = bi + 1;
+    }
+    return false;
+}
+
+fn ir_independent_still_valid(f: &IrFunction, fact: IrIndependentLoop) -> bool {
+    if fact.proof_version != 1 || fact.source_line < 0 {
+        return false;
+    }
+    if fact.condition_block == fact.body_block || fact.condition_block == fact.increment_block
+            || fact.condition_block == fact.exit_block || fact.body_block == fact.increment_block
+            || fact.body_block == fact.exit_block || fact.increment_block == fact.exit_block {
+        return false;
+    }
+    return ir_independent_block_exists(f, fact.exit_block)
+        && ir_independent_edge(f, fact.condition_block, fact.body_block, fact.exit_block, true)
+        && ir_independent_edge(f, fact.body_block, fact.increment_block, 0, false)
+        && ir_independent_edge(f, fact.increment_block, fact.condition_block, 0, false);
+}
+
+/// Drop stale facts instead of letting a later consumer trust a mutated CFG.
+/// Returns the number dropped. This validates witnesses, not new optimization
+/// permission: bounds and overflow checks remain governed by their own proofs.
+pub fn IrFunction_validate_independent_loops(self: &mut IrFunction) -> i64 {
+    var dropped: i64 = 0;
+    var i: i64 = self.independent_loops.len() - 1;
+    while i >= 0 {
+        if !ir_independent_still_valid(self, self.independent_loops.get(i)) {
+            self.independent_loops.remove(i);
+            dropped = dropped + 1;
+        }
+        i = i - 1;
+    }
+    return dropped;
 }
 
 pub fn IrFunction_get_meta(self: &IrFunction, id: i64) -> OptValueMeta {
@@ -4393,13 +4507,6 @@ pub fn pe_ir_reachable_from(module: &IrModule, roots: Vec<str>) -> Vec<str> {
                 }
                 di = di + 1;
             }
-            // CA9: p_panic prints the task chain (pe_ir_stubs.fd
-            // PeirGen_gen_panic) of programs that start tasks: every task
-            // creation reaches pe_co_new_block. Not in pe_stub_deps: pe_ir's
-            // loop over those pairs would give p_panic a new label.
-            if f == "pe_co_new_block" {
-                work.push("pert_task_chain");
-            }
             match IrModule_get_function(module, f) {
                 OptIrFunction::Some(func) => {
                     var ii: i64 = 0;
@@ -4537,6 +4644,12 @@ pub fn pe_ir_needed_functions(module: &IrModule) -> Vec<str> {
     if pe_module_has_fn(module, "pert_panic_tail") {
         roots.push("pert_panic_tail");
     }
+    // CA9/CN74: and pert_task_chain, in programs that start tasks or threads: reach.fd
+    // (rc_name) and PE88 (main.fd pe88_mark) keep it with pe_co_new_block.
+    // Not an edge from that function here: it may have been inlined by now.
+    if pe_module_has_fn(module, "pert_task_chain") {
+        roots.push("pert_task_chain");
+    }
     // P12: the entry point calls pert_limits_boot; p_malloc / p_free call
     // pert_lim_take / pert_lim_give (PeirGen_gen_lim_call)
     if pe_module_has_fn(module, "pert_limits_boot") {
@@ -4547,6 +4660,11 @@ pub fn pe_ir_needed_functions(module: &IrModule) -> Vec<str> {
     }
     if pe_module_has_fn(module, "pert_lim_give") {
         roots.push("pert_lim_give");
+    }
+    // LF21: p_malloc and __p_malloc_uninit enter the region allocator before
+    // their ordinary bodies (PeirGen_gen_region_malloc_entry).
+    if pe_module_has_fn(module, "pert_region_alloc") {
+        roots.push("pert_region_alloc");
     }
     // RT7: p_malloc calls pert_alloc_chunk and pert_alloc_recommit, p_free
     // pert_alloc_trim (pe_ir_stubs.fd PeirGen_gen_malloc / gen_free)
@@ -6550,11 +6668,16 @@ fn ir_sw_late_load(f: &IrFunction, ids: Vec<i64>, x: i64) -> bool {
 /// unreachable blocks (one Unreachable). Returns how many were formed.
 /// Never in @constant_time code (LF18).
 pub fn IrFunction_form_switches(f: &mut IrFunction) -> i64 {
-    if f.is_constant_time {
+    return IrFunction_form_switches_for(f, "native");
+}
+
+pub fn IrFunction_form_switches_for(f: &mut IrFunction, backend: str) -> i64 {
+    var target_policy: OptTargetPolicy = opt_target_policy(backend);
+    if !opt_transform_allowed(f.is_constant_time, f.has_secret, f.zeroize_locals.len(), OptTransform::ControlFlowRewrite) {
         return 0;
     }
     var n: i64 = f.blocks.len();
-    if n < IR_SWITCH_MIN + 1 {
+    if n < target_policy.switch_min + 1 {
         return 0;
     }
     var max_id: i64 = 0;
@@ -6771,7 +6894,13 @@ pub fn IrFunction_form_switches(f: &mut IrFunction) -> i64 {
             next = e2;
             going = true;
         }
-        if keys.len() < IR_SWITCH_MIN {
+        if keys.len() < target_policy.switch_min {
+            a = a + 1;
+            continue;
+        }
+        // OM149: use the same density/target policy on every backend. Sparse
+        // compare chains stay chains; dense ones become switch IR.
+        if !opt_switch_worthwhile(&keys, backend) {
             a = a + 1;
             continue;
         }
@@ -6813,12 +6942,16 @@ pub fn IrFunction_form_switches(f: &mut IrFunction) -> i64 {
 
 /// IrFunction_form_switches on every function; returns how many formed.
 pub fn IrModule_form_switches(self: &mut IrModule) -> i64 {
+    return IrModule_form_switches_for(self, "native");
+}
+
+pub fn IrModule_form_switches_for(self: &mut IrModule, backend: str) -> i64 {
     var total: i64 = 0;
     var i: i64 = 0;
     while i < self.functions.len() {
         var entry: IrFunctionEntry = self.functions.get(i);
         var f: IrFunction = entry.func;
-        var k: i64 = IrFunction_form_switches(&mut f);
+        var k: i64 = IrFunction_form_switches_for(&mut f, backend);
         if k > 0 {
             entry.func = f;
             self.functions.set(i, entry);

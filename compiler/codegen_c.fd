@@ -26,6 +26,8 @@ use compiler::checks;
 use compiler::reach;
 use compiler::build_info;
 use compiler::pgo;
+use compiler::opt_memory;
+use compiler::opt_barriers;
 // --- Vec-based map entry structs ------------------------------------------
 // Replace HashMap with Vec<Entry> + linear search.
 
@@ -213,7 +215,8 @@ fn cg_trace_rows() -> bool {
     // OM76: --size leaves the rows out (a row per call site); a panic still
     // prints its message, its own line and each frame's function and file
     // OM75: `--panic compact|minimal` leave them out too
-    return g_c_lt == 2 && !g_c_dbg && !g_c_size && g_c_panic_mode == 0;
+    return g_c_lt == 2 && !g_c_dbg && !g_c_size
+        && opt_panic_call_sites_observable(opt_panic_mode_from_code(g_c_panic_mode));
 }
 
 fn cg_lt_on() -> bool {
@@ -4522,7 +4525,7 @@ fn emit_runtime_types(self: &mut CCodeGen) -> void {
     wln(self, "#define P_COLD");
     wln(self, "#endif");
     // OM75: --panic minimal: a panic prints its message and line, no frames
-    if g_c_panic_mode == 2 {
+    if !opt_panic_frames_observable(opt_panic_mode_from_code(g_c_panic_mode)) {
         wln(self, "#define P_PANIC_MINIMAL 1");
     }
     wln(self, "void p_panic(const char* msg) P_COLD;");
@@ -9440,16 +9443,11 @@ fn int_ptr_cast(ty: IrType) -> str {
         _ => {
         }
     }
-    // F9: an integer (or bool) destination goes through int64_t, not
-    // intptr_t: intptr_t is 32 bits on wasm32, so `(int64_t)(intptr_t)v` of
-    // a u64 kept only its low half (u64_to_str printed -17179869195 for
-    // u64::MAX). A pointer converts to int64_t explicitly on every target;
-    // where a pointer is 64 bits nothing changes.
+    // OM187/OM192: the shared memory contract keeps integer values on int64_t
+    // (including wasm32) and reserves intptr_t for actual pointer conversions.
     var ct: str = c_type(ty);
-    if !str_ends_with(ct, "*") {
-        return "(" + ct + ")(int64_t)";
-    }
-    return "(" + ct + ")(intptr_t)";
+    var pointer: bool = str_ends_with(ct, "*");
+    return "(" + ct + ")(" + opt_memory_c_cast_intermediate(pointer) + ")";
 }
 
 fn value_ty_for_id(func: IrFunction, id: i64) -> IrType {
@@ -11949,6 +11947,112 @@ fn cg_sole_zero(f: &IrFunction, v: i64) -> bool {
     return false;
 }
 
+/// FC65: a 32-bit FNV-1a type-name hash, kept in an i64 without overflow.
+/// Generated C repeats these exact steps and masks to the same 32 bits.
+fn cg_dyn_type_hash(name: str) -> i64 {
+    var h: i64 = 2166136261;
+    var i: i64 = 0;
+    while i < str_len(name) {
+        h = ((h ^ str_byte_at(name, i)) * 16777619) & 4294967295;
+        i = i + 1;
+    }
+    return h;
+}
+
+/// Emit one dynamic call through an open-addressed type-id table. There are
+/// at least twice as many slots as candidates, so the probe always reaches an
+/// empty slot. The name comparison on an equal hash keeps collisions exact.
+fn cg_emit_dyn_call(self: &mut CCodeGen, func: IrFunction, id: i64, dst: str, trait_name: str, method: str, args: Vec<i64>, ret_ty: IrType) {
+    var void_ret: bool = c_ret_type(ret_ty) == "void";
+    wln(self, "    /* dyncall " + trait_name + "::" + method + " (FC65 type-id table) */");
+    cg_lt_row(self, cg_src_line(&func, id));
+    if args.len() == 0 {
+        return;
+    }
+    var type_arg: str = val_name(self, args.get(0));
+    var candidates: Vec<str> = Vec::new();
+    val named: Vec<str> = cg_dyn_names(self, method);
+    var ci: i64 = 0;
+    while ci < named.len() {
+        var fname: str = named.get(ci);
+        if cg_dyn_candidate(self, fname, method, args.len() + 1) {
+            candidates.push(fname);
+        }
+        ci = ci + 1;
+    }
+    wln(self, "    { struct { int64_t type_name; int64_t ptr; }* _dyn = (void*)" + type_arg + ";");
+    wln(self, "    const char* _t = _dyn ? (const char*)(intptr_t)_dyn->type_name : \"\";");
+    wln(self, "    void* _recv = _dyn ? (void*)(intptr_t)_dyn->ptr : NULL;");
+    if candidates.len() == 0 {
+        wln(self, "    p_panic(\"dyn call " + escape_c_string(trait_name + "::" + method) + ": no implementation for this value's type\");");
+        wln(self, "    }");
+        return;
+    }
+
+    var param_types: str = "";
+    var pt: i64 = 1;
+    while pt < args.len() {
+        param_types = param_types + ", " + c_type(value_ty_for_id(func, args.get(pt)));
+        pt = pt + 1;
+    }
+    wln(self, "    typedef " + c_ret_type(ret_ty) + " (*_DynFn)(void*, void*" + param_types + ");");
+
+    var table_size: i64 = 1;
+    while table_size < candidates.len() * 2 {
+        table_size = table_size * 2;
+    }
+    var mask: i64 = table_size - 1;
+    var slots: Vec<i64> = Vec::filled(table_size, 0);
+    ci = 0;
+    while ci < candidates.len() {
+        var cname: str = candidates.get(ci);
+        var type_part: str = str_slice(cname, 0, str_len(cname) - str_len(method) - 1);
+        var hash: i64 = cg_dyn_type_hash(type_part);
+        var slot: i64 = hash & mask;
+        while slots.get(slot) != 0 {
+            slot = (slot + 1) & mask;
+        }
+        slots.set(slot, ci + 1);
+        ci = ci + 1;
+    }
+    wln(self, "    static const struct { uint64_t hash; const char* name; _DynFn fn; } _dt[" + int_to_str(table_size) + "] = {");
+    var si: i64 = 0;
+    while si < table_size {
+        var at: i64 = slots.get(si);
+        if at == 0 {
+            wln(self, "        { 0, NULL, NULL },");
+        } else {
+            var cname2: str = candidates.get(at - 1);
+            var type2: str = str_slice(cname2, 0, str_len(cname2) - str_len(method) - 1);
+            wln(self, "        { " + int_to_str(cg_dyn_type_hash(type2)) + "ULL, \"" + escape_c_string(type2) + "\", (_DynFn)" + cname2 + " },");
+        }
+        si = si + 1;
+    }
+    wln(self, "    };");
+    wln(self, "    uint64_t _h = 2166136261ULL;");
+    wln(self, "    const unsigned char* _hp = (const unsigned char*)_t;");
+    wln(self, "    while (*_hp) { _h = ((_h ^ *_hp++) * 16777619ULL) & 4294967295ULL; }");
+    wln(self, "    size_t _slot = (size_t)_h & " + int_to_str(mask) + ";");
+    wln(self, "    _DynFn _fn = NULL;");
+    wln(self, "    while (_dt[_slot].name) {");
+    wln(self, "        if (_dt[_slot].hash == _h && strcmp(_dt[_slot].name, _t) == 0) { _fn = _dt[_slot].fn; break; }");
+    wln(self, "        _slot = (_slot + 1) & " + int_to_str(mask) + ";");
+    wln(self, "    }");
+    var call_args: str = "NULL, _recv";
+    var ai: i64 = 1;
+    while ai < args.len() {
+        call_args = call_args + ", " + val_name(self, args.get(ai));
+        ai = ai + 1;
+    }
+    if void_ret {
+        wln(self, "    if (_fn) _fn(" + call_args + ");");
+    } else {
+        wln(self, "    if (_fn) " + dst + " = _fn(" + call_args + ");");
+    }
+    wln(self, "    else { p_panic(\"dyn call " + escape_c_string(trait_name + "::" + method) + ": no implementation for this value's type\"); }");
+    wln(self, "    }");
+}
+
 fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void {
     var dst: str = val_name(self, id);
     match inst {
@@ -13039,64 +13143,7 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
             wln(self, "    }");
         }
         Inst::DynCall(trait_name, method, args, ret_ty, _) => {
-            var void_ret: bool = c_ret_type(ret_ty) == "void";
-            wln(self, "    /* dyncall " + trait_name + "::" + method + " */");
-            // CN73: the call site's row (no instruction)
-            cg_lt_row(self, cg_src_line(&func, id));
-            if args.len() > 0 {
-                var type_arg: str = val_name(self, args.get(0));
-                var candidates: Vec<str> = Vec::new();
-                // FC65: the functions named `<anything>_<method>`, from an
-                // index built once per module (cg_dyn_names), not a scan of
-                // every function at each call site
-                val named: Vec<str> = cg_dyn_names(self, method);
-                var ci: i64 = 0;
-                while ci < named.len() {
-                    var fname: str = named.get(ci);
-                    if cg_dyn_candidate(self, fname, method, args.len() + 1) {
-                        candidates.push(fname);
-                    }
-                    ci = ci + 1;
-                }
-                // Trait objects are two 64-bit IR words on every target.
-                // Native pointers as fields made them 8 bytes on wasm32,
-                // while devirtualized IR reads the receiver at word offset 1.
-                wln(self, "    { struct { int64_t type_name; int64_t ptr; }* _dyn = (void*)"
-                    + type_arg + ";");
-                wln(self,
-                    "    const char* _t = _dyn ? (const char*)(intptr_t)_dyn->type_name : \"\";");
-                wln(self, "    void* _recv = _dyn ? (void*)(intptr_t)_dyn->ptr : NULL;");
-                wln(self, "    if (false) {}");
-                var ci2: i64 = 0;
-                while ci2 < candidates.len() {
-                    var cname: str = candidates.get(ci2);
-                    var method_suffix: str = "_" + method;
-                    var type_part: str = str_slice(cname, 0,
-                        str_len(cname) - str_len(method_suffix));
-                    var call_args: str = "NULL, _recv";
-                    var ai: i64 = 1;
-                    while ai < args.len() {
-                        call_args = call_args + ", " + val_name(self, args.get(ai));
-                        ai = ai + 1;
-                    }
-                    if void_ret {
-                        wln(self, "    else if (strcmp(_t, \"" + type_part + "\") == 0) " + cname
-                            + "(" + call_args + ");");
-                    } else {
-                        wln(self, "    else if (strcmp(_t, \"" + type_part + "\") == 0) " + dst
-                            + " = " + cname + "(" + call_args + ");");
-                    }
-                    ci2 = ci2 + 1;
-                }
-                // FC65: a receiver of no type that implements the method is a
-                // panic that names the call, whether or not it returns a
-                // value (a void call did nothing, a valued one aborted with
-                // no message)
-                wln(self, "    else { p_panic(\"dyn call "
-                    + escape_c_string(trait_name + "::" + method)
-                    + ": no implementation for this value's type\"); }");
-                wln(self, "    }");
-            }
+            cg_emit_dyn_call(self, func, id, dst, trait_name, method, args, ret_ty);
         }
         Inst::MakeDyn(value, type_name, trait_name) => {
             var val_str: str = val_name(self, value);
@@ -13260,8 +13307,16 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
         Inst::Panic(message) => {
             // FC73: the message is a C string literal like any other (a
             // quote, backslash or newline in it, from the source, ir_ser or
-            // tv, must not end the literal)
-            wln(self, "    p_panic(\"" + escape_c_string(message) + "\");");
+            // tv, must not end the literal). OM212: an IR panic carries its
+            // own source line just like checked arithmetic; without passing
+            // it, all three C panic modes lost the panic-site line.
+            var panic_line: i64 = cg_src_line(&func, id);
+            if panic_line > 0 {
+                wln(self, "    p_panic_ln(\"" + escape_c_string(message) + "\", "
+                    + int_to_str(panic_line) + ");");
+            } else {
+                wln(self, "    p_panic(\"" + escape_c_string(message) + "\");");
+            }
         }
         Inst::Asm(template, inputs, outputs, ret_ty) => {
             CCodeGen_gen_asm(self, dst, template, inputs, outputs, ret_ty);
@@ -15091,7 +15146,7 @@ pub fn CCodeGen_generate(self: &mut CCodeGen, module: IrModule) -> str {
             // ME28: dense matches become C switches (ir.fd; FID_SWITCH=off: no)
             var gfunc: IrFunction = entry.func;
             if ir_switch_on() {
-                IrFunction_form_switches(&mut gfunc);
+                IrFunction_form_switches_for(&mut gfunc, "c");
             }
             g_c_lt_fn = lt_n;
             lt_n = lt_n + 1;
@@ -15814,9 +15869,14 @@ fn emit_file_write_bin_impl(self: &mut CCodeGen) -> void {
         // Every byte of a file as one Vec element (binary-safe: keeps 0x00).
         wln(self, "PVec* p_file_read_bytes(const char* path) {");
         wln(self, "    PVec* v = p_vec_new();");
+        // BG515: retain the Vec<i64> API but store each byte in one byte.
+        wln(self, "    v->code = P_VEC_TAG_C + 9;");
         wln(self, "    if (P_CAP_DENIED(P_CAP_FS)) return v;");
         wln(self, "    FILE* f = __p_fopen(path, \"rb\");");
         wln(self, "    if (!f) return v;");
+        // Reserve the known file size once instead of growing through doubling.
+        wln(self, "    int64_t file_size = __p_fsize64(f);");
+        wln(self, "    if (file_size > 0) { v->data = (int64_t*)p_malloc(file_size); v->cap = file_size; }");
         // BG515: 64 KB at a time, as p_file_read_at and the native runtimes
         // read: fgetc took a lock and a call for every byte (1.25 s for a
         // 100 MB file)
@@ -15826,7 +15886,9 @@ fn emit_file_write_bin_impl(self: &mut CCodeGen) -> void {
         wln(self, "    size_t got;");
         wln(self, "    while ((got = fread(buf, 1, 65536, f)) > 0) {");
         wln(self,
-            "        for (size_t i = 0; i < got; i++) p_vec_push(v, (void*)(intptr_t)buf[i]);");
+            "        if ((int64_t)got <= v->cap - v->len) { memcpy((char*)(intptr_t)v->data + v->len, buf, got); v->len += (int64_t)got; }");
+        wln(self,
+            "        else { for (size_t i = 0; i < got; i++) p_vec_push(v, (void*)(intptr_t)buf[i]); }");
         wln(self, "    }");
         wln(self, "    free(buf);");
         wln(self, "    fclose(f); return v;");
@@ -18128,7 +18190,19 @@ fn emit_lt_runtime(self: &mut CCodeGen) {
     wln(self, "    int m = 0;");
     wln(self, "    while (k < n && m < max - 1) {");
     wln(self, "        const __p_lt_row* e = rows[k];");
-    wln(self, "        if (e->line < 0) { k++; continue; }");
+    wln(self, "        if (e->line < 0) {");
+    // BG516: a one-line inlined function can leave only its start row above
+    // the panic PC (the C compiler moved its call into a cold branch). Do not
+    // discard that row: it is the only remaining evidence of the inline frame.
+    // If a positive row for the same function follows at the same address, the
+    // ordinary path below already describes it and the start row is redundant.
+    wln(self, "            if (e->fn != fi && (k + 1 >= n || rows[k + 1]->fn != e->fn || rows[k + 1]->line < 0)) {");
+    wln(self, "                int g = e->fn; fns[m] = g; lines[m] = 0;");
+    wln(self, "                if (g >= 0 && g < __p_fn_lines_n && __p_fn_lines[2 * g] > 0 && __p_fn_lines[2 * g] == __p_fn_lines[2 * g + 1]) lines[m] = __p_fn_lines[2 * g];");
+    wln(self, "                m++; k++; continue;");
+    wln(self, "            }");
+    wln(self, "            k++; continue;");
+    wln(self, "        }");
     wln(self, "        if (e->fn == fi) { fns[m] = fi; lines[m++] = e->line; return m; }");
     wln(self, "        int g = e->fn;");
     wln(self, "        fns[m] = g; lines[m++] = e->line;");
@@ -18243,131 +18317,17 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "#endif");
     wln(self, "");
     wln(self, "");
-    // Vec runtime
-    wln(self, "PVec* p_vec_new(void) {");
-    wln(self, "    PVec* v = (PVec*)p_malloc(sizeof(PVec));");
-    wln(self, "    v->data = NULL; v->len = 0; v->cap = 0; v->code = 0; v->tid = 0;");
-    wln(self, "    return v;");
-    wln(self, "}");
-    wln(self, "");
-    // BG40: push, set and insert go through the element code and the share
-    // box as core's Vec does: they grew a word buffer and stored 8 bytes
-    // whatever the element size (a heap overflow on a Vec<u8>), and took a
-    // negative capacity (a shared buffer, -box-1) for a full one, freeing
-    // data other Vecs hold. __p_vec_grow owns a shared buffer first (one
-    // owner left: kept; more: copied), grows at the element size and keeps
-    // the J8 wipe registry (a @zeroize Vec's new buffer).
-    wln(self, "void p_vec_push(PVec* v, void* val) {");
-    wln(self, "    if (!v) return;");
-    wln(self, "    if (v->cap < 0 || v->len >= v->cap) __p_vec_grow((int64_t*)v);");
-    wln(self, "    if (v->code) __p_vec_st((int64_t*)v, v->len, (int64_t)(intptr_t)val);");
-    wln(self, "    else P_VSLOT(v, v->len) = (int64_t)(intptr_t)val;");
-    wln(self, "    v->len++;");
-    wln(self, "}");
-    wln(self, "");
-    wln(self, "void* p_vec_get(PVec* v, int64_t idx) {");
-    // V1c: an index out of range panics, as core's Vec_get (§8.2)
-    wln(self, "    if (!v) return NULL;");
-    wln(self, "    if (idx < 0 || idx >= v->len) p_panic(\"Vec index out of bounds\");");
-    wln(self, "    return P_VEC_AT(v, idx);");
-    wln(self, "}");
-    wln(self, "");
-    wln(self, "void p_vec_set(PVec* v, int64_t idx, void* val) {");
-    wln(self, "    if (!v || idx < 0 || idx >= v->len) return;");
-    wln(self, "    if (v->cap < 0) __p_vec_grow((int64_t*)v);");
-    wln(self, "    if (v->code) __p_vec_st((int64_t*)v, idx, (int64_t)(intptr_t)val);");
-    wln(self, "    else P_VSLOT(v, idx) = (int64_t)(intptr_t)val;");
-    wln(self, "}");
-    wln(self, "");
-    wln(self, "int64_t p_vec_len(PVec* v) { return v ? v->len : 0; }");
-    wln(self, "bool p_vec_is_empty(PVec* v) { return v ? v->len == 0 : true; }");
-    wln(self, "void p_vec_clear(PVec* v) { if (v) v->len = 0; }");
-    // BG120: pop goes through core's Vec_pop — a raw 8-byte slot store/read
-    // drops an element taken at its size and, for a shared buffer, the
-    // extra owner the caller gets (vec_sz_pop / vec_elem_dup there)
-    wln(self, "int64_t p_vec_pop(PVec* v) {");
-    wln(self, "    if (!v || v->len == 0) return 0;");
-    wln(self, "    return Vec_pop(0, (int64_t)(intptr_t)v);");
-    wln(self, "}");
-    wln(self, "");
-    // Map runtime (simple linear probe)
-    wln(self, "PMap* p_map_new(void) {");
-    wln(self, "    PMap* m = (PMap*)p_malloc(sizeof(PMap));");
-    wln(self, "    m->keys = NULL; m->vals = NULL; m->len = 0; m->cap = 0;");
-    wln(self, "    return m;");
-    wln(self, "}");
-    wln(self, "");
-    wln(self, "void p_map_insert(PMap* m, const char* key, int64_t val) {");
-    wln(self, "    if (!m || !key) return;");
-    wln(self, "    for (int64_t i = 0; i < m->len; i++) {");
-    wln(self, "        if (strcmp(m->keys[i], key) == 0) { m->vals[i] = val; return; }");
-    wln(self, "    }");
-    wln(self, "    if (m->len >= m->cap) {");
-    wln(self, "        m->cap = m->cap == 0 ? 8 : m->cap * 2;");
-    wln(self, "        char** new_keys = (char**)p_malloc(m->cap * (int64_t)sizeof(char*));");
-    wln(self, "        int64_t* new_vals = (int64_t*)p_malloc(m->cap * (int64_t)sizeof(int64_t));");
-    wln(self,
-        "        if (m->keys && m->len > 0) { memcpy(new_keys, m->keys, m->len * sizeof(char*)); memcpy(new_vals, m->vals, m->len * sizeof(int64_t)); }");
-    wln(self, "        if (m->keys) { p_free(m->keys); }");
-    wln(self, "        if (m->vals) { p_free(m->vals); }");
-    wln(self, "        m->keys = new_keys;");
-    wln(self, "        m->vals = new_vals;");
-    wln(self, "    }");
-    wln(self,
-        "    { size_t klen = strlen(key); char* kcopy = (char*)p_malloc((int64_t)(klen + 1)); memcpy(kcopy, key, klen + 1); m->keys[m->len] = kcopy; }");
-    wln(self, "    m->vals[m->len] = val;");
-    wln(self, "    m->len++;");
-    wln(self, "}");
-    wln(self, "");
-    wln(self, "int64_t p_map_get(PMap* m, const char* key) {");
-    wln(self, "    if (!m || !key) return 0;");
-    wln(self, "    for (int64_t i = 0; i < m->len; i++) {");
-    wln(self, "        if (strcmp(m->keys[i], key) == 0) return m->vals[i];");
-    wln(self, "    }");
-    wln(self, "    return 0;");
-    wln(self, "}");
-    wln(self, "");
-    wln(self, "bool p_map_contains(PMap* m, const char* key) {");
-    wln(self, "    if (!m || !key) return false;");
-    wln(self, "    for (int64_t i = 0; i < m->len; i++) {");
-    wln(self, "        if (strcmp(m->keys[i], key) == 0) return true;");
-    wln(self, "    }");
-    wln(self, "    return false;");
-    wln(self, "}");
-    wln(self, "");
-    wln(self, "void p_map_remove(PMap* m, const char* key) {");
-    wln(self, "    if (!m || !key) return;");
-    wln(self, "    for (int64_t i = 0; i < m->len; i++) {");
-    wln(self, "        if (strcmp(m->keys[i], key) == 0) {");
-    wln(self, "            free(m->keys[i]);");
-    wln(self, "            m->keys[i] = m->keys[m->len-1];");
-    wln(self, "            m->vals[i] = m->vals[m->len-1];");
-    wln(self, "            m->len--;");
-    wln(self, "            return;");
-    wln(self, "        }");
-    wln(self, "    }");
-    wln(self, "}");
-    wln(self, "");
-    wln(self, "int64_t p_map_len(PMap* m) { return m ? m->len : 0; }");
-    wln(self, "bool p_map_is_empty(PMap* m) { return m ? m->len == 0 : true; }");
-    wln(self, "void p_map_clear(PMap* m) { if (m) m->len = 0; }");
-    wln(self, "");
-    wln(self, "// Phase 10B: p_map_keys returns a Fides Vec (i64 pointer)");
-    wln(self, "int64_t p_map_keys(PMap* m) {");
-    wln(self, "    PVec* v = p_vec_new();");
-    wln(self, "    for (int64_t i = 0; i < m->len; i++)");
-    wln(self, "        p_vec_push(v, (void*)m->keys[i]);");
-    wln(self, "    return (int64_t)v;");
-    wln(self, "}");
-    wln(self, "");
-    wln(self, "int64_t p_map_values(PMap* m) {");
-    wln(self, "    PVec* v = p_vec_new();");
-    wln(self, "    for (int64_t i = 0; i < m->len; i++) {");
-    wln(self, "        p_vec_push(v, (void*)m->vals[i]);");
-    wln(self, "    }");
-    wln(self, "    return (int64_t)v;");
-    wln(self, "}");
-    wln(self, "");
+    // FC70: the contiguous Vec/map implementation is C source, embedded into
+    // fid at compile time so an installed compiler needs no runtime source tree.
+    // FIDES_COLLECTIONS_EXTERNAL links the exact same bytes as a cached object;
+    // only that mode exports adapters for this unit's private element access.
+    wln(self, "#ifndef FIDES_COLLECTIONS_EXTERNAL");
+    wln(self, str_from_bytes(comptime embed("runtime/c/collections.c")));
+    wln(self, "#else");
+    wln(self, "int64_t p_fc70_vec_ld(const int64_t* h, int64_t i) { return __p_vec_ld(h, i); }");
+    wln(self, "void p_fc70_vec_st(int64_t* h, int64_t i, int64_t value) { __p_vec_st(h, i, value); }");
+    wln(self, "int64_t p_fc70_vec_pop(int64_t vec) { return Vec_pop(0, vec); }");
+    wln(self, "#endif");
     // String runtime
     wln(self, "/* Release D16: strings carry their length (p_slen): these keep zero bytes */");
     wln(self, "int64_t p_string_len(const char* s) { return p_slen(s); }");
@@ -24212,13 +24172,33 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     if g_c_uses_dl {
         emit_dl_runtime(self);
     }
-    // Allocator builtins (Phase 2A.8) - simplified stubs
-    wln(self, "void* p_allocator_create(void* arg) { (void)arg; return (void*)1; }");
-    wln(self,
-        "int64_t p_allocator_alloc(void* alloc, int64_t size) { (void)alloc; if (size < 0) return 0; return (int64_t)(intptr_t)malloc((size_t)size); }");
-    wln(self,
-        "void p_allocator_free(void* alloc, int64_t ptr) { (void)alloc; free((void*)(intptr_t)ptr); }");
-    wln(self, "int64_t p_allocator_stats(void* alloc) { (void)alloc; return 0; }");
+    // OM211: a process-lifetime named allocator and its live-block list.
+    // Headers are private; a free searches the list instead of dereferencing
+    // an arbitrary, mismatched or already-freed pointer.
+    wln(self, "typedef struct __p_named_block __p_named_block;");
+    wln(self, "typedef struct { int64_t live; __p_named_block* head; } __p_named_alloc;");
+    wln(self, "struct __p_named_block { __p_named_alloc* owner; int64_t size; __p_named_block* next; };");
+    wln(self, "void* p_allocator_create(void* arg) {");
+    wln(self, "    (void)arg; __p_named_alloc* a = (__p_named_alloc*)malloc(sizeof(__p_named_alloc));");
+    wln(self, "    if (a) { a->live = 0; a->head = NULL; } return (void*)a;");
+    wln(self, "}");
+    wln(self, "int64_t p_allocator_alloc(void* alloc, int64_t size) {");
+    wln(self, "    __p_named_alloc* a = (__p_named_alloc*)alloc;");
+    wln(self, "    if (!a || size < 0 || (uint64_t)size > (uint64_t)(SIZE_MAX - sizeof(__p_named_block)) || size > INT64_MAX - a->live) return 0;");
+    wln(self, "    __p_named_block* b = (__p_named_block*)malloc(sizeof(__p_named_block) + (size_t)size);");
+    wln(self, "    if (!b) return 0; b->owner = a; b->size = size; b->next = a->head; a->head = b; a->live += size;");
+    wln(self, "    return (int64_t)(intptr_t)(b + 1);");
+    wln(self, "}");
+    wln(self, "void p_allocator_free(void* alloc, int64_t ptr) {");
+    wln(self, "    __p_named_alloc* a = (__p_named_alloc*)alloc; if (!a || !ptr) return;");
+    wln(self, "    __p_named_block** link = &a->head;");
+    wln(self, "    while (*link) {");
+    wln(self, "        __p_named_block* b = *link;");
+    wln(self, "        if ((int64_t)(intptr_t)(b + 1) == ptr) { *link = b->next; a->live -= b->size; free(b); return; }");
+    wln(self, "        link = &b->next;");
+    wln(self, "    }");
+    wln(self, "}");
+    wln(self, "int64_t p_allocator_stats(void* alloc) { __p_named_alloc* a = (__p_named_alloc*)alloc; return a ? a->live : 0; }");
     wln(self,
         "int64_t print(int64_t val) { char b[32]; int n = snprintf(b, sizeof b, \"%lld\", (long long)val); fwrite(b, 1, (size_t)n, stdout); return 0; }");
     wln(self,
@@ -25114,6 +25094,9 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
         wln(self, "    int64_t val = _fvec_word(v, i);");
         wln(self, "    union { int64_t i; double d; } u; u.i = val; return u.d;");
         wln(self, "}");
+        wln(self, "static float _fvec_get_f32(int64_t v, int i) {");
+        wln(self, "    return ((float*)(intptr_t)((PVec*)v)->data)[i];");
+        wln(self, "}");
         wln(self, "static int64_t _fvec_new() { return (int64_t)p_vec_new(); }");
         wln(self, "static void _fvec_push_f64(int64_t v, double d) {");
         wln(self,
@@ -25205,14 +25188,14 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
         wln(self, "    int i = 0;");
         wln(self, "    for (; i + 3 < n; i += 4) {");
         wln(self,
-            "        __m128 va = _mm_loadu_ps((const float*)((int64_t*)(intptr_t)pa->data + i));");
+            "        __m128 va = _mm_loadu_ps((const float*)((float*)(intptr_t)pa->data + i));");
         wln(self,
-            "        __m128 vb = _mm_loadu_ps((const float*)((int64_t*)(intptr_t)pb->data + i));");
+            "        __m128 vb = _mm_loadu_ps((const float*)((float*)(intptr_t)pb->data + i));");
         wln(self, "        __m128 vr = _mm_add_ps(va, vb);");
-        wln(self, "        _mm_storeu_ps((float*)((int64_t*)(intptr_t)ra->data + i), vr);");
+        wln(self, "        _mm_storeu_ps((float*)((float*)(intptr_t)ra->data + i), vr);");
         wln(self, "    }");
         wln(self,
-            "    for (; i < n; i++) { union { float f; int64_t w; } u; u.f = _fvec_get_f32(a,i) + _fvec_get_f32(b,i); ((int64_t*)(intptr_t)ra->data)[i] = u.w; }");
+            "    for (; i < n; i++) ((float*)(intptr_t)ra->data)[i] = _fvec_get_f32(a,i) + _fvec_get_f32(b,i);");
         wln(self, "    return r;");
         wln(self, "}");
         wln(self, "int64_t p_simd_f32_sub(int64_t a, int64_t b) {");
@@ -25225,14 +25208,14 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
         wln(self, "    int i = 0;");
         wln(self, "    for (; i + 3 < n; i += 4) {");
         wln(self,
-            "        __m128 va = _mm_loadu_ps((const float*)((int64_t*)(intptr_t)pa->data + i));");
+            "        __m128 va = _mm_loadu_ps((const float*)((float*)(intptr_t)pa->data + i));");
         wln(self,
-            "        __m128 vb = _mm_loadu_ps((const float*)((int64_t*)(intptr_t)pb->data + i));");
+            "        __m128 vb = _mm_loadu_ps((const float*)((float*)(intptr_t)pb->data + i));");
         wln(self, "        __m128 vr = _mm_sub_ps(va, vb);");
-        wln(self, "        _mm_storeu_ps((float*)((int64_t*)(intptr_t)ra->data + i), vr);");
+        wln(self, "        _mm_storeu_ps((float*)((float*)(intptr_t)ra->data + i), vr);");
         wln(self, "    }");
         wln(self,
-            "    for (; i < n; i++) { union { float f; int64_t w; } u; u.f = _fvec_get_f32(a,i) - _fvec_get_f32(b,i); ((int64_t*)(intptr_t)ra->data)[i] = u.w; }");
+            "    for (; i < n; i++) ((float*)(intptr_t)ra->data)[i] = _fvec_get_f32(a,i) - _fvec_get_f32(b,i);");
         wln(self, "    return r;");
         wln(self, "}");
         wln(self, "int64_t p_simd_f32_mul(int64_t a, int64_t b) {");
@@ -25245,14 +25228,14 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
         wln(self, "    int i = 0;");
         wln(self, "    for (; i + 3 < n; i += 4) {");
         wln(self,
-            "        __m128 va = _mm_loadu_ps((const float*)((int64_t*)(intptr_t)pa->data + i));");
+            "        __m128 va = _mm_loadu_ps((const float*)((float*)(intptr_t)pa->data + i));");
         wln(self,
-            "        __m128 vb = _mm_loadu_ps((const float*)((int64_t*)(intptr_t)pb->data + i));");
+            "        __m128 vb = _mm_loadu_ps((const float*)((float*)(intptr_t)pb->data + i));");
         wln(self, "        __m128 vr = _mm_mul_ps(va, vb);");
-        wln(self, "        _mm_storeu_ps((float*)((int64_t*)(intptr_t)ra->data + i), vr);");
+        wln(self, "        _mm_storeu_ps((float*)((float*)(intptr_t)ra->data + i), vr);");
         wln(self, "    }");
         wln(self,
-            "    for (; i < n; i++) { union { float f; int64_t w; } u; u.f = _fvec_get_f32(a,i) * _fvec_get_f32(b,i); ((int64_t*)(intptr_t)ra->data)[i] = u.w; }");
+            "    for (; i < n; i++) ((float*)(intptr_t)ra->data)[i] = _fvec_get_f32(a,i) * _fvec_get_f32(b,i);");
         wln(self, "    return r;");
         wln(self, "}");
         // SIMD i64 lanes (2 i64 per 128-bit SSE register)
@@ -25309,7 +25292,14 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
             "        __m128i va = _mm_loadu_si128((const __m128i*)((int64_t*)(intptr_t)pa->data + i));");
         wln(self,
             "        __m128i vb = _mm_loadu_si128((const __m128i*)((int64_t*)(intptr_t)pb->data + i));");
-        wln(self, "        __m128i vr = _mm_mul_epi64(va, vb);");
+        // SSE2 has no 64-bit lane multiply. Reconstruct the result with the
+        // correctly typed SSE2 intrinsic instead of GCC's incompatible
+        // _mm_mul_epi64 extension; unsigned products preserve the low bits.
+        wln(self, "        int64_t al[2], bl[2];");
+        wln(self, "        _mm_storeu_si128((__m128i*)al, va);");
+        wln(self, "        _mm_storeu_si128((__m128i*)bl, vb);");
+        wln(self,
+            "        __m128i vr = _mm_set_epi64x((int64_t)((uint64_t)al[1] * (uint64_t)bl[1]), (int64_t)((uint64_t)al[0] * (uint64_t)bl[0]));");
         wln(self, "        _mm_storeu_si128((__m128i*)((int64_t*)(intptr_t)ra->data + i), vr);");
         wln(self, "    }");
         wln(self,

@@ -17,11 +17,24 @@ bad() { echo "FAIL $1"; fails=$((fails + 1)); }
 check_unit() {
     if [ -f "$OUT/$1.out" ] && grep -q '^header: 24-byte little-endian schema$' "$OUT/$1.out" \
         && grep -q '^payload: starts at byte 24$' "$OUT/$1.out" \
+        && grep -q '^bounded views: exact, isolated and overflow-safe$' "$OUT/$1.out" \
         && grep -q '^reject: magic, version and provenance$' "$OUT/$1.out" \
         && grep -q '^reject: every truncated header$' "$OUT/$1.out" \
         && grep -q '^deterministic: repeated writes identical$' "$OUT/$1.out" \
         && grep -q '^workers: 400$' "$OUT/$1.out"; then
         ok "$1: exact bytes, rejection, determinism and four workers"
+    else
+        bad "$1: $(tr '\n' ' ' < "$OUT/$1.out" 2>/dev/null) $(tail -c 300 "$OUT/$1.err" 2>/dev/null)"
+    fi
+}
+check_ser_index() {
+    if [ -f "$OUT/$1.out" ] && grep -q '^layout: 3 entries, 139 canonical bytes$' "$OUT/$1.out" \
+        && grep -q '^decode: words, bytes and empty entries stay bounded$' "$OUT/$1.out" \
+        && grep -q '^deterministic: repeated writes identical$' "$OUT/$1.out" \
+        && grep -q '^reject: provenance, every truncation and malformed descriptors$' "$OUT/$1.out" \
+        && grep -q '^checksum: corruption is lazy and isolated to its entry$' "$OUT/$1.out" \
+        && grep -q '^missing and overread: poisoned cursors$' "$OUT/$1.out"; then
+        ok "$1: lazy descriptors, bounded cursors and corrupt-entry isolation"
     else
         bad "$1: $(tr '\n' ' ' < "$OUT/$1.out" 2>/dev/null) $(tail -c 300 "$OUT/$1.err" 2>/dev/null)"
     fi
@@ -36,6 +49,8 @@ else
 fi
 "$FID" run tests/tooling/mm_cache_schema_unit.fd > "$OUT/unit-run.out" 2> "$OUT/unit-run.err"
 check_unit unit-run
+"$FID" run tests/tooling/mm_ser_index_unit.fd > "$OUT/ser-index-run.out" 2> "$OUT/ser-index-run.err"
+check_ser_index ser-index-run
 
 EARGS=()
 if [ -z "$EXT" ]; then EARGS=(--target x86_64-linux); fi

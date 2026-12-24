@@ -3598,6 +3598,10 @@ fn mn_push_redundant(out: &mut Vec<Func>, func: Func) {
     a.is_pub = false;
     var b: Func = a;
     b.name = func.name + "_chan_b";
+    // EV18: channel A takes the ordinary per-function mid-end pipeline;
+    // channel B keeps its lowered instructions. This private annotation is
+    // consumed by lowering and never appears in user source or generated code.
+    b.annotations.push(Annotation_new("__ev18_skip_function_passes", Vec::new()));
     var a_name: str = a.name;
     var b_name: str = b.name;
     out.push(a);
@@ -3996,6 +4000,40 @@ var g_mono_dyn_keys: Vec<str> = Vec::new();
 // type, not its receiver's
 var g_mono_gm_index: i64 = 0;
 var g_mono_gm_entries: Vec<GenericMethodEntry> = Vec::new();
+// The generic functions, the same way (mono_gf_ret_type)
+var g_mono_gf_index: i64 = 0;
+var g_mono_gf_entries: Vec<GenericFuncEntry> = Vec::new();
+
+/// The result type of a call of the generic function `callee`, its type
+/// parameters bound by the arguments (Type::Infer when they do not bind all
+/// of them). Without it `mk(5, 7).m()` had an i64 for a receiver: no instance
+/// of `m` was made, and the call reached the generic method itself, which
+/// returns a struct another way than the call expected.
+fn mono_gf_ret_type(callee: str, args: Vec<Expr>, func: Func) -> Type {
+    if g_mono_gf_index == 0 {
+        return Type::Infer;
+    }
+    val at: i64 = HashMap_get(g_mono_gf_index, callee);
+    if at == 0 || at > g_mono_gf_entries.len() {
+        return Type::Infer;
+    }
+    val gen: GenericFuncEntry = g_mono_gf_entries.get(at - 1);
+    var arg_types: Vec<Type> = Vec::new();
+    var i: i64 = 0;
+    while i < args.len() {
+        arg_types.push(infer_expr_type(args.get(i), func));
+        i = i + 1;
+    }
+    val sub: Vec<SubstEntry> = subst_with_result(gen.func, arg_types, gen.type_params);
+    i = 0;
+    while i < gen.type_params.len() {
+        if !subst_contains(sub, gen.type_params.get(i)) {
+            return Type::Infer;
+        }
+        i = i + 1;
+    }
+    return subst_type(gen.func.ret_ty, sub);
+}
 
 /// BG185: the result type of `recv.method(args)` when `method` is a method
 /// of a user generic impl of `rt`'s struct with no type parameters of its
@@ -4321,6 +4359,8 @@ pub fn monomorphize(program: Program) -> Program {
     // BG185: infer_expr_type reads the generic methods (mono_gm_ret_type)
     g_mono_gm_index = ctx.generic_methods.index;
     g_mono_gm_entries = ctx.generic_methods.entries;
+    g_mono_gf_index = ctx.generics.index;
+    g_mono_gf_entries = ctx.generics.entries;
 
     // Process concrete functions -- find calls to generics and instantiate
     var new_funcs: Vec<Func> = Vec::new();
@@ -4476,6 +4516,8 @@ pub fn monomorphize(program: Program) -> Program {
     mono_share_done();
     g_mono_gm_index = 0;
     g_mono_gm_entries = Vec::new();
+    g_mono_gf_index = 0;
+    g_mono_gf_entries = Vec::new();
     return result;
 }
 
@@ -4483,39 +4525,38 @@ pub fn monomorphize(program: Program) -> Program {
 // For each call to a generic, re-infer the substitution from argument types
 // and use the correct mangled name.
 
-/// BG508: the result type of an unannotated direct generic call. The callee
-/// has already been specialized in `fixed`; infer the same substitution from
-/// its fixed arguments and apply it to the generic function's return type.
-/// Without this, lowering sees an unbound Slice and a following method call
-/// treats its element type as void.
-fn inferred_generic_call_type(original: Expr, fixed: Expr, generics: GenericFuncMap, current_func: Func) -> OptType {
+/// BG508: the result type of an unannotated generic call or generic method
+/// call, from its arguments as written. Without this, lowering sees an unbound Slice and a
+/// following method call treats its element type as void.
+fn inferred_generic_call_type(original: Expr, current_func: Func) -> OptType {
     match original {
-        Expr::Call(callee, _) => {
-            match generic_funcs_get(generics, callee) {
-                OptGenericFunc::Some(entry) => {
-                    match fixed {
-                        Expr::Call(_, args) => {
-                            var arg_types: Vec<Type> = Vec::new();
-                            var i: i64 = 0;
-                            while i < args.len() {
-                                arg_types.push(infer_expr_type(args.get(i), current_func));
-                                i = i + 1;
-                            }
-                            var subst: Vec<SubstEntry> = subst_with_result(entry.func, arg_types, entry.type_params);
-                            var k: i64 = 0;
-                            while k < entry.type_params.len() {
-                                if !subst_contains(subst, entry.type_params.get(k)) {
-                                    return OptType::None;
-                                }
-                                k = k + 1;
-                            }
-                            return OptType::Some(subst_type(entry.func.ret_ty, subst));
-                        }
-                        _ => {
-                        }
-                    }
+        Expr::Call(callee, args) => {
+            val rt: Type = mono_gf_ret_type(callee, args, current_func);
+            match rt {
+                Type::Infer => {
                 }
-                OptGenericFunc::None => {
+                _ => {
+                    return OptType::Some(rt);
+                }
+            }
+        }
+        // `slice_of(&v, 0, 4).sub(1, 3)`: a user generic impl's method on
+        // what a call returned
+        Expr::MethodCall(receiver, method, margs) => {
+            var recv_ty: Type = infer_expr_type(mn_box_expr_deref(receiver), current_func);
+            match recv_ty {
+                Type::Ref(rinner, _) => {
+                    recv_ty = box_type_deref(rinner);
+                }
+                _ => {
+                }
+            }
+            val mt: Type = mono_gm_ret_type(recv_ty, method, margs, current_func);
+            match mt {
+                Type::Infer => {
+                }
+                _ => {
+                    return OptType::Some(mt);
                 }
             }
         }
@@ -4580,7 +4621,16 @@ fn mono_context_note_let(context: &mut Func, fixed: Stmt) {
                 j = j + 1;
             }
             if !found {
-                context.body.push(fixed);
+                // a nested declaration: first, since the first one of a name
+                // is the one found, and this one shadows any outer one
+                var body: Vec<Stmt> = Vec::new();
+                body.push(fixed);
+                j = 0;
+                while j < context.body.len() {
+                    body.push(context.body.get(j));
+                    j = j + 1;
+                }
+                context.body = body;
             }
         }
         _ => {
@@ -4625,7 +4675,7 @@ pub fn fixup_generic_calls_stmt(stmt: Stmt, generics: GenericFuncMap, gm: Generi
             // concrete type, including a resolved associated type, wins.
             var inferred: OptType = OptType::None;
             if mono_generic_result_refinement_ok(ty) {
-                inferred = inferred_generic_call_type(expr, fixed, generics, current_func);
+                inferred = inferred_generic_call_type(expr, current_func);
             }
             match inferred {
                 OptType::Some(it) => {
@@ -5016,7 +5066,7 @@ pub fn fixup_hinted_call(expr: Expr, hint: OptType, generics: GenericFuncMap, gm
                     while i < args.len() {
                         var na: Expr = fixup_generic_calls_expr(args.get(i), generics, gm, current_func);
                         new_args.push(na);
-                        arg_types.push(infer_expr_type(na, current_func));
+                        arg_types.push(infer_expr_type(args.get(i), current_func));
                         i = i + 1;
                     }
                     arg_types.push(h);
@@ -5099,10 +5149,17 @@ pub fn fixup_generic_calls_expr(expr: Expr, generics: GenericFuncMap, gm: Generi
             // Check if this is a call to a generic function
             match generic_funcs_get(generics, callee) {
                 OptGenericFunc::Some(entry) => {
+                    // from the arguments as written, as the collection read
+                    // them: a renamed call's result type is not known. (A
+                    // variadic call's are packed: there is no written one.)
+                    var typed: Vec<Expr> = args;
+                    if new_args.len() != args.len() || g_mono_va_on {
+                        typed = new_args;
+                    }
                     var arg_types: Vec<Type> = Vec::new();
                     var j: i64 = 0;
-                    while j < new_args.len() {
-                        arg_types.push(infer_expr_type(new_args.get(j), current_func));
+                    while j < typed.len() {
+                        arg_types.push(infer_expr_type(typed.get(j), current_func));
                         j = j + 1;
                     }
                     var param_types: Vec<Type> = Vec::new();
@@ -5192,7 +5249,7 @@ pub fn fixup_generic_calls_expr(expr: Expr, generics: GenericFuncMap, gm: Generi
                             var arg_types: Vec<Type> = Vec::new();
                             var j: i64 = 0;
                             while j < new_args.len() {
-                                arg_types.push(infer_expr_type(new_args.get(j), current_func));
+                                arg_types.push(infer_expr_type(args.get(j), current_func));
                                 j = j + 1;
                             }
                             var msubst: Vec<SubstEntry> = method_subst(gen.func, gen.type_params, arg_types, infer_expr_type(recv_expr, current_func));
@@ -5449,33 +5506,8 @@ pub fn process_func(func: Func, ctx: &mut MonoCtx) -> Func {
     var method_calls_to_instantiate: Vec<GenericMethodCallEntry> = Vec::new();
 
     g_mono_touched = false;
-    var collect_context: Func = func;
+    collect_generic_calls_block(func.body, ctx.generics, ctx.generic_methods, &mut calls_to_instantiate, &mut method_calls_to_instantiate, func);
     var i: i64 = 0;
-    while i < func.body.len() {
-        val stmt: Stmt = func.body.get(i);
-        collect_generic_calls_stmt(stmt, ctx.generics, ctx.generic_methods, &mut calls_to_instantiate, &mut method_calls_to_instantiate, collect_context);
-        // BG508: collection must learn an inferred direct generic result in
-        // source order too. Otherwise fixup names Slice__len__i64, but the
-        // instantiation list was built from the old, lifetime-erased Slice.
-        match stmt {
-            Stmt::Let(name, ty, expr, is_mut, is_persist, annotations, line) => {
-                var inferred: OptType = OptType::None;
-                if mono_generic_result_refinement_ok(ty) {
-                    inferred = inferred_generic_call_type(expr, expr, ctx.generics, collect_context);
-                }
-                match inferred {
-                    OptType::Some(it) => {
-                        mono_context_note_let(&mut collect_context, Stmt::Let(name, OptType::Some(it), expr, is_mut, is_persist, annotations, line));
-                    }
-                    OptType::None => {
-                    }
-                }
-            }
-            _ => {
-            }
-        }
-        i = i + 1;
-    }
     // SP3: a body that calls no generic, names no generic method, has no
     // turbofish, variadic or pack call, no `..` struct literal and no match
     // guard comes out of the fixup and the substitution below as it went
@@ -5771,6 +5803,37 @@ fn instantiate_with_provenance(gen_func: Func, subst: Vec<SubstEntry>, mangled_n
 
 // --- Walk statements to find calls to generic functions ------------------
 
+/// The calls of a block's statements, in source order. As in the fixup
+/// (fixup_generic_calls), an unannotated `val s = slice_of(..)` gives `s` its
+/// inferred type for the statements after it (BG508), in a nested block too:
+/// the two passes must agree, or the fixup names an instance never made.
+fn collect_generic_calls_block(stmts: Vec<Stmt>, generics: GenericFuncMap, generic_methods: GenericMethodMap, calls: &mut Vec<GenericCallEntry>, method_calls: &mut Vec<GenericMethodCallEntry>, current_func: Func) {
+    var context: Func = current_func;
+    var i: i64 = 0;
+    while i < stmts.len() {
+        val stmt: Stmt = stmts.get(i);
+        collect_generic_calls_stmt_with_hint(stmt, generics, generic_methods, calls, method_calls, context, OptType::None);
+        match stmt {
+            Stmt::Let(name, ty, expr, is_mut, is_persist, annotations, line) => {
+                var inferred: OptType = OptType::None;
+                if mono_generic_result_refinement_ok(ty) {
+                    inferred = inferred_generic_call_type(expr, context);
+                }
+                match inferred {
+                    OptType::Some(it) => {
+                        mono_context_note_let(&mut context, Stmt::Let(name, OptType::Some(it), expr, is_mut, is_persist, annotations, line));
+                    }
+                    OptType::None => {
+                    }
+                }
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+}
+
 pub fn collect_generic_calls_stmt(stmt: Stmt, generics: GenericFuncMap, generic_methods: GenericMethodMap, calls: &mut Vec<GenericCallEntry>, method_calls: &mut Vec<GenericMethodCallEntry>, current_func: Func,) {
     collect_generic_calls_stmt_with_hint(stmt, generics, generic_methods, calls, method_calls, current_func, OptType::None);
 }
@@ -5814,18 +5877,10 @@ pub fn collect_generic_calls_stmt_with_hint(stmt: Stmt, generics: GenericFuncMap
         }
         Stmt::If(cond, then_block, else_block, line) => {
             collect_generic_calls_expr_with_hint(cond, generics, generic_methods, calls, method_calls, current_func, OptType::None);
-            var i: i64 = 0;
-            while i < then_block.len() {
-                collect_generic_calls_stmt_with_hint(then_block.get(i), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                i = i + 1;
-            }
+            collect_generic_calls_block(then_block, generics, generic_methods, calls, method_calls, current_func);
             match else_block {
                 OptStmts::Some(eb) => {
-                    var j: i64 = 0;
-                    while j < eb.len() {
-                        collect_generic_calls_stmt_with_hint(eb.get(j), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                        j = j + 1;
-                    }
+                    collect_generic_calls_block(eb, generics, generic_methods, calls, method_calls, current_func);
                 }
                 OptStmts::None => {
                 }
@@ -5833,26 +5888,14 @@ pub fn collect_generic_calls_stmt_with_hint(stmt: Stmt, generics: GenericFuncMap
         }
         Stmt::While(cond, body, line) => {
             collect_generic_calls_expr_with_hint(cond, generics, generic_methods, calls, method_calls, current_func, OptType::None);
-            var i: i64 = 0;
-            while i < body.len() {
-                collect_generic_calls_stmt_with_hint(body.get(i), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                i = i + 1;
-            }
+            collect_generic_calls_block(body, generics, generic_methods, calls, method_calls, current_func);
         }
         Stmt::For(var_name, iterator, body, line) => {
             collect_generic_calls_expr_with_hint(iterator, generics, generic_methods, calls, method_calls, current_func, OptType::None);
-            var i: i64 = 0;
-            while i < body.len() {
-                collect_generic_calls_stmt_with_hint(body.get(i), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                i = i + 1;
-            }
+            collect_generic_calls_block(body, generics, generic_methods, calls, method_calls, current_func);
         }
         Stmt::Loop(body, line) => {
-            var i: i64 = 0;
-            while i < body.len() {
-                collect_generic_calls_stmt_with_hint(body.get(i), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                i = i + 1;
-            }
+            collect_generic_calls_block(body, generics, generic_methods, calls, method_calls, current_func);
         }
         Stmt::Break(opt, line) => {
             match opt {
@@ -5866,40 +5909,24 @@ pub fn collect_generic_calls_stmt_with_hint(stmt: Stmt, generics: GenericFuncMap
         Stmt::Continue(line) => {
         }
         Stmt::Defer(body, line) => {
-            var i: i64 = 0;
-            while i < body.len() {
-                collect_generic_calls_stmt_with_hint(body.get(i), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                i = i + 1;
-            }
+            collect_generic_calls_block(body, generics, generic_methods, calls, method_calls, current_func);
         }
         Stmt::Match(e, arms, line) => {
             collect_generic_calls_expr_with_hint(e, generics, generic_methods, calls, method_calls, current_func, OptType::None);
             mono_touch_guards(arms);
             var i: i64 = 0;
             while i < arms.len() {
-                var j: i64 = 0;
-                while j < arms.get(i).body.len() {
-                    collect_generic_calls_stmt_with_hint(arms.get(i).body.get(j), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                    j = j + 1;
-                }
+                collect_generic_calls_block(arms.get(i).body, generics, generic_methods, calls, method_calls, current_func);
                 i = i + 1;
             }
         }
         Stmt::Use(path, items, line) => {
         }
         Stmt::Handle(body, handlers, line) => {
-            var i: i64 = 0;
-            while i < body.len() {
-                collect_generic_calls_stmt_with_hint(body.get(i), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                i = i + 1;
-            }
+            collect_generic_calls_block(body, generics, generic_methods, calls, method_calls, current_func);
             var j: i64 = 0;
             while j < handlers.len() {
-                var k: i64 = 0;
-                while k < handlers.get(j).body.len() {
-                    collect_generic_calls_stmt_with_hint(handlers.get(j).body.get(k), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                    k = k + 1;
-                }
+                collect_generic_calls_block(handlers.get(j).body, generics, generic_methods, calls, method_calls, current_func);
                 j = j + 1;
             }
         }
@@ -5911,70 +5938,38 @@ pub fn collect_generic_calls_stmt_with_hint(stmt: Stmt, generics: GenericFuncMap
             }
         }
         Stmt::RegionBlock(name, budget, is_gpu, is_kv_cache, window_size, body, line) => {
-            var i: i64 = 0;
-            while i < body.len() {
-                collect_generic_calls_stmt_with_hint(body.get(i), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                i = i + 1;
-            }
+            collect_generic_calls_block(body, generics, generic_methods, calls, method_calls, current_func);
         }
         Stmt::ComptimeGen(body, line) => {
         }
         Stmt::Sandbox(body, line) => {
-            var i: i64 = 0;
-            while i < body.len() {
-                collect_generic_calls_stmt_with_hint(body.get(i), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                i = i + 1;
-            }
+            collect_generic_calls_block(body, generics, generic_methods, calls, method_calls, current_func);
         }
         Stmt::Unsafe(body, line) => {
-            var i: i64 = 0;
-            while i < body.len() {
-                collect_generic_calls_stmt_with_hint(body.get(i), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                i = i + 1;
-            }
+            collect_generic_calls_block(body, generics, generic_methods, calls, method_calls, current_func);
         }
         Stmt::Txn(body, line) => {
-            var i: i64 = 0;
-            while i < body.len() {
-                collect_generic_calls_stmt_with_hint(body.get(i), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                i = i + 1;
-            }
+            collect_generic_calls_block(body, generics, generic_methods, calls, method_calls, current_func);
         }
         Stmt::GradBlock(var_name, body, line) => {
-            var i: i64 = 0;
-            while i < body.len() {
-                collect_generic_calls_stmt_with_hint(body.get(i), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                i = i + 1;
-            }
+            collect_generic_calls_block(body, generics, generic_methods, calls, method_calls, current_func);
         }
         Stmt::Backward(loss, line) => {
             collect_generic_calls_expr_with_hint(loss, generics, generic_methods, calls, method_calls, current_func, OptType::None);
         }
         Stmt::Query(components, body, line) => {
-            var i: i64 = 0;
-            while i < body.len() {
-                collect_generic_calls_stmt_with_hint(body.get(i), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                i = i + 1;
-            }
+            collect_generic_calls_block(body, generics, generic_methods, calls, method_calls, current_func);
         }
         Stmt::Select(cases, default, line) => {
             var i: i64 = 0;
             while i < cases.len() {
                 collect_generic_calls_expr_with_hint(cases.get(i).channel, generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                var j: i64 = 0;
-                while j < cases.get(i).body.len() {
-                    collect_generic_calls_stmt_with_hint(cases.get(i).body.get(j), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                    j = j + 1;
-                }
+                collect_generic_calls_block(cases.get(i).body, generics, generic_methods, calls, method_calls, current_func);
                 i = i + 1;
             }
             match default {
                 OptStmts::Some(d) => {
-                    var j: i64 = 0;
-                    while j < d.len() {
-                        collect_generic_calls_stmt_with_hint(d.get(j), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                        j = j + 1;
-                    }
+                    collect_generic_calls_block(d, generics, generic_methods, calls, method_calls, current_func);
                 }
                 OptStmts::None => {
                 }
@@ -5984,11 +5979,7 @@ pub fn collect_generic_calls_stmt_with_hint(stmt: Stmt, generics: GenericFuncMap
             var bi: i64 = 0;
             while bi < branches.len() {
                 var branch: Vec<Stmt> = branches.get(bi);
-                var si: i64 = 0;
-                while si < branch.len() {
-                    collect_generic_calls_stmt_with_hint(branch.get(si), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                    si = si + 1;
-                }
+                collect_generic_calls_block(branch, generics, generic_methods, calls, method_calls, current_func);
                 bi = bi + 1;
             }
         }
@@ -5997,11 +5988,7 @@ pub fn collect_generic_calls_stmt_with_hint(stmt: Stmt, generics: GenericFuncMap
             collect_generic_calls_expr_with_hint(value, generics, generic_methods, calls, method_calls, current_func, OptType::None);
         }
         Stmt::SpawnScope(body, _) => {
-            var si4: i64 = 0;
-            while si4 < body.len() {
-                collect_generic_calls_stmt_with_hint(body.get(si4), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                si4 = si4 + 1;
-            }
+            collect_generic_calls_block(body, generics, generic_methods, calls, method_calls, current_func);
         }
         Stmt::CancelScope(_) => {
         }
@@ -6049,29 +6036,17 @@ pub fn collect_generic_calls_expr_with_hint(expr: Expr, generics: GenericFuncMap
         }
         Expr::If(cond, then_block, else_block) => {
             collect_generic_calls_expr_with_hint(mn_box_expr_deref(cond), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-            var i: i64 = 0;
-            while i < then_block.len() {
-                collect_generic_calls_stmt_with_hint(then_block.get(i), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                i = i + 1;
-            }
+            collect_generic_calls_block(then_block, generics, generic_methods, calls, method_calls, current_func);
             match else_block {
                 OptStmts::Some(eb) => {
-                    var j: i64 = 0;
-                    while j < eb.len() {
-                        collect_generic_calls_stmt_with_hint(eb.get(j), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                        j = j + 1;
-                    }
+                    collect_generic_calls_block(eb, generics, generic_methods, calls, method_calls, current_func);
                 }
                 OptStmts::None => {
                 }
             }
         }
         Expr::Block(stmts) => {
-            var i: i64 = 0;
-            while i < stmts.len() {
-                collect_generic_calls_stmt_with_hint(stmts.get(i), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                i = i + 1;
-            }
+            collect_generic_calls_block(stmts, generics, generic_methods, calls, method_calls, current_func);
         }
         Expr::FieldAccess(inner, field) => {
             collect_generic_calls_expr_with_hint(mn_box_expr_deref(inner), generics, generic_methods, calls, method_calls, current_func, OptType::None);
@@ -6157,11 +6132,7 @@ pub fn collect_generic_calls_expr_with_hint(expr: Expr, generics: GenericFuncMap
             mono_touch_guards(arms);
             var i: i64 = 0;
             while i < arms.len() {
-                var j: i64 = 0;
-                while j < arms.get(i).body.len() {
-                    collect_generic_calls_stmt_with_hint(arms.get(i).body.get(j), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                    j = j + 1;
-                }
+                collect_generic_calls_block(arms.get(i).body, generics, generic_methods, calls, method_calls, current_func);
                 i = i + 1;
             }
         }
@@ -6176,20 +6147,12 @@ pub fn collect_generic_calls_expr_with_hint(expr: Expr, generics: GenericFuncMap
             collect_generic_calls_expr_with_hint(mn_box_expr_deref(inner), generics, generic_methods, calls, method_calls, current_func, OptType::None);
         }
         Expr::TryBlock(body) => {
-            var i: i64 = 0;
-            while i < body.len() {
-                collect_generic_calls_stmt_with_hint(body.get(i), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                i = i + 1;
-            }
+            collect_generic_calls_block(body, generics, generic_methods, calls, method_calls, current_func);
         }
         Expr::Closure(params, body, ret_ty) => {
             // the closure's own parameters and locals type its calls
             var cf: Func = mono_closure_ctx(current_func, params, body);
-            var i: i64 = 0;
-            while i < body.len() {
-                collect_generic_calls_stmt_with_hint(body.get(i), generics, generic_methods, calls, method_calls, cf, OptType::None);
-                i = i + 1;
-            }
+            collect_generic_calls_block(body, generics, generic_methods, calls, method_calls, cf);
         }
         Expr::FString(parts) => {
             var i: i64 = 0;
@@ -6271,11 +6234,7 @@ pub fn collect_generic_calls_expr_with_hint(expr: Expr, generics: GenericFuncMap
             collect_generic_calls_expr_with_hint(mn_box_expr_deref(inner), generics, generic_methods, calls, method_calls, current_func, OptType::None);
         }
         Expr::ComptimeBlock(stmts) => {
-            var i: i64 = 0;
-            while i < stmts.len() {
-                collect_generic_calls_stmt_with_hint(stmts.get(i), generics, generic_methods, calls, method_calls, current_func, OptType::None);
-                i = i + 1;
-            }
+            collect_generic_calls_block(stmts, generics, generic_methods, calls, method_calls, current_func);
         }
         Expr::ComptimeReflect(op, ty) => {
         }
@@ -6587,11 +6546,19 @@ pub fn infer_expr_type(expr: Expr, func: Func) -> Type {
         Expr::FloatLit(f) => {
             return Type::F64;
         }
-        Expr::Call(callee, _) => {
+        Expr::Call(callee, cargs) => {
             if g_mono_ret_index != 0 {
                 var at: i64 = HashMap_get(g_mono_ret_index, callee);
                 if at > 0 {
                     return g_mono_ret_types.get(at - 1);
+                }
+            }
+            val gfr: Type = mono_gf_ret_type(callee, cargs, func);
+            match gfr {
+                Type::Infer => {
+                }
+                _ => {
+                    return gfr;
                 }
             }
             return Type::I64;
@@ -6745,6 +6712,20 @@ pub fn infer_expr_type(expr: Expr, func: Func) -> Type {
             // For associated function calls like Point::new(x, y),
             // the receiver is Expr::Ident("Point"); a variable has its type
             var rt: Type = infer_expr_type(mn_box_expr_deref(receiver), func);
+            // a call that returns a reference: the method is the value's
+            match mn_box_expr_deref(receiver) {
+                Expr::Call(_, _) => {
+                    match rt {
+                        Type::Ref(rinner, _) => {
+                            rt = box_type_deref(rinner);
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
             // BG490: a method whose result is known gives that result, not
             // the receiver's type (`q.len()` is an i64, not a Vec<str>)
             val kmr: Type = mono_known_method_ret(rt, method);

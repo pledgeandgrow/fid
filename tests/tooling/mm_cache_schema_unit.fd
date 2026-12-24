@@ -2,6 +2,7 @@
 // Expected output:
 // header: 24-byte little-endian schema
 // payload: starts at byte 24
+// bounded views: exact, isolated and overflow-safe
 // reject: magic, version and provenance
 // reject: every truncated header
 // deterministic: repeated writes identical
@@ -67,6 +68,30 @@ fn main() -> i64 {
         return 1;
     }
     println("payload: starts at byte 24");
+
+    var bounded: ArBuf = arbuf_bounded(bytes, 24, 8);
+    if !arbuf_ok(&bounded) || ar_i64(&mut bounded) != 42 || !arbuf_done(&bounded) {
+        println("bounded payload did not round trip");
+        return 1;
+    }
+    bounded = arbuf_bounded(bytes, 24, 8);
+    ar_i64(&mut bounded);
+    if ar_u8(&mut bounded) != 0 || arbuf_ok(&bounded) || arbuf_done(&bounded) {
+        println("bounded payload read beyond its entry");
+        return 1;
+    }
+    var short_payload: ArBuf = arbuf_bounded(bytes, 24, 7);
+    if ar_i64(&mut short_payload) != 0 || arbuf_ok(&short_payload) {
+        println("short bounded word accepted");
+        return 1;
+    }
+    if arbuf_ok(&arbuf_bounded(bytes, -1, 1)) || arbuf_ok(&arbuf_bounded(bytes, 0, -1))
+            || arbuf_ok(&arbuf_bounded(bytes, bytes.len() + 1, 0))
+            || arbuf_ok(&arbuf_bounded(bytes, 1, 0x7fffffffffffffff)) {
+        println("invalid or overflowing bounded range accepted");
+        return 1;
+    }
+    println("bounded views: exact, isolated and overflow-safe");
 
     var wrong: Vec<i64> = artifact(MAGIC + 1, VERSION, PROVENANCE);
     if !rejects(wrong) {
