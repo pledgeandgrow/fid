@@ -3636,6 +3636,65 @@ pub fn x64_vvst(e: &mut NatEnc, base: i64, disp: i64, x: i64, l256: bool) {
     x64_modrm_mem(e, x, base, disp);
 }
 
+/// AVX-512F EVEX prefix for the 512-bit, unmasked forms used here. Vector
+/// registers are 0..15, the range used by the machine layer's vector class;
+/// W=1 selects binary64/qword forms and L'L=10 selects 512 bits.
+fn x64_evex(e: &mut NatEnc, r: i64, v: i64, b: i64, map: i64, pp: i64) {
+    var p0: i64 = 0xF0 | map;  // R' X' B' R all inverted, 00, map
+    if r >= 8 { p0 = p0 & 0xEF; }
+    if b >= 8 { p0 = p0 & 0xDF; }
+    NatEnc_byte(e, 0x62);
+    NatEnc_byte(e, p0);
+    NatEnc_byte(e, 0x80 | (((15 - (v & 15)) & 15) << 3) | 0x04 | pp);
+    NatEnc_byte(e, 0x48);  // z=0, L'L=10, b=0, V'=1, aaa=000
+}
+
+/// AVX-512F: d = a op b on eight binary64 lanes (`vaddpd zmm0, zmm1, zmm2`).
+/// Unlike VEX there is no operand-order shortcut: the prefix is four bytes.
+pub fn x64_evec_f64(e: &mut NatEnc, kind: i64, d: i64, a: i64, b: i64) {
+    var op: i64 = 0x58;
+    if kind == NVK_FSUB64 { op = 0x5C; }
+    if kind == NVK_FMUL64 { op = 0x59; }
+    if kind == NVK_FDIV64 { op = 0x5E; }
+    x64_evex(e, d, a, b, 1, 1);
+    NatEnc_byte(e, op);
+    x64_modrm_rr(e, d, b);
+}
+
+/// EVEX full-vector memory addressing: mod=01 carries disp8*N with N=64.
+/// Other displacements use the ordinary disp32 form. This must not reuse
+/// x64_modrm_mem, whose disp8 would address 64 times the requested byte.
+fn x64_evex_mem(e: &mut NatEnc, reg: i64, base: i64, disp: i64) {
+    var b: i64 = base & 7;
+    var md: i64 = 2;
+    var compressed: i64 = 0;
+    if disp == 0 && b != 5 {
+        md = 0;
+    } else if disp % 64 == 0 {
+        compressed = disp / 64;
+        if compressed >= -128 && compressed <= 127 {
+            md = 1;
+        }
+    }
+    NatEnc_byte(e, (md << 6) | ((reg & 7) << 3) | b);
+    if b == 4 { NatEnc_byte(e, 0x24); }
+    if md == 1 { NatEnc_byte(e, compressed & 255); }
+    if md == 2 { NatEnc_u32(e, disp); }
+}
+
+/// vmovdqu64 zmm x, [base + disp] and its store (AVX-512F, EVEX F3 0F 6F/7F).
+pub fn x64_evld(e: &mut NatEnc, x: i64, base: i64, disp: i64) {
+    x64_evex(e, x, 0, base, 1, 2);
+    NatEnc_byte(e, 0x6F);
+    x64_evex_mem(e, x, base, disp);
+}
+
+pub fn x64_evst(e: &mut NatEnc, base: i64, disp: i64, x: i64) {
+    x64_evex(e, x, 0, base, 1, 2);
+    NatEnc_byte(e, 0x7F);
+    x64_evex_mem(e, x, base, disp);
+}
+
 /// AArch64 NEON (128-bit, Q = 1): d = n op m, the arrangement from the
 /// kind (.2d, .4s, .16b for the bitwise ones): ADD, SUB, MUL (.4s only),
 /// AND, ORR, EOR, FADD, FSUB, FMUL, FDIV (.2d).

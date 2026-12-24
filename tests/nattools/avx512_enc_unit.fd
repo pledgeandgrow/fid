@@ -1,0 +1,73 @@
+// AI17 byte-level EVEX encoder tests. Expected sequences are independent
+// architectural encodings; no AVX-512 instruction is executed by this test.
+use core;
+use vec;
+use compiler::nat_enc;
+
+fn check_bytes(e: &NatEnc, expected: Vec<i64>) {
+    if e.code.len() != expected.len() {
+        panic("EVEX length: got " + int_to_str(e.code.len()) + " want " + int_to_str(expected.len()));
+    }
+    var i: i64 = 0;
+    while i < expected.len() {
+        if e.code.get(i) != expected.get(i) {
+            panic("EVEX byte " + int_to_str(i) + ": got " + int_to_str(e.code.get(i))
+                + " want " + int_to_str(expected.get(i)));
+        }
+        i = i + 1;
+    }
+}
+
+fn v6(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    out.push(a); out.push(b); out.push(c); out.push(d); out.push(e); out.push(f);
+    return out;
+}
+
+fn v7(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64) -> Vec<i64> {
+    var out: Vec<i64> = v6(a, b, c, d, e, f);
+    out.push(g);
+    return out;
+}
+
+fn v8(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64,
+        g: i64, h: i64) -> Vec<i64> {
+    var out: Vec<i64> = v7(a, b, c, d, e, f, g);
+    out.push(h);
+    return out;
+}
+
+fn main() -> i64 {
+    var e: NatEnc = NatEnc_new();
+    x64_evec_f64(&mut e, NVK_FADD64, 0, 0, 0);
+    check_bytes(&e, v6(0x62, 0xF1, 0xFD, 0x48, 0x58, 0xC0));
+    e = NatEnc_new();
+    x64_evec_f64(&mut e, NVK_FADD64, 1, 2, 3);
+    check_bytes(&e, v6(0x62, 0xF1, 0xED, 0x48, 0x58, 0xCB));
+    e = NatEnc_new();
+    x64_evec_f64(&mut e, NVK_FSUB64, 15, 15, 15);
+    check_bytes(&e, v6(0x62, 0xC1, 0x85, 0x48, 0x5C, 0xFF));
+    e = NatEnc_new();
+    x64_evec_f64(&mut e, NVK_FMUL64, 12, 13, 14);
+    check_bytes(&e, v6(0x62, 0xC1, 0x95, 0x48, 0x59, 0xE6));
+    e = NatEnc_new();
+    x64_evec_f64(&mut e, NVK_FDIV64, 2, 3, 4);
+    check_bytes(&e, v6(0x62, 0xF1, 0xE5, 0x48, 0x5E, 0xD4));
+    e = NatEnc_new();
+    x64_evld(&mut e, 0, 0, 0);
+    check_bytes(&e, v6(0x62, 0xF1, 0xFE, 0x48, 0x6F, 0x00));
+    e = NatEnc_new();
+    x64_evld(&mut e, 9, 13, 64);
+    check_bytes(&e, v7(0x62, 0xC1, 0xFE, 0x48, 0x6F, 0x4D, 0x01));
+    e = NatEnc_new();
+    x64_evld(&mut e, 9, 9, 65);
+    var disp32: Vec<i64> = v8(0x62, 0xC1, 0xFE, 0x48, 0x6F, 0x89, 65, 0);
+    disp32.push(0);
+    disp32.push(0);
+    check_bytes(&e, disp32);
+    e = NatEnc_new();
+    x64_evst(&mut e, 4, 0, 2);
+    check_bytes(&e, v7(0x62, 0xF1, 0xFE, 0x48, 0x7F, 0x14, 0x24));
+    println("PASS avx512_enc 9 forms, compressed and disp32 memory operands");
+    return 0;
+}
