@@ -1,5 +1,6 @@
 // AI2-AI10 proof: stdlib/tensorcore.fd — the tensor core in Fides — gives
-// NumPy's bits for the elementwise set in f64 and in f32, and NumPy's
+// NumPy's bits for the elementwise set in f64 and in f32, except that SiLU
+// allows two ULP for platform libm exp differences, and NumPy's
 // values (within 1e-12 or 1e-5 for accumulation-order ops) for
 // reductions, matmul on dense and strided views, softmax, norms, conv2d,
 // pools, embedding, where/clip/pow and the q8/q4 round trip. Views keep
@@ -72,6 +73,50 @@ fn check_flat(r: &mut MlReport, id: str, got: TcTensor, want: Vec<f64>, t: &MlTo
     }
 }
 
+// Position among finite doubles, with -0 and +0 both at zero.
+fn tensor_key64(x: f64) -> i64 {
+    val b: i64 = p_f64_to_bits(x);
+    if b < 0 { return 0 - (b & 0x7fffffffffffffff); }
+    return b;
+}
+
+fn tensor_ulps(got: f64, want: f64) -> i64 {
+    var dist: i64 = tensor_key64(got) - tensor_key64(want);
+    if dist < 0 { return 0 - dist; }
+    return dist;
+}
+
+fn check_f64_ulps(r: &mut MlReport, id: str, got: f64, want: f64, max_ulps: i64) {
+    val gb: i64 = p_f64_to_bits(got);
+    val wb: i64 = p_f64_to_bits(want);
+    var ok: bool = false;
+    if mlo_bits_is_nan(gb) || mlo_bits_is_nan(wb) {
+        ok = mlo_bits_is_nan(gb) && mlo_bits_is_nan(wb);
+    } else if mlo_bits_is_inf(gb) || mlo_bits_is_inf(wb) {
+        ok = gb == wb;
+    } else {
+        ok = tensor_ulps(got, want) <= max_ulps;
+    }
+    if ok {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, id, mlo_show(got) + " (" + int_to_str(tensor_ulps(got, want)) + " ulp)", mlo_show(want));
+    }
+}
+
+fn check_flat_ulps(r: &mut MlReport, id: str, got: TcTensor, want: Vec<f64>, max_ulps: i64) {
+    val flat: Vec<f64> = tc_flatten_f64(got);
+    if flat.len() != want.len() {
+        mlo_bad(r, id + "/len", int_to_str(flat.len()), int_to_str(want.len()));
+        return;
+    }
+    var i: i64 = 0;
+    while i < want.len() {
+        check_f64_ulps(r, id + "[" + int_to_str(i) + "]", flat.get(i), want.get(i), max_ulps);
+        i = i + 1;
+    }
+}
+
 fn check_shape(r: &mut MlReport, id: str, got: TcTensor, want: Vec<i64>) {
     val sh: Vec<i64> = tc_shape(got);
     var same: bool = sh.len() == want.len();
@@ -138,7 +183,7 @@ fn run_case(r: &mut MlReport, d: &JsonDoc, c: i64, k: i64) {
     else if op == "tanh" { check_flat(r, id, tc_tanh(a), want_of(d, c, "out"), &tol); }
     else if op == "sigmoid" { check_flat(r, id, tc_sigmoid(a), want_of(d, c, "out"), &tol); }
     else if op == "relu" { check_flat(r, id, tc_relu(a), want_of(d, c, "out"), &tol); }
-    else if op == "silu" { check_flat(r, id, tc_silu(a), want_of(d, c, "out"), &tol); }
+    else if op == "silu" { check_flat_ulps(r, id, tc_silu(a), want_of(d, c, "out"), mlo_int_of(d, jd_get(d, c, "max_ulps"))); }
     else if op == "sum_axis" { check_flat(r, id, tc_sum_axis(a, mlo_int_of(d, jd_get(d, c, "axis")), mlo_int_of(d, jd_get(d, c, "keepdims")) == 1), want_of(d, c, "out"), &tol); }
     else if op == "mean_axis" { check_flat(r, id, tc_mean_axis(a, mlo_int_of(d, jd_get(d, c, "axis")), mlo_int_of(d, jd_get(d, c, "keepdims")) == 1), want_of(d, c, "out"), &tol); }
     else if op == "var_axis" { check_flat(r, id, tc_var_axis(a, mlo_int_of(d, jd_get(d, c, "axis")), false), want_of(d, c, "out"), &tol); }
@@ -289,6 +334,92 @@ fn run_fail_pairs(r: &mut MlReport, d: &JsonDoc) {
     }
 }
 
+fn dims2(a: i64, b: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(a);
+    v.push(b);
+    return v;
+}
+
+fn dims3(a: i64, b: i64, c: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(a);
+    v.push(b);
+    v.push(c);
+    return v;
+}
+
+fn dims4(a: i64, b: i64, c: i64, d: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(a);
+    v.push(b);
+    v.push(c);
+    v.push(d);
+    return v;
+}
+
+fn run_regressions(r: &mut MlReport) {
+    // Packed Q4 copies must retain both logical order and packed storage.
+    var src: TcTensor = tc_zeros(dims2(2, 4));
+    var i: i64 = 0;
+    while i < 8 {
+        tc_write_f64(src, i, (i - 4) as f64 * 0.25);
+        i = i + 1;
+    }
+    val view: TcTensor = tc_transpose(tc_quantize_q4(src));
+    val copy: TcTensor = tc_contiguous(view);
+    mlo_check_ints(r, "regression/q4_contiguous_shape", tc_shape(copy), dims2(4, 2));
+    val want: Vec<f64> = tc_flatten_f64(view);
+    val got: Vec<f64> = tc_flatten_f64(copy);
+    mlo_check_int(r, "regression/q4_contiguous_len", got.len(), want.len());
+    i = 0;
+    while i < got.len() && i < want.len() {
+        mlo_check_f64(r, "regression/q4_contiguous[" + int_to_str(i) + "]", got.get(i), want.get(i), &mlo_tol_exact());
+        i = i + 1;
+    }
+
+    // Generic Q4 stores round and saturate just as Q8 stores do.
+    val qw: TcTensor = tc_zeros_dt(shape_1d(4), TC_Q4);
+    tc_write_f64(qw, 0, 1.6);
+    tc_write_f64(qw, 1, 0.0 - 1.6);
+    tc_write_f64(qw, 2, 100.0);
+    tc_write_f64(qw, 3, 0.0 - 100.0);
+    mlo_check_f64(r, "regression/q4_write_round_pos", tc_read_f64(qw, 0), 2.0, &mlo_tol_exact());
+    mlo_check_f64(r, "regression/q4_write_round_neg", tc_read_f64(qw, 1), 0.0 - 2.0, &mlo_tol_exact());
+    mlo_check_f64(r, "regression/q4_write_high", tc_read_f64(qw, 2), 7.0, &mlo_tol_exact());
+    mlo_check_f64(r, "regression/q4_write_low", tc_read_f64(qw, 3), 0.0 - 8.0, &mlo_tol_exact());
+
+    // Gathering quantized rows copies both codes and their quantization.
+    var idata: Vec<i64> = Vec::new();
+    idata.push(1);
+    idata.push(0);
+    val ids: TcTensor = tc_from_i64s(idata, shape_1d(2), TC_I64);
+    val table: TcTensor = tc_quantize_q4(src);
+    val embedded: Vec<f64> = tc_flatten_f64(tc_embedding(table, ids));
+    val tf: Vec<f64> = tc_flatten_f64(table);
+    i = 0;
+    while i < 4 {
+        mlo_check_f64(r, "regression/q4_embedding_row1[" + int_to_str(i) + "]", embedded.get(i), tf.get(4 + i), &mlo_tol_exact());
+        mlo_check_f64(r, "regression/q4_embedding_row0[" + int_to_str(i) + "]", embedded.get(4 + i), tf.get(i), &mlo_tol_exact());
+        i = i + 1;
+    }
+
+    // Unbatched ops remove only their temporary leading batch axis.
+    mlo_check_ints(r, "regression/conv1d_unbatched_shape", tc_shape(tc_conv1d(tc_zeros(dims2(1, 3)), tc_zeros(dims3(1, 1, 1)), tc_zeros(shape_1d(1)), 1)), dims2(1, 3));
+    val x2: TcTensor = tc_zeros(dims3(1, 2, 2));
+    val bias: TcTensor = tc_zeros(shape_1d(1));
+    mlo_check_ints(r, "regression/conv2d_unbatched_shape", tc_shape(tc_conv2d(x2, tc_zeros(dims4(1, 1, 2, 2)), bias, 1)), dims3(1, 1, 1));
+    mlo_check_ints(r, "regression/depthwise_unbatched_shape", tc_shape(tc_conv2d_depthwise(x2, tc_zeros(dims3(1, 2, 2)), bias, 1)), dims3(1, 1, 1));
+    mlo_check_ints(r, "regression/maxpool_unbatched_shape", tc_shape(tc_maxpool2d(x2, 2)), dims3(1, 1, 1));
+    mlo_check_ints(r, "regression/avgpool_unbatched_shape", tc_shape(tc_avgpool2d(x2, 2)), dims3(1, 1, 1));
+
+    // Logical element 2 of this view is storage element 4 of its base.
+    var nf: TcTensor = tc_zeros(dims2(2, 3));
+    tc_write_f64(nf, 4, 1.0 / 0.0);
+    val sliced: TcTensor = tc_slice(nf, dims2(0, 1), dims2(2, 3));
+    mlo_check_int(r, "regression/nonfinite_strided", tc_first_nonfinite(sliced), 2);
+}
+
 fn main() -> i64 {
     var r: MlReport = mlo_report("tensorcore");
     val d: JsonDoc = mlo_open(&mut r, "tensorcore");
@@ -300,5 +431,6 @@ fn main() -> i64 {
     }
     run_views(&mut r, &d);
     run_fail_pairs(&mut r, &d);
+    run_regressions(&mut r);
     return mlo_finish(&r);
 }

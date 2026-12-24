@@ -55,8 +55,13 @@ for op in ('sqrt', 'abs', 'neg', 'exp', 'tanh', 'sigmoid', 'relu', 'silu'):
     elif op == 'sigmoid': out = 1 / (1 + np.exp(-a))
     elif op == 'relu': out = np.maximum(a, 0)
     else: out = a / (1 + np.exp(-a))
-    cases.append({'op': op, 'a_shape': [2, 3], 'a': v64(a),
-                  'out': v64(out), 'exact': True})
+    case = {'op': op, 'a_shape': [2, 3], 'a': v64(a),
+            'out': v64(out), 'exact': True}
+    if op == 'silu':
+        # fdlibm exp may differ from NumPy's libm by one ULP; keep NumPy's
+        # independent result bits and bound the propagated SiLU difference.
+        case['max_ulps'] = 2
+    cases.append(case)
 
 a = rng.normal(size=(2, 3, 4))
 for ax in range(3):
