@@ -1,0 +1,46 @@
+// XT33: Component Model encoder unit. Not a preview-2 runtime test.
+use core;
+use vec;
+use compiler::wasm_component;
+
+var xt33_bad: i64 = 0;
+
+fn xt33_expect(name: str, got: i64, want: i64) {
+    if got != want {
+        println("FAIL " + name + " got " + int_to_str(got) + " want " + int_to_str(want));
+        xt33_bad = xt33_bad + 1;
+    }
+}
+
+fn main() -> i64 {
+    var c: Vec<i64> = wasm_component_string_function_import("echo");
+    xt33_expect("component magic", c.get(0) | (c.get(1) << 8) | (c.get(2) << 16) | (c.get(3) << 24), 0x6D736100);
+    xt33_expect("component version and layer", c.get(4) | (c.get(5) << 8) | (c.get(6) << 16) | (c.get(7) << 24), 0x0001000D);
+    xt33_expect("type section", c.get(8), 7);
+    xt33_expect("component functype", c.get(11), 0x40);
+    xt33_expect("string parameter", c.get(19), 0x73);
+    xt33_expect("import section", c.get(22), 10);
+    xt33_expect("function extern type", c.get(31), 1);
+    var core: Vec<i64> = Vec::new();
+    core.push(0); core.push(0x61); core.push(0x73); core.push(0x6D);
+    core.push(1); core.push(0); core.push(0); core.push(0);
+    var embedded: Vec<i64> = wasm_component_embed_core(&core);
+    xt33_expect("embedded core section", embedded.get(8), 1);
+    xt33_expect("embedded core size", embedded.get(9), 8);
+    xt33_expect("embedded core version", embedded.get(14), 1);
+    var wi: i64 = 0;
+    while wi < c.len() {
+        if c.get(wi) < 0 || c.get(wi) > 255 {
+            xt33_bad = xt33_bad + 1;
+        }
+        wi = wi + 1;
+    }
+    p_file_write_vec("build/roadmap-targets/xt33/component.wasm", c);
+    p_file_write_vec("build/roadmap-targets/xt33/embedded.wasm", embedded);
+    if xt33_bad == 0 {
+        println("xt33 component encoder unit ok (10 checks)");
+    } else {
+        println("xt33 component encoder failures " + int_to_str(xt33_bad));
+    }
+    return xt33_bad;
+}

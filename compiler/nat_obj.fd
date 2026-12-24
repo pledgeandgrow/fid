@@ -1,6 +1,7 @@
 // nat_obj.fd -- the image writers of the machine layer, moved out of nat_enc.fd
 // (FC110): ELF executables, PE for --nat Windows (and its ARM64 / RISC-V
-// PE32+ images), Mach-O with SHA-256 for the ad-hoc code signature,
+// PE32+ images), Mach-O with SHA-256 code signatures (ad-hoc or
+// certificate-backed CMS),
 // universal binaries, the hot-function order (WP17), the line table's
 // files (DB1), ELF / COFF / Mach-O objects (TG12). The code buffer and
 // the encoders stay in nat_enc.fd, the DWARF in nat_dwarf.fd; nat_enc.fd
@@ -13,6 +14,7 @@ use string;
 use compiler::pgo;
 use compiler::image_writer;
 use compiler::pdb;
+use cms;
 
 // ===========================================================================
 // ELF: one PT_LOAD segment, the whole file at 0x400000, read/write/execute;
@@ -71,13 +73,15 @@ pub var g_nat_ldyn_dyn_len: i64 = 0;
 /// reads the runtime's thread block; -1: none.
 pub var g_nat_elf_tls: i64 = 0 - 1;
 
-// --- XT44/XT54/XT64: the system an ELF of the machine layer is for --------
-// FreeBSD, OpenBSD and Android run an ELF only when it says it is theirs:
-// FreeBSD by EI_OSABI or its ABI note, OpenBSD by its identification note,
-// Android's tools by .note.android.ident. A Linux image is unchanged.
+// --- XT44/XT54/XT59/XT64: the system an ELF of the machine layer is for ----
+// FreeBSD, OpenBSD, NetBSD and Android run an ELF only when it says it is
+// theirs: FreeBSD by EI_OSABI or its ABI note, OpenBSD and NetBSD by their
+// identification notes, Android's tools by .note.android.ident. A Linux image
+// is unchanged.
 
-/// XT44/XT54/XT64: "" (Linux), "freebsd", "openbsd" or "android"; main.fd
-/// sets it for each machine-layer build (cmd_build, from --target).
+/// XT44/XT54/XT59/XT64: "" (Linux), "freebsd", "openbsd", "netbsd" or
+/// "android"; main.fd sets it for each machine-layer build (cmd_build, from
+/// --target).
 pub var g_nat_elf_os: str = "";
 /// The note's word: __FreeBSD_version on FreeBSD (1400097, 14.0-RELEASE),
 /// the API level on Android (34 when the target names none); OpenBSD's
@@ -107,6 +111,9 @@ pub fn nat_elf_note_name() -> str {
     if g_nat_elf_os == "openbsd" {
         return "OpenBSD";
     }
+    if g_nat_elf_os == "netbsd" {
+        return "NetBSD";
+    }
     if g_nat_elf_os == "android" {
         return "Android";
     }
@@ -120,6 +127,9 @@ pub fn nat_elf_note_section() -> str {
     }
     if g_nat_elf_os == "openbsd" {
         return ".note.openbsd.ident";
+    }
+    if g_nat_elf_os == "netbsd" {
+        return ".note.netbsd.ident";
     }
     return ".note.android.ident";
 }
@@ -146,6 +156,18 @@ pub fn nat_elf_note() -> Vec<i64> {
         out.push(0);
     }
     img_u32(&mut out, desc);
+    // XT59: NetBSD's PaX policy note follows the identification note in the
+    // same PT_NOTE. Always request PAX_NOMPROTECT (0x02): an invalid positive
+    // dsplit also falls back to one RWX PT_LOAD, so testing data_off <= 0 at
+    // note-emission time would miss that case. The flag is harmless when the
+    // final image has separate code and data mappings.
+    if g_nat_elf_os == "netbsd" {
+        img_u32(&mut out, 4);
+        img_u32(&mut out, 4);
+        img_u32(&mut out, 3);
+        img_u32(&mut out, 0x586150);
+        img_u32(&mut out, 2);
+    }
     return out;
 }
 
@@ -1382,12 +1404,147 @@ pub fn nat_pe_win64_stub(e: &mut NatEnc, full_sig: str, slot: i64) {
     x64_ret(e);
 }
 
+/// XT16: Windows ARM64's C-entry stub. The machine layer's first eight C
+/// arguments already occupy x0-x7 (later ones are 8-byte slots above the
+/// caller's frame), so the positional Microsoft ABI needs no register
+/// shuffle: fixed floats move from their integer register to the v register
+/// of the same position, and every argument past the eighth is copied to the
+/// outgoing stack area. Variadic floats stay in integer registers / stack
+/// slots (never v registers); an f32 variadic argument is promoted to double
+/// as C requires. The IAT call uses x16, the ARM64 intra-procedure scratch.
+pub fn nat_pe_arm64_stub(e: &mut NatEnc, sig: str, slot: i64) {
+    var gt: i64 = str_find(sig, ">");
+    if gt < 0 {
+        gt = str_len(sig);
+    }
+    var dot: i64 = str_find(sig, ".");
+    if dot < 0 || dot > gt {
+        dot = gt;
+    }
+    var nargs: i64 = gt;
+    if dot < gt {
+        nargs = gt - 1;
+    }
+    NatEnc_word(e, 0xA9BF7BFD);
+    // stp x29, x30, [sp, #-16]!
+    a64_add_imm(e, A64_FP, A64_SP, 0);
+    var nstack: i64 = 0;
+    if nargs > 8 {
+        nstack = nargs - 8;
+    }
+    var area: i64 = (8 * nstack + 15) & (0 - 16);
+    if area > 0 {
+        a64_sub_imm(e, A64_SP, A64_SP, area);
+    }
+    // Copy stack arguments before touching any argument register. Their raw
+    // representation is already the required 64-bit slot, floats included.
+    var j: i64 = 8;
+    while j < nargs {
+        var c0: i64 = str_byte_at(sig, j);
+        if j >= dot && dot < gt {
+            c0 = str_byte_at(sig, j + 1);
+        }
+        a64_ldr(e, 16, A64_FP, 16 + 8 * (j - 8));
+        if j >= dot && dot < gt && c0 == 115 {
+            // Default argument promotion for a variadic f32 on the stack.
+            a64_fmov_sw(e, 16, 16);
+            a64_fcvt_ds(e, 16, 16);
+            a64_fmov_xd(e, 16, 16);
+        }
+        a64_str(e, 16, A64_SP, 8 * (j - 8));
+        j = j + 1;
+    }
+    // By-position register arguments. A dot occupies no argument position.
+    j = 0;
+    while j < nargs && j < 8 {
+        var c: i64 = str_byte_at(sig, j);
+        var variadic: bool = false;
+        if j >= dot && dot < gt {
+            c = str_byte_at(sig, j + 1);
+            variadic = true;
+        }
+        if variadic {
+            if c == 115 {
+                a64_fmov_sw(e, 16, j);
+                a64_fcvt_ds(e, 16, 16);
+                a64_fmov_xd(e, j, 16);
+            }
+            // A variadic f64's bits are already in xj, as the ABI requires.
+        } else if c == 100 {
+            a64_fmov_dx(e, j, j);
+        } else if c == 115 {
+            a64_fmov_sw(e, j, j);
+        }
+        j = j + 1;
+    }
+    a64_addr(e, 16, slot);
+    a64_ldr(e, 16, 16, 0);
+    a64_blr(e, 16);
+    a64_add_imm(e, A64_SP, A64_FP, 0);
+    NatEnc_word(e, 0xA8C17BFD);
+    // ldp x29, x30, [sp], #16
+    var rc: i64 = 105;
+    if gt + 1 < str_len(sig) {
+        rc = str_byte_at(sig, gt + 1);
+    }
+    if rc == 100 {
+        a64_fmov_xd(e, 0, 0);
+    } else if rc == 115 {
+        a64_fmov_ws(e, 0, 0);
+    } else if rc == 119 {
+        a64_sxtw(e, 0, 0);
+    } else if rc == 87 {
+        a64_uxtw(e, 0, 0);
+    } else if rc == 104 {
+        a64_sxth(e, 0, 0);
+    } else if rc == 72 {
+        a64_uxth(e, 0, 0);
+    } else if rc == 98 {
+        a64_sxtb(e, 0, 0);
+    } else if rc == 66 {
+        a64_uxtb(e, 0, 0);
+    }
+    a64_ret(e);
+}
+
+/// XT17: packed ARM64 unwind word for a canonical function. This encoder is
+/// deliberately separate from the x64 .xdata writer: the formats are not
+/// interchangeable. Zero rejects a value the packed representation cannot
+/// describe; callers must then emit full .xdata (not yet done for arbitrary
+/// machine-layer prologues). `chained` describes CR=11 (<x29,lr> saved).
+pub fn nat_pe_arm64_packed(function_bytes: i64, frame_bytes: i64, reg_i: i64, reg_f: i64, home: bool, chained: bool) -> i64 {
+    if function_bytes <= 0 || function_bytes > 8192 || (function_bytes & 3) != 0 {
+        return 0;
+    }
+    if frame_bytes < 0 || frame_bytes > 8176 || (frame_bytes & 15) != 0 {
+        return 0;
+    }
+    if reg_i < 0 || reg_i > 10 || reg_f < 0 || reg_f > 7 {
+        return 0;
+    }
+    var word: i64 = 1 | ((function_bytes / 4) << 2) | (reg_i << 13) | (reg_f << 17) | ((frame_bytes / 16) << 23);
+    if home {
+        word = word | (1 << 20);
+    }
+    if chained {
+        word = word | (3 << 21);
+    }
+    return word & 0xFFFFFFFF;
+}
+
 /// nat_pe's executable (see above): DOS stub, COFF header, PE32+ optional
 /// header (imports and IAT in the directories), .text and .data, the image
 /// at file offset 0x200.
 pub fn nat_pe_img(image: &Vec<i64>, entry: i64, data_off: i64, imp_off: i64, imp_size: i64, iat_off: i64, iat_size: i64) -> Vec<i64> {
+    return nat_pe_img_arch(NAT_X64, image, entry, data_off, imp_off, imp_size, iat_off, iat_size);
+}
+
+/// XT15: nat_pe_img for the selected Windows architecture. The x64 entry
+/// above remains the compatibility wrapper; ARM64 changes the COFF machine,
+/// not the PE32+ layout, import directories or section mapping.
+pub fn nat_pe_img_arch(arch: i64, image: &Vec<i64>, entry: i64, data_off: i64, imp_off: i64, imp_size: i64, iat_off: i64, iat_size: i64) -> Vec<i64> {
     var none: Vec<i64> = Vec::new();
-    return nat_pe_img_rel(image, entry, data_off, imp_off, imp_size, iat_off, iat_size, &none);
+    return nat_pe_img_rel_arch(arch, image, entry, data_off, imp_off, imp_size, iat_off, iat_size, &none);
 }
 
 /// FC95: nat_pe_img with a base relocation table `reloc` (img_pe_base_relocs'
@@ -1398,6 +1555,12 @@ pub fn nat_pe_img(image: &Vec<i64>, entry: i64, data_off: i64, imp_off: i64, imp
 /// header adds DYNAMIC_BASE | HIGH_ENTROPY_VA: the loader may put the
 /// image anywhere (ASLR) and rebases each word the table names.
 pub fn nat_pe_img_rel(image: &Vec<i64>, entry: i64, data_off: i64, imp_off: i64, imp_size: i64, iat_off: i64, iat_size: i64, reloc: &Vec<i64>) -> Vec<i64> {
+    return nat_pe_img_rel_arch(NAT_X64, image, entry, data_off, imp_off, imp_size, iat_off, iat_size, reloc);
+}
+
+/// XT15: the architecture-parameterized PE32+ writer. Keeping this separate
+/// from nat_pe_img_rel makes the existing x64 wrapper byte-for-byte stable.
+pub fn nat_pe_img_rel_arch(arch: i64, image: &Vec<i64>, entry: i64, data_off: i64, imp_off: i64, imp_size: i64, iat_off: i64, iat_size: i64, reloc: &Vec<i64>) -> Vec<i64> {
     var out: Vec<i64> = Vec::new();
     var ilen: i64 = image.len();
     var reloc_off: i64 = 0;
@@ -1416,8 +1579,8 @@ pub fn nat_pe_img_rel(image: &Vec<i64>, entry: i64, data_off: i64, imp_off: i64,
     }
     img_pe_dos(&mut out, false);
     img_pe_signature(&mut out);
-    img_coff_header(&mut out, 0x8664, 2, 0, 0, 240, coff_chars);
-    // AMD64, two sections; RELOCS_STRIPPED (not with `reloc`) | EXECUTABLE
+    img_coff_header(&mut out, nat_pe_machine(arch), 2, 0, 0, 240, coff_chars);
+    // AMD64 or ARM64, two sections; RELOCS_STRIPPED (not with `reloc`) | EXECUTABLE
     // | LARGE_ADDRESS_AWARE
     // Stack reserve 256 MB (SP16: what the Linux runtime lets the main
     // stack grow to; only address space, committed as MI29's probes reach
@@ -1454,6 +1617,12 @@ pub fn nat_pe(image: Vec<i64>, entry: i64, data_off: i64, imp_off: i64, imp_size
     return nat_pe_img(&image, entry, data_off, imp_off, imp_size, iat_off, iat_size);
 }
 
+/// XT15: the same fixed-base image for ARM64 (or the explicit x64 wrapper's
+/// architecture). Imports and base relocations are architecture-neutral.
+pub fn nat_pe_arch(arch: i64, image: Vec<i64>, entry: i64, data_off: i64, imp_off: i64, imp_size: i64, iat_off: i64, iat_size: i64) -> Vec<i64> {
+    return nat_pe_img_arch(arch, &image, entry, data_off, imp_off, imp_size, iat_off, iat_size);
+}
+
 /// FC95: nat_pe of a `--nat` Windows executable that may load anywhere
 /// (ASLR): a DIR64 base relocation for each image offset in `abs` (the
 /// NATFIX_ABS64 words: the function and name tables, string and global
@@ -1461,6 +1630,13 @@ pub fn nat_pe(image: Vec<i64>, entry: i64, data_off: i64, imp_off: i64, imp_size
 /// RIP-relative), linked at ImageBase 0x400000 as before
 /// (g_nat_abs_base 0x401000 = RVA 0x1000 + offset).
 pub fn nat_pe_aslr(image: Vec<i64>, entry: i64, data_off: i64, imp_off: i64, imp_size: i64, iat_off: i64, iat_size: i64, abs: &Vec<i64>) -> Vec<i64> {
+    return nat_pe_aslr_arch(NAT_X64, image, entry, data_off, imp_off, imp_size, iat_off, iat_size, abs);
+}
+
+/// XT15: ASLR image of the selected Windows architecture. AArch64 code is
+/// PC-relative like x64 code, so the same DIR64 table covers every ABS64
+/// word in data; the COFF machine is the only header change.
+pub fn nat_pe_aslr_arch(arch: i64, image: Vec<i64>, entry: i64, data_off: i64, imp_off: i64, imp_size: i64, iat_off: i64, iat_size: i64, abs: &Vec<i64>) -> Vec<i64> {
     var rvas: Vec<i64> = Vec::new();
     var ai: i64 = 0;
     while ai < abs.len() {
@@ -1468,7 +1644,7 @@ pub fn nat_pe_aslr(image: Vec<i64>, entry: i64, data_off: i64, imp_off: i64, imp
         ai = ai + 1;
     }
     var reloc: Vec<i64> = img_pe_base_relocs(&rvas, 0x1000);
-    return nat_pe_img_rel(&image, entry, data_off, imp_off, imp_size, iat_off, iat_size, &reloc);
+    return nat_pe_img_rel_arch(arch, &image, entry, data_off, imp_off, imp_size, iat_off, iat_size, &reloc);
 }
 
 // --- XT14 / XT89 / XT90: PE32+ images of the machine layer for ARM64 and
@@ -1750,7 +1926,13 @@ pub fn nat_pe_symbols_pre(pe: &mut Vec<i64>, pre: Vec<str>, names: Vec<str>, sta
 /// then the COFF symbol table (DB10) whose string table names them. An
 /// image nat_pe_add_sections does not take gets the symbols only.
 pub fn nat_pe_debug(pe: Vec<i64>, image: Vec<i64>, names: Vec<str>, starts: Vec<i64>, ends: Vec<i64>, file: str, lrows: Vec<i64>, cfi: Vec<i64>) -> Vec<i64> {
-    var dw: NatDwarf = nat_dwarf_build(NAT_X64, image, NAT_PE_CODE_VA, names, starts, ends, file, lrows, cfi, true);
+    return nat_pe_debug_arch(NAT_X64, pe, image, names, starts, ends, file, lrows, cfi);
+}
+
+/// Architecture-selecting form: AArch64 uses its DWARF register numbering
+/// and produces an ARM64 PDB; the wrapper above preserves the x64 API.
+pub fn nat_pe_debug_arch(arch: i64, pe: Vec<i64>, image: Vec<i64>, names: Vec<str>, starts: Vec<i64>, ends: Vec<i64>, file: str, lrows: Vec<i64>, cfi: Vec<i64>) -> Vec<i64> {
+    var dw: NatDwarf = nat_dwarf_build(arch, image, NAT_PE_CODE_VA, names, starts, ends, file, lrows, cfi, true);
     var fname: str = file;
     if fname == "" {
         fname = "fides";
@@ -2415,6 +2597,30 @@ pub fn nat_macho(arch: i64, image: Vec<i64>, entry: i64, data_off: i64, rebase_o
 /// TG13: nat_macho as a layout over image_writer (same arguments, same
 /// bytes): __PAGEZERO, __TEXT (the headers and code), __DATA, __LINKEDIT
 /// (rebase and bind opcodes, the symbols, their names, the signature).
+fn nat_macho_vec_part(v: &Vec<i64>, from: i64, to: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = from;
+    while i < to {
+        out.push(v.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn nat_macho_vec_same(a: &Vec<i64>, b: &Vec<i64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if a.get(i) != b.get(i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
 pub fn nat_macho_img(arch: i64, image: &Vec<i64>, entry: i64, data_off: i64, rebase_offs: &Vec<i64>, imp_names: &Vec<str>, imp_offs: &Vec<i64>, names: &Vec<str>, starts: &Vec<i64>) -> Vec<i64> {
     var page: i64 = 0x1000;
     var cputype: i64 = 0x01000007;
@@ -2554,6 +2760,47 @@ pub fn nat_macho_img(arch: i64, image: &Vec<i64>, entry: i64, data_off: i64, reb
     img_append(&mut out, &strtab);
     img_pad_to(&mut out, sig_off);
     nat_macho_codesig(&mut out, &sig, sig_off, sig_len, ncode, text_fileend);
+    if str_len(sig.key_path) > 0 {
+        // CMS covers the complete CodeDirectory, including its page and
+        // special-slot hashes. The CMS extent is already reserved; these
+        // passes stabilize CS_ADHOC and then the deterministic signature.
+        val cd_at: i64 = sig_off + 12 + 8 * nat_macho_sig_count(&sig);
+        val cd: Vec<i64> = nat_macho_vec_part(&out, cd_at, cd_at + nat_macho_cd_len(&sig, ncode));
+        val key: CmsKey = cms_load_key(sig.key_path);
+        if !key.ok {
+            p_eprint_str("error: FID_MAC_SIGN_KEY: " + key.err + "\n");
+            return Vec::new();
+        }
+        val cert: Vec<i64> = cms_load_cert(sig.cert_path);
+        val made: CmsSignature = cms_sign_detached(&key, &cert, &cd);
+        if !made.ok {
+            p_eprint_str("error: FID_MAC_SIGN_CERT: " + made.err + "\n");
+            return Vec::new();
+        }
+        var blob: Vec<i64> = Vec::new();
+        img_be_u32(&mut blob, 0xFADE0B01);
+        img_be_u32(&mut blob, made.der.len() + 8);
+        img_append(&mut blob, &made.der);
+        if sig.cms_reserve <= 0 || blob.len() > sig.cms_reserve {
+            p_eprint_str("error: CMS signature exceeds its reserved Mach-O layout\n");
+            return Vec::new();
+        }
+        if nat_macho_vec_same(&blob, &sig.cms) {
+            return out;
+        }
+        if g_nat_mac_cms_depth >= 4 {
+            p_eprint_str("error: CMS signature did not reach a stable Mach-O layout\n");
+            return Vec::new();
+        }
+        g_nat_mac_cms = blob;
+        g_nat_mac_cms_active = true;
+        g_nat_mac_cms_depth = g_nat_mac_cms_depth + 1;
+        val signed_out: Vec<i64> = nat_macho_img(arch, image, entry, data_off, rebase_offs, imp_names, imp_offs, names, starts);
+        g_nat_mac_cms_active = false;
+        g_nat_mac_cms = Vec::new();
+        g_nat_mac_cms_depth = 0;
+        return signed_out;
+    }
     return out;
 }
 
@@ -2888,9 +3135,20 @@ pub struct NatMacSig {
     pub req: Vec<i64>,
     pub ent: Vec<i64>,
     pub der: Vec<i64>,
+    pub cms: Vec<i64>,
+    pub cms_reserve: i64,
+    pub key_path: str,
+    pub cert_path: str,
 }
 
-/// XT7: the signature options from the environment (FID_MAC_IDENTIFIER,
+// FID_MAC_SIGN_KEY / FID_MAC_SIGN_CERT opt into CMS. A fixed upper bound for
+// the pair reserves the CMS bytes before the first CodeDirectory is hashed;
+// recursive passes then stabilize only the flags and signature contents.
+var g_nat_mac_cms_active: bool = false;
+var g_nat_mac_cms: Vec<i64> = Vec::new();
+var g_nat_mac_cms_depth: i64 = 0;
+
+/// XT7/XT81: the signature options from the environment.
 /// FID_MAC_HARDENED, FID_MAC_ENTITLEMENTS). `ok` false, after an error
 /// on stderr, when the identifier or the entitlements are not usable.
 pub fn nat_macho_sig_opts() -> NatMacSig {
@@ -2951,8 +3209,23 @@ pub fn nat_macho_sig_opts() -> NatMacSig {
             }
         }
     }
+    var key_path: str = nat_env_str("FID_MAC_SIGN_KEY");
+    var cert_path: str = nat_env_str("FID_MAC_SIGN_CERT");
+    if (str_len(key_path) == 0) != (str_len(cert_path) == 0) {
+        p_eprint_str("error: FID_MAC_SIGN_KEY and FID_MAC_SIGN_CERT must be set together\n");
+        ok = false;
+    }
+    var cms_blob: Vec<i64> = Vec::new();
+    var cms_reserve: i64 = 0;
+    if str_len(key_path) > 0 && str_len(cert_path) > 0 {
+        cms_reserve = cms_detached_reserve(key_path, cert_path);
+    }
+    if g_nat_mac_cms_active {
+        cms_blob = g_nat_mac_cms;
+    }
     return NatMacSig {
-        ok: ok, ident: ident, runtime: runtime, req: req, ent: ent, der: derblob
+        ok: ok, ident: ident, runtime: runtime, req: req, ent: ent, der: derblob,
+        cms: cms_blob, cms_reserve: cms_reserve, key_path: key_path, cert_path: cert_path
     };
 }
 
@@ -3012,7 +3285,13 @@ fn nat_macho_sig_count(s: &NatMacSig) -> i64 {
 
 /// XT7: the whole signature's length (LC_CODE_SIGNATURE's datasize).
 fn nat_macho_sig_len(s: &NatMacSig, ncode: i64) -> i64 {
-    return 12 + 8 * nat_macho_sig_count(s) + nat_macho_cd_len(s, ncode) + s.req.len() + s.ent.len() + s.der.len() + 8;
+    var cms_len: i64 = s.cms.len();
+    if s.cms_reserve > 0 {
+        cms_len = s.cms_reserve;
+    } else if cms_len == 0 {
+        cms_len = 8;
+    }
+    return 12 + 8 * nat_macho_sig_count(s) + nat_macho_cd_len(s, ncode) + s.req.len() + s.ent.len() + s.der.len() + cms_len;
 }
 
 /// XT7: one SuperBlob index entry.
@@ -3069,7 +3348,10 @@ fn nat_macho_codesig(out: &mut Vec<i64>, s: &NatMacSig, sig_off: i64, sig_len: i
     // the CodeDirectory
     var version: i64 = 0x00020400;
     var flags: i64 = 2;
-    // CS_ADHOC
+    // CS_ADHOC is exactly the absence of a CMS signature.
+    if s.cms.len() > 0 {
+        flags = 0;
+    }
     if s.runtime {
         version = 0x00020500;
         flags = flags | 0x10000;
@@ -3141,9 +3423,18 @@ fn nat_macho_codesig(out: &mut Vec<i64>, s: &NatMacSig, sig_off: i64, sig_len: i
     img_append(out, &s.req);
     img_append(out, &s.ent);
     img_append(out, &s.der);
-    // the empty CMS blob of an ad-hoc signature
-    img_be_u32(out, 0xFADE0B01);
-    img_be_u32(out, 8);
+    // A real CMS BlobWrapper, or the empty one of an ad-hoc signature.
+    if s.cms.len() > 0 {
+        img_append(out, &s.cms);
+    } else {
+        img_be_u32(out, 0xFADE0B01);
+        img_be_u32(out, 8);
+    }
+    // A signed image reserves the same CMS extent on every pass. Padding is
+    // outside the BlobWrapper and included in the SuperBlob/LC datasize.
+    while s.cms_reserve > 0 && out.len() < sig_off + sig_len {
+        out.push(0);
+    }
 }
 
 // --- XT7: entitlements, from an XML property list to DER --------------------

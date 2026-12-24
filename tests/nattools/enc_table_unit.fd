@@ -14,6 +14,7 @@
 // rv64 ok
 // x64 ok
 use compiler::nat_enc;
+use compiler::nat_asm;
 use compiler::disasm;
 
 var g_fails: i64 = 0;
@@ -360,12 +361,22 @@ fn check_a64() {
     a64(& e, "eor {vd}.16b, {vn}.16b, {vm}.16b", 1, 2, 3, 0, "eor v1.16b, v2.16b, v3.16b");
     a64_vec(& mut e, NVK_FDIV64, 1, 2, 3);
     a64(& e, "fdiv {vd}.2d, {vn}.2d, {vm}.2d", 1, 2, 3, 0, "fdiv v1.2d, v2.2d, v3.2d");
+    a64_vec(& mut e, NVK_FADD32, 1, 2, 3);
+    a64(& e, "fadd {vd}.4s, {vn}.4s, {vm}.4s", 1, 2, 3, 0, "fadd v1.4s, v2.4s, v3.4s");
+    a64_vec(& mut e, NVK_FSUB32, 1, 2, 3);
+    a64(& e, "fsub {vd}.4s, {vn}.4s, {vm}.4s", 1, 2, 3, 0, "fsub v1.4s, v2.4s, v3.4s");
+    a64_vec(& mut e, NVK_FMUL32, 1, 2, 3);
+    a64(& e, "fmul {vd}.4s, {vn}.4s, {vm}.4s", 1, 2, 3, 0, "fmul v1.4s, v2.4s, v3.4s");
+    a64_vec(& mut e, NVK_FDIV32, 1, 2, 3);
+    a64(& e, "fdiv {vd}.4s, {vn}.4s, {vm}.4s", 1, 2, 3, 0, "fdiv v1.4s, v2.4s, v3.4s");
     a64_ldr_q(& mut e, 1, 2, 32);
     a64(& e, "ldr {qd}, [{xns}{uoff}]", 1, 2, 32, 0, "ldr q1, [x2, #32]");
     a64_str_q(& mut e, 1, 31, 16);
     a64(& e, "str {qd}, [{xns}{uoff}]", 1, 31, 16, 0, "str q1, [sp, #16]");
     a64_dup_2d(& mut e, 1, 2);
     a64(& e, "dup {vd}.2d, {xn}", 1, 2, 0, 0, "dup v1.2d, x2");
+    a64_dup_4s(& mut e, 1, 2);
+    a64(& e, "dup {vd}.4s, {wn}", 1, 2, 0, 0, "dup v1.4s, w2");
     a64_addp_d(& mut e, 1, 2);
     a64(& e, "addp {dd}, {vn}.2d", 1, 2, 0, 0, "addp d1, v2.2d");
     a64_umov_d(& mut e, 1, 2, 1);
@@ -389,6 +400,8 @@ fn check_a64() {
     a64(& e, "bic {vd}.16b, {vn}.16b, {vm}.16b", 0, 1, 2, 0, "bic v0.16b, v1.16b, v2.16b");
     a64_dup_elem_2d(& mut e, 0, 1, 1);
     a64(& e, "dup {vd}.2d, {vn}.d[{idx1}]", 0, 1, 1, 0, "dup v0.2d, v1.d[1]");
+    a64_dup_elem_4s(& mut e, 0, 1, 3);
+    a64(& e, "dup {vd}.4s, {vn}.s[{idx2}]", 0, 1, 3, 0, "dup v0.4s, v1.s[3]");
     a64_dup_d_elem(& mut e, 0, 1, 1);
     a64(& e, "mov {dd}, {vn}.d[{idx1}]", 0, 1, 1, 0, "mov d0, v1.d[1]");
     // BG232: the SIMD&FP loads, stores and pairs nat_ir.fd writes itself
@@ -402,6 +415,11 @@ fn check_a64() {
 }
 
 fn check_rv() {
+    // Inline-assembly thunks keep their frame in sp, so it is not an operand.
+    if nat_asm_reg(NAT_RV64, "sp") != 0 - 1 || nat_asm_reg(NAT_RV64, "x2") != 0 - 1
+            || nat_asm_reg(NAT_RV64, "x02") != 0 - 1 {
+        tfail("RISC-V stack pointer accepted as an inline-assembly operand");
+    }
     var e: NatEnc = NatEnc_new();
     rv_add(& mut e, 10, 11, 12);
     rv(& e, "add {rd}, {rs1}, {rs2}", 10, 11, 12, 0, "add a0, a1, a2");
@@ -467,8 +485,12 @@ fn check_rv() {
     rv(& e, "mulw {rd}, {rs1}, {rs2}", 10, 11, 12, 0, "mulw a0, a1, a2");
     rv_mv(& mut e, 10, 11);
     rv(& e, "mv {rd}, {rs1}", 10, 11, 0, 0, "mv a0, a1");
+    rv_shadd(& mut e, 10, 11, 12, 1);
+    rv(& e, "sh1add {rd}, {rs1}, {rs2}", 10, 12, 11, 0, "sh1add a0, a2, a1");
     rv_shadd(& mut e, 10, 11, 12, 2);
     rv(& e, "sh2add {rd}, {rs1}, {rs2}", 10, 12, 11, 0, "sh2add a0, a2, a1");
+    rv_shadd(& mut e, 10, 11, 12, 3);
+    rv(& e, "sh3add {rd}, {rs1}, {rs2}", 10, 12, 11, 0, "sh3add a0, a2, a1");
     rv_zext_w(& mut e, 10, 11);
     rv(& e, "zext.w {rd}, {rs1}", 10, 11, 0, 0, "zext.w a0, a1");
     rv_sext_b(& mut e, 10, 11);
@@ -665,7 +687,7 @@ fn check_x64() {
     x64(& e, at, "test al, {ibx}", 0, 0, 0, false, false, imm1(8), "test al, 0x8");
     at = e.code.len();
     x64_test_bit(& mut e, 1, 40);
-    x64(& e, at, "bt {rm}, {ib}", 0, 1, 0, true, false, imm1(40), "bt rcx, 40");
+    x64(& e, at, "bt {rms}, {ib}", 0, 1, 0, true, false, imm1(40), "bt rcx, 40");
     at = e.code.len();
     x64_cmov(& mut e, X64_NE, 0, 1);
     x64(& e, at, "cmovne {r}, {rm}", 0, 1, 0, true, false, no_imm(), "cmovne rax, rcx");
@@ -706,6 +728,18 @@ fn check_x64() {
     x64_vec(& mut e, NVK_FADD64, 1, 2);
     x64(& e, at, "addpd {x}, {xrm}", 1, 2, 0, false, false, no_imm(), "addpd xmm1, xmm2");
     at = e.code.len();
+    x64_vec(& mut e, NVK_FADD32, 1, 2);
+    x64(& e, at, "addps {x}, {xrm}", 1, 2, 0, false, false, no_imm(), "addps xmm1, xmm2");
+    at = e.code.len();
+    x64_vec(& mut e, NVK_FSUB32, 1, 2);
+    x64(& e, at, "subps {x}, {xrm}", 1, 2, 0, false, false, no_imm(), "subps xmm1, xmm2");
+    at = e.code.len();
+    x64_vec(& mut e, NVK_FMUL32, 1, 2);
+    x64(& e, at, "mulps {x}, {xrm}", 1, 2, 0, false, false, no_imm(), "mulps xmm1, xmm2");
+    at = e.code.len();
+    x64_vec(& mut e, NVK_FDIV32, 1, 2);
+    x64(& e, at, "divps {x}, {xrm}", 1, 2, 0, false, false, no_imm(), "divps xmm1, xmm2");
+    at = e.code.len();
     x64_pshufd(& mut e, 1, 2, 0x4E);
     x64(& e, at, "pshufd {x}, {xrm}, {ib}", 1, 2, 0, false, false, imm1(0x4E), "pshufd xmm1, xmm2, 78");
     at = e.code.len();
@@ -743,6 +777,18 @@ fn check_x64() {
     x64_vvec(& mut e, NVK_FMUL64, 1, 2, 3, false);
     x64(& e, at, "vmulpd {v}, {vv}, {vrm}", 1, 3, 2, false, false, no_imm(), "vmulpd xmm1, xmm2, xmm3");
     at = e.code.len();
+    x64_vvec(& mut e, NVK_FADD32, 1, 2, 3, true);
+    x64(& e, at, "vaddps {v}, {vv}, {vrm}", 1, 3, 2, false, true, no_imm(), "vaddps ymm1, ymm2, ymm3");
+    at = e.code.len();
+    x64_vvec(& mut e, NVK_FSUB32, 1, 2, 3, false);
+    x64(& e, at, "vsubps {v}, {vv}, {vrm}", 1, 3, 2, false, false, no_imm(), "vsubps xmm1, xmm2, xmm3");
+    at = e.code.len();
+    x64_vvec(& mut e, NVK_FMUL32, 1, 2, 3, true);
+    x64(& e, at, "vmulps {v}, {vv}, {vrm}", 1, 3, 2, false, true, no_imm(), "vmulps ymm1, ymm2, ymm3");
+    at = e.code.len();
+    x64_vvec(& mut e, NVK_FDIV32, 1, 2, 3, false);
+    x64(& e, at, "vdivps {v}, {vv}, {vrm}", 1, 3, 2, false, false, no_imm(), "vdivps xmm1, xmm2, xmm3");
+    at = e.code.len();
     x64_vvec(& mut e, NVK_MUL32, 1, 2, 3, true);
     x64(& e, at, "vpmulld {v}, {vv}, {vrm}", 1, 3, 2, false, true, no_imm(), "vpmulld ymm1, ymm2, ymm3");
     at = e.code.len();
@@ -751,6 +797,9 @@ fn check_x64() {
     at = e.code.len();
     x64_vpbroadcastq(& mut e, 1, 2, true);
     x64(& e, at, "vpbroadcastq {v}, {xrm}", 1, 2, 0, false, true, no_imm(), "vpbroadcastq ymm1, xmm2");
+    at = e.code.len();
+    x64_vpbroadcastd(& mut e, 1, 2, true);
+    x64(& e, at, "vpbroadcastd {v}, {xrm}", 1, 2, 0, false, true, no_imm(), "vpbroadcastd ymm1, xmm2");
     // FC97: pe_ir writes these x87 forms itself for float remainder.
     raw_x64(0xD9, 0x04, 0x24, "fld dword [rsp]");
     raw_x64(0xDD, 0x04, 0x24, "fld qword [rsp]");

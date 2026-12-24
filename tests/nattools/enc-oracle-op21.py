@@ -35,13 +35,15 @@ spec.loader.exec_module(base)
 R64 = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
        'r8', 'r9', 'r10', 'r11', 'r12', 'r13', 'r14', 'r15']
 X64_NAMES = ['paddq', 'psubq', 'paddd', 'psubd', 'pmulld', 'pand', 'por', 'pxor',
-             'addpd', 'subpd', 'mulpd', 'divpd']
+             'addpd', 'subpd', 'mulpd', 'divpd', 'addps', 'subps', 'mulps', 'divps']
 A64_NAMES = [('add', '2d'), ('sub', '2d'), ('add', '4s'), ('sub', '4s'), ('mul', '4s'),
              ('and', '16b'), ('orr', '16b'), ('eor', '16b'),
-             ('fadd', '2d'), ('fsub', '2d'), ('fmul', '2d'), ('fdiv', '2d')]
+             ('fadd', '2d'), ('fsub', '2d'), ('fmul', '2d'), ('fdiv', '2d'),
+             ('fadd', '4s'), ('fsub', '4s'), ('fmul', '4s'), ('fdiv', '4s')]
 RV_NAMES = ['vadd.vv', 'vsub.vv', 'vadd.vv', 'vsub.vv', 'vmul.vv', 'vand.vv', 'vor.vv', 'vxor.vv',
+            'vfadd.vv', 'vfsub.vv', 'vfmul.vv', 'vfdiv.vv',
             'vfadd.vv', 'vfsub.vv', 'vfmul.vv', 'vfdiv.vv']
-NKINDS = 12
+NKINDS = 16
 
 
 def mem(bse, disp):

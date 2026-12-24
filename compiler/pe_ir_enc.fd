@@ -3907,9 +3907,10 @@ pub var g_pe_dwarf_inl: Vec<str> = Vec::new();
 
 /// BG243: `inl` with each callee under the name a debugger shows for it
 /// (g_pe_dbg_shown_pairs, as pe_dbg_shown_for does for the functions).
-fn pe_dbg_inl_shown(inl: Vec<str>) -> Vec<str> {
+fn pe_dbg_inl_shown(inl: Vec<str>) -> Vec<Vec<NatDbgInline>> {
+    var out: Vec<Vec<NatDbgInline>> = nat_dbg_inl_from_legacy(inl);
     if g_pe_dbg_shown_pairs.len() == 0 {
-        return inl;
+        return out;
     }
     var idx: i64 = HashMap_new();
     var k: i64 = 0;
@@ -3917,23 +3918,20 @@ fn pe_dbg_inl_shown(inl: Vec<str>) -> Vec<str> {
         HashMap_insert(idx, g_pe_dbg_shown_pairs.get(k), k + 2);
         k = k + 2;
     }
-    var out: Vec<str> = Vec::new();
     var i: i64 = 0;
-    while i < inl.len() {
-        var lines: Vec<str> = str_split(inl.get(i), "\n");
+    while i < out.len() {
+        var calls: Vec<NatDbgInline> = out.get(i);
         var j: i64 = 0;
-        while j < lines.len() {
-            var p: Vec<str> = str_split(lines.get(j), "\t");
-            if p.len() >= 6 && p.get(0) == "I" {
-                var at: i64 = HashMap_get(idx, p.get(1));
-                if at > 0 {
-                    p.set(1, g_pe_dbg_shown_pairs.get(at - 1));
-                    lines.set(j, str_join(p, "\t"));
-                }
+        while j < calls.len() {
+            var call: NatDbgInline = calls.get(j);
+            var at: i64 = HashMap_get(idx, call.callee);
+            if at > 0 {
+                call.callee = g_pe_dbg_shown_pairs.get(at - 1);
+                calls.set(j, call);
             }
             j = j + 1;
         }
-        out.push(str_join(lines, "\n"));
+        out.set(i, calls);
         i = i + 1;
     }
     HashMap_drop(idx);
@@ -3959,18 +3957,18 @@ pub fn pe_add_dwarf(image: Vec<i64>, code: Vec<i64>, names: Vec<str>, starts: Ve
         return pe_add_debug_sections(image, pe_dwarf_abbrev(), pe_dwarf_info(file, names, starts, ends), line);
     }
     var old_ext: bool = g_nat_dbg_ext;
-    var old_vars: Vec<str> = g_nat_dbg_vars;
-    var old_types: Vec<str> = g_nat_dbg_types;
+    var old_vars: Vec<NatDbgVars> = g_nat_dbg_vars;
+    var old_types: Vec<NatDbgType> = g_nat_dbg_types;
     var old_shown: Vec<str> = g_nat_dbg_shown;
     var old_files: Vec<str> = g_nat_line_files;
-    var old_inl: Vec<str> = g_nat_dbg_inl;
+    var old_inl: Vec<Vec<NatDbgInline>> = g_nat_dbg_inl;
     g_nat_dbg_inl = Vec::new();
     if g_pe_dwarf_inl.len() == names.len() {
         g_nat_dbg_inl = pe_dbg_inl_shown(g_pe_dwarf_inl);
     }
     g_nat_dbg_ext = true;
-    g_nat_dbg_vars = vars;
-    g_nat_dbg_types = types;
+    g_nat_dbg_vars = nat_dbg_vars_from_legacy(vars);
+    g_nat_dbg_types = nat_dbg_types_from_legacy(types);
     g_nat_dbg_shown = pe_dbg_shown_for(names);
     // pe_ir's rows name one file (field 3 is 0 or 1, the end bit): the
     // declaration lines are read from `file`

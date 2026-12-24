@@ -1163,6 +1163,12 @@ fn pe_lim_give_mt(n: i64) {
 /// the runtime functions a builtin runs are not, so each of those would
 /// stay a call here.
 pub fn pert_malloc(size: i64) -> i64 {
+    // LF21: an active arena takes precedence over both the fast heap and the
+    // debug allocator. Its freshly mapped bytes are zero, and its blocks are
+    // released together by pert_region_word rather than tracked individually.
+    if pe_rg_current_fast() != 0 {
+        return pe_rg_alloc(size);
+    }
     if lrt_mem_mode != 0 {
         return pe_dbg_malloc(size, nat_frame_fp());
     }
@@ -1271,6 +1277,9 @@ pub fn pert_malloc(size: i64) -> i64 {
 /// pert_malloc's without the zeroing; a block known zero (fresh pages, a
 /// debug block) is handed out as it is.
 pub fn pert_malloc_uninit(size: i64) -> i64 {
+    if pe_rg_current_fast() != 0 {
+        return pe_rg_alloc(size);
+    }
     if lrt_mem_mode != 0 {
         return pe_dbg_malloc(size, nat_frame_fp());
     }
@@ -2060,6 +2069,12 @@ pub fn pert_free(p: i64) {
     if p == 0 {
         return;
     }
+    // An arena block has no individual free. In particular, never feed its
+    // tag to pe_free_raw, which would diagnose it as a corrupt heap block.
+    val ah: i64 = pe_ld(p - 8);
+    if (ah & 0xFFFFFF0000000000) == 0xF1DE5C0000000000 {
+        return;
+    }
     var h: i64 = pe_h0;
     if pe_mt != 0 {
         h = 0;
@@ -2346,6 +2361,28 @@ pub fn pert_panic(msg: i64) {
         nat_call_fn(hook, 1, hargv);
         pe_sys(PE_SYS_EXIT_GROUP, 1, 0, 0);
     }
+    // CN74: a panic in a task or thread is confined to it (proposal 0012):
+    // record the panic in the running task, mark it done, and yield back to
+    // the scheduler instead of ending the whole program. An await of the
+    // task propagates the panic one hop at a time.
+    var me: i64 = pe_co_self();
+    if me != 0 {
+        // The message itself may belong to the arena being unwound. Give the
+        // task result a heap copy before releasing any region pages.
+        pert_region_word(2, 0);
+        val saved_msg: i64 = pe_dup(msg);
+        pert_region_word(9, 0);
+        pe_write_all(2, "Panic: " as i64, 7);
+        pert_eprint_str(saved_msg);
+        pe_write_all(2, "\n" as i64, 1);
+        pe_st(me + 256, saved_msg);        // panic message (str pointer)
+        nat_atomic_store(me + 264, 1);     // panicked flag
+        nat_atomic_store(me + 80, 1);      // done
+        pe_co_print_chain(2);
+        pe_crash_report(saved_msg, nat_frame_fp());
+        pe_co_leave();                     // context switch back (never returns)
+        p_exit(1);                         // unreachable
+    }
     pe_write_all(2, "Panic: " as i64, 7);
     pert_eprint_str(msg);
     // CN73: " at <file>:<line> in <function>"
@@ -2362,6 +2399,7 @@ pub fn pert_panic(msg: i64) {
     pe_co_print_chain(2);
     // CO9: FID_CRASH_REPORT=<file>: the same in a report `fid inspect` reads
     pe_crash_report(msg, nat_frame_fp());
+    pert_region_word(9, 0);
     pe_sys(PE_SYS_EXIT_GROUP, 1, 0, 0);
 }
 
@@ -2462,6 +2500,8 @@ pub fn pert_exit_now(code: i64) {
 /// result): the profiler's report (sys.fd, DB9), --leaks' report (RL16),
 /// then exit_group.
 pub fn pe_rt_exit(code: i64) {
+    // An explicit exit can bypass the lowering's ordinary return edges.
+    pert_region_word(9, 0);
     // roadmap P6: rank 0 waits for the other ranks, and fails when one did
     // (pe_runtime/tensor.fd pert_tp_exit)
     val tp_code: i64 = pert_tp_exit(code);
@@ -2480,7 +2520,9 @@ pub fn pe_rt_exit(code: i64) {
 // through fs: fs:[64]), [72] its worker index + 1 on a task worker (its
 // run-queue ring, conc.fd RT10), else 0, [80] the token slot of the code
 // outside tasks on this thread (conc.fd "Token slot", CA7/CA8), [88] its
-// heap (RT8, "Per-thread heaps"; 0 until its first allocation).
+// heap (RT8, "Per-thread heaps"; 0 until its first allocation), [96] the
+// number of live region arenas, [104] their current depth and [112] the top
+// arena (LF21; zero when no arena is open).
 
 const PE_SYS_FUTEX: i64 = 98;
 const PE_SYS_SIGALTSTACK: i64 = 132;
@@ -2489,8 +2531,8 @@ const PE_SYS_MPROTECT: i64 = 226;
 const PE_GUARD: i64 = 65536;
 
 fn pe_tls_new(glo: i64, ghi: i64) -> i64 {
-    var t: i64 = pert_malloc(96);
-    pe_zero(t, 96);
+    var t: i64 = pert_malloc(128);
+    pe_zero(t, 128);
     pe_st(t + 64, t);
     pe_st(t + 16, glo);
     pe_st(t + 24, ghi);
@@ -4808,8 +4850,24 @@ fn pe_round(x: f64) -> i64 {
     return r;
 }
 
+/// Finish a float rendering directly in the caller's [static][len] area when
+/// it fits. Otherwise make the usual counted heap string from the renderer's
+/// scratch digits. The final string is never first allocated on the heap and
+/// then copied into the caller's area.
+fn pe_float_sink(src: i64, n: i64, dst: i64, cap: i64) -> i64 {
+    if dst == 0 || (dst & 7) != 0 || n + 17 > cap {
+        return pe_dup_range(src, 0, n);
+    }
+    pe_st(dst, 0x4649444553545202);
+    pe_st(dst + 8, n);
+    var out: i64 = dst + 16;
+    pe_copy(out, src, n);
+    pe_stb(out + n, 0);
+    return out;
+}
+
 /// "-"? digits of r, with its last p digits after a point
-fn pe_fixed(neg: bool, r: i64, p: i64) -> i64 {
+fn pe_fixed_into(neg: bool, r: i64, p: i64, dst: i64, cap: i64) -> i64 {
     var buf: i64 = pert_malloc(400);
     var dig: i64 = pert_malloc(48);
     var nd: i64 = pe_int_digits(r, dig);
@@ -4851,15 +4909,19 @@ fn pe_fixed(neg: bool, r: i64, p: i64) -> i64 {
             at = at - 1;
         }
     }
-    var r2: i64 = pe_dup_range(buf, 0, at);
+    var r2: i64 = pe_float_sink(buf, at, dst, cap);
     pert_free(buf);
     pert_free(dig);
     return r2;
 }
 
+fn pe_fixed(neg: bool, r: i64, p: i64) -> i64 {
+    return pe_fixed_into(neg, r, p, 0, 0);
+}
+
 /// The exact decimal digits of an integral f64 >= 2^53: m * 2^e in base-10^9
 /// limbs.
-fn pe_big_integer_text(neg: bool, a: f64) -> i64 {
+fn pe_big_integer_text_into(neg: bool, a: f64, dst: i64, cap: i64) -> i64 {
     var bits: i64 = p_f64_to_bits(a);
     var e: i64 = ((bits >> 52) & 2047) - 1075;
     var m: i64 = (bits & 4503599627370495) | 4503599627370496;
@@ -4907,28 +4969,32 @@ fn pe_big_integer_text(neg: bool, a: f64) -> i64 {
         }
         j = j - 1;
     }
-    var r: i64 = pe_dup_range(buf, 0, at);
+    var r: i64 = pe_float_sink(buf, at, dst, cap);
     pert_free(buf);
     pert_free(dig);
     return r;
 }
 
-pub fn pert_to_str_float(val: f64) -> str {
+fn pe_big_integer_text(neg: bool, a: f64) -> i64 {
+    return pe_big_integer_text_into(neg, a, 0, 0);
+}
+
+fn pe_float_render(val: f64, dst: i64, cap: i64) -> str {
     if val != val {
-        return p_str_give(pe_dup("NaN" as i64));
+        return p_str_give(pe_float_sink("NaN" as i64, 3, dst, cap));
     }
     var d: f64 = val - val;
     if d != d {
         if val > 0.0 {
-            return p_str_give(pe_dup("inf" as i64));
+            return p_str_give(pe_float_sink("inf" as i64, 3, dst, cap));
         }
-        return p_str_give(pe_dup("-inf" as i64));
+        return p_str_give(pe_float_sink("-inf" as i64, 4, dst, cap));
     }
     if val == 0.0 {
         if p_f64_to_bits(val) < 0 {
-            return p_str_give(pe_dup("-0" as i64));
+            return p_str_give(pe_float_sink("-0" as i64, 2, dst, cap));
         }
-        return p_str_give(pe_dup("0" as i64));
+        return p_str_give(pe_float_sink("0" as i64, 1, dst, cap));
     }
     var neg: bool = val < 0.0;
     var a: f64 = val;
@@ -4936,7 +5002,7 @@ pub fn pert_to_str_float(val: f64) -> str {
         a = 0.0 - a;
     }
     if a >= 9007199254740992.0 {
-        return p_str_give(pe_big_integer_text(neg, a));
+        return p_str_give(pe_big_integer_text_into(neg, a, dst, cap));
     }
     // The fewest fraction digits p with round(a * 10^p) / 10^p == a. While
     // the scaled value stays under 2^53 and 10^p is exact (p <= 22), the
@@ -4950,7 +5016,7 @@ pub fn pert_to_str_float(val: f64) -> str {
         }
         var r: i64 = pe_round(scaled);
         if (r as f64) / pow == a {
-            return p_str_give(pe_fixed(neg, r, p));
+            return p_str_give(pe_fixed_into(neg, r, p, dst, cap));
         }
         p = p + 1;
         pow = pow * 10.0;
@@ -4959,7 +5025,18 @@ pub fn pert_to_str_float(val: f64) -> str {
     // 1.0000001192092896, 17 digits; before, the 15 digits reached so far
     // were printed, 1.00000011920929, which does not read back as the
     // number): the exact shortest digits
-    return p_str_give(pe_float_text_exact(neg, a));
+    return p_str_give(pe_float_text_exact_into(neg, a, dst, cap));
+}
+
+pub fn pert_to_str_float(val: f64) -> str {
+    return pe_float_render(val, 0, 0);
+}
+
+/// LF13: render a float into the caller's area, with the exact same shortest
+/// fixed-point algorithm as pert_to_str_float. A short area takes the normal
+/// heap fallback at the final sink, never a heap-string-then-copy fast path.
+pub fn Float_to_str_into(buf: i64, cap: i64, val: f64) -> str {
+    return pe_float_render(val, buf, cap);
 }
 
 // ─── The exact shortest digits (pert_to_str_float's slow path) ──────────
@@ -5100,7 +5177,7 @@ fn pe_bn_reach(r: Vec<i64>, m: Vec<i64>, s: Vec<i64>, inclusive: bool) -> bool {
 
 /// The shortest text of a (0 < a < 2^53, finite), fixed-point as
 /// pe_fixed writes it
-fn pe_float_text_exact(neg: bool, a: f64) -> i64 {
+fn pe_float_text_exact_into(neg: bool, a: f64, dst: i64, cap: i64) -> i64 {
     var bits: i64 = p_f64_to_bits(a);
     var be: i64 = (bits >> 52) & 2047;
     var f: i64 = bits & 4503599627370495;
@@ -5238,10 +5315,14 @@ fn pe_float_text_exact(neg: bool, a: f64) -> i64 {
             j2 = j2 + 1;
         }
     }
-    var out: i64 = pe_dup_range(buf, 0, at);
+    var out: i64 = pe_float_sink(buf, at, dst, cap);
     pert_free(buf);
     pert_free(dig);
     return out;
+}
+
+fn pe_float_text_exact(neg: bool, a: f64) -> i64 {
+    return pe_float_text_exact_into(neg, a, 0, 0);
 }
 
 pub fn pert_float_to_str(val: f64) -> str {
@@ -5282,23 +5363,62 @@ pub fn pert_sb_to_str(sb: i64) -> str {
 
 // ─── Allocators: the general heap ───────────────────────────────────────
 
+// OM211: [live bytes, block head], with [owner, size, next] before
+// each returned pointer. The list makes null, repeated and foreign frees
+// no-ops without inspecting storage that may already have been released.
 pub fn pert_allocator_create(arg: i64) -> i64 {
-    return 1;
+    var state: i64 = pert_malloc(16);
+    if state == 0 {
+        return 0;
+    }
+    pe_st(state, 0);
+    pe_st(state + 8, 0);
+    return state;
 }
 
 pub fn pert_allocator_alloc(alloc: i64, size: i64) -> i64 {
-    if size < 0 {
+    if alloc == 0 || size < 0 || size > 9223372036854775807 - 24 {
         return 0;
     }
-    return pert_malloc(size);
+    var live: i64 = pe_ld(alloc);
+    if size > 9223372036854775807 - live {
+        return 0;
+    }
+    var block: i64 = pert_malloc(size + 24);
+    if block == 0 {
+        return 0;
+    }
+    pe_st(block, alloc);
+    pe_st(block + 8, size);
+    pe_st(block + 16, pe_ld(alloc + 8));
+    pe_st(alloc + 8, block);
+    pe_st(alloc, live + size);
+    return block + 24;
 }
 
 pub fn pert_allocator_free(alloc: i64, ptr: i64) {
-    pert_free(ptr);
+    if alloc == 0 || ptr == 0 {
+        return;
+    }
+    var link: i64 = alloc + 8;
+    var block: i64 = pe_ld(link);
+    while block != 0 {
+        if block + 24 == ptr {
+            pe_st(link, pe_ld(block + 16));
+            pe_st(alloc, pe_ld(alloc) - pe_ld(block + 8));
+            pert_free(block);
+            return;
+        }
+        link = block + 16;
+        block = pe_ld(link);
+    }
 }
 
 pub fn pert_allocator_stats(alloc: i64) -> i64 {
-    return 0;
+    if alloc == 0 {
+        return 0;
+    }
+    return pe_ld(alloc);
 }
 
 // ─── String builtins (the C runtime's meaning) ──────────────────────────
@@ -5685,10 +5805,296 @@ pub fn pert_clock_mono_ms() -> i64 {
     return ms;
 }
 
-/// Regions freed in one step (proposal 0005) need the C runtime's arenas:
-/// here no region is ever open, so regions stay scopes and core's region
-/// checks fall through.
+// ─── LF21: per-thread region arenas (proposal 0005) ─────────────────────
+// State is three words: live regions, current depth and top arena. Before
+// threading starts the main thread uses a private mapping; afterwards every
+// OS thread keeps its state in words 12..14 of its TLS block. The lowering
+// gives no arena to a region that can await or yield, so an arena never moves
+// between worker threads with a green task.
+//
+// Arena record (one 4 KB mapping): [below, chunks, parent, dirty, next size].
+// Chunk record: [next, bump cursor, mapping end, mapping bytes], data at +32.
+// Every payload has the same 8-byte P_ARENA_TAGW header as the C runtime.
+var pe_rg_main_state: i64 = 0;
+
+fn pe_rg_state_read() -> i64 {
+    if pe_mt == 0 {
+        return pe_rg_main_state;
+    }
+    val t: i64 = nat_tls_get();
+    if t == 0 {
+        return 0;
+    }
+    return t + 96;
+}
+
+/// The allocation fast path's read-only query: no TLS block is created here.
+fn pe_rg_current_fast() -> i64 {
+    val s: i64 = pe_rg_state_read();
+    if s == 0 {
+        return 0;
+    }
+    return pe_ld(s + 8);
+}
+
+fn pe_rg_state() -> i64 {
+    if pe_mt != 0 {
+        return pe_tls() + 96;
+    }
+    if pe_rg_main_state == 0 {
+        pe_rg_main_state = pe_mmap(4096);
+    }
+    return pe_rg_main_state;
+}
+
+fn pe_rg_at(s: i64, depth: i64) -> i64 {
+    if depth <= 0 {
+        return 0;
+    }
+    var a: i64 = pe_ld(s + 16);
+    var d: i64 = pe_ld(s);
+    while a != 0 && d > depth {
+        a = pe_ld(a);
+        d = d - 1;
+    }
+    if a == 0 || d != depth {
+        return 0;
+    }
+    return a;
+}
+
+fn pe_rg_chunk(bytes: i64) -> i64 {
+    var n: i64 = (bytes + 4095) & (0 - 4096);
+    if n < 4096 {
+        n = 4096;
+    }
+    if lrt_lim_mem != 0 {
+        pe_lim_take_mt(n);
+    }
+    val c: i64 = pe_mmap(n);
+    pe_st(c + 8, c + 32);
+    pe_st(c + 16, c + n);
+    pe_st(c + 24, n);
+    return c;
+}
+
+/// Allocate in the current arena. There is no per-block free list or debug
+/// header; newly mapped zero pages serve both p_malloc and p_malloc_uninit.
+fn pe_rg_alloc(size: i64) -> i64 {
+    if size < 0 || size > 4294967295 {
+        pert_panic("out of memory in a region" as i64);
+        return 0;
+    }
+    val s: i64 = pe_rg_state();
+    val depth: i64 = pe_ld(s + 8);
+    var a: i64 = pe_rg_at(s, depth);
+    if a == 0 {
+        return pe_alloc_slow(size, true);
+    }
+    val total: i64 = (size + 15) & (0 - 8);
+    var c: i64 = pe_ld(a + 8);
+    if c == 0 || pe_ld(c + 16) - pe_ld(c + 8) < total {
+        var want: i64 = pe_ld(a + 32);
+        if want == 0 {
+            want = 65536;
+        }
+        if want < total + 32 {
+            want = total + 32;
+        }
+        var next_want: i64 = want;
+        if want < 4194304 {
+            next_want = want * 2;
+        }
+        pe_st(a + 32, next_want);
+        val nc: i64 = pe_rg_chunk(want);
+        if total > 1048576 && c != 0 {
+            // A large mapping does not make the remaining small-chunk bytes
+            // unreachable: insert it behind the current chunk.
+            pe_st(nc, pe_ld(c + 8));
+            pe_st(c + 8, nc);
+            c = nc;
+        } else {
+            pe_st(nc, c);
+            pe_st(a + 8, nc);
+            c = nc;
+        }
+    }
+    val b: i64 = pe_ld(c + 8);
+    pe_st(c + 8, b + total);
+    pe_st(b, 0xF1DE5C0000000000 | ((size & 4294967295) << 8) | depth);
+    return b + 8;
+}
+
+fn pe_rg_push(budget: i64) {
+    val s: i64 = pe_rg_state();
+    val live: i64 = pe_ld(s);
+    if live >= 255 {
+        pert_panic("regions nested more than 255 deep" as i64);
+        return;
+    }
+    if lrt_lim_mem != 0 {
+        pe_lim_take_mt(4096);
+    }
+    val a: i64 = pe_mmap(4096);
+    pe_st(a, pe_ld(s + 16));
+    pe_st(a + 16, pe_ld(s + 8));
+    if budget > 0 {
+        pe_st(a + 32, budget + budget / 4 + 4096);
+    }
+    pe_st(s + 16, a);
+    pe_st(s, live + 1);
+    pe_st(s + 8, live + 1);
+}
+
+fn pe_rg_pop(s: i64) {
+    var a: i64 = pe_ld(s + 16);
+    if a == 0 {
+        return;
+    }
+    pe_st(s + 16, pe_ld(a));
+    val live: i64 = pe_ld(s) - 1;
+    pe_st(s, live);
+    var parent: i64 = pe_ld(a + 16);
+    if parent > live {
+        parent = live;
+    }
+    pe_st(s + 8, parent);
+    var c: i64 = pe_ld(a + 8);
+    while c != 0 {
+        val next: i64 = pe_ld(c);
+        val bytes: i64 = pe_ld(c + 24);
+        if lrt_lim_mem != 0 {
+            pe_lim_give_mt(bytes);
+        }
+        pe_sys(PE_SYS_MUNMAP, c, bytes, 0);
+        c = next;
+    }
+    if lrt_lim_mem != 0 {
+        pe_lim_give_mt(4096);
+    }
+    pe_sys(PE_SYS_MUNMAP, a, 4096, 0);
+}
+
+/// p_region_word: exactly the C runtime's operation numbering. Ops 3 and 6
+/// only change the current arena; op 8 releases the innermost one, and op 9
+/// restores a saved (live << 8 | current) state on every function exit.
 pub fn pert_region_word(op: i64, x: i64) -> i64 {
+    var s: i64 = pe_rg_state_read();
+    if op == 7 {
+        pe_rg_push(x);
+        return 0;
+    }
+    if s == 0 {
+        return 0;
+    }
+    if op == 0 {
+        return pe_ld(s);
+    }
+    if op == 1 {
+        return pe_ld(s + 8);
+    }
+    if op == 2 {
+        val prev: i64 = pe_ld(s + 8);
+        var depth: i64 = x;
+        if depth < 0 {
+            depth = 0;
+        }
+        if depth > pe_ld(s) {
+            depth = pe_ld(s);
+        }
+        pe_st(s + 8, depth);
+        return prev;
+    }
+    if op == 3 || op == 6 {
+        val prev: i64 = pe_ld(s + 8);
+        var depth: i64 = prev;
+        var left: i64 = x;
+        while depth > 0 && (left < 0 || left > 0) {
+            val a: i64 = pe_rg_at(s, depth);
+            if a == 0 {
+                depth = 0;
+            } else {
+                if op == 3 {
+                    pe_st(a + 24, 1);
+                }
+                depth = pe_ld(a + 16);
+            }
+            if left > 0 {
+                left = left - 1;
+            }
+        }
+        pe_st(s + 8, depth);
+        return prev;
+    }
+    if op == 4 {
+        val a: i64 = pe_rg_at(s, pe_ld(s + 8));
+        if a != 0 {
+            pe_st(a + 24, 1);
+        }
+        return 0;
+    }
+    if op == 5 {
+        val a: i64 = pe_rg_at(s, x);
+        if a != 0 && pe_ld(a + 24) == 0 {
+            return 1;
+        }
+        return 0;
+    }
+    if op == 8 {
+        pe_rg_pop(s);
+        return 0;
+    }
+    if op == 10 {
+        return (pe_ld(s) << 8) | pe_ld(s + 8);
+    }
+    if op == 9 {
+        var wanted: i64 = x >> 8;
+        if wanted < 0 {
+            wanted = 0;
+        }
+        while pe_ld(s) > wanted {
+            pe_rg_pop(s);
+        }
+        var mode: i64 = x & 255;
+        if mode > pe_ld(s) {
+            mode = pe_ld(s);
+        }
+        pe_st(s + 8, mode);
+        return 0;
+    }
+    if op == 11 {
+        // The unknown-error `?` fallback: detach the arenas but deliberately
+        // retain their chunks, and make every block a no-region/no-free one.
+        var left: i64 = x;
+        while left > 0 && pe_ld(s + 16) != 0 {
+            val a: i64 = pe_ld(s + 16);
+            var c: i64 = pe_ld(a + 8);
+            while c != 0 {
+                var p: i64 = c + 32;
+                while p < pe_ld(c + 8) {
+                    val h: i64 = pe_ld(p);
+                    val size: i64 = (h >> 8) & 4294967295;
+                    pe_st(p, h & (0 - 256));
+                    p = p + ((size + 15) & (0 - 8));
+                }
+                c = pe_ld(c);
+            }
+            pe_st(s + 16, pe_ld(a));
+            val live: i64 = pe_ld(s) - 1;
+            pe_st(s, live);
+            var parent: i64 = pe_ld(a + 16);
+            if parent > live {
+                parent = live;
+            }
+            pe_st(s + 8, parent);
+            if lrt_lim_mem != 0 {
+                pe_lim_give_mt(4096);
+            }
+            pe_sys(PE_SYS_MUNMAP, a, 4096, 0);
+            left = left - 1;
+        }
+        return 0;
+    }
     return 0;
 }
 

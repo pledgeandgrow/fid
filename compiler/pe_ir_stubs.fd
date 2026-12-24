@@ -33,6 +33,7 @@ use string;
 use compiler::ast;
 use compiler::ir;
 use compiler::pe_ir_enc;
+use compiler::machine_meta;
 // FC9: the asm! encoder (pe_asm_encode, pe_asm_privileged) and the shared
 // native helpers (prim_interface_names, g_pe_checked_alloc, pe_persist_*)
 // live there, for nat_ir too
@@ -180,6 +181,8 @@ pub struct PeirGen {
     pub arith_panics: Vec<i64>,
     /// Label of the vectored exception handler
     pub crash_filter: i64,
+    /// CN74: where p_panic returns to when crash_filter called it
+    pub crash_ret: i64,
     /// Registers this function uses for values (id = register), and where
     /// it saved them
     pub saved_regs: Vec<PeOffEnt>,
@@ -313,7 +316,7 @@ pub const PEFC_CRASH: i64 = 7;
 
 pub fn PeirGen_new() -> PeirGen {
     return PeirGen {
-        enc: PeirEnc_new(), func_labels: HashMap_new(), string_rdata_offsets: HashMap_new(), global_rdata_offsets: HashMap_new(), iat_rdata_offsets: Vec::new(), block_labels: Vec::new(), entry_offset: 0, bare_mode: false, cur_func: "", cur_wrapping: false, unchecked: Vec::new(), cur_unchecked: false, arith_panics: Vec::new(), crash_filter: 0, saved_regs: Vec::new(), dyn_type_ids: Vec::new(), unresolved: Vec::new(), module_fns: Vec::new(), module_fn_set: HashMap_new(), c_thunks: Vec::new(), c_adapters: Vec::new(), alloc_rdata_off: 0, stub_externs: Vec::new(), c_overrides: Vec::new(), named_fns: Vec::new(), pending_cmp_cc: -1, pending_cmp_vid: -1, flags_only: false, use_count: Vec::new(), next_block: -1, calls_reserved: false, tail_next: false, tail_done: false, tail_ok: false, wipe_frame: false, has_asm: false, cold_fns: HashMap_new(), line_fns: HashMap_new(), lines_cur_fn: false, cur_line: 0, lrows: Vec::new(), dbg_names: Vec::new(), dbg_starts: Vec::new(), dbg_ends: Vec::new(), fc_on: false, fc_path: "", fc_salt: 0, fc_key: 0, fc_old: Vec::new(), fc_ix: HashMap_new(), fc_new: Vec::new(), fc_rev: Vec::new(), fc_rip: HashMap_new(), fc_rip_kind: Vec::new(), fc_rip_k: Vec::new(), fc_rip_s: Vec::new(), fc_hits: 0, fc_misses: 0, unres_adds: 0, nat_own: HashMap_new(), nat_wanted: HashMap_new(), nat_names_tab: 0 - 1, nat_fntab_tab: 0 - 1, nat_abs_fix: Vec::new(), nat_missing: "",
+        enc: PeirEnc_new(), func_labels: HashMap_new(), string_rdata_offsets: HashMap_new(), global_rdata_offsets: HashMap_new(), iat_rdata_offsets: Vec::new(), block_labels: Vec::new(), entry_offset: 0, bare_mode: false, cur_func: "", cur_wrapping: false, unchecked: Vec::new(), cur_unchecked: false, arith_panics: Vec::new(), crash_filter: 0, crash_ret: 0, saved_regs: Vec::new(), dyn_type_ids: Vec::new(), unresolved: Vec::new(), module_fns: Vec::new(), module_fn_set: HashMap_new(), c_thunks: Vec::new(), c_adapters: Vec::new(), alloc_rdata_off: 0, stub_externs: Vec::new(), c_overrides: Vec::new(), named_fns: Vec::new(), pending_cmp_cc: -1, pending_cmp_vid: -1, flags_only: false, use_count: Vec::new(), next_block: -1, calls_reserved: false, tail_next: false, tail_done: false, tail_ok: false, wipe_frame: false, has_asm: false, cold_fns: HashMap_new(), line_fns: HashMap_new(), lines_cur_fn: false, cur_line: 0, lrows: Vec::new(), dbg_names: Vec::new(), dbg_starts: Vec::new(), dbg_ends: Vec::new(), fc_on: false, fc_path: "", fc_salt: 0, fc_key: 0, fc_old: Vec::new(), fc_ix: HashMap_new(), fc_new: Vec::new(), fc_rev: Vec::new(), fc_rip: HashMap_new(), fc_rip_kind: Vec::new(), fc_rip_k: Vec::new(), fc_rip_s: Vec::new(), fc_hits: 0, fc_misses: 0, unres_adds: 0, nat_own: HashMap_new(), nat_wanted: HashMap_new(), nat_names_tab: 0 - 1, nat_fntab_tab: 0 - 1, nat_abs_fix: Vec::new(), nat_missing: "",
     };
 }
 
@@ -894,6 +897,9 @@ pub fn PeirGen_resolve_call(self: &PeirGen, name: str) -> str {
 /// in rcx, rdx, r8.  A Fides stand-in takes `__env` first: the arguments
 /// move up one register and rcx gets a null environment.
 pub fn PeirGen_call_builtin(self: &mut PeirGen, name: str, nargs: i64) -> void {
+    // These sites reserve their own temporary 32-byte call area. Until the
+    // sidecar models per-edge temporary stack, do not claim an exact bound.
+    machine_frame_unsupported("runtime builtin call uses a temporary stack area");
     var target: str = PeirGen_resolve_call(self, name);
     if HashMap_contains(self.module_fn_set, target) && !HashMap_contains(self.module_fn_set, name) {
         // debug_assert!(nargs <= 3)
@@ -983,6 +989,7 @@ fn pe_unresolved_add(unresolved: Vec<UnresolvedCall>, name: str, caller: str) ->
 /// Call runtime or program function `name`; one nobody defines traps,
 /// and makes generate_pe (or generate_flat) refuse the program.
 pub fn PeirGen_call_runtime(self: &mut PeirGen, name: str) -> void {
+    machine_frame_call(name);
     if HashMap_contains(self.func_labels, name) {
         var label: i64 = HashMap_get(self.func_labels, name);
         PeirEnc_call_label(&mut self.enc, label);
@@ -4096,16 +4103,6 @@ pub fn PeirGen_gen_panic(self: &mut PeirGen) -> void {
         PeirEnc_pop(&mut self.enc, PEIR_R14);
     }
 
-    // CA9: the tasks the panicking one ran for (pe_runtime/conc.fd
-    // pert_task_chain; it prints nothing outside a task; ir.fd
-    // pe_ir_reachable_from counts it needed once a program creates a
-    // task). rcx = env 0, as for pert_thread_main; rsp is 16-aligned here
-    // (the same frame the WriteFile calls use).
-    if HashMap_contains(self.func_labels, "pert_task_chain") {
-        PeirEnc_xor_rr(&mut self.enc, PEIR_RCX, PEIR_RCX);
-        PeirGen_call_runtime(self, "pert_task_chain");
-    }
-
     // CO9: the crash report, when the runtime has it: pert_crash_report(env
     // 0, message) (FID_CRASH_REPORT names its file). CPU faults reach this
     // stub through crash_filter, so they get reports too. rsp is 16-aligned
@@ -4115,6 +4112,30 @@ pub fn PeirGen_gen_panic(self: &mut PeirGen) -> void {
         PeirEnc_mov_rr(&mut self.enc, PEIR_RDX, PEIR_R12);
         PeirEnc_xor_rr(&mut self.enc, PEIR_RCX, PEIR_RCX);
         PeirEnc_call_label(&mut self.enc, HashMap_get(self.func_labels, "pert_crash_report"));
+    }
+
+    // CA9: the tasks the panicking one ran for (pe_runtime/conc.fd
+    // pert_task_chain; it prints nothing outside a task; ir.fd
+    // pe_ir_reachable_from counts it needed once a program creates a
+    // task). rsp is 16-aligned here (the same frame the WriteFile calls
+    // use). CN74: it does not return in a task, which ends there while the
+    // program goes on, so it comes last. Arguments: rcx = env 0, rdx = the
+    // message, r8 = 1 when the panic is a CPU fault: that runs inside the
+    // system's exception dispatch, which a task switch must not leave.
+    if HashMap_contains(self.func_labels, "pert_task_chain") {
+        PeirEnc_mov_imm32(&mut self.enc, PEIR_R8, 1);
+        if !g_pe_checked_alloc {
+            var is_fault: i64 = PeirEnc_alloc_label(&mut self.enc);
+            PeirEnc_lea_label(&mut self.enc, PEIR_RAX, self.crash_ret);
+            PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_RDX, PEIR_RBP, 8);
+            PeirEnc_cmp_rr(&mut self.enc, PEIR_RAX, PEIR_RDX);
+            PeirEnc_jcc_label(&mut self.enc, 0x4, is_fault);
+            PeirEnc_xor_rr(&mut self.enc, PEIR_R8, PEIR_R8);
+            PeirEnc_place_label(&mut self.enc, is_fault);
+        }
+        PeirEnc_mov_rr(&mut self.enc, PEIR_RDX, PEIR_R12);
+        PeirEnc_xor_rr(&mut self.enc, PEIR_RCX, PEIR_RCX);
+        PeirGen_call_runtime(self, "pert_task_chain");
     }
 
     PeirEnc_mov_imm32(&mut self.enc, PEIR_RCX, 1);
@@ -4863,6 +4884,37 @@ fn PeirGen_gen_zero_ret(self: &mut PeirGen) -> void {
     PeirEnc_ret(&mut self.enc);
 }
 
+/// LF21: give the Fides region runtime the first chance to allocate. A zero
+/// result means no arena is current and the ordinary allocator continues.
+/// This entry hook runs before the --leaks thunk, so arena blocks are never
+/// put on the individual-block leak list. The saved size is restored on that
+/// fallback; an arena result returns directly.
+fn PeirGen_gen_region_malloc_entry(self: &mut PeirGen) -> void {
+    if !HashMap_contains(self.func_labels, "pert_region_alloc") {
+        return;
+    }
+    var fallback: i64 = PeirEnc_alloc_label(&mut self.enc);
+    var done: i64 = PeirEnc_alloc_label(&mut self.enc);
+    PeirEnc_push(&mut self.enc, PEIR_RBP);
+    PeirEnc_mov_rr(&mut self.enc, PEIR_RBP, PEIR_RSP);
+    PeirEnc_push(&mut self.enc, PEIR_RCX);
+    pe_emit4(&mut self.enc, 0x48, 0x83, 0xE4, 0xF0);  // and rsp, -16
+    PeirEnc_sub_rsp_i32(&mut self.enc, 32);
+    PeirEnc_mov_rr(&mut self.enc, PEIR_RDX, PEIR_RCX);
+    PeirEnc_xor_rr(&mut self.enc, PEIR_RCX, PEIR_RCX);  // env
+    PeirGen_call_runtime(self, "pert_region_alloc");
+    PeirEnc_test_rr(&mut self.enc, PEIR_RAX, PEIR_RAX);
+    PeirEnc_jcc_label(&mut self.enc, 0x4, fallback);
+    PeirEnc_mov_rr(&mut self.enc, PEIR_RSP, PEIR_RBP);
+    PeirEnc_pop(&mut self.enc, PEIR_RBP);
+    PeirEnc_ret(&mut self.enc);
+    PeirEnc_place_label(&mut self.enc, fallback);
+    PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_RCX, PEIR_RBP, -8);
+    PeirEnc_mov_rr(&mut self.enc, PEIR_RSP, PEIR_RBP);
+    PeirEnc_pop(&mut self.enc, PEIR_RBP);
+    PeirEnc_place_label(&mut self.enc, done);
+}
+
 /// p_malloc / p_malloc_uninit (RT8) of the normal Windows build, from its
 /// label: rcx = size -> rax = the payload. `zero`: a reused block's bytes
 /// asked for are zeroed (fresh chunk memory and the system heap's large
@@ -5282,6 +5334,7 @@ pub fn PeirGen_gen_malloc_uninit(self: &mut PeirGen) -> void {
         return;
     }
     PeirGen_place_fn(self, "__p_malloc_uninit");
+    PeirGen_gen_region_malloc_entry(self);
     if self.bare_mode || g_pe_checked_alloc || (g_pe_leaks && !g_pe_uefi) {
         PeirEnc_jmp_label(&mut self.enc, HashMap_get(self.func_labels, "p_malloc"));
         return;
@@ -5303,6 +5356,7 @@ pub fn PeirGen_gen_malloc_uninit(self: &mut PeirGen) -> void {
 pub fn PeirGen_gen_malloc(self: &mut PeirGen) -> void {
     var label: i64 = HashMap_get(self.func_labels, "p_malloc");
     PeirEnc_place_label(&mut self.enc, label);
+    PeirGen_gen_region_malloc_entry(self);
 
     // RL16: under --leaks p_malloc is a thunk into pert_leak_malloc(env 0,
     // size), and the allocator below (normal or --checked-alloc) becomes
@@ -5398,6 +5452,16 @@ pub fn PeirGen_gen_free(self: &mut PeirGen) -> void {
         PeirEnc_test_rr(&mut self.enc, PEIR_RCX, PEIR_RCX);
         PeirEnc_jcc_label(&mut self.enc, 0x4, out);
         // jz
+        // LF21: P_ARENA_TAGW in the top 24 bits means a region owns the
+        // whole mapping; an individual p_free is intentionally a no-op.
+        PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_RAX, PEIR_RCX, -8);
+        PeirEnc_mov_rr(&mut self.enc, PEIR_RDX, PEIR_RAX);
+        PeirEnc_mov_imm64(&mut self.enc, PEIR_R8, 0 - 1099511627776);
+        PeirEnc_and_rr(&mut self.enc, PEIR_RDX, PEIR_R8);
+        PeirEnc_mov_imm64(&mut self.enc, PEIR_R8, 0 - 1018275310669398016);
+        PeirEnc_cmp_rr(&mut self.enc, PEIR_RDX, PEIR_R8);
+        PeirEnc_jcc_label(&mut self.enc, 0x4, out);
+        // je
         // rax = header, rdx = its magic
         PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_RAX, PEIR_RCX, -8);
         PeirEnc_mov_rr(&mut self.enc, PEIR_RDX, PEIR_RAX);

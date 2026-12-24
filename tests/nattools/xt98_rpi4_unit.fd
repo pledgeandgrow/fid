@@ -1,0 +1,71 @@
+// XT98: production bare-board entry and PL011 encoder, wrapped by the real
+// ELF writer. No QEMU boot or physical Raspberry Pi execution is attempted.
+use core;
+use vec;
+use string;
+use compiler::nat_enc;
+use compiler::nat_obj;
+use compiler::nat_ir;
+
+var bad: i64 = 0;
+fn expect(name: str, ok: bool) {
+    if !ok {
+        println("FAIL " + name);
+        bad = bad + 1;
+    }
+}
+
+fn fixture(pi4: bool, path: str) {
+    g_nat_bare = true;
+    g_nat_bare_rpi4 = pi4;
+    g_nat_elf_os = "";
+    g_nat_pie = false;
+    g_nat_elf_data_off = 0 - 1;
+    g_nat_ldyn_dyn = 0 - 1;
+    g_nat_ldyn_interp = 0 - 1;
+    g_nat_elf_tls = 0 - 1;
+    if pi4 {
+        g_nat_bare_base = 0x00080000;
+        g_nat_bare_heap = 0x01000000;
+        g_nat_bare_scratch = 0x00FFF000;
+        g_nat_bare_stack = 0x03FFF000;
+    } else {
+        g_nat_bare_base = 0x40080000;
+        g_nat_bare_heap = 0x44000000;
+        g_nat_bare_scratch = 0x43FFF000;
+        g_nat_bare_stack = 0x47FFF000;
+    }
+    g_nat_abs_base = nat_elf_image_base();
+    var e: NatEnc = NatEnc_new();
+    val start_sp: i64 = NatEnc_label(&mut e);
+    val vectors: i64 = NatEnc_label(&mut e);
+    // These are the exact helpers ng_gen_primitives_bare calls, not a
+    // test-only copy of the instruction sequences.
+    ng_a64_bare_board_start(&mut e, g_nat_bare_stack, start_sp, vectors);
+    NatEnc_align(&mut e, 16);
+    ng_a64_bare_uart_write(&mut e);
+    NatEnc_align(&mut e, 2048);
+    NatEnc_place(&mut e, vectors);
+    NatEnc_align(&mut e, 8);
+    NatEnc_place(&mut e, start_sp);
+    expect(path + " fixups", NatEnc_resolve(&mut e) == "");
+    val elf: Vec<i64> = nat_elf(NAT_A64, e.code, 0);
+    expect(path + " ELF", elf.len() > 4096);
+    p_file_write_vec(path, elf);
+}
+
+fn main() -> i64 {
+    expect("Pi 4 peripheral base", NAT_RPI4_PERIPHERAL_BASE == 0xFE000000);
+    expect("Pi 4 UART0", NAT_RPI4_PL011_UART0 == 0xFE201000);
+    g_nat_bare_rpi4 = false;
+    expect("QEMU UART default", nat_bare_uart_base() == 0x09000000);
+    g_nat_bare_rpi4 = true;
+    expect("Pi 4 UART selected", nat_bare_uart_base() == 0xFE201000);
+    fixture(false, "build/xt98/qemu-before.elf");
+    fixture(true, "build/xt98/rpi4.elf");
+    fixture(false, "build/xt98/qemu-after.elf");
+    if bad == 0 {
+        println("xt98 real entry/UART encoder + ELF writer ok (10 checks)");
+    }
+    return bad;
+}

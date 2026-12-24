@@ -1,0 +1,113 @@
+// XT71: exercise the real NativeActivity callback-table installer and the
+// callback state transitions. Only symbol lookup is substituted; no NDK call
+// is made on the host. This is not an Android device execution test.
+use core;
+use vec;
+use android_ndk;
+
+var xt71_bad: i64 = 0;
+
+fn expect(name: str, ok: bool) {
+    if !ok {
+        println("FAIL " + name);
+        xt71_bad = xt71_bad + 1;
+    }
+}
+
+fn resolve(name: str) -> i64 {
+    val symbols: Vec<str> = ndk_callback_symbols();
+    var i: i64 = 0;
+    while i < symbols.len() {
+        if symbols.get(i) == name {
+            return 0x100000 + i * 8;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn resolve_missing(name: str) -> i64 {
+    if name == "ndk_on_window_created" {
+        return 0;
+    }
+    return resolve(name);
+}
+
+@unsafe
+fn main() -> i64 {
+    val activity: i64 = p_malloc(80);
+    val table: i64 = p_malloc(128);
+    var i: i64 = 0;
+    while i < 10 {
+        val p: *mut i64 = activity + i * 8;
+        *p = 0;
+        i = i + 1;
+    }
+    val cp: *mut i64 = activity + NDK_ACTIVITY_CALLBACKS;
+    *cp = table;
+    i = 0;
+    while i < 16 {
+        val p: *mut i64 = table + i * 8;
+        *p = 0;
+        i = i + 1;
+    }
+
+    expect("real callback table found", ndk_install_callbacks(activity, resolve) == table);
+    expect("sixteen callback symbols", ndk_callback_symbols().len() == 16);
+    i = 0;
+    while i < 16 {
+        expect("callback slot " + int_to_str(i),
+            ndk_installed_callback(activity, i) == 0x100000 + i * 8);
+        i = i + 1;
+    }
+    expect("missing exported callback fails closed",
+        ndk_install_callbacks(activity, resolve_missing) == 0);
+    expect("out of range slot is null", ndk_installed_callback(activity, 16) == 0);
+
+    ndk_native_reset(activity);
+    ndk_on_start(activity);
+    ndk_on_resume(activity);
+    ndk_on_window_focus_changed(activity, 1);
+    expect("start/resume/focus callbacks",
+        ndk_native_state.app.started && ndk_native_state.app.resumed
+        && ndk_native_state.app.focused);
+    val saved_size: i64 = p_malloc(8);
+    val sp: *mut i64 = saved_size;
+    *sp = 99;
+    expect("save-state callback returns null",
+        ndk_on_save_instance_state(activity, saved_size) == 0);
+    expect("save-state callback clears size", *sp == 0 && ndk_native_state.app.state_saves == 1);
+
+    ndk_native_window_attached(0x777, 1080, 1920);
+    expect("surface callback state",
+        ndk_native_state.window == 0x777 && ndk_native_state.app.has_window);
+    expect("surface dimensions", ndk_native_state.app.width == 1080
+        && ndk_native_state.app.height == 1920);
+    expect("focused surface animates", ndk_app_animating(&ndk_native_state.app));
+
+    var motion: NdkInput = ndk_no_input();
+    motion.kind = AINPUT_EVENT_TYPE_MOTION;
+    motion.source = AINPUT_SOURCE_TOUCHSCREEN;
+    motion.action = AMOTION_EVENT_ACTION_DOWN;
+    motion.ids.push(7);
+    motion.xs.push(12.0);
+    motion.ys.push(34.0);
+    expect("real input dispatch consumes touch", ndk_native_input(&motion));
+    expect("touch reaches native app state",
+        ndk_native_state.app.pointers.ids.len() == 1
+        && ndk_native_state.app.pointers.ids.get(0) == 7);
+
+    // Do not call destroy here: its production callback releases the native
+    // window buffer. Pause/stop are host-safe and prove callback routing.
+    ndk_on_pause(activity);
+    ndk_on_stop(activity);
+    expect("pause/stop callbacks", !ndk_native_state.app.resumed && !ndk_native_state.app.started);
+
+    p_free(saved_size);
+    p_free(table);
+    p_free(activity);
+    if xt71_bad == 0 {
+        println("xt71 NativeActivity callback wiring unit ok (29 checks)");
+    }
+    return xt71_bad;
+}

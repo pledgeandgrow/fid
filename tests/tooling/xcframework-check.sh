@@ -156,6 +156,23 @@ if XF framework -o "$DIR/Bad2.xcframework" --header "$DIR/fx.h" macos-arm64_x86_
 else
   bad "--no-check still refused"
 fi
+# Path components are validated even when archive checking is disabled.
+if XF framework -o "$DIR/BadId.xcframework" --header "$DIR/fx.h" --no-check "../outside=$DIR/libfx_ios.a" > "$DIR/fwbadid.log" 2>&1; then
+  bad "framework accepted a traversing library identifier"
+elif [ -e "$DIR/BadId.xcframework" ] || [ -e "$DIR/outside" ]; then
+  bad "framework wrote output for a traversing library identifier"
+else
+  grep -q "library identifier must" "$DIR/fwbadid.log" && ok "framework refuses a traversing library identifier" || bad "wrong identifier refusal: $(cat "$DIR/fwbadid.log")"
+fi
+rm -rf "$DIR/BadId.xcframework" "$DIR/outside"
+if XF framework -o "$DIR/BadModule.xcframework" --header "$DIR/fx.h" --module "../../../outside" --no-check ios-arm64="$DIR/libfx_ios.a" > "$DIR/fwbadmodule.log" 2>&1; then
+  bad "framework accepted a traversing module name"
+elif [ -e "$DIR/BadModule.xcframework" ] || [ -e "$DIR/outside" ]; then
+  bad "framework wrote output for a traversing module name"
+else
+  grep -q "module must" "$DIR/fwbadmodule.log" && ok "framework refuses a traversing module name" || bad "wrong module refusal: $(cat "$DIR/fwbadmodule.log")"
+fi
+rm -rf "$DIR/BadModule.xcframework" "$DIR/outside"
 if XF framework -o "$DIR/Bad3.xcframework" --header "$DIR/fx.h" macos-arm64_x86_64="$DIR/libfx_sim.a" > "$DIR/fwbad3.log" 2>&1; then
   bad "framework accepted an arm64 archive for macos-arm64_x86_64"
 else

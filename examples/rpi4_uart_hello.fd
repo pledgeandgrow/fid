@@ -1,0 +1,57 @@
+// XT98: Raspberry Pi 4 (BCM2711) bare-metal PL011 UART0 example.
+// Build: fid emit examples/rpi4_uart_hello.fd --bare --target aarch64-rpi4-none -o rpi4.elf
+// No raspi4b emulator or physical UART has been run for this example.
+//@ arch: aarch64
+// Expected output:
+// fides on Raspberry Pi 4
+// PL011 UART0 at 0xFE201000, 115200 8N1
+// uart: 7 volatile register writes, then this line
+// bye
+use uart;
+use volatile;
+
+const RPI4_PERIPHERAL_BASE: i64 = 0xFE000000;
+const RPI4_PL011_UART0: i64 = 0xFE201000;
+const RPI4_UART_CLOCK: i64 = 48000000;
+
+@cfg(arch = "aarch64")
+@unsafe
+fn uart_line(msg: str) {
+    // GPIO14/15 are assumed to have their firmware's ALT0 UART0 routing.
+    // Every register access is explicitly volatile and 32 bits wide.
+    val flags = Volatile::new(RPI4_PL011_UART0 + PL011_FR());
+    val data = Volatile::new(RPI4_PL011_UART0 + PL011_DR());
+    val seq = pl011_init_seq(RPI4_UART_CLOCK, 115200);
+    var i: i64 = 0;
+    while i < seq.len() {
+        val w = seq.get(i);
+        Volatile::new(RPI4_PL011_UART0 + w / 65536).store32(w % 65536);
+        i = i + 1;
+    }
+    var k: i64 = 0;
+    while k < msg.len() {
+        while (flags.load32() & PL011_FR_TXFF()) != 0 {
+        }
+        data.store32(str_byte_at(msg, k));
+        k = k + 1;
+    }
+}
+
+@cfg(arch = "x86_64")
+fn uart_line(msg: str) {
+    print(msg);
+}
+
+@unsafe
+fn main() -> i64 {
+    println("fides on Raspberry Pi 4");
+    println("PL011 UART0 at 0xFE201000, 115200 8N1");
+    val line = "uart: " + int_to_str(pl011_init_seq(RPI4_UART_CLOCK, 115200).len()) + " volatile register writes, then this line\n";
+    if p_argc() == 0 {
+        uart_line(line);
+    } else {
+        print(line);
+    }
+    println("bye");
+    return 0;
+}

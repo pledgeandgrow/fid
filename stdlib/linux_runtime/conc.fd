@@ -25,7 +25,10 @@ const PE_SYS_NANOSLEEP: i64 = 101;
 const PE_SYS_GETTID: i64 = 178;
 const PE_SYS_SCHED_GETAFFINITY: i64 = 123;
 const PE_THREAD_STACK: i64 = 8388608;
-const PE_TASK_STACK: i64 = 262144;
+// FC74: process-wide while tasks exist, so allocation, context setup and
+// munmap agree. The interpreter requests 256 MB before its first task.
+var pe_task_stack_size: i64 = 262144;
+var pe_task_stack_requested: i64 = 0;
 const PE_MAX_WORKERS: i64 = 8;
 // RT11: madvise (generic number; x86-64 needs nat_ir's map entry 233 -> 28,
 // unmapped numbers return ENOSYS there, as on --nat Windows and macOS)
@@ -34,7 +37,7 @@ const PE_MADV_GUARD_INSTALL: i64 = 102;
 var pe_guard_madv: i64 = 1;  // 0 once the kernel refused MADV_GUARD_INSTALL
 // BG249: Windows (win.fd pe_win_start sets it): the bytes of a new task's
 // stack committed when it is made; 0 elsewhere, where a mapping costs only
-// the pages touched. On Windows VirtualAlloc charged all PE_TASK_STACK +
+// the pages touched. On Windows VirtualAlloc charged all pe_task_stack_size +
 // PE_GUARD bytes of every stack at once (100,000 sleepers: 32.8 GB, more
 // than the system commits). Such a stack is reserved, its top
 // pe_task_stack_commit bytes committed with a PAGE_GUARD page under them,
@@ -55,13 +58,13 @@ fn pe_task_stack_new() -> i64 {
     if pe_task_stack_commit > 0 {
         // BG249, Windows: reserved, its top committed (win.fd mmap with
         // PE_MMAP_TASK_STACK), grown by the system as it is used
-        var ls: i64 = nat_syscall(PE_SYS_MMAP, 0, PE_TASK_STACK + PE_GUARD, 3, 34 | PE_MMAP_TASK_STACK, 0 - 1, 0);
+        var ls: i64 = nat_syscall(PE_SYS_MMAP, 0, pe_task_stack_size + PE_GUARD, 3, 34 | PE_MMAP_TASK_STACK, 0 - 1, 0);
         if ls == 0 || (ls < 0 && ls > 0 - 4096) {
-            pe_oom(PE_TASK_STACK + PE_GUARD);
+            pe_oom(pe_task_stack_size + PE_GUARD);
         }
         return ls;
     }
-    var stack: i64 = pe_mmap(PE_TASK_STACK + PE_GUARD);
+    var stack: i64 = pe_mmap(pe_task_stack_size + PE_GUARD);
     if pe_guard_madv != 0 {
         if pe_sys(PE_SYS_MADVISE, stack, PE_GUARD, PE_MADV_GUARD_INSTALL) == 0 {
             return stack;
@@ -340,9 +343,19 @@ fn pe_thread_count() -> i64 {
 
 /// Start the program function `name` with argv[0..nargs) on a new thread.
 pub fn pert_thread_spawn_v(name: str, nargs: i64, argv: i64) -> i64 {
-    // LG11: p_co_stack by name (the C runtime's handshake): -2 here
+    // FC74: the interpreter's pre-task scheduler handshake. These controls
+    // return their result directly; they are not OS-thread futures.
+    if name == "__p_co_workers" {
+        if nargs < 1 {
+            return 0 - 1;
+        }
+        return pert_c_p_co_workers(pe_ld(argv));
+    }
     if name == "__p_co_stack" {
-        return pert_c_p_co_stack(0);
+        if nargs < 1 {
+            return 0 - 1;
+        }
+        return pert_c_p_co_stack(pe_ld(argv));
     }
     var fn_addr: i64 = pe_fn_lookup(name);
     if fn_addr == 0 {
@@ -390,6 +403,9 @@ pub fn pe_thread_main(block: i64) -> i64 {
     pe_altstack_on(t);
     pe_rnd_jitter();
     var result: i64 = pe_thread_body(block);
+    // No arena may leak into the allocator teardown or another task on a
+    // worker. Normally lw_rg_unwind already restored this state.
+    pert_region_word(9, 0);
     pe_altstack_off(t);
     // RT8: its lists to the pool, its heap abandoned (base.fd
     // pe_heap_thread_end) after its last
@@ -521,6 +537,7 @@ var pe_q_idle: i64 = 0;  // *i64: workers asleep
 var pe_co_live: i64 = 0;  // *i64: unfinished tasks
 var pe_co_total: i64 = 0;  // *i64: tasks there have been
 var pe_workers: i64 = 0;  // *i64: 0 none, 1 starting or started
+var pe_co_requested_workers: i64 = 0;  // FC74, before scheduler bring-up
 var pe_lq: i64 = 0;  // the worker rings: [0] how many, then PE_LQ_REC bytes each
 var pe_co_dead: i64 = 0;  // *i64: 1 once a cycle of awaits panicked (BG226)
 
@@ -922,6 +939,11 @@ fn pe_co_workers() {
             n = wn;
         }
     }
+    // FC74: fid run's interpreter shares state on one native worker. This
+    // explicit pre-init request takes precedence over the environment default.
+    if pe_co_requested_workers >= 1 && pe_co_requested_workers <= 16 {
+        n = pe_co_requested_workers;
+    }
     if n > PE_MAX_WORKERS {
         n = PE_MAX_WORKERS;
     }
@@ -996,7 +1018,7 @@ fn pe_co_new_block(name: str, nargs: i64, argv: i64) -> i64 {
         pert_panic("task: no such function" as i64);
     }
     pe_co_init();
-    var block: i64 = pe_zeroed(32);
+    var block: i64 = pe_zeroed(34);
     pe_st(block, fn_addr);
     pe_st(block + 8, nargs);
     // CA9: its name and who started it, for a panic's task chain
@@ -1024,16 +1046,16 @@ fn pe_co_new_block(name: str, nargs: i64, argv: i64) -> i64 {
     pe_st(block + 120, stack);
     // The first switch restores the record at s (nat_ctx_swap): registers
     // 0, fp 0, lr the trampoline, which calls [s + 112](env 0, [s + 120])
-    var s: i64 = stack + PE_GUARD + PE_TASK_STACK - 128;
+    var s: i64 = stack + PE_GUARD + pe_task_stack_size - 128;
     // Windows (nat_ctx_swap there): the TEB's StackBase, StackLimit and
     // DeallocationStack for this stack, so an overflow into its guard page
     // is a stack overflow the handler can run on. Elsewhere these words are
     // callee-saved registers a fresh task does not read.
-    pe_st(s + 40, stack + PE_GUARD + PE_TASK_STACK);
+    pe_st(s + 40, stack + PE_GUARD + pe_task_stack_size);
     // StackLimit: the lowest committed byte (BG249: on Windows only the top
     // is committed; the system moves it down as the stack grows)
     if pe_task_stack_commit > 0 {
-        pe_st(s + 48, stack + PE_GUARD + PE_TASK_STACK - pe_task_stack_commit);
+        pe_st(s + 48, stack + PE_GUARD + pe_task_stack_size - pe_task_stack_commit);
     } else {
         pe_st(s + 48, stack + PE_GUARD);
     }
@@ -1077,7 +1099,7 @@ fn pe_co_leave() {
 }
 
 fn pe_co_finish(t: i64) {
-    pe_sys(PE_SYS_MUNMAP, pe_ld(t + 120), PE_TASK_STACK + PE_GUARD, 0);
+    pe_sys(PE_SYS_MUNMAP, pe_ld(t + 120), pe_task_stack_size + PE_GUARD, 0);
     // BG196: one task less for the scope it was started in (before the
     // wake below, which its end waits for)
     var scope: i64 = pe_ld(t + 240);
@@ -1166,17 +1188,52 @@ fn pe_co_drain() {
     }
 }
 
-/// LG11: the C runtime's `extern "C" fn p_co_stack(bytes) -> i64` (the
-/// stack of the tasks started from now on; also asked as
-/// p_thread_spawn("__p_co_stack", 1, bytes)). Here every task stack is
-/// PE_TASK_STACK and tasks run on several workers at once: -2, nothing
-/// changes (fid run's interpreter then runs each task to its end when it
-/// starts).
+/// FC74: p_thread_spawn("__p_co_workers", 1, n). Before bring-up, request n
+/// workers; afterwards report the actual count so the interpreter can reject
+/// a multiworker scheduler whose tasks cannot share its state.
+pub fn pert_c_p_co_workers(n: i64) -> i64 {
+    if n < 1 || n > 16 {
+        return 0 - 1;
+    }
+    if pe_lq != 0 {
+        return pe_lq_count();
+    }
+    if pe_workers != 0 && nat_atomic_load(pe_workers) != 0 {
+        return 0 - 2;  // another thread is still bringing the scheduler up
+    }
+    pe_co_requested_workers = n;
+    return n;
+}
+
+/// FC74/LG11: accept task-stack switching only with one worker. The requested
+/// size applies before the first task (the interpreter needs 256 MB); changing
+/// it later would make the existing mappings' unmap sizes ambiguous.
 pub fn pert_c_p_co_stack(bytes: i64) -> i64 {
     if bytes < 0 {
-        return -2;
+        return 0 - 2;
     }
-    return -2;
+    pe_co_init();
+    pe_co_workers();
+    if pe_lq_count() != 1 {
+        return 0 - 2;
+    }
+    if pe_co_total != 0 && nat_atomic_load(pe_co_total) != 0 {
+        if bytes == 0 || bytes == pe_task_stack_requested {
+            return pe_task_stack_requested;
+        }
+        return 0 - 2;
+    }
+    var was: i64 = pe_task_stack_requested;
+    pe_task_stack_requested = bytes;
+    if bytes == 0 {
+        pe_task_stack_size = 262144;
+    } else {
+        pe_task_stack_size = (bytes + 4095) & -4096;
+        if pe_task_stack_size < 4096 {
+            pe_task_stack_size = 4096;
+        }
+    }
+    return was;
 }
 
 pub fn pert_co_go(name: str, arg: i64) -> i64 {
@@ -1301,6 +1358,11 @@ fn pe_co_await(f: i64) -> i64 {
         }
         pe_wait_word(pe_done_seq, seen, wms);
     }
+    // CN74: the awaited task panicked — propagate the panic one hop at a
+    // time, contained again at this task's own boundary (proposal 0012).
+    if nat_atomic_load(c + 264) != 0 {
+        pert_panic(pe_ld(c + 256));
+    }
     return pe_ld(c + 88);
 }
 
@@ -1373,6 +1435,19 @@ pub fn pert_co_detach(t: i64) {
 
 pub fn pert_co_done(t: i64) -> i64 {
     return nat_atomic_load((t & 0xFFFFFFFFFFFF) + 80);
+}
+
+/// CN74: whether a green task ended by a panic.
+pub fn pert_task_panicked(t: i64) -> i64 {
+    if t < 0 {
+        // Spawned-thread panic confinement is not implemented yet.
+        return 0;
+    }
+    var c: i64 = t & 0xFFFFFFFFFFFF;
+    if c == 0 || nat_atomic_load(c + 80) == 0 {
+        return 0;
+    }
+    return nat_atomic_load(c + 264);
 }
 
 pub fn pert_co_result(t: i64) -> i64 {

@@ -1,0 +1,84 @@
+// XT33: Component Model binary primitives, deliberately separate from the
+// preview-1 core backend. Embedding a core module does not instantiate it and
+// importing a component function does not supply a Canonical ABI adapter.
+module compiler::wasm_component;
+use core;
+use vec;
+use string;
+
+fn wc_uleb(out: &mut Vec<i64>, value: i64) {
+    var v: i64 = value;
+    while true {
+        var b: i64 = v & 0x7F;
+        v = (v >> 7) & 0x1FFFFFFFFFFFFFF;
+        if v == 0 {
+            out.push(b);
+            return;
+        }
+        out.push(b | 0x80);
+    }
+}
+
+fn wc_append(out: &mut Vec<i64>, bytes: &Vec<i64>) {
+    var i: i64 = 0;
+    while i < bytes.len() {
+        out.push(bytes.get(i));
+        i = i + 1;
+    }
+}
+
+fn wc_name(out: &mut Vec<i64>, text: str) {
+    wc_uleb(out, str_len(text));
+    var i: i64 = 0;
+    while i < str_len(text) {
+        out.push(str_byte_at(text, i));
+        i = i + 1;
+    }
+}
+
+fn wc_section(out: &mut Vec<i64>, id: i64, body: &Vec<i64>) {
+    out.push(id);
+    wc_uleb(out, body.len());
+    wc_append(out, body);
+}
+
+fn wc_header(out: &mut Vec<i64>) {
+    out.push(0); out.push(0x61); out.push(0x73); out.push(0x6D);
+    out.push(0x0D); out.push(0); out.push(1); out.push(0);
+}
+
+/// A component with one `(func (param "value" string) (result string))`
+/// import. This exercises component types and extern names without pretending
+/// that a WASI preview-1 module has become a runnable preview-2 component.
+pub fn wasm_component_string_function_import(import_name: str) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    wc_header(&mut out);
+    var types: Vec<i64> = Vec::new();
+    wc_uleb(&mut types, 1);
+    types.push(0x40);       // component functype
+    wc_uleb(&mut types, 1); // one named parameter
+    wc_name(&mut types, "value");
+    types.push(0x73);       // string
+    types.push(0);          // resultlist: one result
+    types.push(0x73);
+    wc_section(&mut out, 7, &types);
+    var imports: Vec<i64> = Vec::new();
+    wc_uleb(&mut imports, 1);
+    imports.push(0);        // nameattributes, no attributes
+    wc_name(&mut imports, import_name);
+    imports.push(1);        // externtype: component func
+    wc_uleb(&mut imports, 0);
+    wc_section(&mut out, 10, &imports);
+    return out;
+}
+
+/// Embed a core module as a component definition. The caller still has to add
+/// core instantiation, Canonical ABI lower/lift operations and any exports.
+pub fn wasm_component_embed_core(core_module: &Vec<i64>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    wc_header(&mut out);
+    var body: Vec<i64> = Vec::new();
+    wc_append(&mut body, core_module);
+    wc_section(&mut out, 1, &body);
+    return out;
+}

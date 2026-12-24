@@ -2,13 +2,13 @@
 ; Fides: fid.exe). Up to 0.8.0 the product was named Fides; this installer
 ; removes such an install first (.onInit) so only one is on PATH.
 ;
-; Platforms: this installer is Windows x64 only ($PROGRAMFILES64). Windows
-; ARM64 is supported through the C route (`fid ccompile --target
-; aarch64-windows`, docs/reference/platforms.md); no ARM64 PE writer exists
-; yet (XT14), so no ARM64 installer is built.
+; Platforms: the default package is Windows x64. Define ARM64=1 to package
+; the native ARM64 self-hosted compiler selected by FID_FILE (the companion
+; bootstrap/tools are x64-only and are omitted from that variant).
 ;
 ; Build:
 ;   makensis installer/fides.nsi
+;   makensis -DARM64=1 -DFID_FILE=..\release\fid-dev.exe installer/fides.nsi
 ;
 ; Output:
 ;   installer/Fid-Setup-<version>.exe (releases up to 0.8.0: Fides-Setup)
@@ -37,7 +37,14 @@
 ; ─── General ──────────────────────────────────────────────────────────────
 
 Name "${PRODUCT_NAME} ${VERSION}"
-OutFile "Fid-Setup-${VERSION}.exe"
+!ifndef FID_FILE
+  !define FID_FILE "..\release\fid.exe"
+!endif
+!ifdef ARM64
+  OutFile "Fid-Setup-ARM64-${VERSION}.exe"
+!else
+  OutFile "Fid-Setup-${VERSION}.exe"
+!endif
 InstallDir "$PROGRAMFILES64\Fid"
 InstallDirRegKey HKLM "${PRODUCT_REGKEY}" "InstallDir"
 ShowInstDetails show
@@ -136,14 +143,16 @@ Section "Fides Compiler (required)" SecCore
   ; The self-hosted compiler (written in Fides, compiled by itself to the
   ; fixpoint by scripts/bootstrap.sh) as fid.exe. It finds the standard
   ; library in $INSTDIR\stdlib.
-  File "..\release\fid.exe"
+  File "${FID_FILE}"
 
-  ; The Rust bootstrap compiler (fidesc.exe), plus the companion tools.
-  ; build-installer.sh stages these under build\installer\tools\.
+  ; The Rust bootstrap compiler and companion tools are x64 binaries. The
+  ; ARM64 package contains the native self-hosted compiler only.
+!ifndef ARM64
   File "..\build\installer\tools\fidesc.exe"
   File "..\build\installer\tools\ark.exe"
   File "..\build\installer\tools\scribe.exe"
   File "..\build\installer\tools\veil.exe"
+!endif
 
   ; License file
   File "license.txt"
@@ -192,6 +201,15 @@ Section "Standard Library (required)" SecStdlib
   SetOutPath "$INSTDIR\stdlib"
   File /r "..\stdlib\*.fd"
   DetailPrint "Installed standard library"
+SectionEnd
+
+; Source tools launched by fid itself (AI30 and AI58). They stay as .fd so
+; the installed self-hosted compiler can run them without a C toolchain.
+Section "Model Tools" SecModelTools
+  SetOutPath "$INSTDIR\tools"
+  File "..\tools\onnx2fd.fd"
+  File "..\tools\audit_model.fd"
+  DetailPrint "Installed ONNX converter and model auditor"
 SectionEnd
 
 ; ─── Section: C Runtime ──────────────────────────────────────────────────
@@ -260,6 +278,7 @@ SectionEnd
 
 LangString DESC_Core ${LANG_ENGLISH} "The Fides compiler (fid.exe / fidesc.exe) and the companion tools ark, scribe, and veil. Required."
 LangString DESC_Stdlib ${LANG_ENGLISH} "Standard library modules (core, vec, string, math, etc.). Required: every fid command reads core.fd."
+LangString DESC_ModelTools ${LANG_ENGLISH} "Source tools used by fid onnx2fd and fid audit --model."
 LangString DESC_Runtime ${LANG_ENGLISH} "C runtime files for SDL, audio, networking."
 LangString DESC_Docs ${LANG_ENGLISH} "Language reference, guides, and roadmap documentation."
 LangString DESC_Examples ${LANG_ENGLISH} "Example Fid programs to get started."
@@ -270,6 +289,7 @@ LangString DESC_Shortcuts ${LANG_ENGLISH} "Create Start Menu shortcuts for Fid."
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
 !insertmacro MUI_DESCRIPTION_TEXT ${SecCore} $(DESC_Core)
 !insertmacro MUI_DESCRIPTION_TEXT ${SecStdlib} $(DESC_Stdlib)
+!insertmacro MUI_DESCRIPTION_TEXT ${SecModelTools} $(DESC_ModelTools)
 !insertmacro MUI_DESCRIPTION_TEXT ${SecRuntime} $(DESC_Runtime)
 !insertmacro MUI_DESCRIPTION_TEXT ${SecDocs} $(DESC_Docs)
 !insertmacro MUI_DESCRIPTION_TEXT ${SecExamples} $(DESC_Examples)
@@ -292,6 +312,7 @@ Section "Uninstall"
   Delete "$INSTDIR\license.txt"
   Delete "$INSTDIR\uninstall.exe"
   RMDir /r "$INSTDIR\stdlib"
+  RMDir /r "$INSTDIR\tools"
   RMDir /r "$INSTDIR\runtime"
   RMDir /r "$INSTDIR\docs"
   RMDir /r "$INSTDIR\examples"

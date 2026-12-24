@@ -91,6 +91,13 @@ extern "C" link "log" {
     fn __android_log_write as ndk_c_log_write(prio: i64, tag: str, text: str) -> i64;
 }
 
+// The callback table contains C entry addresses. Resolving our @export
+// symbols through bionic avoids storing a Fides closure environment where C
+// expects a plain function pointer.
+extern "C" link "dl" {
+    fn dlsym as ndk_c_dlsym(handle: i64, name: str) -> i64;
+}
+
 // ─── Constants ─────────────────────────────────────────────────────────
 
 // <android/log.h>
@@ -335,6 +342,14 @@ fn ndk_rd64(addr: i64) -> i64 {
         v = *p;
     }
     return v;
+}
+
+fn ndk_wr64(addr: i64, v: i64) {
+    // SAFETY: the caller supplies a writable LP64 struct field.
+    unsafe {
+        val p: *mut i64 = addr;
+        *p = v;
+    }
 }
 
 /// Read an ANativeWindow_Buffer at `addr` (after ANativeWindow_lock).
@@ -783,4 +798,383 @@ pub fn ndk_asset_read_all(mgr: i64, name: str) -> Vec<i64> {
         }
     }
     return out;
+}
+
+// ─── XT71: a real ANativeActivity entry and NDK event loop ──────────────
+
+/// Process-global NativeActivity state. Android calls the exported callbacks
+// on the activity thread; activity.instance may be used by an application for
+// additional state, while this table owns the standard event-loop state.
+pub struct NdkNativeState {
+    pub app: NdkApp,
+    pub activity: i64,
+    pub window: i64,
+    pub queue: i64,
+    pub looper: i64,
+    pub window_buffer: i64,
+}
+
+pub var ndk_native_state: NdkNativeState = NdkNativeState {
+    app: ndk_app_new(), activity: 0, window: 0, queue: 0, looper: 0, window_buffer: 0
+};
+
+pub fn ndk_native_reset(activity: i64) {
+    ndk_native_state.app = ndk_app_new();
+    ndk_native_state.activity = activity;
+    ndk_native_state.window = 0;
+    ndk_native_state.queue = 0;
+    ndk_native_state.looper = 0;
+    ndk_native_state.window_buffer = 0;
+}
+
+/// The exported symbol for each ANativeActivityCallbacks slot, in the same
+/// order as ndk_callback_names(). Each is a C entry adapter, not a closure.
+pub fn ndk_callback_symbols() -> Vec<str> {
+    var v: Vec<str> = Vec::new();
+    v.push("ndk_on_start");
+    v.push("ndk_on_resume");
+    v.push("ndk_on_save_instance_state");
+    v.push("ndk_on_pause");
+    v.push("ndk_on_stop");
+    v.push("ndk_on_destroy");
+    v.push("ndk_on_window_focus_changed");
+    v.push("ndk_on_window_created");
+    v.push("ndk_on_window_resized");
+    v.push("ndk_on_window_redraw");
+    v.push("ndk_on_window_destroyed");
+    v.push("ndk_on_input_queue_created");
+    v.push("ndk_on_input_queue_destroyed");
+    v.push("ndk_on_content_rect_changed");
+    v.push("ndk_on_configuration_changed");
+    v.push("ndk_on_low_memory");
+    return v;
+}
+
+/// Install all sixteen callbacks into the activity's real callback table.
+/// The resolver is injectable so the exact same writes can be checked on a
+/// host; production passes ndk_native_resolve (bionic dlsym).
+pub fn ndk_install_callbacks(activity: i64, resolver: fn(str) -> i64) -> i64 {
+    val table: i64 = ndk_rd64(activity + NDK_ACTIVITY_CALLBACKS);
+    if table == 0 {
+        return 0;
+    }
+    val symbols: Vec<str> = ndk_callback_symbols();
+    var i: i64 = 0;
+    while i < symbols.len() {
+        val address: i64 = resolver(symbols.get(i));
+        if address == 0 {
+            return 0;
+        }
+        ndk_wr64(table + i * 8, address);
+        i = i + 1;
+    }
+    return table;
+}
+
+/// Read one installed slot (host-side conformance tests and diagnostics).
+pub fn ndk_installed_callback(activity: i64, index: i64) -> i64 {
+    val table: i64 = ndk_rd64(activity + NDK_ACTIVITY_CALLBACKS);
+    if table == 0 || index < 0 || index >= 16 {
+        return 0;
+    }
+    return ndk_rd64(table + index * 8);
+}
+
+fn ndk_native_resolve(name: str) -> i64 {
+    // SAFETY: RTLD_DEFAULT is 0 in bionic; name is a NUL-terminated symbol.
+    unsafe {
+        return ndk_c_dlsym(0, name);
+    }
+}
+
+/// Android's real NativeActivity entry. Build the importing program with
+/// --shared; this @export is the symbol android.app.NativeActivity loads.
+@export
+pub fn ANativeActivity_onCreate(activity: i64, saved_state: i64, saved_state_size: i64) {
+    ndk_native_reset(activity);
+    // SAFETY: activity and its callback table are owned by NativeActivity.
+    unsafe {
+        var looper: i64 = ndk_c_looper_for_thread();
+        if looper == 0 {
+            looper = ndk_c_looper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
+        }
+        ndk_native_state.looper = looper;
+        ndk_native_state.window_buffer = p_malloc(24);
+        if looper == 0 || ndk_native_state.window_buffer == 0 || ndk_install_callbacks(activity, ndk_native_resolve) == 0 {
+            ndk_log(ANDROID_LOG_ERROR, "fides", "NativeActivity callback/looper initialization failed");
+            ndk_c_activity_finish(activity);
+        }
+    }
+}
+
+fn ndk_native_lifecycle(cmd: i64) {
+    ndk_app_handle_cmd(&mut ndk_native_state.app, cmd, 0, 0);
+}
+
+@export
+pub fn ndk_on_start(activity: i64) -> i64 {
+    ndk_native_lifecycle(APP_CMD_START);
+    return 0;
+}
+
+@export
+pub fn ndk_on_resume(activity: i64) -> i64 {
+    ndk_native_lifecycle(APP_CMD_RESUME);
+    return 0;
+}
+
+@export
+pub fn ndk_on_save_instance_state(activity: i64, out_size: i64) -> i64 {
+    if out_size != 0 {
+        ndk_wr64(out_size, 0);
+    }
+    ndk_native_lifecycle(APP_CMD_SAVE_STATE);
+    // No saved state: a null pointer and zero size are valid NDK semantics.
+    return 0;
+}
+
+@export
+pub fn ndk_on_pause(activity: i64) -> i64 {
+    ndk_native_lifecycle(APP_CMD_PAUSE);
+    return 0;
+}
+
+@export
+pub fn ndk_on_stop(activity: i64) -> i64 {
+    ndk_native_lifecycle(APP_CMD_STOP);
+    return 0;
+}
+
+@export
+pub fn ndk_on_destroy(activity: i64) -> i64 {
+    ndk_native_lifecycle(APP_CMD_DESTROY);
+    if ndk_native_state.window_buffer != 0 {
+        // SAFETY: allocated once in ANativeActivity_onCreate, released here.
+        unsafe {
+            p_free(ndk_native_state.window_buffer);
+        }
+        ndk_native_state.window_buffer = 0;
+    }
+    return 0;
+}
+
+/// Draw the current surface through ANativeWindow_lock/unlockAndPost.
+pub fn ndk_native_draw() -> i64 {
+    val window: i64 = ndk_native_state.window;
+    if window == 0 || ndk_native_state.window_buffer == 0 {
+        return 0;
+    }
+    var result: i64 = 0;
+    // SAFETY: the NDK initializes the 24-byte buffer for the lock's lifetime.
+    unsafe {
+        val w: i64 = ndk_c_window_width(window);
+        val h: i64 = ndk_c_window_height(window);
+        ndk_c_window_set_geometry(window, w, h, WINDOW_FORMAT_RGBA_8888);
+        result = ndk_c_window_lock(window, ndk_native_state.window_buffer, 0);
+        if result == 0 {
+            val b: NdkWindowBuffer = ndk_read_window_buffer(ndk_native_state.window_buffer);
+            val frame: i64 = ndk_native_state.app.frames;
+            val px: i64 = ndk_pack_pixel(b.format, 32 + (frame & 63), 64, 128, 255);
+            var y: i64 = 0;
+            while y < b.height {
+                var x: i64 = 0;
+                while x < b.width {
+                    val p: *mut u32 = b.bits + (y * b.stride + x) * 4;
+                    *p = px;
+                    x = x + 1;
+                }
+                y = y + 1;
+            }
+            ndk_c_window_unlock_and_post(window);
+            ndk_native_state.app.frames = frame + 1;
+        }
+    }
+    return result;
+}
+
+/// Pure state half of window creation, shared by the C callback and tests.
+pub fn ndk_native_window_attached(window: i64, w: i64, h: i64) {
+    ndk_native_state.window = window;
+    ndk_app_handle_cmd(&mut ndk_native_state.app, APP_CMD_INIT_WINDOW, w, h);
+}
+
+@export
+pub fn ndk_on_window_created(activity: i64, window: i64) -> i64 {
+    // SAFETY: NativeActivity owns window; acquire balances the destroy callback.
+    unsafe {
+        ndk_c_window_acquire(window);
+        ndk_native_window_attached(window, ndk_c_window_width(window), ndk_c_window_height(window));
+        ndk_native_draw();
+    }
+    return 0;
+}
+
+@export
+pub fn ndk_on_window_resized(activity: i64, window: i64) -> i64 {
+    // SAFETY: window is the current ANativeWindow.
+    unsafe {
+        ndk_app_handle_cmd(&mut ndk_native_state.app, APP_CMD_WINDOW_RESIZED, ndk_c_window_width(window), ndk_c_window_height(window));
+    }
+    return 0;
+}
+
+@export
+pub fn ndk_on_window_redraw(activity: i64, window: i64) -> i64 {
+    ndk_native_lifecycle(APP_CMD_WINDOW_REDRAW_NEEDED);
+    ndk_native_draw();
+    return 0;
+}
+
+@export
+pub fn ndk_on_window_destroyed(activity: i64, window: i64) -> i64 {
+    ndk_native_lifecycle(APP_CMD_TERM_WINDOW);
+    // SAFETY: balances the acquire in ndk_on_window_created.
+    unsafe {
+        ndk_c_window_release(window);
+    }
+    ndk_native_state.window = 0;
+    return 0;
+}
+
+@export
+pub fn ndk_on_window_focus_changed(activity: i64, focused: i64) -> i64 {
+    ndk_native_lifecycle(if focused != 0 { APP_CMD_GAINED_FOCUS } else { APP_CMD_LOST_FOCUS });
+    if focused != 0 {
+        ndk_native_draw();
+    }
+    return 0;
+}
+
+@export
+pub fn ndk_on_input_queue_created(activity: i64, queue: i64) -> i64 {
+    ndk_native_state.queue = queue;
+    // SAFETY: queue and looper are activity-thread objects; a null callback
+    // makes ALooper_pollOnce return LOOPER_ID_INPUT for this queue.
+    unsafe {
+        ndk_c_queue_attach(queue, ndk_native_state.looper, LOOPER_ID_INPUT, 0, 0);
+    }
+    ndk_native_lifecycle(APP_CMD_INPUT_CHANGED);
+    return 0;
+}
+
+@export
+pub fn ndk_on_input_queue_destroyed(activity: i64, queue: i64) -> i64 {
+    // SAFETY: queue is being destroyed by NativeActivity.
+    unsafe {
+        ndk_c_queue_detach(queue);
+    }
+    ndk_native_state.queue = 0;
+    ndk_native_lifecycle(APP_CMD_INPUT_CHANGED);
+    return 0;
+}
+
+@export
+pub fn ndk_on_content_rect_changed(activity: i64, rect: i64) -> i64 {
+    ndk_native_lifecycle(APP_CMD_CONTENT_RECT_CHANGED);
+    ndk_native_draw();
+    return 0;
+}
+
+@export
+pub fn ndk_on_configuration_changed(activity: i64) -> i64 {
+    ndk_native_lifecycle(APP_CMD_CONFIG_CHANGED);
+    return 0;
+}
+
+@export
+pub fn ndk_on_low_memory(activity: i64) -> i64 {
+    ndk_native_lifecycle(APP_CMD_LOW_MEMORY);
+    return 0;
+}
+
+/// Decode one real AInputEvent through the NDK accessors.
+fn ndk_native_read_input(event: i64, out: &mut NdkInput) {
+    // SAFETY: event is a live AInputEvent from the attached input queue.
+    unsafe {
+        out.kind = ndk_c_event_type(event);
+        out.source = ndk_c_event_source(event);
+        if out.kind == AINPUT_EVENT_TYPE_KEY {
+            out.action = ndk_c_key_action(event);
+            out.key_code = ndk_c_key_code(event);
+            out.meta = ndk_c_key_meta(event);
+        } else if out.kind == AINPUT_EVENT_TYPE_MOTION {
+            out.action = ndk_c_motion_action(event);
+            val count: i64 = ndk_c_motion_pointer_count(event);
+            var i: i64 = 0;
+            while i < count {
+                out.ids.push(ndk_c_motion_pointer_id(event, i));
+                out.xs.push(ndk_c_motion_x(event, i) as f64);
+                out.ys.push(ndk_c_motion_y(event, i) as f64);
+                i = i + 1;
+            }
+        }
+    }
+}
+
+/// State half of input processing, directly testable without a device.
+pub fn ndk_native_input(event: &NdkInput) -> bool {
+    val handled: bool = ndk_app_handle_input(&mut ndk_native_state.app, event);
+    if event.kind == AINPUT_EVENT_TYPE_KEY && event.key_code == AKEYCODE_BACK && event.action == AKEY_EVENT_ACTION_UP {
+        // SAFETY: the activity belongs to this process; finish is asynchronous.
+        unsafe {
+            ndk_c_activity_finish(ndk_native_state.activity);
+        }
+    }
+    return handled;
+}
+
+fn ndk_native_drain_input() {
+    if ndk_native_state.queue == 0 {
+        return;
+    }
+    // SAFETY: slot holds AInputEvent*; every pre-dispatched or handled event
+    // is finished exactly once before the next queue_get_event.
+    unsafe {
+        var slot: i64 = p_malloc(8);
+        while ndk_c_queue_get_event(ndk_native_state.queue, slot) >= 0 {
+            val event: i64 = ndk_rd64(slot);
+            if ndk_c_queue_predispatch(ndk_native_state.queue, event) != 0 {
+                continue;
+            }
+            var input: NdkInput = ndk_no_input();
+            ndk_native_read_input(event, &mut input);
+            val handled: bool = ndk_native_input(&input);
+            ndk_c_queue_finish(ndk_native_state.queue, event, if handled { 1 } else { 0 });
+        }
+        p_free(slot);
+    }
+}
+
+/// One actual ALooper iteration, including input and a surface frame.
+pub fn ndk_native_event_step(timeout_ms: i64) -> i64 {
+    if ndk_native_state.app.destroy_requested || ndk_native_state.looper == 0 {
+        return ALOOPER_POLL_ERROR;
+    }
+    var ident: i64 = ALOOPER_POLL_ERROR;
+    // SAFETY: three LP64 out slots hold fd, events and data for pollOnce.
+    unsafe {
+        val outs: i64 = p_malloc(24);
+        ident = ndk_c_looper_poll_once(timeout_ms, outs, outs + 8, outs + 16);
+        if ident == LOOPER_ID_INPUT {
+            ndk_native_drain_input();
+        }
+        if ndk_app_animating(&ndk_native_state.app) {
+            ndk_native_draw();
+        }
+        p_free(outs);
+    }
+    return ident;
+}
+
+/// android_main for users of android_native_app_glue; direct NativeActivity
+/// apps normally use ANativeActivity_onCreate and the callbacks above.
+@export
+pub fn android_main() -> i64 {
+    while !ndk_native_state.app.destroy_requested {
+        val ident: i64 = ndk_native_event_step(ndk_poll_timeout(&ndk_native_state.app));
+        if ident == ALOOPER_POLL_ERROR {
+            return 1;
+        }
+    }
+    return 0;
 }

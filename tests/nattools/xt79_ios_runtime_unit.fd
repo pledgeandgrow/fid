@@ -1,0 +1,82 @@
+// XT79: actual iOS import table, public sandbox paths, and the current-source
+// runtime semantic pipeline. No simulator or device is launched.
+use core;
+use vec;
+use string;
+use ios;
+use compiler::nat_ir;
+use compiler::compiler;
+
+var xt79_bad: i64 = 0;
+
+fn xt79_expect(name: str, ok: bool) {
+    if !ok {
+        println("FAIL " + name);
+        xt79_bad = xt79_bad + 1;
+    }
+}
+
+fn xt79_contains(v: Vec<str>, s: str) -> bool {
+    var i: i64 = 0;
+    while i < v.len() {
+        if v.get(i) == s {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+// MSYS converts leading-slash environment values to Windows paths. Preserve
+// the path-relationship assertion while accepting either directory separator.
+fn xt79_path(s: str) -> str {
+    return str_replace(s, "\\", "/");
+}
+
+fn main() -> i64 {
+    val im: Vec<str> = ng_mac_imports(false, true);
+    val mac: Vec<str> = ng_mac_imports(false, false);
+    xt79_expect("iOS table has 70 public slots", im.len() == 70);
+    xt79_expect("no private ulock wait", !xt79_contains(im, "___ulock_wait"));
+    xt79_expect("no private ulock wake", !xt79_contains(im, "___ulock_wake"));
+    xt79_expect("no fork import", !xt79_contains(im, "_fork"));
+    xt79_expect("no execve import", !xt79_contains(im, "_execve"));
+    xt79_expect("public condition wait", im.get(21) == "_pthread_cond_wait");
+    xt79_expect("public condition broadcast", im.get(22) == "_pthread_cond_broadcast");
+    xt79_expect("condition initialization", im.get(65) == "_pthread_cond_init");
+    xt79_expect("mutex initialization", im.get(66) == "_pthread_mutex_init");
+    xt79_expect("timed condition wait", im.get(69) == "_pthread_cond_timedwait");
+    xt79_expect("macOS private ABI unchanged", mac.get(21) == "___ulock_wait" && mac.get(22) == "___ulock_wake" && mac.get(54) == "_fork" && mac.get(55) == "_execve" && mac.len() == 65);
+    // MSYS may absolutize the test's POSIX values; the path relationship,
+    // not the host prefix, is the contract.
+    xt79_expect("home comes from launch environment", str_ends_with(xt79_path(ios_home()), "/sandbox/home"));
+    xt79_expect("documents is app owned", str_ends_with(xt79_path(ios_documents_dir()), "/sandbox/home/Documents"));
+    xt79_expect("caches is app owned", str_ends_with(xt79_path(ios_caches_dir()), "/sandbox/home/Library/Caches"));
+    xt79_expect("temporary directory from launch environment", str_ends_with(xt79_path(ios_temporary_dir()), "/sandbox/tmp/"));
+    if xt79_bad == 0 {
+        println("xt79 public iOS imports + sandbox paths ok (15 checks)");
+    }
+    if p_str_take(p_getenv("XT79_SEMANTIC")) != "1" {
+        return xt79_bad;
+    }
+    native_runtime_reset();
+    set_native_runtime("linux_runtime");
+    g_native_rt_ios = true;
+    g_cfg_os = "ios";
+    g_cfg_arch = "aarch64";
+    g_nat_ios = true;
+    match lower_to_ir_module_with_path("fn main() -> i64 { return 0; }", "build/xt79/ios-runtime-probe.fd", "on") {
+        ResultIrModule::Ok(_) => {
+            println("xt79 iOS runtime semantic pipeline ok");
+        }
+        ResultIrModule::Err(errors) => {
+            xt79_bad = xt79_bad + 1;
+            var i: i64 = 0;
+            while i < errors.len() {
+                println(errors.get(i));
+                i = i + 1;
+            }
+        }
+    }
+    return xt79_bad;
+}

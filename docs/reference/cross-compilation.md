@@ -17,7 +17,7 @@ which route, and what each target's image and runtime do;
 | `x86_64-macos` / `macos-x64`, `aarch64-macos` / `macos-arm64`, `universal` | the machine layer, runtime linux_runtime/darwin.fd | a Mach-O (PIE, ad-hoc signature); `universal`: both slices |
 | `x86_64-windows` / `windows-x64` | pe_ir, runtime stdlib/pe_runtime/ | a PE; `@cfg` sees Windows |
 | `x86_64-windows` with `--nat` | the machine layer over kernel32 (linux_runtime/win.fd) | a PE |
-| `aarch64-ios` / `ios-arm64`, `aarch64-ios-simulator` / `iossim-arm64`, `x86_64-ios-simulator` | the machine layer, darwin.fd | a Mach-O for iOS (2) or the simulator (7) |
+| `aarch64-ios` / `ios-arm64`, `aarch64-ios-simulator` / `iossim-arm64`, `x86_64-ios-simulator` | the machine layer, linux_runtime/ios.fd | a Mach-O for iOS (2) or the simulator (7) |
 | `aarch64-android[<api>]` / `android-arm64`, NDK's `aarch64-linux-android<api>`, `x86_64-android` | the machine layer, linux_runtime/ | a static PIE with `.note.android.ident` |
 | `x86_64-freebsd` / `freebsd-x64`, `aarch64-freebsd` | the machine layer, linux_runtime/freebsd.fd | a static ELF branded for FreeBSD |
 | `x86_64-openbsd` / `openbsd-x64`, `aarch64-openbsd` | the machine layer; no OpenBSD runtime | an error naming XT53 (below) |
@@ -81,11 +81,20 @@ App Store rules ([Apple's guidelines](https://developer.apple.com/app-store/revi
 |------|-------|
 | No JIT, no downloaded code | met: ahead-of-time code only; the runtime's `mprotect` makes guard pages, never executable memory |
 | No raw system calls | met: darwin.fd calls libSystem (`nat_mac_call`), never `svc` |
-| Public API only | not met (XT79): the futex is the private `__ulock_wait`/`__ulock_wake` |
-| Sandbox | not met (XT79): processes use `fork`/`execve` |
-| Signing | not met (XT81): ad-hoc signature only |
+| Public API only | partly (XT79): the iOS import table and runtime use pthread conditions instead of private `__ulock_*`; current-source semantic checks pass, with no device run |
+| Sandbox | partly (XT79): process creation is refused and app-owned paths come from the launch environment; no simulator/device validation |
+| Signing | partly (XT81): certificate-backed detached CMS, SHA-256 CodeDirectory and XML/DER entitlements pass independent OpenSSL checks; no codesign or device validation |
 | Packaging | not met (XT82): no `.app` bundle or `.ipa` |
 | Libraries | partly: `extern "C" link` is checked against the macOS SDK |
+
+Set `FID_MAC_SIGN_KEY` and `FID_MAC_SIGN_CERT` together to replace the ad-hoc
+CMS blob with a certificate-backed detached signature. The key is an
+unencrypted RSA-2048+ or P-256 PKCS#8 key (PKCS#1 RSA is also accepted), in PEM
+or DER; the certificate must match it. `FID_MAC_ENTITLEMENTS` still supplies
+the XML property list embedded in slots 5 and 7. Without both credential
+variables the writer keeps its ad-hoc behavior. These options create the
+signature; they do not supply a provisioning profile, Apple trust, notarization
+or device acceptance.
 
 ## Windows on ARM64
 

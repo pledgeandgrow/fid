@@ -1,0 +1,138 @@
+// LF13: current-source lowering plans for float render-into and bounded Vec
+// growth. These inspect the rewritten IR, not merely program output.
+// Expected output:
+// float lowering plan ok
+// bounded Vec lowering plan ok
+use core;
+use compiler::ir;
+use compiler::lower;
+
+fn ci(f: &mut IrFunction, n: i64) -> i64 {
+    return IrFunction_emit(f, Inst::ConstInt(n, IrType::I64));
+}
+
+fn call(f: &mut IrFunction, name: str, args: Vec<i64>, ty: IrType) -> i64 {
+    return IrFunction_emit(f, Inst::Call(name, args, ty, EffectSet_new()));
+}
+
+fn one(x: i64) -> Vec<i64> {
+    var a: Vec<i64> = Vec::new();
+    a.push(x);
+    return a;
+}
+
+fn two(x: i64, y: i64) -> Vec<i64> {
+    var a: Vec<i64> = one(x);
+    a.push(y);
+    return a;
+}
+
+fn call_name(f: &IrFunction, id: i64) -> str {
+    match IrFunction_get_inst(f, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::Call(name, _, _, _) => { return name; }
+                _ => {}
+            }
+        }
+        OptInst::None => {}
+    }
+    return "";
+}
+
+fn const_arg(f: &IrFunction, id: i64, arg: i64) -> i64 {
+    match IrFunction_get_inst(f, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::Call(_, args, _, _) => {
+                    match IrFunction_get_inst(f, args.get(arg)) {
+                        OptInst::Some(cinst) => {
+                            match cinst {
+                                Inst::ConstInt(n, _) => { return n; }
+                                _ => {}
+                            }
+                        }
+                        OptInst::None => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        OptInst::None => {}
+    }
+    return -1;
+}
+
+fn float_plan() -> str {
+    var f: IrFunction = IrFunction_new("float_plan", IrType::Void);
+    var x: i64 = IrFunction_emit(&mut f, Inst::ConstFloat(1.25, IrType::F64));
+    var h: i64 = call(&mut f, "p_float_to_str", one(x), IrType::Ptr(Box::new(IrType::U8)));
+    IrFunction_emit(&mut f, Inst::Print(h, IrType::Ptr(Box::new(IrType::U8))));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::None));
+    var m: IrModule = IrModule_new();
+    m.functions.push(IrFunctionEntry_new("Float_to_str_into", IrFunction_new("Float_to_str_into", IrType::Ptr(Box::new(IrType::U8)))));
+    if !lw_rc_stack_strs_fn(&mut f, &m) || call_name(&f, h) != "Float_to_str_into" {
+        return "float producer was not rewritten";
+    }
+    if const_arg(&f, h, 2) != 528 {
+        return "float area does not cover the complete fixed-point rendering";
+    }
+    return "";
+}
+
+fn vec_plan() -> str {
+    var f: IrFunction = IrFunction_new("vec_plan", IrType::Void);
+    var slot: i64 = IrFunction_emit(&mut f, Inst::Alloca(IrType::I64, Region::Stack));
+    var zero: i64 = ci(&mut f, 0);
+    IrFunction_emit(&mut f, Inst::Store(slot, zero, OptIrType::None));
+    var env: i64 = ci(&mut f, 0);
+    var a: Vec<i64> = Vec::new();
+    a.push(env);
+    a.push(ci(&mut f, 4));
+    a.push(ci(&mut f, 1));
+    a.push(ci(&mut f, 0));
+    a.push(ci(&mut f, 0));
+    var h: i64 = call(&mut f, "Vec_filled_typed", a, IrType::I64);
+    IrFunction_emit(&mut f, Inst::Store(slot, h, OptIrType::None));
+    var l1: i64 = IrFunction_emit(&mut f, Inst::Load(slot, IrType::I64));
+    var p1: Vec<i64> = Vec::new();
+    p1.push(env);
+    p1.push(l1);
+    p1.push(ci(&mut f, 5));
+    call(&mut f, "Vec_push", p1, IrType::Void);
+    var l2: i64 = IrFunction_emit(&mut f, Inst::Load(slot, IrType::I64));
+    var p2: Vec<i64> = Vec::new();
+    p2.push(env);
+    p2.push(l2);
+    p2.push(ci(&mut f, 6));
+    call(&mut f, "Vec_push", p2, IrType::Void);
+    var l3: i64 = IrFunction_emit(&mut f, Inst::Load(slot, IrType::I64));
+    var drop: i64 = call(&mut f, "Vec_drop", two(env, l3), IrType::Void);
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::None));
+    if !lw_rc_stack_vecs_fn(&mut f, 0, true, true) {
+        return "bounded Vec was not rewritten";
+    }
+    if call_name(&f, h) != "Vec_init_filled_at_cap" || const_arg(&f, h, 4) != 6 {
+        return "wrong bounded Vec capacity";
+    }
+    if call_name(&f, drop) != "Vec_drop_stackbuf" {
+        return "wrong bounded Vec drop";
+    }
+    return "";
+}
+
+fn main() -> i64 {
+    var e: str = float_plan();
+    if e != "" {
+        println(e);
+        return 1;
+    }
+    println("float lowering plan ok");
+    e = vec_plan();
+    if e != "" {
+        println(e);
+        return 1;
+    }
+    println("bounded Vec lowering plan ok");
+    return 0;
+}

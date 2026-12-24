@@ -348,8 +348,14 @@ var pert_thread_dir: i64 = 0;
 var pert_thread_ctr: i64 = 0;  // *i64: indexes handed out
 var pert_executor_count: i64 = 0;
 
+/// CN74: the TLS slot + 1 of the block of the `spawn` thread running here
+/// (0 there: main, a worker, the poller, the pool).
+var pert_tls_thr: i64 = 0;
+
 fn pe_thread_tables() {
     if pert_thread_dir == 0 {
+        pert_region_init();
+        pert_tls_thr = (pe_k_tls_alloc() as i64) + 1;
         pert_thread_dir = pe_zeroed(PE_THR_DIR);
         pert_thread_ctr = pe_zeroed(1);
     }
@@ -403,9 +409,19 @@ fn pe_thr_handle(idx: i64) -> i64 {
 
 /// Start the program function `name` with argv[0..nargs) on a new thread.
 pub fn pert_thread_spawn_v(name: str, nargs: i64, argv: i64) -> i64 {
-    // LG11: p_co_stack by name (the C runtime's handshake): -2 here
+    // FC74: the interpreter's pre-task scheduler handshake. These controls
+    // return their result directly; they are not OS-thread futures.
+    if name == "__p_co_workers" {
+        if nargs < 1 {
+            return -1;
+        }
+        return pert_c_p_co_workers(pe_load(argv));
+    }
     if name == "__p_co_stack" {
-        return pert_c_p_co_stack(0);
+        if nargs < 1 {
+            return -1;
+        }
+        return pert_c_p_co_stack(pe_load(argv));
     }
     var fn_addr: i64 = pe_fn_lookup(name);
     if fn_addr == 0 {
@@ -417,7 +433,10 @@ pub fn pert_thread_spawn_v(name: str, nargs: i64, argv: i64) -> i64 {
         return -1;
     }
     pe_thr_make(idx);
-    var block: i64 = pe_zeroed(14);
+    // CN74: [13] 1 for these threads (a panic ends only the thread), [14] 1
+    // once it ended by a panic, [15] the panic's message
+    var block: i64 = pe_zeroed(16);
+    pe_store(block + 104, 1);
     pe_store(block, fn_addr);
     pe_store(block + 8, nargs);
     var i: i64 = 0;
@@ -444,9 +463,22 @@ pub fn pert_thread_main(block: i64) -> i64 {
     // task, entered here too, runs on a thread already registered)
     if pe_load(block + 96) == 0 {
         pe_pf_thread_start(pe_load(block));
+        if pert_tls_thr != 0 && pe_load(block + 104) == 1 {
+            pe_k_tls_set(pert_tls_thr - 1, block);
+        }
     }
     var result: i64 = nat_call_fn(pe_load(block), pe_load(block + 8), block + 16);
     pe_store(block + 88, result);
+    pe_thread_finish(block);
+    return result;
+}
+
+/// The end of a thread or a task, returned or panicked (CN74): a task does
+/// not come back from it.
+fn pe_thread_finish(block: i64) {
+    // Ordinary returns already unwind in lowered code; this also covers a
+    // panic or an early runtime exit that jumped straight to the boundary.
+    pert_region_word(9, 0);
     // A returning caller releases any async children it did not await. On a
     // plain OS thread, release and free its queue before the allocator chunk
     // goes back to the pool; task workers keep their TLS for the next task.
@@ -469,7 +501,6 @@ pub fn pert_thread_main(block: i64) -> i64 {
     if pe_load(block + 96) != 0 {
         pe_co_leave_as(2);
     }
-    return result;
 }
 
 // ─── Task contexts (competitive RT9) ─────────────────────
@@ -490,6 +521,10 @@ pub fn pert_thread_main(block: i64) -> i64 {
 var pert_stk_lock: i64 = 0;  // SRWLOCK of the stack cache
 var pert_stk_free: i64 = 0;  // cached stack bases
 var pert_stk_n: i64 = 0;
+// FC74: one process-wide size, changeable before the first task so cached
+// stacks always have the same reservation. The interpreter asks for 256 MB.
+var pert_stk_size: i64 = 1048576;
+var pert_stk_requested: i64 = 0;
 
 /// The context of the running thread's own stack. It has a fifth word: [4]
 /// the task that last left to it (pe_co_leave_as), which is not always the
@@ -535,11 +570,11 @@ fn pe_ctx_stack() -> i64 {
     if base != 0 {
         return base;
     }
-    base = pe_k_valloc(0, 1048576, 0x2000, 4);  // MEM_RESERVE
+    base = pe_k_valloc(0, pert_stk_size, 0x2000, 4);  // MEM_RESERVE
     if base == 0 {
         return 0;
     }
-    var top: i64 = base + 1048576;
+    var top: i64 = base + pert_stk_size;
     if pe_k_valloc(top - 16384, 16384, 0x1000, 4) == 0 {  // MEM_COMMIT
         pe_k_vfree(base, 0, 0x8000);
         return 0;
@@ -555,7 +590,7 @@ fn pe_ctx_new(entry: i64, arg: i64) -> i64 {
     if base == 0 {
         return 0;
     }
-    var top: i64 = base + 1048576;
+    var top: i64 = base + pert_stk_size;
     var s: i64 = top - 256;
     var i: i64 = 0;
     while i < 32 {
@@ -610,7 +645,8 @@ fn pe_ctx_free(ctx: i64) {
 // (set while it waits); [34] the next task of the list it is parked on (a
 // channel's or a mutex's, "Parked tasks" below), [35] the `spawn scope`
 // record it counts in (0: none, BG196), [36] its innermost open scope,
-// [37] the next async child deferred on the same caller thread.
+// [37] the next async child deferred on the same caller thread; (CN74) [38] 1
+// once it ended by a panic, [39] that panic's message.
 // [24] exists because two threads can requeue a task: its worker when it
 // yields runnable, the poller/pool when its wait ends. A yielded task leaves
 // with [24] = 0 and only its worker requeues it; a blocked task leaves with
@@ -656,6 +692,7 @@ var pert_live: i64 = 0;  // *i64 — unfinished task count
 var pert_offq: i64 = 0;  // *i64 — tasks made but not yet queued or entered
 var pert_idle: i64 = 0;  // *i64 — workers parked on wq
 var pert_nworkers: i64 = 0;
+var pert_co_requested_workers: i64 = 0;  // FC74, before scheduler bring-up
 var pert_started: i64 = 0;  // *i64 — CAS-guarded one-time init
 var pert_co_deadlocked: i64 = 0;
 var pert_parked: i64 = 0;  // *i64 — tasks parked on a channel, mutex or scope
@@ -1260,12 +1297,43 @@ fn pe_tc_name(h: i64, name: i64) {
     pe_cr_put(h, pe_tc_cell, name, n);
 }
 
-/// `task chain: ...` on stderr when a task is running; nothing otherwise.
-pub fn pert_task_chain() {
-    var c: i64 = pe_co_cur();
-    if c == 0 {
+/// CN74 (proposal 0012): the last step of p_panic. In a task or a `spawn`
+/// thread it does not return: the panic (`msg`) is recorded, the task or
+/// thread ends as one that returned does and the program goes on. A CPU fault
+/// (`fault` 1) still ends the program.
+pub fn pert_task_chain(msg: i64, fault: i64) {
+    var task: i64 = pe_co_cur();
+    if task == 0 {
+        if fault != 0 || pert_tls_thr == 0 {
+            return;
+        }
+        var thr: i64 = pe_k_tls_get(pert_tls_thr - 1);
+        if thr != 0 {
+            pert_region_word(2, 0);
+            val saved_msg: i64 = p_str_from_ptr(msg) as i64;
+            pert_region_word(9, 0);
+            pe_store(thr + 120, saved_msg);
+            pe_store(thr + 112, 1);
+            pe_thread_finish(thr);
+            pe_k_exit_thread(1);
+        }
         return;
     }
+    pe_task_chain_print(task);
+    if fault != 0 {
+        return;
+    }
+    pert_region_word(2, 0);
+    val saved_msg: i64 = p_str_from_ptr(msg) as i64;
+    pert_region_word(9, 0);
+    pe_store(task + 312, saved_msg);
+    pe_store(task + 304, 1);
+    pe_thread_finish(task);
+}
+
+/// `task chain: ...` on stderr, from `task`.
+fn pe_task_chain_print(task: i64) {
+    var c: i64 = task;
     if pe_tc_cell == 0 {
         pe_tc_cell = pe_zeroed(1);
     }
@@ -1316,7 +1384,7 @@ fn pe_co_new_block(name: str, nargs: i64, argv: i64) -> i64 {
         p_panic("task: no such function");
     }
     pe_co_ensure();
-    var block: i64 = pe_zeroed(38);
+    var block: i64 = pe_zeroed(40);
     pe_store(block, fn_addr);
     pe_store(block + 8, nargs);
     // CA9: its name and the task that started it, for a panic's task chain
@@ -1400,6 +1468,7 @@ fn pe_co_ensure() {
     pert_tls_wid = pe_k_tls_alloc();
     pert_tls_defer = pe_k_tls_alloc();
     pert_tls_async_enter = pe_k_tls_alloc();
+    pert_region_init();
     pert_stk_lock = pe_zeroed(1);
     pe_k_lock_init(pert_stk_lock);
     pert_stk_free = pe_zeroed(256);
@@ -1450,6 +1519,11 @@ fn pe_co_ensure() {
         if wn >= 1 && wn <= 16 {
             n = wn;
         }
+    }
+    // FC74: fid run's interpreter shares state on one native worker. This
+    // explicit pre-init request takes precedence over the environment default.
+    if pert_co_requested_workers >= 1 && pert_co_requested_workers <= 16 {
+        n = pert_co_requested_workers;
     }
     // RL17: one worker, so the order tasks run in is the seed's choice
     if pe_rnd_enabled() {
@@ -2386,16 +2460,48 @@ pub fn pert_pool_main(id: i64) -> i64 {
     return 0;
 }
 
-/// LG11: the C runtime's `extern "C" fn p_co_stack(bytes) -> i64` (the
-/// stack of the tasks started from now on; also asked as
-/// p_thread_spawn("__p_co_stack", 1, bytes)). Here a task's stack has one
-/// size and tasks run on several workers at once: -2, nothing changes
-/// (fid run's interpreter then runs each task to its end when it starts).
+/// FC74: p_thread_spawn("__p_co_workers", 1, n). Before bring-up, request n
+/// workers; afterwards report the actual count so the interpreter can reject
+/// a multiworker scheduler whose tasks cannot share its state.
+pub fn pert_c_p_co_workers(n: i64) -> i64 {
+    if n < 1 || n > 16 {
+        return -1;
+    }
+    if pert_started != 0 {
+        return pert_nworkers;
+    }
+    pert_co_requested_workers = n;
+    return n;
+}
+
+/// FC74/LG11: accept task-stack switching only with one worker. The requested
+/// size applies before the first task (the interpreter needs 256 MB); a later
+/// different size would invalidate the stack cache and is therefore rejected.
 pub fn pert_c_p_co_stack(bytes: i64) -> i64 {
     if bytes < 0 {
         return -2;
     }
-    return -2;
+    pe_co_ensure();
+    if pert_nworkers != 1 {
+        return -2;
+    }
+    if pert_co_count != 0 || pert_stk_n != 0 {
+        if bytes == 0 || bytes == pert_stk_requested {
+            return pert_stk_requested;
+        }
+        return -2;
+    }
+    var was: i64 = pert_stk_requested;
+    pert_stk_requested = bytes;
+    if bytes == 0 {
+        pert_stk_size = 1048576;
+    } else {
+        pert_stk_size = (bytes + 65535) & -65536;
+        if pert_stk_size < 65536 {
+            pert_stk_size = 65536;
+        }
+    }
+    return was;
 }
 
 pub fn pert_co_go(name: str, arg: i64) -> i64 {
@@ -2541,6 +2647,7 @@ fn pe_co_await(f: i64) -> i64 {
             }
             pe_co_sleep_plain(1);
         }
+        pe_co_repanic(c);
         return pe_load(c + 88);
     }
     while pe_load(c + 80) == 0 {
@@ -2559,7 +2666,26 @@ fn pe_co_await(f: i64) -> i64 {
             pe_k_unlock(pert_done);
         }
     }
+    pe_co_repanic(c);
     return pe_load(c + 88);
+}
+
+/// CN74: an await of a task that panicked panics with its message, one hop
+/// at a time.
+fn pe_co_repanic(c: i64) {
+    if pe_load(c + 304) != 0 {
+        p_panic(pe_load(c + 312) as str);
+    }
+}
+
+/// CN74: the same for a `spawn` thread: join it, then panic if it did.
+fn pe_join_await(idx: i64) -> i64 {
+    var r: i64 = pe_join(idx);
+    var s: i64 = pe_thr_slot(idx);
+    if s != 0 && pe_load(s + 8) != 0 && pe_load(pe_load(s + 8) + 112) != 0 {
+        p_panic(pe_load(pe_load(s + 8) + 120) as str);
+    }
+    return r;
 }
 
 fn pe_is_co_future(f: i64) -> bool {
@@ -2939,12 +3065,32 @@ fn pe_co_blocked() -> bool {
 }
 
 pub fn pert_co_accept(fd: i64) -> i64 {
-    pert_co_wait_fd(fd, 0, -1);
-    var c: i64 = pe_w_accept(fd, 0, 0);
-    if c != -1 {
-        pe_co_nonblock(c);
+    // Accept first: a connection may already be queued, and registering an
+    // AFD poll before consuming it can leave that task asleep indefinitely.
+    // Keep the listener nonblocking so the empty-queue case cannot stall a
+    // scheduler worker, then retry after each readiness notification.
+    pe_co_nonblock(fd);
+    while true {
+        var c: i64 = pe_w_accept(fd, 0, 0);
+        if c != -1 {
+            pe_co_nonblock(c);
+            return c;
+        }
+        if !pe_co_blocked() {
+            return -1;
+        }
+        // A connection can arrive between the empty accept and registration
+        // of the readiness wait. Re-poll in bounded slices as well as after
+        // notifications: this closes that startup race on the native Windows
+        // poller. A cancelled task still leaves promptly.
+        if pert_co_wait_fd(fd, 0, 100) == 0 {
+            val tok: i64 = pert_task_token();
+            if tok != 0 && pe_tok_cancelled(tok) {
+                return -1;
+            }
+        }
     }
-    return c;
+    return -1;
 }
 
 pub fn pert_co_connect(host: str, port: i64) -> i64 {
@@ -3013,6 +3159,22 @@ pub fn pert_co_detach(t: i64) {
         return;
     }
     pe_co_request_reap(t, 1);
+}
+
+/// CN74: whether the task ended by a panic (stdlib/task.fd task_panicked).
+pub fn pert_task_panicked(t: i64) -> i64 {
+    if t < 0 {
+        var idx: i64 = pe_task_index(t);
+        if idx < 0 || !pe_task_done(idx) {
+            return 0;
+        }
+        return pe_load(pe_load(pe_thr_slot(idx) + 8) + 112);
+    }
+    var c: i64 = t & 0xFFFFFFFFFFFF;
+    if c == 0 || pe_load(c + 80) == 0 {
+        return 0;
+    }
+    return pe_load(c + 304);
 }
 
 pub fn pert_co_done(t: i64) -> i64 {
@@ -3102,7 +3264,7 @@ pub fn pert_future_poll(f: i64) -> i64 {
     if idx < 0 {
         return 0;
     }
-    return pe_join(idx);
+    return pe_join_await(idx);
 }
 
 pub fn pert_task_poll(f: i64) -> i64 {
@@ -3140,7 +3302,7 @@ pub fn pert_task_poll_nonblocking(f: i64) -> i64 {
     if !pe_task_done(idx) {
         return pe_pending();
     }
-    return pe_join(idx);
+    return pe_join_await(idx);
 }
 
 pub fn pert_executor_new() -> i64 {
@@ -3608,6 +3770,8 @@ extern "C" {
 }
 
 extern "C" link "kernel32.dll" {
+    // CN74: a panicked `spawn` thread ends here
+    fn ExitThread as pe_k_exit_thread(code: i64);
     fn CopyFileA as pe_zc_copy(src: str, dst: str, fail_if_exists: i64) -> i32;
     fn GetFileSizeEx as pe_zc_size_ex(h: i64, out: i64) -> i32;
     fn GetFileInformationByHandle as pe_zc_info(h: i64, out: i64) -> i32;

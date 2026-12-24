@@ -1,0 +1,1826 @@
+// stdlib/linux_runtime/ios.fd — the shared runtime over public iOS libSystem.
+// XT79: no private __ulock and no fork/execve. Futex waits use a small table
+// of pthread condition variables; process creation fails with ENOSYS.
+//
+// `fid emit --target aarch64-macos|x86_64-macos` (compiler/nat_ir.fd,
+// nat_generate_macho): the machine layer's code in a Mach-O, the Linux
+// runtime of this directory unchanged over it. Its system calls
+// (nat_syscall) come here, to pe_mac_syscall, which does each by calling a
+// libSystem function through nat_mac_call(k, ...): k is the import's index
+// in ng_mac_imports (the PE_M_* constants below, in the same order).
+// macOS kernel syscall numbers are private, so everything goes through
+// libSystem. Merged only for the macOS targets.
+//
+// struct stat differs from Linux: pe_mac_stat fills the Linux layout the
+// shared runtime (sys.fd) reads, as win.fd does. Threads are pthreads;
+// the thread pointer is a pthread key; futexes are __ulock_wait/wake.
+
+extern "C" {
+    fn nat_mac_call(k: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64;
+    fn nat_mac_thread_tramp() -> i64;
+    fn nat_os() -> i64;
+    fn nat_arch() -> i64;
+}
+
+// The imports (compiler/nat_ir.fd ng_mac_imports): keep the same order.
+const PE_M_WRITE: i64 = 0;
+const PE_M_READ: i64 = 1;
+const PE_M_CLOSE: i64 = 2;
+const PE_M_EXIT: i64 = 3;
+const PE_M_MMAP: i64 = 4;
+const PE_M_MUNMAP: i64 = 5;
+const PE_M_MPROTECT: i64 = 6;
+const PE_M_OPEN: i64 = 7;
+const PE_M_LSEEK: i64 = 8;
+const PE_M_FSTATAT: i64 = 9;
+const PE_M_CLOCK_GETTIME: i64 = 10;
+const PE_M_NANOSLEEP: i64 = 11;
+const PE_M_SCHED_YIELD: i64 = 12;
+const PE_M_GETPID: i64 = 13;
+const PE_M_ARC4RANDOM: i64 = 14;
+const PE_M_PTHREAD_CREATE: i64 = 15;
+const PE_M_PTHREAD_JOIN: i64 = 16;
+const PE_M_PTHREAD_SELF: i64 = 17;
+const PE_M_KEY_CREATE: i64 = 18;
+const PE_M_GETSPECIFIC: i64 = 19;
+const PE_M_SETSPECIFIC: i64 = 20;
+const PE_M_COND_WAIT: i64 = 21;
+const PE_M_COND_BROADCAST: i64 = 22;
+const PE_M_SIGACTION: i64 = 23;
+const PE_M_SYSCTLBYNAME: i64 = 24;
+const PE_M_UNLINKAT: i64 = 25;
+const PE_M_MKDIRAT: i64 = 26;
+const PE_M_RENAMEAT: i64 = 27;
+const PE_M_GETDIRENTRIES: i64 = 28;
+const PE_M_FTRUNCATE: i64 = 29;
+const PE_M_KILL: i64 = 30;
+const PE_M_SIGALTSTACK: i64 = 31;
+const PE_M_PTHREAD_ATTR_INIT: i64 = 32;
+const PE_M_PTHREAD_ATTR_SETSTACKSIZE: i64 = 33;  // _pthread_attr_setstacksize
+const PE_M_PTHREAD_ATTR_SETDETACH: i64 = 34;
+const PE_M_ABORT: i64 = 35;
+const PE_M_ERROR: i64 = 36;  // __error(): the thread's errno
+const PE_M_FDOPENDIR: i64 = 37;
+const PE_M_READDIR: i64 = 38;
+const PE_M_TELLDIR: i64 = 39;
+const PE_M_SEEKDIR: i64 = 40;
+const PE_M_CLOSEDIR: i64 = 41;
+const PE_M_DUP: i64 = 42;
+const PE_M_SOCKET: i64 = 43;
+const PE_M_BIND: i64 = 44;
+const PE_M_LISTEN: i64 = 45;
+const PE_M_ACCEPT: i64 = 46;
+const PE_M_CONNECT: i64 = 47;
+const PE_M_SENDTO: i64 = 48;
+const PE_M_RECVFROM: i64 = 49;
+const PE_M_SETSOCKOPT: i64 = 50;
+const PE_M_GETSOCKOPT: i64 = 51;
+const PE_M_POLL: i64 = 52;
+const PE_M_FCNTL: i64 = 53;
+const PE_M_FORK: i64 = 54;
+const PE_M_EXECVE: i64 = 55;
+const PE_M_WAIT4: i64 = 56;
+const PE_M_SETITIMER: i64 = 57;
+const PE_M__EXIT: i64 = 58;  // _exit(): a forked child that could not exec
+const PE_M_GETPPID: i64 = 59;
+const PE_M_GETUID: i64 = 60;
+const PE_M_GETGID: i64 = 61;
+const PE_M_KQUEUE: i64 = 62;
+const PE_M_KEVENT: i64 = 63;
+const PE_M_PIPE: i64 = 64;
+const PE_M_COND_INIT: i64 = 65;
+const PE_M_MUTEX_INIT: i64 = 66;
+const PE_M_MUTEX_LOCK: i64 = 67;
+const PE_M_MUTEX_UNLOCK: i64 = 68;
+const PE_M_COND_TIMEDWAIT: i64 = 69;
+
+fn pe_m(k: i64, a: i64, b: i64, c: i64) -> i64 {
+    return nat_mac_call(k, a, b, c, 0, 0, 0);
+}
+
+/// Linux's AT_FDCWD is -100; libSystem's is -2. Other directory descriptors
+/// are process descriptors on both sides and pass through unchanged.
+fn pe_mac_dirfd(fd: i64) -> i64 {
+    if fd == 0 - 100 {
+        return 0 - 2;
+    }
+    return fd;
+}
+
+/// libc's int -1 can be zero-extended by the eax/w0 result write. Recognize
+/// that word as an error too; pointer and 64-bit results keep their full value.
+fn pe_mac_is_error(r: i64) -> bool {
+    return r == 0 - 1 || r == 4294967295;
+}
+
+var pe_mac_top: i64 = 0;  // the start block (nat_start_sp reads it)
+var pe_mac_info: i64 = 0;  // the siginfo handed to pe_on_signal
+var pe_mac_tls_key: i64 = 0;  // *i64: the pthread key for the thread block
+var pe_mac_key_ready: bool = false;
+var pe_mac_key_val: i64 = 0;  // XT5: the key itself, once made
+var pe_mac_forked: bool = false;  // in a child of fork(): exit with _exit
+var pe_mac_stack_top: i64 = 0;  // XT6: the main thread's frame at the start
+
+// ─── Start ──────────────────────────────────────────────────────────────
+
+/// Build the Linux-style start block (argc, argv, 0, envp, 0, 0) the shared
+/// runtime reads at nat_start_sp, from the argc/argv/envp the Mach-O entry
+/// received. Returns the block.
+pub fn pe_mac_start(argc: i64, argv: i64, envp: i64) -> i64 {
+    var nenv: i64 = 0;
+    if envp != 0 {
+        while pe_ld(envp + nenv * 8) != 0 {
+            nenv = nenv + 1;
+        }
+    }
+    var words: i64 = 1 + argc + 1 + nenv + 3;
+    var block: i64 = pert_malloc(words * 8);
+    pe_st(block, argc);
+    var w: i64 = block + 8;
+    var i: i64 = 0;
+    while i < argc {
+        pe_st(w, pe_ld(argv + i * 8));
+        w = w + 8;
+        i = i + 1;
+    }
+    pe_st(w, 0);
+    w = w + 8;
+    i = 0;
+    while i < nenv {
+        pe_st(w, pe_ld(envp + i * 8));
+        w = w + 8;
+        i = i + 1;
+    }
+    pe_st(w, 0);
+    pe_st(w + 8, 0);
+    pe_st(w + 16, 0);
+    pe_mac_info = pert_malloc(128);
+    pe_zero(pe_mac_info, 128);
+    pe_mac_top = block;
+    // XT6: the main thread's stack near its top (the Mach-O entry calls this
+    // first, on the stack dyld gave main); nat_start_sp is the heap block
+    // above, so pe_on_signal's main-stack window cannot use it here
+    pe_mac_stack_top = nat_frame_fp();
+    // XT5: the thread pointer's key now, while only this thread runs
+    pe_mac_key();
+    pe_ios_futex_init();
+    return block;
+}
+
+// ─── Thread pointer: a pthread key ──────────────────────────────────────
+// XT5. On Linux the thread pointer is a register (fs base on x86-64, set
+// by arch_prctl or clone's tls; TPIDR_EL0 on AArch64) and holds the
+// thread's block (base.fd pe_tls: [0] its task, [32] its TLS key table,
+// whose word 0 is the open `spawn scope` and word 64 the `@thread_local`
+// table, [88] its heap, ...). Neither works on macOS: arm64 user code may
+// not rely on TPIDR_EL0 (TPIDRRO_EL0, read-only, is libSystem's TSD) and
+// x86-64's gs base is libSystem's, fs not settable. nat_ir does not emit a
+// thread-pointer access of its own on macOS: its nat_tls_get / nat_tls_set
+// primitives (ng_gen_primitives_mac) call nat_tls_get_mac /
+// nat_tls_set_mac, and every runtime use goes through those. So the block
+// is the value of one pthread key: pthread_getspecific is a load from the
+// TSD libSystem keeps in TPIDRRO_EL0 / gs, safe in a signal handler too.
+// The key is made in pe_mac_start, before anything reads it and before a
+// second thread can exist; a thread the runtime did not start reads 0 and
+// gets a block at its first allocation (base.fd pe_heap_attach).
+
+/// The pthread key of the thread pointer (pthread_key_t: 8 bytes on both
+/// arches), made the first time (pe_mac_start). No destructor: a thread's
+/// block is the shared runtime's to free.
+fn pe_mac_key() -> i64 {
+    if !pe_mac_key_ready {
+        pe_mac_tls_key = pert_malloc(8);
+        pe_st(pe_mac_tls_key, 0);
+        if pe_m(PE_M_KEY_CREATE, pe_mac_tls_key, 0, 0) != 0 {
+            // (no panic: printing it reads the thread pointer)
+            pe_write_all(2, "Panic: pthread_key_create failed\n" as i64, 33);
+            pe_m(PE_M_ABORT, 0, 0, 0);
+        }
+        pe_mac_key_val = pe_ld(pe_mac_tls_key);
+        pe_mac_key_ready = true;
+    }
+    return pe_mac_key_val;
+}
+
+pub fn nat_tls_get_mac() -> i64 {
+    return pe_m(PE_M_GETSPECIFIC, pe_mac_key(), 0, 0);
+}
+
+pub fn nat_tls_set_mac(v: i64) {
+    pe_m(PE_M_SETSPECIFIC, pe_mac_key(), v, 0);
+}
+
+// ─── Threads: pthreads ──────────────────────────────────────────────────
+
+/// nat_clone_thread: entry(env 0, arg) on a new pthread with the thread
+/// block tls; *ctid cleared (and woken) when it is done. The stack the
+/// shared runtime made (stack_top) is not used — pthreads have their own,
+/// which a thread still runs on after it cleared *ctid (pthread_exit), so
+/// the runtime's, freed at the join, could not be it. XT5: the pthread is
+/// detached (nothing joins it: the runtime waits on *ctid, and a joinable
+/// thread nobody joins keeps its pthread_t) and gets the stack size of a
+/// Linux thread (conc.fd PE_THREAD_STACK, 8 MB; a pthread's default is 512
+/// KB). Its block is its thread pointer from its first instruction of
+/// Fides code on (pe_mac_thread_main), as clone's tls is on Linux.
+pub fn pe_mac_clone(entry: i64, arg: i64, stack_top: i64, ctid: i64, tls: i64) -> i64 {
+    var p: i64 = pert_malloc(32);
+    pe_st(p, entry);
+    pe_st(p + 8, arg);
+    pe_st(p + 16, ctid);
+    pe_st(p + 24, tls);
+    var th: i64 = pert_malloc(8);
+    pe_st(th, 0);
+    var attr: i64 = pe_mac_thread_attr();
+    // pthread_create(&thread, attr, tramp, p)
+    var r: i64 = nat_mac_call(PE_M_PTHREAD_CREATE, th, attr, nat_mac_thread_tramp(), p, 0, 0);
+    if r != 0 && attr != 0 {
+        // the attributes refused: the defaults (joinable, 512 KB)
+        r = nat_mac_call(PE_M_PTHREAD_CREATE, th, 0, nat_mac_thread_tramp(), p, 0, 0);
+    }
+    if attr != 0 {
+        // pthread_create copied them; pthread_attr_destroy only clears them
+        pert_free(attr);
+    }
+    pert_free(th);
+    if r != 0 {
+        pert_free(p);
+        return 0 - 11;
+    }
+    // pe_spawn_os initialized *ctid before pthread_create. The child may
+    // already have finished and cleared it; never resurrect it in the parent.
+    return 1;
+}
+
+/// The attributes of a runtime thread (pthread_attr_t: 64 bytes on both
+/// arches): detached, PE_THREAD_STACK bytes of stack. 0 when
+/// pthread_attr_init fails; a setting that fails is left at its default.
+fn pe_mac_thread_attr() -> i64 {
+    var attr: i64 = pert_malloc(64);
+    pe_zero(attr, 64);
+    if pe_m(PE_M_PTHREAD_ATTR_INIT, attr, 0, 0) != 0 {
+        pert_free(attr);
+        return 0;
+    }
+    pe_m(PE_M_PTHREAD_ATTR_SETSTACKSIZE, attr, PE_THREAD_STACK, 0);
+    // PTHREAD_CREATE_DETACHED = 2 on Darwin
+    pe_m(PE_M_PTHREAD_ATTR_SETDETACH, attr, 2, 0);
+    return attr;
+}
+
+/// A thread's first function (nat_mac_thread_tramp): never returns normally.
+/// XT5: the thread pointer is set before anything else of the runtime
+/// runs on this thread (a pthread's key starts at 0).
+pub fn pe_mac_thread_main(p: i64) -> i64 {
+    var entry: i64 = pe_ld(p);
+    var ctid: i64 = pe_ld(p + 16);
+    nat_tls_set_mac(pe_ld(p + 24));
+    var argv: i64 = pert_malloc(64);
+    pe_zero(argv, 64);
+    pe_st(argv, pe_ld(p + 8));
+    pert_free(p);
+    nat_call_fn(entry, 1, argv);
+    pert_free(argv);
+    // RT8: its lists to the pool, its heap abandoned for the frees of its
+    // blocks still in use and the next thread (base.fd), after its last free
+    pe_heap_thread_end();
+    nat_atomic_store(ctid, 0);
+    pe_ios_wake(ctid);
+    return 0;
+}
+
+// ─── Memory ─────────────────────────────────────────────────────────────
+
+fn pe_mac_mmap(n: i64) -> i64 {
+    // mmap(0, n, PROT_READ|WRITE, MAP_PRIVATE|MAP_ANON, -1, 0); macOS
+    // MAP_ANON = 0x1000, MAP_PRIVATE = 0x2
+    var a: i64 = nat_mac_call(PE_M_MMAP, 0, n, 3, 0x1002, 0 - 1, 0);
+    // MAP_FAILED: -ENOMEM, as the Linux call gives (base.fd pe_mmap reports
+    // it as out of memory)
+    if a == 0 - 1 {
+        return 0 - 12;
+    }
+    return a;
+}
+
+fn pe_mac_mprotect(addr: i64, len: i64, prot: i64) -> i64 {
+    if pe_mac_is_error(pe_m(PE_M_MPROTECT, addr, len, prot)) {
+        return 0 - 22;
+    }
+    return 0;
+}
+
+// ─── Files ──────────────────────────────────────────────────────────────
+
+/// Fill the Linux struct stat the shared runtime reads from a macOS
+/// fstatat into a temporary. macOS `struct stat`: st_dev at 0 (u32),
+/// st_ino at 8 (u64), st_mode at 4 (u16), st_size at 96 (off_t), st_mtime
+/// (timespec) at 48. The shared runtime reads st_mode at 16 (generic) or 24
+/// (x86-64), st_size at 48, st_mtime at 88. It also compares st_dev/st_ino
+/// to protect a file copied onto itself from truncation.
+/// Keep the directory descriptor: relative paths are relative to it, not
+/// always to the process's cwd. Linux AT_SYMLINK_NOFOLLOW is 0x100, Darwin's
+/// is 0x20; no other Linux newfstatat flag has a Darwin equivalent here.
+fn pe_mac_stat(dirfd: i64, path: i64, st: i64, flags: i64) -> i64 {
+    var mf: i64 = 0;
+    if (flags & 0x100) != 0 {
+        mf = 0x20;
+    }
+    if (flags & (0 - 257)) != 0 {
+        return 0 - 22;
+    }  // EINVAL
+    var buf: i64 = pert_malloc(160);
+    pe_zero(buf, 160);
+    var r: i64 = nat_mac_call(PE_M_FSTATAT, pe_mac_dirfd(dirfd), path, buf, mf, 0, 0);
+    if pe_mac_is_error(r) {
+        var err: i64 = pe_mac_errno_ret(r);
+        pert_free(buf);
+        return err;
+    }
+    var mode: i64 = pe_ld(buf + 4) & 0xFFFF;
+    var size: i64 = pe_ld(buf + 96);
+    var mtime: i64 = pe_ld(buf + 48);
+    var mtime_ns: i64 = pe_ld(buf + 56);
+    pe_zero(st, 144);
+    var mode_at: i64 = 16;
+    if nat_arch() == 3 {
+        mode_at = 24;
+    }
+    pe_st(st, pe_ld(buf) & 0xFFFFFFFF);
+    pe_st(st + 8, pe_ld(buf + 8));
+    pe_st(st + mode_at, mode);
+    pe_st(st + 48, size);
+    pe_st(st + 88, mtime);
+    pe_st(st + 96, mtime_ns);
+    pert_free(buf);
+    return 0;
+}
+
+/// Linux open flags -> macOS (the access mode, bits 0-1, is the same).
+/// Linux: CREAT 0x40, EXCL 0x80, TRUNC 0x200, APPEND 0x400, NONBLOCK 0x800,
+/// DIRECTORY 0x4000 (generic) / 0x10000 (x86-64), CLOEXEC 0x80000.
+/// macOS: NONBLOCK 0x4, APPEND 0x8, CREAT 0x200, TRUNC 0x400, EXCL 0x800,
+/// DIRECTORY 0x100000, CLOEXEC 0x1000000.
+fn pe_mac_oflags(f: i64) -> i64 {
+    var m: i64 = f & 3;
+    if (f & 0x40) != 0 {
+        m = m | 0x200;
+    }
+    if (f & 0x80) != 0 {
+        m = m | 0x800;
+    }
+    if (f & 0x200) != 0 {
+        m = m | 0x400;
+    }
+    if (f & 0x400) != 0 {
+        m = m | 0x8;
+    }
+    if (f & 0x800) != 0 {
+        m = m | 0x4;
+    }
+    var dir_bit: i64 = 0x4000;
+    if nat_arch() == 3 {
+        dir_bit = 0x10000;
+    }  // x86-64: 0x4000 is O_DIRECT
+    if (f & dir_bit) != 0 {
+        m = m | 0x100000;
+    }
+    if (f & 0x80000) != 0 {
+        m = m | 0x1000000;
+    }
+    return m;
+}
+
+/// The Linux number of macOS errno `e` (1-34 are the same but EDEADLK).
+fn pe_mac_errno_linux(e: i64) -> i64 {
+    if e == 11 {
+        return 35;
+    }  // EDEADLK
+    if e >= 1 && e <= 34 {
+        return e;
+    }
+    if e == 35 {
+        return 11;
+    }  // EAGAIN
+    if e == 36 {
+        return 115;
+    }  // EINPROGRESS
+    if e == 37 {
+        return 114;
+    }  // EALREADY
+    if e == 38 {
+        return 88;
+    }  // ENOTSOCK
+    if e == 48 {
+        return 98;
+    }  // EADDRINUSE
+    if e == 49 {
+        return 99;
+    }  // EADDRNOTAVAIL
+    if e == 54 {
+        return 104;
+    }  // ECONNRESET
+    if e == 57 {
+        return 107;
+    }  // ENOTCONN
+    if e == 60 {
+        return 110;
+    }  // ETIMEDOUT
+    if e == 61 {
+        return 111;
+    }  // ECONNREFUSED
+    if e == 62 {
+        return 40;
+    }  // ELOOP
+    if e == 63 {
+        return 36;
+    }  // ENAMETOOLONG
+    if e == 66 {
+        return 39;
+    }  // ENOTEMPTY
+    if e == 78 {
+        return 38;
+    }  // ENOSYS
+    return 5;  // EIO
+}
+
+fn pe_mac_errno_ret(r: i64) -> i64 {
+    // libc returns -1 and sets errno (__error() is its address); the shared
+    // runtime expects the negative Linux number, as the kernel returns it
+    if pe_mac_is_error(r) {
+        var ep: i64 = pe_m(PE_M_ERROR, 0, 0, 0);
+        var e: i64 = 5;
+        if ep != 0 {
+            e = pe_ld(ep) & 0xFFFFFFFF;
+        }
+        return 0 - pe_mac_errno_linux(e);
+    }
+    return r;
+}
+
+// ─── Directories: getdents64 over fdopendir/readdir ────────────────────
+// A Linux `struct linux_dirent64` is { ino u64, off i64, reclen u16, type
+// u8, name NUL }; macOS's 64-bit-inode `struct dirent` is { ino u64,
+// seekoff u64, reclen u16, namlen u16, type u8, name[1024] }. Each fd being
+// listed keeps a DIR* (opened on a dup, so closedir does not close the
+// runtime's fd); 64 at a time.
+
+var pe_mac_dirs: i64 = 0;  // 64 x { fd + 1, DIR* }
+
+fn pe_mac_dir_for(fd: i64) -> i64 {
+    if pe_mac_dirs == 0 {
+        pe_mac_dirs = pert_malloc(64 * 16);
+        pe_zero(pe_mac_dirs, 64 * 16);
+    }
+    var i: i64 = 0;
+    while i < 64 {
+        if pe_ld(pe_mac_dirs + i * 16) == fd + 1 {
+            return pe_ld(pe_mac_dirs + i * 16 + 8);
+        }
+        i = i + 1;
+    }
+    var d2: i64 = pe_m(PE_M_DUP, fd, 0, 0);
+    if d2 < 0 {
+        return 0;
+    }
+    var dirp: i64 = pe_m(PE_M_FDOPENDIR, d2, 0, 0);
+    if dirp == 0 {
+        pe_m(PE_M_CLOSE, d2, 0, 0);
+        return 0;
+    }
+    i = 0;
+    while i < 64 {
+        if pe_ld(pe_mac_dirs + i * 16) == 0 {
+            pe_st(pe_mac_dirs + i * 16, fd + 1);
+            pe_st(pe_mac_dirs + i * 16 + 8, dirp);
+            return dirp;
+        }
+        i = i + 1;
+    }
+    pe_m(PE_M_CLOSEDIR, dirp, 0, 0);
+    return 0;
+}
+
+fn pe_mac_dir_close(fd: i64) {
+    if pe_mac_dirs == 0 {
+        return;
+    }
+    var i: i64 = 0;
+    while i < 64 {
+        if pe_ld(pe_mac_dirs + i * 16) == fd + 1 {
+            pe_m(PE_M_CLOSEDIR, pe_ld(pe_mac_dirs + i * 16 + 8), 0, 0);
+            pe_st(pe_mac_dirs + i * 16, 0);
+            pe_st(pe_mac_dirs + i * 16 + 8, 0);
+            return;
+        }
+        i = i + 1;
+    }
+}
+
+fn pe_mac_getdents(fd: i64, buf: i64, count: i64) -> i64 {
+    var dirp: i64 = pe_mac_dir_for(fd);
+    if dirp == 0 {
+        return 0 - 9;
+    }  // EBADF
+    var used: i64 = 0;
+    while true {
+        var pos: i64 = pe_m(PE_M_TELLDIR, dirp, 0, 0);
+        var ent: i64 = pe_m(PE_M_READDIR, dirp, 0, 0);
+        if ent == 0 {
+            return used;
+        }
+        var namlen: i64 = pe_ldb(ent + 18) | (pe_ldb(ent + 19) << 8);
+        var rl: i64 = (19 + namlen + 1 + 7) & (0 - 8);
+        if used + rl > count {
+            pe_m(PE_M_SEEKDIR, dirp, pos, 0);
+            if used == 0 {
+                return 0 - 22;
+            }  // EINVAL: buffer too small
+            return used;
+        }
+        var o: i64 = buf + used;
+        pe_zero(o, rl);
+        pe_st(o, pe_ld(ent));
+        pe_st(o + 8, used + rl);
+        pe_stb(o + 16, rl & 255);
+        pe_stb(o + 17, (rl >> 8) & 255);
+        pe_stb(o + 18, pe_ldb(ent + 20));
+        var k: i64 = 0;
+        while k < namlen {
+            pe_stb(o + 19 + k, pe_ldb(ent + 21 + k));
+            k = k + 1;
+        }
+        used = used + rl;
+    }
+    return used;
+}
+
+// ─── Signal numbers ─────────────────────────────────────────────────────
+// Linux and macOS agree on 1-6, 8, 9, 11, 13-15 and 21-28.
+
+fn pe_mac_sig_from_linux(s: i64) -> i64 {
+    if s == 7 {
+        return 10;
+    }  // SIGBUS
+    if s == 10 {
+        return 30;
+    }  // SIGUSR1
+    if s == 12 {
+        return 31;
+    }  // SIGUSR2
+    if s == 17 {
+        return 20;
+    }  // SIGCHLD
+    if s == 18 {
+        return 19;
+    }  // SIGCONT
+    if s == 19 {
+        return 17;
+    }  // SIGSTOP
+    if s == 20 {
+        return 18;
+    }  // SIGTSTP
+    if s == 23 {
+        return 16;
+    }  // SIGURG
+    if s == 29 {
+        return 23;
+    }  // SIGIO
+    if s == 31 {
+        return 12;
+    }  // SIGSYS
+    return s;
+}
+
+fn pe_mac_sig_to_linux(s: i64) -> i64 {
+    if s == 10 {
+        return 7;
+    }
+    if s == 30 {
+        return 10;
+    }
+    if s == 31 {
+        return 12;
+    }
+    if s == 20 {
+        return 17;
+    }
+    if s == 19 {
+        return 18;
+    }
+    if s == 17 {
+        return 19;
+    }
+    if s == 18 {
+        return 20;
+    }
+    if s == 16 {
+        return 23;
+    }
+    if s == 23 {
+        return 29;
+    }
+    if s == 12 {
+        return 31;
+    }
+    return s;
+}
+
+/// The macOS signal handler's call into the shared runtime: macOS numbers
+/// and siginfo_t (si_addr at 24) become Linux ones (si_addr at 16), in
+/// pe_mac_info. Called by nat_ir's macOS nat_sig_handler with the Darwin
+/// ucontext uc: SIGPROF is a sample of the profiler (sys.fd, DB9) read
+/// from uc's mcontext, SIGUSR2 with the profiler on asks for its report.
+/// XT6: a crash (SIGSEGV, SIGBUS, ...) is told a stack overflow or an
+/// invalid access here (pe_mac_overflow), and its trace starts at the
+/// faulting frame read from uc (pc, frame pointer), as on Linux.
+pub fn pe_mac_on_signal(sig: i64, info: i64, uc: i64) {
+    var lsig: i64 = pe_mac_sig_to_linux(sig);
+    if lsig == 27 && pe_prof_m != 0 {
+        pe_mac_prof_sample(uc);
+        return;
+    }
+    if lsig == 12 && pe_prof_m != 0 {
+        pe_prof_request();
+        return;
+    }
+    var addr: i64 = 0;
+    if info != 0 {
+        addr = pe_ld(info + 24);
+    }
+    if pe_mac_info == 0 {
+        pe_on_signal(lsig, info);
+        return;
+    }
+    pe_zero(pe_mac_info, 128);
+    pe_st(pe_mac_info + 16, addr);
+    if !pe_mac_crash_sig(lsig) || pe_mac_sig_registered(lsig) {
+        pe_on_signal(lsig, pe_mac_info);
+        return;
+    }
+    // XT6: a crash. pe_on_signal tells a stack overflow by the thread
+    // block's guard region [t + 16, t + 24) (or the task's stack, or the
+    // window below nat_start_sp, a heap block on macOS). The guard region
+    // of a pthread is not the one the runtime mapped (pe_mac_clone), so the
+    // decision is made here (pe_mac_overflow) and handed over through that
+    // region: [addr, addr + 1) for an overflow, an empty one otherwise
+    // (which also turns off the nat_start_sp window); put back afterwards.
+    var t: i64 = nat_tls_get();
+    var glo: i64 = 0;
+    var ghi: i64 = 0;
+    var msp: i64 = pe_mac_uc_sp(uc);
+    if t != 0 && (lsig == 11 || lsig == 7) {
+        glo = pe_ld(t + 16);
+        ghi = pe_ld(t + 24);
+        if pe_mac_overflow(addr, msp) {
+            pe_st(t + 16, addr);
+            pe_st(t + 24, addr + 1);
+        } else if glo == 0 {
+            pe_st(t + 16, 1);
+            pe_st(t + 24, 1);
+        }
+    }
+    // The trace (pe_on_signal: pe_trace_from(nat_frame_fp())) walks frame
+    // records up from the handler. Between this frame and the faulting one
+    // are nat_sig_handler's and libSystem's _sigtramp, whose frame pointer
+    // is whatever the kernel left: this frame's record is pointed at the
+    // faulting frame instead. Its return address becomes the faulting pc + 4
+    // (pe_trace_to looks up ret - 4: the faulting function itself, by name
+    // through pe_fn_name_at's table), its saved frame pointer the faulting
+    // frame pointer. The record is put back if pe_on_signal returns (it
+    // does not for a crash: it exits with status 1).
+    var fp: i64 = nat_frame_fp();
+    var old_next: i64 = 0;
+    var old_ret: i64 = 0;
+    var patched: bool = false;
+    var mpc: i64 = pe_mac_uc_pc(uc);
+    var mfp: i64 = pe_mac_uc_fp(uc);
+    if fp != 0 && (fp & 7) == 0 && mpc != 0 && pe_mac_fp_sane(mfp, msp) {
+        old_next = pe_ld(fp);
+        old_ret = pe_ld(fp + 8);
+        pe_st(fp, mfp);
+        pe_st(fp + 8, mpc + 4);
+        patched = true;
+    }
+    pe_on_signal(lsig, pe_mac_info);
+    if patched {
+        pe_st(fp, old_next);
+        pe_st(fp + 8, old_ret);
+    }
+    if t != 0 && (lsig == 11 || lsig == 7) {
+        pe_st(t + 16, glo);
+        pe_st(t + 24, ghi);
+    }
+}
+
+/// A signal pe_on_signal reports as a crash and exits on (Linux numbers):
+/// SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP (pe_rt_init installs these).
+fn pe_mac_crash_sig(lsig: i64) -> bool {
+    return lsig == 11 || lsig == 7 || lsig == 8 || lsig == 4 || lsig == 5;
+}
+
+/// Did the program register a handler for lsig (p_signal: pe_on_signal
+/// only notes it and returns)?
+fn pe_mac_sig_registered(lsig: i64) -> bool {
+    if lsig < 0 || lsig >= 64 || pe_sig_flags == 0 {
+        return false;
+    }
+    return pe_ld(pe_sig_flags + 512 + lsig * 8) != 0;
+}
+
+// The registers of a Darwin ucontext (XT6; the profiler reads the same,
+// pe_mac_prof_sample). <sys/_types/_ucontext.h>, 64-bit:
+//   uc_onstack int @0, uc_sigmask u32 @4, uc_stack (stack_t: ss_sp @8,
+//   ss_size @16, ss_flags int @24, padded to 32) @8..40, uc_link @32,
+//   uc_mcsize @40, uc_mcontext (a pointer) @48.
+// x86-64 (<mach/i386/_structs.h>): mcontext64 = __es (x86_exception_state64:
+//   trapno u16, cpu u16, err u32, faultvaddr u64 = 16 bytes), then __ss
+//   (x86_thread_state64: rax rbx rcx rdx rdi rsi rbp rsp r8..r15 rip ...):
+//   rbp @16 + 6*8 = 64, rsp @72, rip @16 + 16*8 = 144.
+// arm64 (<mach/arm/_structs.h>): mcontext64 = __es (arm_exception_state64:
+//   far u64, esr u32, exception u32 = 16 bytes), then __ss
+//   (arm_thread_state64: x[29], fp, lr, sp, pc, cpsr): x0 @16, fp (x29)
+//   @16 + 29*8 = 248, lr @256, sp @264, pc @272.
+// nat_arch() == 3 is x86-64 (pe_mac_prof_sample).
+
+fn pe_mac_uc_mc(uc: i64) -> i64 {
+    if uc == 0 {
+        return 0;
+    }
+    return pe_ld(uc + 48);
+}
+
+/// The interrupted pc of ucontext uc, 0 when there is none.
+fn pe_mac_uc_pc(uc: i64) -> i64 {
+    var mc: i64 = pe_mac_uc_mc(uc);
+    if mc == 0 {
+        return 0;
+    }
+    if nat_arch() == 3 {
+        return pe_ld(mc + 144);
+    }
+    return pe_ld(mc + 272);
+}
+
+/// The interrupted frame pointer (rbp / x29) of ucontext uc, 0 when none.
+fn pe_mac_uc_fp(uc: i64) -> i64 {
+    var mc: i64 = pe_mac_uc_mc(uc);
+    if mc == 0 {
+        return 0;
+    }
+    if nat_arch() == 3 {
+        return pe_ld(mc + 64);
+    }
+    return pe_ld(mc + 248);
+}
+
+/// The interrupted stack pointer of ucontext uc, 0 when none.
+fn pe_mac_uc_sp(uc: i64) -> i64 {
+    var mc: i64 = pe_mac_uc_mc(uc);
+    if mc == 0 {
+        return 0;
+    }
+    if nat_arch() == 3 {
+        return pe_ld(mc + 72);
+    }
+    return pe_ld(mc + 264);
+}
+
+/// Is the faulting frame pointer fp worth walking from: aligned, at or
+/// above the faulting sp and within 16 MB of it (a frame record of the
+/// stack the fault happened on). Otherwise the trace walks from the
+/// handler as on Linux.
+fn pe_mac_fp_sane(fp: i64, sp: i64) -> bool {
+    if fp == 0 || (fp & 7) != 0 || sp == 0 {
+        return false;
+    }
+    return fp >= sp && fp < sp + 16777216;
+}
+
+/// Is a SIGSEGV / SIGBUS at addr, with the interrupted sp, a stack
+/// overflow? Darwin's raw view: a pthread's stack (512 KB unless set,
+/// with a guard page under it) and the main thread's (8 MB `ulimit -s`, at
+/// most 64 MB) are not the regions the shared runtime recorded. So:
+///  - the fault is within PE_GUARD (64 KB) of sp: a push, a call, a frame's
+///    stores just below the stack's end, where nothing is mapped but the
+///    guard (any stack's, a task's included);
+///  - or sp and addr are both in the main thread's window (pe_main_stack_win
+///    below the frame pe_mac_start recorded, plus 1 MB for what dyld's
+///    frames above it hold): a frame larger than the guard that skipped it.
+/// A task's own guard region (its stack base, conc.fd) is still checked by
+/// pe_on_signal as on Linux.
+fn pe_mac_overflow(addr: i64, sp: i64) -> bool {
+    if sp != 0 && addr >= sp - PE_GUARD && addr < sp + PE_GUARD {
+        return true;
+    }
+    var top: i64 = pe_mac_stack_top;
+    if top == 0 || sp == 0 {
+        return false;
+    }
+    var win: i64 = pe_main_stack_win + 1048576;
+    var low: i64 = top - win;
+    return sp > low && sp <= top && addr >= low && addr < top;
+}
+
+/// The interrupted pc, frame pointer, sp and link register of a Darwin
+/// ucontext: uc_mcontext (a pointer) at 48; x86-64 mcontext64 is the
+/// exception state (16 bytes) then rax, rbx, rcx, rdx, rdi, rsi, rbp, rsp,
+/// r8-r15, rip; arm64's the exception state (16) then x0-x28, fp, lr, sp,
+/// pc. One sample of the profiler (sys.fd pe_prof_tick_regs).
+fn pe_mac_prof_sample(uc: i64) {
+    if uc == 0 {
+        return;
+    }
+    var mc: i64 = pe_ld(uc + 48);
+    if mc == 0 {
+        return;
+    }
+    if nat_arch() == 3 {
+        pe_prof_tick_regs(pe_ld(mc + 144), pe_ld(mc + 64), pe_ld(mc + 72), 0);
+        return;
+    }
+    pe_prof_tick_regs(pe_ld(mc + 272), pe_ld(mc + 248), pe_ld(mc + 264), pe_ld(mc + 256));
+}
+
+// ─── Signals ────────────────────────────────────────────────────────────
+
+fn pe_mac_sigaction(sig: i64, act: i64) -> i64 {
+    // base.fd builds a Linux struct sigaction (handler at 0, flags at 8).
+    // macOS wants { handler (8), sa_mask uint32 (8), sa_flags int (12) },
+    // with SA_SIGINFO = 0x40, SA_ONSTACK = 0x1, SA_RESTART = 0x2 (Linux
+    // 0x08000000 and 0x10000000). Translate into a temporary.
+    var ma: i64 = pert_malloc(16);
+    pe_zero(ma, 16);
+    pe_st(ma, pe_ld(act));  // handler
+    var lf: i64 = pe_ld(act + 8);
+    var mf: i64 = 0x40;  // SA_SIGINFO
+    if (lf & 0x08000000) != 0 {
+        mf = mf | 1;
+    }  // SA_ONSTACK
+    if (lf & 0x10000000) != 0 {
+        mf = mf | 2;
+    }  // SA_RESTART
+    var i: i64 = 0;
+    while i < 4 {
+        pe_stb(ma + 12 + i, (mf >> (i * 8)) & 255);
+        i = i + 1;
+    }
+    var r: i64 = pe_mac_errno_ret(pe_m(PE_M_SIGACTION, pe_mac_sig_from_linux(sig), ma, 0));
+    pert_free(ma);
+    return r;
+}
+
+/// sigaltstack: Linux stack_t { sp, flags int, size } -> macOS { sp, size,
+/// flags int }; SS_DISABLE is 2 on Linux, 4 on macOS. The old stack is not
+/// reported (the runtime passes none).
+fn pe_mac_sigaltstack(ss: i64) -> i64 {
+    if ss == 0 {
+        return 0;
+    }
+    var ms: i64 = pert_malloc(24);
+    pe_zero(ms, 24);
+    pe_st(ms, pe_ld(ss));
+    pe_st(ms + 8, pe_ld(ss + 16));
+    var fl: i64 = 0;
+    if (pe_ld(ss + 8) & 2) != 0 {
+        fl = 4;
+    }
+    pe_st(ms + 16, fl);
+    var r: i64 = pe_mac_errno_ret(pe_m(PE_M_SIGALTSTACK, ms, 0, 0));
+    pert_free(ms);
+    return r;
+}
+
+// ─── Sockets and poll ───────────────────────────────────────────────────
+// BSD sockaddrs start with a length byte and a one-byte family (Linux: a
+// 16-bit family); AF_INET6 is 30 (Linux 10). Socket options at SOL_SOCKET
+// (0xffff; Linux 1) have their own numbers. MSG_NOSIGNAL does not exist:
+// every socket gets SO_NOSIGPIPE instead.
+
+/// A copy of Linux sockaddr sa (len bytes) in the BSD layout; the caller
+/// frees it.
+fn pe_mac_sa(sa: i64, len: i64) -> i64 {
+    var n: i64 = len;
+    if n < 16 {
+        n = 16;
+    }
+    var t: i64 = pert_malloc(n);
+    pe_zero(t, n);
+    var i: i64 = 0;
+    while i < len {
+        pe_stb(t + i, pe_ldb(sa + i));
+        i = i + 1;
+    }
+    var fam: i64 = pe_ldb(sa) | (pe_ldb(sa + 1) << 8);
+    if fam == 10 {
+        fam = 30;
+    }
+    pe_stb(t, len & 255);
+    pe_stb(t + 1, fam & 255);
+    return t;
+}
+
+/// Store the low 32 bits of v at addr (a socklen_t, u32 on both systems).
+fn pe_mac_st32(addr: i64, v: i64) {
+    var k: i64 = 0;
+    while k < 4 {
+        pe_stb(addr + k, (v >> (k * 8)) & 255);
+        k = k + 1;
+    }
+}
+
+/// MI16: the reverse of pe_mac_sa. t is a BSD sockaddr of tlen bytes the
+/// kernel filled (recvfrom's or accept's peer); sa/lenp the caller's Linux
+/// buffer and its socklen_t (capacity in, length out, as Linux: the full
+/// length even when the buffer was smaller and the copy cut). The bytes
+/// after the family (port, IPv4/IPv6 address, flow and scope id, a unix
+/// path) sit at the same offsets in both layouts; the family becomes a
+/// 16-bit Linux number (AF_INET6 30 -> 10).
+fn pe_mac_sa_back(t: i64, tlen: i64, sa: i64, lenp: i64) {
+    if sa == 0 || lenp == 0 {
+        return;
+    }
+    var cap: i64 = pe_ld(lenp) & 0xFFFFFFFF;
+    var n: i64 = tlen;
+    if n < 2 {
+        n = 2;
+    }
+    var fam: i64 = pe_ldb(t + 1);
+    if fam == 30 {
+        fam = 10;
+    }
+    var i: i64 = 2;
+    while i < n && i < cap {
+        pe_stb(sa + i, pe_ldb(t + i));
+        i = i + 1;
+    }
+    if cap >= 1 {
+        pe_stb(sa, fam & 255);
+    }
+    if cap >= 2 {
+        pe_stb(sa + 1, (fam >> 8) & 255);
+    }
+    var ln: i64 = n;
+    // BSD AF_UNIX addresses are 106 bytes long, Linux's 110: same path
+    if fam == 1 && ln < 110 {
+        ln = ln + 4;
+    }
+    pe_mac_st32(lenp, ln);
+}
+
+/// recvfrom(fd, buf, n, flags, src, lenp): the sender's address comes back
+/// in the Linux layout when src is given (UDP: who sent this datagram).
+fn pe_mac_recvfrom(fd: i64, buf: i64, n: i64, flags: i64, src: i64, lenp: i64) -> i64 {
+    if src == 0 || lenp == 0 {
+        return pe_mac_errno_ret(nat_mac_call(PE_M_RECVFROM, fd, buf, n, pe_mac_msg(flags), 0, 0));
+    }
+    var t: i64 = pert_malloc(136);  // sockaddr_storage (128) + its length
+    pe_zero(t, 136);
+    pe_st(t + 128, 128);
+    var r: i64 = pe_mac_errno_ret(nat_mac_call(PE_M_RECVFROM, fd, buf, n, pe_mac_msg(flags), t, t + 128));
+    if r >= 0 {
+        var tl: i64 = pe_ld(t + 128) & 0xFFFFFFFF;
+        if tl > 128 {
+            tl = 128;
+        }
+        if tl == 0 {
+            // a connected socket's peer is not reported: Linux says length 0
+            pe_mac_st32(lenp, 0);
+        } else {
+            pe_mac_sa_back(t, tl, src, lenp);
+        }
+    }
+    pert_free(t);
+    return r;
+}
+
+fn pe_mac_nosigpipe(s: i64) {
+    var on: i64 = pert_malloc(8);
+    pe_st(on, 1);
+    nat_mac_call(PE_M_SETSOCKOPT, s, 0xFFFF, 0x1022, on, 4, 0);  // SO_NOSIGPIPE
+    pert_free(on);
+}
+
+/// A Linux SOL_SOCKET option name -> macOS (-1: none).
+fn pe_mac_sockopt(name: i64) -> i64 {
+    if name == 2 {
+        return 4;
+    }  // SO_REUSEADDR
+    if name == 4 {
+        return 0x1007;
+    }  // SO_ERROR
+    if name == 6 {
+        return 0x20;
+    }  // SO_BROADCAST
+    if name == 7 {
+        return 0x1001;
+    }  // SO_SNDBUF
+    if name == 8 {
+        return 0x1002;
+    }  // SO_RCVBUF
+    if name == 9 {
+        return 8;
+    }  // SO_KEEPALIVE
+    if name == 13 {
+        return 0x80;
+    }  // SO_LINGER
+    if name == 15 {
+        return 0x200;
+    }  // SO_REUSEPORT
+    if name == 20 {
+        return 0x1006;
+    }  // SO_RCVTIMEO
+    if name == 21 {
+        return 0x1005;
+    }  // SO_SNDTIMEO
+    return 0 - 1;
+}
+
+/// set/getsockopt(fd, level, name, val, len): the level and name in macOS
+/// numbers; SO_ERROR's value comes back as a Linux errno.
+fn pe_mac_sockopt_call(get: bool, fd: i64, level: i64, name: i64, val: i64, len: i64) -> i64 {
+    var lv: i64 = level;
+    var nm: i64 = name;
+    if level == 1 {
+        lv = 0xFFFF;
+        nm = pe_mac_sockopt(name);
+        if nm < 0 {
+            return 0 - 92;
+        }  // ENOPROTOOPT
+    } else if level == 41 && name == 26 {
+        nm = 27;  // IPV6_V6ONLY
+    }
+    if !get {
+        return pe_mac_errno_ret(nat_mac_call(PE_M_SETSOCKOPT, fd, lv, nm, val, len, 0));
+    }
+    var r: i64 = pe_mac_errno_ret(nat_mac_call(PE_M_GETSOCKOPT, fd, lv, nm, val, len, 0));
+    if r == 0 && level == 1 && name == 4 && val != 0 {
+        var e: i64 = pe_ld(val) & 0xFFFFFFFF;
+        if e != 0 {
+            var le: i64 = pe_mac_errno_linux(e);
+            var k: i64 = 0;
+            while k < 4 {
+                pe_stb(val + k, (le >> (k * 8)) & 255);
+                k = k + 1;
+            }
+        }
+    }
+    return r;
+}
+
+/// Linux MSG_* flags -> macOS: MSG_NOSIGNAL dropped (SO_NOSIGPIPE),
+/// MSG_DONTWAIT 0x40 -> 0x80; MSG_OOB, MSG_PEEK the same.
+fn pe_mac_msg(f: i64) -> i64 {
+    var m: i64 = f & 3;
+    if (f & 0x40) != 0 {
+        m = m | 0x80;
+    }
+    if (f & 0x100) != 0 {
+        m = m | 0x40;
+    }  // MSG_WAITALL
+    return m;
+}
+
+/// O_NONBLOCK and O_APPEND between the Linux and macOS fcntl values.
+fn pe_mac_fl_to(f: i64) -> i64 {
+    var m: i64 = f & 3;
+    if (f & 2048) != 0 {
+        m = m | 4;
+    }
+    if (f & 1024) != 0 {
+        m = m | 8;
+    }
+    return m;
+}
+
+fn pe_mac_fl_from(m: i64) -> i64 {
+    var f: i64 = m & 3;
+    if (m & 4) != 0 {
+        f = f | 2048;
+    }
+    if (m & 8) != 0 {
+        f = f | 1024;
+    }
+    return f;
+}
+
+/// fcntl(fd, cmd, arg). fcntl is variadic: on arm64 its third argument is
+/// read from the stack, where nat_mac_call puts argument d, so arg goes in
+/// both c and d.
+fn pe_mac_fcntl(fd: i64, cmd: i64, arg: i64) -> i64 {
+    if cmd == 4 {  // F_SETFL
+        var a: i64 = pe_mac_fl_to(arg);
+        return pe_mac_errno_ret(nat_mac_call(PE_M_FCNTL, fd, 4, a, a, 0, 0));
+    }
+    var r: i64 = pe_mac_errno_ret(nat_mac_call(PE_M_FCNTL, fd, cmd, arg, arg, 0, 0));
+    if cmd == 3 && r >= 0 {
+        return pe_mac_fl_from(r);
+    }  // F_GETFL
+    return r;
+}
+
+/// socket(domain, type, proto): SOCK_NONBLOCK / SOCK_CLOEXEC (Linux type
+/// bits) by fcntl; SO_NOSIGPIPE on every socket.
+fn pe_mac_socket(domain: i64, ty: i64, proto: i64) -> i64 {
+    var d: i64 = domain;
+    if d == 10 {
+        d = 30;
+    }
+    var s: i64 = pe_mac_errno_ret(pe_m(PE_M_SOCKET, d, ty & 15, proto));
+    if s < 0 {
+        return s;
+    }
+    pe_mac_nosigpipe(s);
+    if (ty & 2048) != 0 {
+        pe_mac_fcntl(s, 4, 2048);
+    }
+    if (ty & 0x80000) != 0 {
+        nat_mac_call(PE_M_FCNTL, s, 2, 1, 1, 0, 0);
+    }  // FD_CLOEXEC
+    return s;
+}
+
+/// accept4(fd, addr, len, flags): the peer address comes back in the Linux
+/// layout when addr is given (MI16).
+fn pe_mac_accept(fd: i64, addr: i64, len: i64, flags: i64) -> i64 {
+    var c: i64 = 0;
+    if addr == 0 || len == 0 {
+        c = pe_mac_errno_ret(pe_m(PE_M_ACCEPT, fd, 0, 0));
+    } else {
+        var t: i64 = pert_malloc(136);
+        pe_zero(t, 136);
+        pe_st(t + 128, 128);
+        c = pe_mac_errno_ret(pe_m(PE_M_ACCEPT, fd, t, t + 128));
+        if c >= 0 {
+            var tl: i64 = pe_ld(t + 128) & 0xFFFFFFFF;
+            if tl > 128 {
+                tl = 128;
+            }
+            pe_mac_sa_back(t, tl, addr, len);
+        }
+        pert_free(t);
+    }
+    if c < 0 {
+        return c;
+    }
+    pe_mac_nosigpipe(c);
+    if (flags & 2048) != 0 {
+        pe_mac_fcntl(c, 4, 2048);
+    }
+    if (flags & 0x80000) != 0 {
+        nat_mac_call(PE_M_FCNTL, c, 2, 1, 1, 0, 0);
+    }  // FD_CLOEXEC
+    return c;
+}
+
+/// bind / connect / sendto with an address: the BSD layout of it.
+fn pe_mac_addr_call(k: i64, fd: i64, sa: i64, len: i64) -> i64 {
+    if sa == 0 {
+        return pe_mac_errno_ret(pe_m(k, fd, 0, len));
+    }
+    var t: i64 = pe_mac_sa(sa, len);
+    var r: i64 = pe_mac_errno_ret(pe_m(k, fd, t, len));
+    pert_free(t);
+    return r;
+}
+
+fn pe_mac_sendto(fd: i64, buf: i64, n: i64, flags: i64, sa: i64, len: i64) -> i64 {
+    if sa == 0 {
+        return pe_mac_errno_ret(nat_mac_call(PE_M_SENDTO, fd, buf, n, pe_mac_msg(flags), 0, 0));
+    }
+    var t: i64 = pe_mac_sa(sa, len);
+    var r: i64 = pe_mac_errno_ret(nat_mac_call(PE_M_SENDTO, fd, buf, n, pe_mac_msg(flags), t, len));
+    pert_free(t);
+    return r;
+}
+
+/// ppoll(fds, n, timespec, sigmask, size) -> poll(fds, n, ms): struct
+/// pollfd and the POLL* bits are the same; no timespec waits forever.
+fn pe_mac_ppoll(fds: i64, n: i64, ts: i64) -> i64 {
+    var ms: i64 = 0 - 1;
+    if ts != 0 {
+        ms = pe_ld(ts) * 1000 + (pe_ld(ts + 8) + 999999) / 1000000;
+        if ms > 2147483647 {
+            ms = 2147483647;
+        }
+    }
+    return pe_mac_errno_ret(pe_m(PE_M_POLL, fds, n, ms));
+}
+
+// ─── epoll and eventfd over kqueue (MI16 / F7) ──────────────────────────
+// The reactor (conc.fd pe_ep_*) asks for epoll_create1, an eventfd that
+// ends a wait, epoll_ctl and epoll_pwait; without them every socket task
+// polls for itself. macOS has kqueue: an epoll fd is a kqueue, EPOLLIN and
+// EPOLLOUT are the fd's EVFILT_READ (-1) and EVFILT_WRITE (-2) filters
+// (both level-triggered, as epoll is by default), and the epoll data
+// travels in udata. The eventfd is a non-blocking pipe: the runtime holds
+// its read end, and a write to that fd goes to the write end
+// (pe_mac_efd_w). struct kevent (64-bit): { ident u64, filter i16,
+// flags u16, fflags u32, data i64, udata u64 }, 32 bytes.
+
+var pe_mac_efd_r: i64 = 0 - 1;  // the eventfd's read end (the fd it is)
+var pe_mac_efd_w: i64 = 0 - 1;  // its write end
+
+/// eventfd2: a non-blocking, close-on-exec pipe; its read end is the fd.
+/// One is all the reactor makes.
+fn pe_mac_eventfd() -> i64 {
+    if pe_mac_efd_r >= 0 {
+        return 0 - 24;
+    }  // EMFILE
+    var fds: i64 = pert_malloc(8);
+    pe_st(fds, 0);
+    var r: i64 = pe_mac_errno_ret(pe_m(PE_M_PIPE, fds, 0, 0));
+    var w0: i64 = pe_ld(fds);
+    pert_free(fds);
+    if r < 0 {
+        return r;
+    }
+    var rd: i64 = w0 & 0xFFFFFFFF;
+    var wr: i64 = (w0 >> 32) & 0xFFFFFFFF;
+    pe_mac_fcntl(rd, 4, 2048);  // O_NONBLOCK
+    pe_mac_fcntl(wr, 4, 2048);
+    nat_mac_call(PE_M_FCNTL, rd, 2, 1, 1, 0, 0);  // FD_CLOEXEC
+    nat_mac_call(PE_M_FCNTL, wr, 2, 1, 1, 0, 0);
+    pe_mac_efd_r = rd;
+    pe_mac_efd_w = wr;
+    return rd;
+}
+
+/// epoll_create1: a close-on-exec kqueue.
+fn pe_mac_epoll_create() -> i64 {
+    var kq: i64 = pe_mac_errno_ret(pe_m(PE_M_KQUEUE, 0, 0, 0));
+    if kq >= 0 {
+        nat_mac_call(PE_M_FCNTL, kq, 2, 1, 1, 0, 0);
+    }
+    return kq;
+}
+
+/// One change (fd, filter, flags) on kqueue kq: 0 or a negative errno.
+fn pe_mac_kchange(kq: i64, fd: i64, filter: i64, flags: i64, udata: i64) -> i64 {
+    var kev: i64 = pert_malloc(32);
+    pe_st(kev, fd);
+    pe_st(kev + 8, (filter & 0xFFFF) | ((flags & 0xFFFF) << 16));  // fflags 0
+    pe_st(kev + 16, 0);
+    pe_st(kev + 24, udata);
+    var r: i64 = pe_mac_errno_ret(nat_mac_call(PE_M_KEVENT, kq, kev, 1, 0, 0, 0));
+    pert_free(kev);
+    return r;
+}
+
+/// The events / data of a Linux epoll_event (packed, 12 bytes, on x86-64:
+/// conc.fd pe_ep_event).
+fn pe_mac_ep_events(ev: i64) -> i64 {
+    return pe_ld(ev) & 0xFFFFFFFF;
+}
+
+fn pe_mac_ep_data(ev: i64) -> i64 {
+    if nat_arch() == 3 {
+        return ((pe_ld(ev) >> 32) & 0xFFFFFFFF) | ((pe_ld(ev + 8) & 0xFFFFFFFF) << 32);
+    }
+    return pe_ld(ev + 8);
+}
+
+/// epoll_ctl(kq, op, fd, ev): ADD (1) and MOD (3) both set the two
+/// filters to what ev asks for (kqueue's EV_ADD changes one that is
+/// there); DEL (2) drops both. Deleting a filter that is not there is not
+/// an error here.
+fn pe_mac_epoll_ctl(kq: i64, op: i64, fd: i64, ev: i64) -> i64 {
+    var events: i64 = 0;
+    var data: i64 = fd;
+    if op != 2 && ev != 0 {
+        events = pe_mac_ep_events(ev);
+        data = pe_mac_ep_data(ev);
+    }
+    if (events & (1 | 8192)) != 0 {  // EPOLLIN | EPOLLRDHUP
+        var r: i64 = pe_mac_kchange(kq, fd, 0 - 1, 1, data);  // EVFILT_READ, EV_ADD
+        if r < 0 {
+            return r;
+        }
+    } else {
+        pe_mac_kchange(kq, fd, 0 - 1, 2, 0);  // EV_DELETE
+    }
+    if (events & 4) != 0 {  // EPOLLOUT
+        var r2: i64 = pe_mac_kchange(kq, fd, 0 - 2, 1, data);  // EVFILT_WRITE, EV_ADD
+        if r2 < 0 {
+            return r2;
+        }
+    } else {
+        pe_mac_kchange(kq, fd, 0 - 2, 2, 0);
+    }
+    return 0;
+}
+
+/// Store the low `n` bytes of v at p.
+fn pe_mac_stn(p: i64, v: i64, n: i64) {
+    var k: i64 = 0;
+    while k < n {
+        pe_stb(p + k, (v >> (k * 8)) & 255);
+        k = k + 1;
+    }
+}
+
+/// epoll_pwait(kq, buf, max, ms): kevent with a timeout (ms < 0: none),
+/// each event written back as a Linux epoll_event: EVFILT_READ is EPOLLIN,
+/// EVFILT_WRITE EPOLLOUT, EV_EOF adds EPOLLHUP (and EPOLLRDHUP on the
+/// read side), EV_ERROR EPOLLERR.
+fn pe_mac_epoll_wait(kq: i64, buf: i64, max: i64, ms: i64) -> i64 {
+    if max <= 0 {
+        return 0 - 22;
+    }  // EINVAL
+    var n: i64 = max;
+    if n > 256 {
+        n = 256;
+    }
+    var kevs: i64 = pert_malloc(n * 32);
+    var ts: i64 = 0;
+    if ms >= 0 {
+        ts = pert_malloc(16);
+        pe_st(ts, ms / 1000);
+        pe_st(ts + 8, (ms % 1000) * 1000000);
+    }
+    var k: i64 = pe_mac_errno_ret(nat_mac_call(PE_M_KEVENT, kq, 0, 0, kevs, n, ts));
+    var i: i64 = 0;
+    while i < k {
+        var kv: i64 = kevs + i * 32;
+        var w: i64 = pe_ld(kv + 8);
+        var filter: i64 = w & 0xFFFF;  // 0xFFFF read, 0xFFFE write
+        var flags: i64 = (w >> 16) & 0xFFFF;
+        var events: i64 = 0;
+        if filter == 0xFFFF {
+            events = 1;
+        }  // EPOLLIN
+        if filter == 0xFFFE {
+            events = 4;
+        }  // EPOLLOUT
+        if (flags & 0x8000) != 0 {  // EV_EOF
+            events = events | 16;  // EPOLLHUP
+            if filter == 0xFFFF {
+                events = events | 8192;
+            }  // EPOLLRDHUP
+        }
+        if (flags & 0x4000) != 0 {
+            events = events | 8;
+        }  // EV_ERROR: EPOLLERR
+        var data: i64 = pe_ld(kv + 24);
+        if nat_arch() == 3 {
+            var e: i64 = buf + i * 12;
+            pe_mac_stn(e, events, 4);
+            pe_mac_stn(e + 4, data, 8);
+        } else {
+            pe_st(buf + i * 16, events);
+            pe_st(buf + i * 16 + 8, data);
+        }
+        i = i + 1;
+    }
+    pert_free(kevs);
+    if ts != 0 {
+        pert_free(ts);
+    }
+    return k;
+}
+
+// ─── Processes ──────────────────────────────────────────────────────────
+
+/// clone(SIGCHLD) with no shared memory is fork; threads come through
+/// nat_clone_thread (pe_mac_clone), not here.
+fn pe_mac_fork(flags: i64) -> i64 {
+    // iOS apps cannot create child processes. Do not route this to posix_spawn
+    // or a private syscall: the public operation is unsupported here.
+    return 0 - 38;
+}
+
+/// wait4(pid, status, options, rusage): the status word is the same
+/// (exit code << 8, or the signal: a macOS number, made a Linux one).
+fn pe_mac_wait4(pid: i64, status: i64, options: i64, ru: i64) -> i64 {
+    return 0 - 38;
+}
+
+// ─── Clocks ─────────────────────────────────────────────────────────────
+
+fn pe_mac_clock(clk: i64, ts: i64) -> i64 {
+    // clock_gettime is in libSystem on macOS 10.12+. clk: 0 REALTIME, else
+    // MONOTONIC (6 on macOS).
+    var c: i64 = 0;
+    if clk != 0 && clk != 5 && clk != 8 {
+        c = 6;
+    }
+    return pe_m(PE_M_CLOCK_GETTIME, c, ts, 0);
+}
+
+// ─── Futex over public pthread condition variables ─────────────────────
+// Each wait address gets a process-lifetime {address, cond, mutex, ready}
+// record. Records are published with CAS before initialization; other users
+// wait for ready. pthread_cond_t is 40 bytes and pthread_mutex_t 64 on the
+// LP64 Darwin ABI, so each record reserves 128 bytes.
+
+var pe_ios_futexes: i64 = 0;
+const PE_IOS_FUTEX_RECORD: i64 = 128;
+const PE_IOS_FUTEX_MAX: i64 = 64;
+
+fn pe_ios_futex_init() {
+    if pe_ios_futexes == 0 {
+        pe_ios_futexes = pert_malloc(PE_IOS_FUTEX_RECORD * PE_IOS_FUTEX_MAX);
+        pe_zero(pe_ios_futexes, PE_IOS_FUTEX_RECORD * PE_IOS_FUTEX_MAX);
+    }
+}
+
+fn pe_ios_futex_state(addr: i64) -> i64 {
+    var i: i64 = 0;
+    var free: i64 = 0;
+    while i < PE_IOS_FUTEX_MAX {
+        val rec: i64 = pe_ios_futexes + i * PE_IOS_FUTEX_RECORD;
+        val owner: i64 = nat_atomic_load(rec);
+        if owner == addr {
+            while nat_atomic_load(rec + 112) == 0 {
+                pe_m(PE_M_SCHED_YIELD, 0, 0, 0);
+            }
+            if nat_atomic_load(rec + 112) < 0 {
+                return 0;
+            }
+            return rec;
+        }
+        if owner == 0 && free == 0 {
+            free = rec;
+        }
+        i = i + 1;
+    }
+    if free == 0 || nat_atomic_cas(free, 0, addr) == 0 {
+        // A concurrent publisher won the selected slot: retry the lookup.
+        if free != 0 {
+            return pe_ios_futex_state(addr);
+        }
+        return 0;
+    }
+    val cond: i64 = free + 8;
+    val mutex: i64 = free + 48;
+    if pe_m(PE_M_COND_INIT, cond, 0, 0) != 0 || pe_m(PE_M_MUTEX_INIT, mutex, 0, 0) != 0 {
+        nat_atomic_store(free + 112, 0 - 1);
+        return 0;
+    }
+    nat_atomic_store(free + 112, 1);
+    return free;
+}
+
+fn pe_ios_wake(addr: i64) -> i64 {
+    val rec: i64 = pe_ios_futex_state(addr);
+    if rec == 0 {
+        return 0 - 12;
+    }
+    val mutex: i64 = rec + 48;
+    pe_m(PE_M_MUTEX_LOCK, mutex, 0, 0);
+    pe_m(PE_M_COND_BROADCAST, rec + 8, 0, 0);
+    pe_m(PE_M_MUTEX_UNLOCK, mutex, 0, 0);
+    return 0;
+}
+
+fn pe_mac_futex(addr: i64, op: i64, val: i64, ts: i64) -> i64 {
+    var cmd: i64 = op & 127;
+    if cmd == 0 || cmd == 9 {
+        val rec: i64 = pe_ios_futex_state(addr);
+        if rec == 0 {
+            return 0 - 12;
+        }
+        val mutex: i64 = rec + 48;
+        pe_m(PE_M_MUTEX_LOCK, mutex, 0, 0);
+        // Re-check under the mutex so a wake between the caller's atomic
+        // load and cond_wait cannot be lost.
+        if (nat_atomic_load(addr) & 0xFFFFFFFF) != (val & 0xFFFFFFFF) {
+            pe_m(PE_M_MUTEX_UNLOCK, mutex, 0, 0);
+            return 0;
+        }
+        if ts == 0 {
+            pe_m(PE_M_COND_WAIT, rec + 8, mutex, 0);
+        } else {
+            var deadline: i64 = pert_malloc(16);
+            pe_m(PE_M_CLOCK_GETTIME, 0, deadline, 0);
+            pe_st(deadline, pe_ld(deadline) + pe_ld(ts));
+            pe_st(deadline + 8, pe_ld(deadline + 8) + pe_ld(ts + 8));
+            if pe_ld(deadline + 8) >= 1000000000 {
+                pe_st(deadline, pe_ld(deadline) + 1);
+                pe_st(deadline + 8, pe_ld(deadline + 8) - 1000000000);
+            }
+            pe_m(PE_M_COND_TIMEDWAIT, rec + 8, mutex, deadline);
+            pert_free(deadline);
+        }
+        pe_m(PE_M_MUTEX_UNLOCK, mutex, 0, 0);
+        return 0;
+    }
+    if cmd == 1 || cmd == 10 {
+        return pe_ios_wake(addr);
+    }
+    return 0 - 38;
+}
+
+fn pe_mac_cpus() -> i64 {
+    var out: i64 = pert_malloc(8);
+    pe_st(out, 0);
+    var sz: i64 = pert_malloc(8);
+    pe_st(sz, 8);
+    // sysctlbyname("hw.ncpu", out, &len, NULL, 0)
+    nat_mac_call(PE_M_SYSCTLBYNAME, "hw.ncpu" as i64, out, sz, 0, 0, 0);
+    var n: i64 = pe_ld(out) & 0xFFFFFFFF;
+    pert_free(out);
+    pert_free(sz);
+    if n < 1 {
+        n = 1;
+    }
+    return n;
+}
+
+/// sysctlbyname(name) into out (room for max bytes, zeroed first): the
+/// number of bytes it wrote, or -1 when the name is unknown or too large.
+fn pe_mac_sysctl(name: str, out: i64, max: i64) -> i64 {
+    pe_zero(out, max);
+    var sz: i64 = pert_malloc(8);
+    pe_st(sz, max);
+    var r: i64 = nat_mac_call(PE_M_SYSCTLBYNAME, name as i64, out, sz, 0, 0, 0);
+    var got: i64 = pe_ld(sz);
+    pert_free(sz);
+    if r != 0 {
+        return 0 - 1;
+    }
+    return got;
+}
+
+/// An integer sysctl (an int or a quad, by the length it gives), or dflt.
+fn pe_mac_sysctl_int(name: str, dflt: i64) -> i64 {
+    var out: i64 = pert_malloc(8);
+    var got: i64 = pe_mac_sysctl(name, out, 8);
+    var v: i64 = dflt;
+    if got == 4 {
+        v = pe_ld(out) & 0xFFFFFFFF;
+    }
+    if got == 8 {
+        v = pe_ld(out);
+    }
+    pert_free(out);
+    return v;
+}
+
+/// MI16: sysinfo(si) in the Linux layout (112 bytes: uptime 0, loads[3] 8
+/// (scaled by 1 << 16), totalram 32, freeram 40, sharedram 48, bufferram
+/// 56, totalswap 64, freeswap 72, procs u16 80, totalhigh 88, freehigh 96,
+/// mem_unit u32 104), from sysctls: hw.memsize; vm.page_free_count plus
+/// vm.page_speculative_count pages of hw.pagesize (what vm_stat calls
+/// free); kern.boottime against the real-time clock; vm.loadavg (fixed
+/// point of its own fscale); vm.swapusage (xsu_total, xsu_avail). sharedram,
+/// bufferram and procs have no macOS counterpart and stay 0; mem_unit is 1
+/// (the sizes are bytes).
+fn pe_mac_sysinfo(si: i64) -> i64 {
+    if si == 0 {
+        return 0 - 14;
+    }  // EFAULT
+    pe_zero(si, 112);
+    var b: i64 = pert_malloc(64);
+    var total: i64 = pe_mac_sysctl_int("hw.memsize", 0);
+    var pg: i64 = pe_mac_sysctl_int("hw.pagesize", 4096);
+    if pg <= 0 {
+        pg = 4096;
+    }
+    var freep: i64 = pe_mac_sysctl_int("vm.page_free_count", 0);
+    freep = freep + pe_mac_sysctl_int("vm.page_speculative_count", 0);
+    pe_st(si + 32, total);
+    var fr: i64 = freep * pg;
+    if total > 0 && fr > total {
+        fr = total;
+    }
+    pe_st(si + 40, fr);
+    // uptime: now - boot (struct timeval: seconds first)
+    if pe_mac_sysctl("kern.boottime", b, 16) >= 8 {
+        var boot: i64 = pe_ld(b);
+        pe_zero(b + 16, 16);
+        pe_m(PE_M_CLOCK_GETTIME, 0, b + 16, 0);
+        var up: i64 = pe_ld(b + 16) - boot;
+        if up > 0 {
+            pe_st(si, up);
+        }
+    }
+    // struct loadavg { fixpt_t ldavg[3]; long fscale; }
+    if pe_mac_sysctl("vm.loadavg", b, 24) >= 24 {
+        var fs: i64 = pe_ld(b + 16);
+        if fs > 0 {
+            var k: i64 = 0;
+            while k < 3 {
+                var l: i64 = (pe_ld(b + k * 4) & 0xFFFFFFFF) * 65536 / fs;
+                pe_st(si + 8 + k * 8, l);
+                k = k + 1;
+            }
+        }
+    }
+    // struct xsw_usage { u64 xsu_total, xsu_avail, xsu_used; u32 pagesize; bool }
+    if pe_mac_sysctl("vm.swapusage", b, 32) >= 16 {
+        pe_st(si + 64, pe_ld(b));
+        pe_st(si + 72, pe_ld(b + 8));
+    }
+    pe_mac_st32(si + 104, 1);
+    pert_free(b);
+    return 0;
+}
+
+fn pe_mac_affinity(size: i64, mask: i64) -> i64 {
+    var n: i64 = pe_mac_cpus();
+    pe_zero(mask, size);
+    var i: i64 = 0;
+    while i < n && i < size * 8 {
+        pe_stb(mask + i / 8, pe_ldb(mask + i / 8) | (1 << (i % 8)));
+        i = i + 1;
+    }
+    return ((n + 63) / 64) * 8;
+}
+
+/// Every system call of the shared runtime (generic Linux numbers), on
+/// macOS through libSystem.
+pub fn pe_mac_syscall(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
+    if n == 63 {
+        return pe_mac_errno_ret(pe_m(PE_M_READ, a, b, c));
+    }  // read
+    if n == 64 {  // write
+        // the eventfd (a pipe): written at its other end
+        if a >= 0 && a == pe_mac_efd_r {
+            return pe_mac_errno_ret(pe_m(PE_M_WRITE, pe_mac_efd_w, b, c));
+        }
+        return pe_mac_errno_ret(pe_m(PE_M_WRITE, a, b, c));
+    }
+    if n == 56 {  // openat
+        var fd: i64 = nat_mac_call(PE_M_OPEN, pe_mac_dirfd(a), b, pe_mac_oflags(c), d, 0, 0);
+        return pe_mac_errno_ret(fd);
+    }
+    if n == 57 {  // close
+        pe_mac_dir_close(a);
+        if a >= 0 && a == pe_mac_efd_r {
+            pe_m(PE_M_CLOSE, pe_mac_efd_w, 0, 0);
+            pe_mac_efd_r = 0 - 1;
+            pe_mac_efd_w = 0 - 1;
+        }
+        return pe_mac_errno_ret(pe_m(PE_M_CLOSE, a, 0, 0));
+    }
+    if n == 62 {
+        return pe_mac_errno_ret(pe_m(PE_M_LSEEK, a, b, c));
+    }  // lseek
+    if n == 79 {
+        return pe_mac_stat(a, b, c, d);
+    }  // newfstatat
+    if n == 61 {
+        return pe_mac_getdents(a, b, c);
+    }  // getdents64
+    if n == 35 {  // unlinkat
+        // Linux AT_REMOVEDIR is 0x200; macOS unlinkat takes 0x80.
+        var uf: i64 = 0;
+        if (c & 0x200) != 0 {
+            uf = 0x80;
+        }
+        return pe_mac_errno_ret(nat_mac_call(PE_M_UNLINKAT, pe_mac_dirfd(a), b, uf, 0, 0, 0));
+    }
+    if n == 34 {  // mkdirat
+        return pe_mac_errno_ret(nat_mac_call(PE_M_MKDIRAT, pe_mac_dirfd(a), b, c, 0, 0, 0));
+    }
+    if n == 276 || n == 38 {  // renameat2 / renameat
+        return pe_mac_errno_ret(nat_mac_call(PE_M_RENAMEAT, pe_mac_dirfd(a), b, pe_mac_dirfd(c), d,
+            0, 0));
+    }
+    if n == 222 && (d & 16) != 0 {  // mmap MAP_FIXED
+        // RT7 (base.fd pe_decommit): fresh zero pages over [a, a + b);
+        // macOS MAP_FIXED 0x10 | MAP_ANON 0x1000 | MAP_PRIVATE 0x2
+        var fa: i64 = nat_mac_call(PE_M_MMAP, a, b, 3, 0x1012, 0 - 1, 0);
+        if fa == 0 - 1 {
+            return 0 - 12;
+        }
+        return fa;
+    }
+    if n == 222 {
+        return pe_mac_mmap(b);
+    }  // mmap
+    if n == 215 {
+        return pe_m(PE_M_MUNMAP, a, b, 0);
+    }  // munmap
+    if n == 226 {
+        return pe_mac_mprotect(a, b, c);
+    }  // mprotect
+    if n == 113 {
+        return pe_mac_clock(a, b);
+    }  // clock_gettime
+    if n == 101 {
+        return pe_mac_errno_ret(pe_m(PE_M_NANOSLEEP, a, b, 0));
+    }  // nanosleep (-EINTR: the rest in b)
+    if n == 124 {
+        pe_m(PE_M_SCHED_YIELD, 0, 0, 0);
+        return 0;
+    }  // sched_yield
+    if n == 123 {
+        return pe_mac_affinity(b, c);
+    }  // sched_getaffinity
+    if n == 172 {
+        return pe_m(PE_M_GETPID, 0, 0, 0);
+    }  // getpid
+    if n == 178 {
+        return pe_m(PE_M_GETPID, 0, 0, 0);
+    }  // gettid ~ pid
+    if n == 173 {
+        return pe_m(PE_M_GETPPID, 0, 0, 0);
+    }  // getppid
+    if n == 174 || n == 175 {
+        return pe_m(PE_M_GETUID, 0, 0, 0);
+    }  // getuid / geteuid
+    if n == 176 || n == 177 {
+        return pe_m(PE_M_GETGID, 0, 0, 0);
+    }  // getgid / getegid
+    if n == 278 {  // getrandom
+        pe_m(PE_M_ARC4RANDOM, a, b, 0);  // arc4random_buf(buf, n)
+        return b;
+    }
+    if n == 93 || n == 94 {  // exit / exit_group
+        // a forked child (exec failed) must not run the parent's atexit
+        // work: _exit
+        if pe_mac_forked {
+            pe_m(PE_M__EXIT, a, 0, 0);
+        }
+        pe_m(PE_M_EXIT, a, 0, 0);
+        return 0;
+    }
+    if n == 98 {
+        return pe_mac_futex(a, b, c, d);
+    }  // futex
+    if n == 134 {  // rt_sigaction
+        if b != 0 {
+            return pe_mac_sigaction(a, b);
+        }
+        return 0;
+    }
+    if n == 132 {
+        return pe_mac_sigaltstack(a);
+    }  // sigaltstack
+    if n == 103 {
+        return pe_mac_errno_ret(pe_m(PE_M_SETITIMER, a, b, c));
+    }  // setitimer (timeval: usec an int, padded)
+    if n == 198 {
+        return pe_mac_socket(a, b, c);
+    }  // socket
+    if n == 200 {
+        return pe_mac_addr_call(PE_M_BIND, a, b, c);
+    }  // bind
+    if n == 203 {
+        return pe_mac_addr_call(PE_M_CONNECT, a, b, c);
+    }  // connect
+    if n == 201 {
+        return pe_mac_errno_ret(pe_m(PE_M_LISTEN, a, b, 0));
+    }  // listen
+    if n == 202 {
+        return pe_mac_accept(a, b, c, 0);
+    }  // accept
+    if n == 242 {
+        return pe_mac_accept(a, b, c, d);
+    }  // accept4
+    if n == 206 {
+        return pe_mac_sendto(a, b, c, d, e, f);
+    }  // sendto
+    if n == 207 {
+        return pe_mac_recvfrom(a, b, c, d, e, f);
+    }  // recvfrom
+    if n == 208 {
+        return pe_mac_sockopt_call(false, a, b, c, d, e);
+    }  // setsockopt
+    if n == 209 {
+        return pe_mac_sockopt_call(true, a, b, c, d, e);
+    }  // getsockopt
+    if n == 73 {
+        return pe_mac_ppoll(a, b, c);
+    }  // ppoll
+    if n == 220 {
+        return pe_mac_fork(a);
+    }  // clone: fork
+    if n == 221 {
+        return 0 - 38;
+    }  // execve: unsupported in an iOS application
+    if n == 260 {
+        return pe_mac_wait4(a, b, c, d);
+    }  // wait4
+    if n == 129 || n == 131 {  // kill / tgkill
+        // kill(pid, sig) goes to that process (AD4: process_kill of a
+        // child); tgkill (raise) to this one
+        var ksig: i64 = c;
+        var kpid: i64 = pe_m(PE_M_GETPID, 0, 0, 0);
+        if n == 129 {
+            ksig = b;
+            kpid = a;
+        }
+        return pe_mac_errno_ret(pe_m(PE_M_KILL, kpid, pe_mac_sig_from_linux(ksig), 0));
+    }
+    if n == 179 {
+        return pe_mac_sysinfo(a);
+    }  // sysinfo
+    if n == 25 {
+        return pe_mac_fcntl(a, b, c);
+    }  // fcntl
+    if n == 19 {
+        return pe_mac_eventfd();
+    }  // eventfd2
+    if n == 20 {
+        return pe_mac_epoll_create();
+    }  // epoll_create1
+    if n == 21 {
+        return pe_mac_epoll_ctl(a, b, c, d);
+    }  // epoll_ctl
+    if n == 22 {
+        return pe_mac_epoll_wait(a, b, c, d);
+    }  // epoll_pwait
+    return 0 - 38;  // ENOSYS
+}

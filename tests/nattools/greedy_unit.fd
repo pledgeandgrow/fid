@@ -6,6 +6,8 @@
 //   evict     a long light range gives its register to a short heavy one
 //             that comes after it, and is spilled; a second short range
 //             after the first takes the freed register
+//   multi     one incoming range evicts two lighter, non-overlapping ranges
+//             from the same register; both return to the queue and spill
 //   touch     K ranges ending where K others start: no spill (a range
 //             ending at an operation gives its register up there)
 //   random    120 ranges from a fixed generator: no two interfering
@@ -16,14 +18,17 @@
 // Expected output:
 // a64 full ok
 // a64 evict ok
+// a64 multi ok
 // a64 touch ok
 // a64 random ok
 // rv64 full ok
 // rv64 evict ok
+// rv64 multi ok
 // rv64 touch ok
 // rv64 random ok
 // x64 full ok
 // x64 evict ok
+// x64 multi ok
 // x64 touch ok
 // x64 random ok
 use core;
@@ -166,6 +171,41 @@ fn check(arch: i64, name: str) {
         println(name + " evict ok");
     } else {
         println(name + " evict FAILED: spills " + int_to_str(spills(& res, n)) + ", evictions " + int_to_str(res.get(n)));
+    }
+
+    // multi: the last free register holds two light, adjacent ranges. The
+    // incoming range is shorter (so the priority queue reaches it later), but
+    // overlaps both and outweighs their sum individually: eviction must remove
+    // and requeue both, not stop after the first occupant.
+    lo = Vec::new();
+    hi = Vec::new();
+    w = Vec::new();
+    i = 0;
+    while i < k - 1 {
+        lo.push(0);
+        hi.push(1000);
+        w.push(1000);
+        i = i + 1;
+    }
+    var light1: i64 = lo.len();
+    lo.push(0);
+    hi.push(200);
+    w.push(2);
+    var light2: i64 = lo.len();
+    lo.push(200);
+    hi.push(400);
+    w.push(2);
+    var incoming: i64 = lo.len();
+    lo.push(150);
+    hi.push(250);
+    w.push(50);
+    n = lo.len();
+    res = nat_greedy_unit(arch, & lo, & hi, & w);
+    ok = sound(& lo, & hi, & res, & pool) && res.get(light1) == 0 - 1 && res.get(light2) == 0 - 1 && res.get(incoming) >= 0 && spills(& res, n) == 2 && res.get(n) == 2;
+    if ok {
+        println(name + " multi ok");
+    } else {
+        println(name + " multi FAILED: spills " + int_to_str(spills(& res, n)) + ", evictions " + int_to_str(res.get(n)));
     }
 
     // touch: K ranges [0, 5] and K ranges [5, 9]

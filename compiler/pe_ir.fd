@@ -26,6 +26,7 @@ use compiler::ast;
 use compiler::ir;
 use compiler::pe_ir_enc;
 use compiler::pe_ir_stubs;
+use compiler::machine_meta;
 use compiler::checks;
 use compiler::inc;
 use compiler::ast_ser;
@@ -999,6 +1000,7 @@ pub fn pe_set_output_path(path: str) {
 
 /// Generate the complete PE file from an IR module.
 pub fn PeirGen_generate(self: &mut PeirGen, module: &IrModule) -> Vec {
+    machine_meta_reset();
     // 1. Collect all string constants from IR (sorted for determinism)
     var all_strings: Vec<str> = Vec::new();
     // PE88: membership through a table (a list scan per constant made this
@@ -1479,6 +1481,7 @@ pub fn PeirGen_generate(self: &mut PeirGen, module: &IrModule) -> Vec {
         api = api + 1;
     }
     self.crash_filter = PeirEnc_alloc_label(&mut self.enc);
+    self.crash_ret = PeirEnc_alloc_label(&mut self.enc);
 
     // A flat binary starts with a jump to its entry point
     var bare_entry: i64 = -1;
@@ -2802,6 +2805,7 @@ pub fn PeirGen_gen_function(self: &mut PeirGen, name: str, func: &IrFunction, mo
         stack_size = 64;
     }
     PeirEnc_sub_rsp_i32(&mut self.enc, stack_size);
+    machine_frame_start(name, stack_size + 16, !peir_is_interrupt(self, func));
 
     // Stack probes: touch every page of the new frame top-down so Windows
     // commits it. Frames here are huge (one slot per IR value, no reuse),
@@ -2989,6 +2993,7 @@ pub fn PeirGen_gen_function(self: &mut PeirGen, name: str, func: &IrFunction, mo
     if fc_key != 0 {
         PeirGen_fc_capture(self, name, fc_key, fc_start, fc_pl0, fc_rr0, fc_lab0, fc_unres0);
     }
+    machine_frame_end();
 }
 
 /// Only generate the functions main reaches, and those referred to (CS1)
@@ -5788,6 +5793,7 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
         }
 
         Inst::CallPtr(fn_ptr, args, cp_ret_ty, _, _) => {
+            machine_frame_indirect("function-pointer call");
             var fpoff: i64 = PeStackFrame_offset(frame, fn_ptr);
             // Load env struct pointer
             PeirEnc_mov_reg_mem_rbp(&mut self.enc, PEIR_RAX, fpoff);
@@ -6020,6 +6026,7 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
         }
 
         Inst::DynCall(_, method, args, _, _) => {
+            machine_frame_indirect("dynamic dispatch");
             // Candidates: every type made into a dyn value or named by a
             // trait impl that has `Type_method`.
             var types: Vec<str> = Vec::new();
@@ -6325,12 +6332,14 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
             PeirEnc_sub_rsp_i32(&mut self.enc, 32);
             if HashMap_contains(self.func_labels, "p_panic") {
                 var plabel: i64 = HashMap_get(self.func_labels, "p_panic");
+                machine_frame_call("p_panic");
                 PeirEnc_call_label(&mut self.enc, plabel);
             }
             PeirEnc_add_rsp_i32(&mut self.enc, 32);
         }
 
         Inst::Asm(template, inputs, outputs, asm_ty) => {
+            machine_frame_unsupported("inline assembly is outside direct-call frame analysis");
             if self.bare_mode {
                 // Bare builds run the template (release G2): inputs into
                 // their registers, the instructions, the first output out
@@ -6737,6 +6746,7 @@ fn PeirGen_emit_cold_panics(self: &mut PeirGen, fc_start: i64) {
             peir_rt_row(self.enc.code.len() - fc_start, ln, fx);
         }
         PeirEnc_call_label(&mut self.enc, self.arith_panics.get(9 + which));
+        machine_frame_call("p_panic");
         PeirEnc_ud2(&mut self.enc);
         i = i + 4;
     }
@@ -7710,6 +7720,7 @@ fn PeirGen_inline_vec_call(self: &mut PeirGen, name: str, args: Vec<i64>, dst: i
 fn PeirGen_emit_cold(self: &mut PeirGen, frame: &mut PeStackFrame) {
     var i: i64 = 0;
     while i + 5 < frame.cold.len() {
+        machine_frame_unsupported("inline Vec cold path uses a temporary stack area");
         var kind: i64 = frame.cold.get(i);
         var entry: i64 = frame.cold.get(i + 1);
         var back: i64 = frame.cold.get(i + 2);
@@ -7722,6 +7733,7 @@ fn PeirGen_emit_cold(self: &mut PeirGen, frame: &mut PeStackFrame) {
             PeirEnc_mov_rr(&mut self.enc, PEIR_RDX, PEIR_RAX);
             PeirEnc_xor_self(&mut self.enc, PEIR_RCX);
             PeirEnc_sub_rsp_i32(&mut self.enc, 32);
+            machine_frame_call("Vec_get");
             PeirEnc_call_label(&mut self.enc, HashMap_get(self.func_labels, "Vec_get"));
             PeirEnc_add_rsp_i32(&mut self.enc, 32);
             PeirEnc_mov_rr(&mut self.enc, PEIR_RDX, PEIR_RAX);
@@ -7732,6 +7744,7 @@ fn PeirGen_emit_cold(self: &mut PeirGen, frame: &mut PeStackFrame) {
             PeirEnc_mov_rr(&mut self.enc, PEIR_RDX, PEIR_RAX);
             PeirEnc_xor_self(&mut self.enc, PEIR_RCX);
             PeirEnc_sub_rsp_i32(&mut self.enc, 32);
+            machine_frame_call("Vec_set");
             PeirEnc_call_label(&mut self.enc, HashMap_get(self.func_labels, "Vec_set"));
             PeirEnc_add_rsp_i32(&mut self.enc, 32);
             PeirEnc_jmp_label(&mut self.enc, back);
@@ -7741,6 +7754,7 @@ fn PeirGen_emit_cold(self: &mut PeirGen, frame: &mut PeStackFrame) {
             PeirEnc_mov_rr(&mut self.enc, PEIR_R8, PEIR_RCX);
             PeirEnc_xor_self(&mut self.enc, PEIR_RCX);
             PeirEnc_sub_rsp_i32(&mut self.enc, 32);
+            machine_frame_call("Vec_push");
             PeirEnc_call_label(&mut self.enc, HashMap_get(self.func_labels, "Vec_push"));
             PeirEnc_add_rsp_i32(&mut self.enc, 32);
             PeirEnc_jmp_label(&mut self.enc, back);
@@ -7999,6 +8013,8 @@ pub fn PeirGen_gen_arith_panics(self: &mut PeirGen) -> void {
     PeirEnc_place_label(&mut self.enc, report);
     PeirEnc_sub_rsp_i32(&mut self.enc, 40);
     PeirEnc_call_label(&mut self.enc, panic);
+    // CN74: p_panic knows a CPU fault by this return address
+    PeirEnc_place_label(&mut self.enc, self.crash_ret);
     PeirEnc_ud2(&mut self.enc);
 }
 
@@ -10245,7 +10261,9 @@ fn PeirGen_gen_cached(self: &mut PeirGen, name: str, func: IrFunction, module: &
     self.fc_key = 0;
     if self.fc_on && peir_fc_cacheable(&func) {
         var key: i64 = peir_fc_key(func, self.fc_salt);
-        if PeirGen_fc_replay(self, name, key) {
+        // Cached bytes do not execute the prologue/call hooks. Re-emit when
+        // metadata is requested; the freshly emitted bytes may still be cached.
+        if !machine_meta_active() && PeirGen_fc_replay(self, name, key) {
             self.fc_hits = self.fc_hits + 1;
             return;
         }
@@ -10267,6 +10285,9 @@ fn PeirGen_gen_cached(self: &mut PeirGen, name: str, func: IrFunction, module: &
 pub fn pe_ir_generate_flat(module: IrModule, panic_handler: str) -> ResultBytes {
     if !pe_module_has_fn(&module, "main") {
         return ResultBytes::Err(c_vec1("bare-metal build: the program has no `main` function"));
+    }
+    if machine_meta_requested() {
+        return ResultBytes::Err(c_vec1("frame metadata is available only for Windows x86-64 PE builds, not bare or UEFI images"));
     }
     g_pe_bare_panic_handler = panic_handler;
     g_pe_asm_errors = Vec::new();
@@ -10396,6 +10417,10 @@ pub fn pe_ir_generate_pe(module: IrModule) -> ResultBytes {
     if names.len() > 0 {
         var msg: str = "PE backend: not available in native Windows executables: " + str_join(names, ", ") + " (build with `fidesc ccompile` instead)";
         return ResultBytes::Err(c_vec1(msg));
+    }
+    var metadata_error: str = machine_meta_write();
+    if metadata_error != "" {
+        return ResultBytes::Err(c_vec1(metadata_error));
     }
     return ResultBytes::Ok(bytes);
 }

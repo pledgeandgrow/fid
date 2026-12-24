@@ -307,6 +307,28 @@ pub fn pdb_attach(pe: Vec<i64>, names: Vec<str>, starts: Vec<i64>, ends: Vec<i64
 /// Where the PE headers of `pe` are: [e_lfanew, NumberOfSections, the
 /// optional header, the section table], or an empty Vec when `pe` is not a
 /// PE32+ image.
+/// The COFF machine of a PE32+ image, or 0 when its headers are invalid.
+pub fn pdb_pe_machine(pe: &Vec<i64>) -> i64 {
+    if pe.len() < 0x40 || pe.get(0) != 0x4D || pe.get(1) != 0x5A {
+        return 0;
+    }
+    var e: i64 = pdb_get_u32(pe, 0x3C);
+    if e <= 0 || e + 24 > pe.len() || pe.get(e) != 0x50 || pe.get(e + 1) != 0x45 {
+        return 0;
+    }
+    return pdb_get_u16(pe, e + 4);
+}
+
+/// The CodeView S_COMPILE3 processor for a COFF machine.
+pub fn pdb_cv_cpu(machine: i64) -> i64 {
+    if machine == 0xAA64 {
+        return 0xF6;
+    }
+    // CV_CFL_ARM64
+    return 0xD0;
+    // CV_CFL_X64 (the established fallback for an unknown image)
+}
+
 fn pdb_pe_layout(pe: &Vec<i64>) -> Vec<i64> {
     var out: Vec<i64> = Vec::new();
     if pe.len() < 0x200 || pe.get(0) != 0x4D || pe.get(1) != 0x5A {
@@ -804,6 +826,7 @@ fn pdb_fn_rows(rows: &Vec<i64>, start: i64, end: i64, nfiles: i64) -> Vec<i64> {
 /// in the image's RSDS record. See the top of the file for the streams.
 pub fn pdb_build(pe: &Vec<i64>, names: &Vec<str>, starts: &Vec<i64>, ends: &Vec<i64>, rows: &Vec<i64>, files: &Vec<str>, file: str, guid: &Vec<i64>, age: i64) -> Vec<i64> {
     var lay: Vec<i64> = pdb_pe_layout(pe);
+    var machine: i64 = pdb_pe_machine(pe);
     var nsec: i64 = 0;
     var sect: i64 = 0;
     if lay.len() > 0 {
@@ -864,8 +887,8 @@ pub fn pdb_build(pe: &Vec<i64>, names: &Vec<str>, starts: &Vec<i64>, ends: &Vec<
     r = pdb_rec_begin(&mut msyms, PDB_S_COMPILE3);
     pdb_u32(&mut msyms, 0);
     // flags: language C (the expression evaluators' plainest)
-    pdb_u16(&mut msyms, 0xD0);
-    // CV_CFL_X64
+    pdb_u16(&mut msyms, pdb_cv_cpu(machine));
+    // CV_CFL_X64 or CV_CFL_ARM64, selected from the image's COFF header
     var vi: i64 = 0;
     while vi < 8 {
         if vi == 0 || vi == 4 {
@@ -1251,7 +1274,7 @@ pub fn pdb_build(pe: &Vec<i64>, names: &Vec<str>, starts: &Vec<i64>, ends: &Vec<
     pdb_u32(&mut dbi, ec.len());
     pdb_u16(&mut dbi, 0);
     // flags
-    pdb_u16(&mut dbi, 0x8664);
+    pdb_u16(&mut dbi, machine);
     pdb_u32(&mut dbi, 0);
     pdb_append(&mut dbi, &modi);
     pdb_append(&mut dbi, &contribs);
@@ -1724,6 +1747,25 @@ fn pdb_sleb(b: &Vec<i64>) -> i64 {
         }
     }
     return v;
+}
+
+/// The CodeView register of a DWARF register for COFF `machine` (0 when
+/// none). AArch64 DWARF uses x0..x30 = 0..30, sp = 31 and v0..v31 = 64..95;
+/// CodeView uses the CV_ARM64_* values from Microsoft's cvconst.h.
+pub fn pdb_cv_reg_arch(machine: i64, r: i64) -> i64 {
+    if machine == 0xAA64 {
+        if r >= 0 && r <= 30 {
+            return 50 + r;
+        }
+        if r == 31 {
+            return 81;
+        }
+        if r >= 64 && r <= 95 {
+            return 140 + (r - 64);
+        }
+        return 0;
+    }
+    return pdb_cv_reg(r);
 }
 
 /// The CodeView register of DWARF x86-64 register `r` (0 when none).
@@ -2340,7 +2382,7 @@ fn pdb_cfa_rule(fr: &Vec<i64>, lo: i64) -> Vec<i64> {
 /// register, register, 0, 0]; an empty Vec for anything else (a constant,
 /// a value computed on the stack). DW_OP_fbreg is relative to the CFA
 /// `cfa` ([register, offset]).
-fn pdb_loc_expr(b: &Vec<i64>, at: i64, len: i64, cfa: &Vec<i64>) -> Vec<i64> {
+fn pdb_loc_expr(b: &Vec<i64>, at: i64, len: i64, cfa: &Vec<i64>, machine: i64) -> Vec<i64> {
     var out: Vec<i64> = Vec::new();
     if len <= 0 {
         return out;
@@ -2377,7 +2419,7 @@ fn pdb_loc_expr(b: &Vec<i64>, at: i64, len: i64, cfa: &Vec<i64>) -> Vec<i64> {
             return out;
         }
     }
-    var cv: i64 = pdb_cv_reg(reg);
+    var cv: i64 = pdb_cv_reg_arch(machine, reg);
     if cv == 0 {
         return out;
     }
@@ -2423,6 +2465,7 @@ pub fn pdb_dwarf_locals(pe: &Vec<i64>) -> PdbLocals {
         dloc = pdb_slice(pe, sl.get(0), sl.get(1));
     }
     var d: PdbDies = pdb_read_dies(&info, &ab);
+    var machine: i64 = pdb_pe_machine(pe);
     var map: i64 = HashMap_new();
     var i: i64 = 0;
     while i < d.off.len() {
@@ -2436,7 +2479,7 @@ pub fn pdb_dwarf_locals(pe: &Vec<i64>) -> PdbLocals {
             var hi: i64 = lo + d.hi.get(i);
             var cfa: Vec<i64> = pdb_cfa_rule(&fr, lo);
             var items: Vec<PdbVarItem> = Vec::new();
-            pdb_scope_items(&d, map, i, &info, &dloc, &cfa, text_va, lo, hi, &mut items);
+            pdb_scope_items(&d, map, i, &info, &dloc, &cfa, text_va, lo, hi, machine, &mut items);
             if items.len() > 0 {
                 res.fn_starts.push(lo - text_va);
                 res.fn_items.push(items);
@@ -2490,7 +2533,7 @@ pub fn pdb_dwarf_locals(pe: &Vec<i64>) -> PdbLocals {
 
 /// The items of scope `si` (a function or lexical block) of `d`: its
 /// variables, then its blocks with theirs (as CodeView nests them).
-fn pdb_scope_items(d: &PdbDies, map: i64, si: i64, info: &Vec<i64>, dloc: &Vec<i64>, cfa: &Vec<i64>, text_va: i64, fn_lo: i64, fn_hi: i64, items: &mut Vec<PdbVarItem>) {
+fn pdb_scope_items(d: &PdbDies, map: i64, si: i64, info: &Vec<i64>, dloc: &Vec<i64>, cfa: &Vec<i64>, text_va: i64, fn_lo: i64, fn_hi: i64, machine: i64, items: &mut Vec<PdbVarItem>) {
     // the scope's variables: those with one location (S_REGREL32,
     // S_REGISTER) before those with ranges (S_LOCAL and its S_DEFRANGEs):
     // dbghelp lists no S_REGREL32 that follows an S_LOCAL of its scope
@@ -2500,7 +2543,7 @@ fn pdb_scope_items(d: &PdbDies, map: i64, si: i64, info: &Vec<i64>, dloc: &Vec<i
         if d.parent.get(k) == si {
             var tag: i64 = d.tag.get(k);
             if (tag == 0x05 || tag == 0x34) && d.name.get(k) != "" && d.loc_kind.get(k) != 0 {
-                pdb_var_item(d, map, k, info, dloc, cfa, text_va, fn_lo, fn_hi, &mut vars);
+                pdb_var_item(d, map, k, info, dloc, cfa, text_va, fn_lo, fn_hi, machine, &mut vars);
             }
         }
         k = k + 1;
@@ -2523,7 +2566,7 @@ fn pdb_scope_items(d: &PdbDies, map: i64, si: i64, info: &Vec<i64>, dloc: &Vec<i
             items.push(PdbVarItem {
                 kind: 10, name: "", ty: 0, reg: 0, off: 0, lo: d.lo.get(k) - text_va, len: d.hi.get(k), is_param: false, ranges: Vec::new(),
             });
-            pdb_scope_items(d, map, k, info, dloc, cfa, text_va, fn_lo, fn_hi, items);
+            pdb_scope_items(d, map, k, info, dloc, cfa, text_va, fn_lo, fn_hi, machine, items);
             items.push(PdbVarItem {
                 kind: 11, name: "", ty: 0, reg: 0, off: 0, lo: 0, len: 0, is_param: false, ranges: Vec::new(),
             });
@@ -2534,11 +2577,11 @@ fn pdb_scope_items(d: &PdbDies, map: i64, si: i64, info: &Vec<i64>, dloc: &Vec<i
 
 /// The item of variable entry `k`, when its location is one CodeView can
 /// say.
-fn pdb_var_item(d: &PdbDies, map: i64, k: i64, info: &Vec<i64>, dloc: &Vec<i64>, cfa: &Vec<i64>, text_va: i64, fn_lo: i64, fn_hi: i64, items: &mut Vec<PdbVarItem>) {
+fn pdb_var_item(d: &PdbDies, map: i64, k: i64, info: &Vec<i64>, dloc: &Vec<i64>, cfa: &Vec<i64>, text_va: i64, fn_lo: i64, fn_hi: i64, machine: i64, items: &mut Vec<PdbVarItem>) {
     var ty: i64 = pdb_cv_type(d, map, pdb_die_at(d, d.ty.get(k), map));
     var is_param: bool = d.tag.get(k) == 0x05;
     if d.loc_kind.get(k) == 1 {
-        var e: Vec<i64> = pdb_loc_expr(info, d.loc_at.get(k), d.loc_len.get(k), cfa);
+        var e: Vec<i64> = pdb_loc_expr(info, d.loc_at.get(k), d.loc_len.get(k), cfa, machine);
         if e.len() == 0 {
             return;
         }
@@ -2573,7 +2616,7 @@ fn pdb_var_item(d: &PdbDies, map: i64, k: i64, info: &Vec<i64>, dloc: &Vec<i64>,
         }
         var n: i64 = pdb_get_u16(dloc, p);
         p = p + 2;
-        var e2: Vec<i64> = pdb_loc_expr(dloc, p, n, cfa);
+        var e2: Vec<i64> = pdb_loc_expr(dloc, p, n, cfa, machine);
         p = p + n;
         if e2.len() > 0 && e2.get(3) == 0 {
             var a0: i64 = base + s;

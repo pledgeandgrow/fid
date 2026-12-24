@@ -1,0 +1,283 @@
+// Generic CMS/PKCS#7 detached SignedData (RFC 5652), used by Mach-O signing.
+// Pure Fides RSA/P-256 and DER code; no APK container format is involved.
+module cms;
+use vec;
+use fs;
+use asn1;
+use bigint;
+use pem;
+use kdf;
+use rsa;
+use ecdsa;
+
+pub const CMS_KEY_RSA: i64 = 1;
+pub const CMS_KEY_EC: i64 = 2;
+const CMS_DATA: str = "1.2.840.113549.1.7.1";
+const CMS_SIGNED_DATA: str = "1.2.840.113549.1.7.2";
+const CMS_CONTENT_TYPE: str = "1.2.840.113549.1.9.3";
+const CMS_MESSAGE_DIGEST: str = "1.2.840.113549.1.9.4";
+const CMS_SHA256: str = "2.16.840.1.101.3.4.2.1";
+
+pub struct CmsKey {
+    pub ok: bool,
+    pub err: str,
+    pub kind: i64,
+    pub rsa: RsaPrivateKey,
+    pub ec_d: Vec<i64>,
+    pub spki: Vec<i64>,
+}
+
+pub struct CmsSignature {
+    pub ok: bool,
+    pub err: str,
+    pub der: Vec<i64>,
+}
+
+fn cms_append(out: &mut Vec<i64>, b: &Vec<i64>) {
+    var i: i64 = 0;
+    while i < b.len() {
+        out.push(b.get(i) & 255);
+        i = i + 1;
+    }
+}
+
+fn cms_range(b: &Vec<i64>, from: i64, to: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = from;
+    while i < to {
+        out.push(b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn cms_fail(msg: str) -> CmsKey {
+    val z: BigInt = bigint_zero();
+    return CmsKey {
+        ok: false, err: msg, kind: 0,
+        rsa: RsaPrivateKey { ok: false, n: z, e: z, d: z, p: z, q: z, dp: z, dq: z, qinv: z, k: 0, bits: 0 },
+        ec_d: Vec::new(), spki: Vec::new()
+    };
+}
+
+fn cms_der_file(bytes: &Vec<i64>, label: str, label2: str, found: &mut str) -> Vec<i64> {
+    if bytes.len() > 0 && bytes.get(0) == 0x30 {
+        *found = "DER";
+        return cms_range(bytes, 0, bytes.len());
+    }
+    val text: str = str_from_bytes(cms_range(bytes, 0, bytes.len()));
+    val first: PemBlock = pem_decode(text, label);
+    if first.ok {
+        *found = label;
+        return first.der;
+    }
+    if str_len(label2) > 0 {
+        val second: PemBlock = pem_decode(text, label2);
+        if second.ok {
+            *found = label2;
+            return second.der;
+        }
+    }
+    if str_contains(text, "ENCRYPTED") {
+        *found = "ENCRYPTED";
+    }
+    return Vec::new();
+}
+
+fn cms_rsa_key(sk: RsaPrivateKey) -> CmsKey {
+    if !sk.ok {
+        return cms_fail("the RSA key does not parse");
+    }
+    if sk.bits < 2048 {
+        return cms_fail("RSA signing needs at least 2048 bits");
+    }
+    return CmsKey {
+        ok: true, err: "", kind: CMS_KEY_RSA, rsa: sk, ec_d: Vec::new(),
+        spki: spki_encode(PEM_OID_RSA, "", rsa_public_to_der(rsa_public_of(sk)))
+    };
+}
+
+/// Read an unencrypted PKCS#8 RSA/P-256 key (PEM or DER), or PKCS#1 RSA PEM.
+pub fn cms_load_key(path: str) -> CmsKey {
+    val bytes: Vec<i64> = fs_read_bytes(path);
+    if bytes.len() == 0 {
+        return cms_fail("cannot read the key " + path);
+    }
+    var found: str = "";
+    val der: Vec<i64> = cms_der_file(&bytes, "PRIVATE KEY", "RSA PRIVATE KEY", &mut found);
+    if der.len() == 0 {
+        if found == "ENCRYPTED" {
+            return cms_fail("encrypted private keys are not supported");
+        }
+        return cms_fail("no PKCS#8/PKCS#1 private key in " + path);
+    }
+    if found == "RSA PRIVATE KEY" {
+        return cms_rsa_key(rsa_private_from_der(der));
+    }
+    val parsed: Pkcs8Key = pkcs8_parse(der);
+    if !parsed.ok {
+        return cms_fail("the PKCS#8 key does not parse");
+    }
+    if str_equal(parsed.alg, PEM_OID_RSA) {
+        return cms_rsa_key(rsa_private_from_der(parsed.key));
+    }
+    if str_equal(parsed.alg, PEM_OID_EC) && str_equal(parsed.params, PEM_OID_P256) {
+        var d: Vec<i64> = Vec::new();
+        var i: i64 = parsed.secret.len();
+        while i < 32 {
+            d.push(0);
+            i = i + 1;
+        }
+        cms_append(&mut d, &parsed.secret);
+        val curve: EcCurve = ec_p256();
+        val point: Vec<i64> = ec_public_key(&curve, d);
+        if d.len() != 32 || point.len() == 0 {
+            return cms_fail("invalid P-256 private scalar");
+        }
+        return CmsKey {
+            ok: true, err: "", kind: CMS_KEY_EC, rsa: cms_fail("").rsa, ec_d: d,
+            spki: spki_encode(PEM_OID_EC, PEM_OID_P256, point)
+        };
+    }
+    return cms_fail("CMS signing supports RSA and P-256 keys only");
+}
+
+pub fn cms_load_cert(path: str) -> Vec<i64> {
+    val bytes: Vec<i64> = fs_read_bytes(path);
+    var found: str = "";
+    return cms_der_file(&bytes, "CERTIFICATE", "", &mut found);
+}
+
+/// A fixed upper bound for this key/certificate pair's BlobWrapper. Mach-O
+/// reserves it before signing, so a variable-length ECDSA INTEGER cannot
+/// change LC_CODE_SIGNATURE and the page hashes between layout passes.
+pub fn cms_detached_reserve(key_path: str, cert_path: str) -> i64 {
+    val key: CmsKey = cms_load_key(key_path);
+    if !key.ok {
+        return 0;
+    }
+    val cert: Vec<i64> = cms_load_cert(cert_path);
+    if cert.len() == 0 {
+        return 0;
+    }
+    var signature_max: i64 = 72;
+    // Two 33-byte DER INTEGERs plus their tags and the SEQUENCE header.
+    if key.kind == CMS_KEY_RSA {
+        signature_max = key.rsa.k;
+    }
+    // The certificate and its issuer/serial both occur in SignedData. The
+    // remaining 512 bytes cover length octets, attributes and algorithm IDs.
+    return 2 * cert.len() + signature_max + 512;
+}
+
+fn cms_same(a: &Vec<i64>, b: &Vec<i64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if a.get(i) != b.get(i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn cms_cert_spki(cert: &Vec<i64>) -> Vec<i64> {
+    val top: Asn1Tlv = asn1_read_der(cert, 0, cert.len());
+    if !asn1_is(top, ASN1_SEQUENCE) {
+        return Vec::new();
+    }
+    val parts: Vec<Asn1Tlv> = asn1_children(cert, top);
+    if parts.len() != 3 {
+        return Vec::new();
+    }
+    val tbs: Vec<Asn1Tlv> = asn1_children(cert, parts.get(0));
+    var at: i64 = 5;
+    if tbs.len() > 0 && asn1_is_ctx(tbs.get(0), 0) {
+        at = 6;
+    }
+    if tbs.len() <= at {
+        return Vec::new();
+    }
+    return asn1_raw(cert, tbs.get(at));
+}
+
+fn cms_sig_error(msg: str) -> CmsSignature {
+    return CmsSignature { ok: false, err: msg, der: Vec::new() };
+}
+
+fn cms_sha256_alg() -> Vec<i64> {
+    return asn1_enc_seq(asn1_enc_oid(CMS_SHA256));
+}
+
+fn cms_attribute(oid: str, value: Vec<i64>) -> Vec<i64> {
+    var values: Vec<Vec<i64>> = Vec::new();
+    values.push(value);
+    return asn1_enc_seq(asn1_cat(asn1_enc_oid(oid), asn1_enc_set_of(values)));
+}
+
+/// IssuerAndSerialNumber from the signing certificate's actual DER fields.
+fn cms_signer_id(cert: &Vec<i64>) -> Vec<i64> {
+    val top: Asn1Tlv = asn1_read_der(cert, 0, cert.len());
+    val parts: Vec<Asn1Tlv> = asn1_children(cert, top);
+    val tbs: Vec<Asn1Tlv> = asn1_children(cert, parts.get(0));
+    var serial: i64 = 0;
+    if tbs.len() > 0 && asn1_is_ctx(tbs.get(0), 0) {
+        serial = 1;
+    }
+    return asn1_enc_seq(asn1_cat(asn1_raw(cert, tbs.get(serial + 2)), asn1_raw(cert, tbs.get(serial))));
+}
+
+/// Detached id-data SignedData, SHA-256, signing certificate included, and
+/// issuer-and-serial signer identifier. The signed content is `content`.
+pub fn cms_sign_detached(key: &CmsKey, cert: &Vec<i64>, content: &Vec<i64>) -> CmsSignature {
+    if !key.ok {
+        return cms_sig_error(key.err);
+    }
+    if cert.len() == 0 || !cms_same(&key.spki, &cms_cert_spki(cert)) {
+        return cms_sig_error("the certificate is absent or its public key differs from the private key");
+    }
+    var attrs: Vec<Vec<i64>> = Vec::new();
+    attrs.push(cms_attribute(CMS_CONTENT_TYPE, asn1_enc_oid(CMS_DATA)));
+    attrs.push(cms_attribute(CMS_MESSAGE_DIGEST, asn1_enc_octets(kdf_hash(KDF_SHA256, cms_range(content, 0, content.len())))));
+    val signed_attrs: Vec<i64> = asn1_enc_set_of(attrs);
+    var signature: Vec<i64> = Vec::new();
+    var sig_alg: Vec<i64> = Vec::new();
+    if key.kind == CMS_KEY_EC {
+        val curve: EcCurve = ec_p256();
+        val rs: Vec<i64> = ecdsa_sign(&curve, key.ec_d, KDF_SHA256, cms_range(&signed_attrs, 0, signed_attrs.len()));
+        if rs.len() != 64 {
+            return cms_sig_error("P-256 signing failed");
+        }
+        signature = ecdsa_sig_to_der(rs);
+        sig_alg = asn1_enc_seq(asn1_enc_oid("1.2.840.10045.4.3.2"));
+    } else {
+        signature = rsa_pkcs1_sign(key.rsa, KDF_SHA256, cms_range(&signed_attrs, 0, signed_attrs.len()));
+        sig_alg = asn1_enc_seq(asn1_cat(asn1_enc_oid("1.2.840.113549.1.1.11"), asn1_enc_null()));
+    }
+    if signature.len() == 0 {
+        return cms_sig_error("RSA signing failed");
+    }
+    val atlv: Asn1Tlv = asn1_read_der(&signed_attrs, 0, signed_attrs.len());
+    var si_body: Vec<i64> = asn1_enc_int(1);
+    si_body = asn1_cat(si_body, cms_signer_id(cert));
+    si_body = asn1_cat(si_body, cms_sha256_alg());
+    si_body = asn1_cat(si_body, asn1_enc_implicit(0, true, cms_range(&signed_attrs, atlv.off, atlv.off + atlv.len)));
+    si_body = asn1_cat(si_body, sig_alg);
+    si_body = asn1_cat(si_body, asn1_enc_octets(signature));
+    val signer_info: Vec<i64> = asn1_enc_seq(si_body);
+    var signer_infos: Vec<Vec<i64>> = Vec::new();
+    signer_infos.push(signer_info);
+    var digest_algs: Vec<Vec<i64>> = Vec::new();
+    digest_algs.push(cms_sha256_alg());
+    var sd_body: Vec<i64> = asn1_enc_int(1);
+    sd_body = asn1_cat(sd_body, asn1_enc_set_of(digest_algs));
+    sd_body = asn1_cat(sd_body, asn1_enc_seq(asn1_enc_oid(CMS_DATA)));
+    sd_body = asn1_cat(sd_body, asn1_enc_implicit(0, true, cms_range(cert, 0, cert.len())));
+    sd_body = asn1_cat(sd_body, asn1_enc_set_of(signer_infos));
+    val signed_data: Vec<i64> = asn1_enc_seq(sd_body);
+    val der: Vec<i64> = asn1_enc_seq(asn1_cat(asn1_enc_oid(CMS_SIGNED_DATA), asn1_enc_explicit(0, signed_data)));
+    return CmsSignature { ok: true, err: "", der: der };
+}

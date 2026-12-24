@@ -1,0 +1,163 @@
+// EV20: opt-in machine-frame metadata for the Windows x86-64 PE backend.
+//
+// This is deliberately separate from PeirGen: runtime stubs are emitted after
+// program functions, so PeirGen.cur_func alone cannot say whether a call belongs
+// in the sidecar. machine_frame_start/end delimit generated Fides functions;
+// calls outside that region are startup/runtime implementation details.
+
+module compiler::machine_meta;
+use core;
+use vec;
+use string;
+use compiler::json;
+
+pub struct MachineFrameMeta {
+    pub name: str,
+    pub frame_bytes: i64,
+    pub calls: Vec<str>,
+    pub supported: bool,
+    pub indirect: bool,
+    pub reason: str,
+}
+
+var g_machine_meta_path: str = "";
+var g_machine_meta_frames: Vec<MachineFrameMeta> = Vec::new();
+var g_machine_meta_current: i64 = -1;
+
+/// Read the inherited opt-in for each generation. PE88 may generate again after
+/// a prune failure; resetting here prevents duplicate rows from the retry.
+pub fn machine_meta_reset() {
+    g_machine_meta_path = env_or_empty("FID_PE_FRAME_METADATA");
+    g_machine_meta_frames = Vec::new();
+    g_machine_meta_current = -1;
+}
+
+pub fn machine_meta_requested() -> bool {
+    return env_or_empty("FID_PE_FRAME_METADATA") != "";
+}
+
+pub fn machine_meta_active() -> bool {
+    return g_machine_meta_path != "";
+}
+
+/// `frame_bytes` is the actual final prologue allocation plus the call's return
+/// address and the saved RBP. Interrupt handlers have a different convention
+/// and are recorded as unsupported rather than described by this formula.
+pub fn machine_frame_start(name: str, frame_bytes: i64, normal_frame: bool) {
+    if !machine_meta_active() {
+        return;
+    }
+    var reason: str = "";
+    if !normal_frame {
+        reason = "interrupt prologue is outside the normal Windows frame convention";
+    }
+    g_machine_meta_current = g_machine_meta_frames.len();
+    g_machine_meta_frames.push(MachineFrameMeta {
+        name: name, frame_bytes: frame_bytes, calls: Vec::new(),
+        supported: normal_frame, indirect: false, reason: reason,
+    });
+}
+
+pub fn machine_frame_end() {
+    g_machine_meta_current = -1;
+}
+
+/// Record an emitted direct call. Tail jumps never come through this hook.
+/// Repeated sites are one edge, which is all the acyclic deepest-path analysis
+/// needs and keeps the JSON deterministic and compact.
+pub fn machine_frame_call(callee: str) {
+    if !machine_meta_active() || g_machine_meta_current < 0 {
+        return;
+    }
+    var row: MachineFrameMeta = g_machine_meta_frames.get(g_machine_meta_current);
+    var i: i64 = 0;
+    var found: bool = false;
+    while i < row.calls.len() {
+        if row.calls.get(i) == callee {
+            found = true;
+        }
+        i = i + 1;
+    }
+    if !found {
+        row.calls.push(callee);
+    }
+    g_machine_meta_frames.set(g_machine_meta_current, row);
+}
+
+/// Conservatively exclude constructs for which the closed direct-graph formula
+/// is not sufficient. Unknown callees remain in `calls` and are also rejected
+/// by the independent analyzer.
+pub fn machine_frame_unsupported(reason: str) {
+    if !machine_meta_active() || g_machine_meta_current < 0 {
+        return;
+    }
+    var row: MachineFrameMeta = g_machine_meta_frames.get(g_machine_meta_current);
+    row.supported = false;
+    if row.reason == "" {
+        row.reason = reason;
+    }
+    g_machine_meta_frames.set(g_machine_meta_current, row);
+}
+
+pub fn machine_frame_indirect(reason: str) {
+    if !machine_meta_active() || g_machine_meta_current < 0 {
+        return;
+    }
+    var row: MachineFrameMeta = g_machine_meta_frames.get(g_machine_meta_current);
+    row.indirect = true;
+    row.supported = false;
+    if row.reason == "" {
+        row.reason = reason;
+    }
+    g_machine_meta_frames.set(g_machine_meta_current, row);
+}
+
+/// Write only after successful code generation. The caller turns a nonempty
+/// return into ResultBytes::Err; a requested but unwritable sidecar is never a
+/// warning that lets a build silently lose its bound evidence.
+pub fn machine_meta_write() -> str {
+    if !machine_meta_active() {
+        return "";
+    }
+    var out: str = "{\"format\":\"fides-machine-frames-v1\","
+        + "\"abi\":\"windows-x86_64\","
+        + "\"frame_convention\":\"8-byte return address + 8-byte saved RBP + final emitted SUB RSP\","
+        + "\"functions\":[";
+    var i: i64 = 0;
+    while i < g_machine_meta_frames.len() {
+        if i > 0 {
+            out = out + ",";
+        }
+        val row: MachineFrameMeta = g_machine_meta_frames.get(i);
+        out = out + "{\"name\":" + json_escape_string(row.name)
+            + ",\"frame_bytes\":" + int_to_str(row.frame_bytes)
+            + ",\"calls\":[";
+        var j: i64 = 0;
+        while j < row.calls.len() {
+            if j > 0 {
+                out = out + ",";
+            }
+            out = out + json_escape_string(row.calls.get(j));
+            j = j + 1;
+        }
+        out = out + "],\"supported\":" + json_escape_bool(row.supported)
+            + ",\"indirect\":" + json_escape_bool(row.indirect);
+        if row.reason != "" {
+            out = out + ",\"reason\":" + json_escape_string(row.reason);
+        }
+        out = out + "}";
+        i = i + 1;
+    }
+    out = out + "]}\n";
+    if p_file_write(g_machine_meta_path, out) < 0 {
+        return "PE backend: could not write frame metadata: " + g_machine_meta_path;
+    }
+    return "";
+}
+
+fn json_escape_bool(value: bool) -> str {
+    if value {
+        return "true";
+    }
+    return "false";
+}

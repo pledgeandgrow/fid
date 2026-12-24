@@ -5,19 +5,40 @@
 # pe_mac_clone / pe_mac_thread_main give each new thread its block, on a
 # detached pthread with an 8 MB stack). Run after the compiler is built:
 #   bash tests/nattools/xt5_darwin_tls_check.sh [fid]   (default release/fid.exe)
-# On a macOS host only (uname -s = Darwin; elsewhere it skips with exit 0),
-# for the host's architecture (aarch64-macos or x86_64-macos): `fid emit`
-# builds tests/nattools/xt5_darwin_tls.fd (threads each with their own
-# `@thread_local` values, sync_tls key value, heap and `spawn scope`),
-# runs it RUNS times (default 5: a thread pointer shared by mistake shows
-# as a wrong line only sometimes), and each run must exit 0 and print the
-# file's "Expected output" block exactly.
+# On every host both macOS targets are emitted with the machine verifier and
+# their ad-hoc signatures are checked independently. On a macOS host the
+# host's architecture is then run RUNS times (default 5: a thread pointer
+# shared by mistake shows as a wrong line only sometimes), and each run must
+# exit 0 and print the file's "Expected output" block exactly.
 # Exit 1 on a failure.
 set -u
 FID="${1:-release/fid.exe}"
 RUNS="${RUNS:-5}"
 if [ "$(uname -s)" != Darwin ]; then
-    echo "skip XT5: not a macOS host"
+    OUT="${OUT:-build/xt5-darwin-tls}"
+    PY=python3
+    command -v python3 >/dev/null 2>&1 || PY=python
+    mkdir -p "$OUT"
+    if ! "$FID" check tests/nattools/xt5_darwin_tls.fd >"$OUT/check.log" 2>&1; then
+        tail -8 "$OUT/check.log"
+        echo "FAIL XT5: fid check"
+        exit 1
+    fi
+    for TGT in aarch64-macos x86_64-macos; do
+        IMG="$OUT/xt5_darwin_tls-$TGT"
+        if ! FID_VERIFY=1 "$FID" emit tests/nattools/xt5_darwin_tls.fd --target "$TGT" -o "$IMG" >"$IMG.log" 2>&1; then
+            tail -8 "$IMG.log"
+            echo "FAIL XT5 $TGT: emit"
+            exit 1
+        fi
+        if ! "$PY" tools/macho-sign-check.py "$IMG" >"$IMG.sig" 2>&1; then
+            tail -5 "$IMG.sig"
+            echo "FAIL XT5 $TGT: signature"
+            exit 1
+        fi
+        echo "ok   XT5 $TGT: emit, machine verifier and signature"
+    done
+    echo "skip XT5 runtime: not a macOS host"
     exit 0
 fi
 case "$(uname -m)" in

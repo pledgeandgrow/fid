@@ -1,0 +1,100 @@
+// XT83: a minimal UIKit application over the public Objective-C runtime.
+// The fake-runtime tests exercise registration and message order only; no
+// simulator or device is launched by this module.
+module uikit;
+use core;
+use vec;
+use objc;
+
+pub const UIKIT_LAUNCH_SELECTOR: str = "application:didFinishLaunchingWithOptions:";
+pub const UIKIT_LAUNCH_TYPES: str = "B@:@@";
+
+extern "C" link "UIKit" {
+    fn UIApplicationMain as uikit_c_UIApplicationMain(argc: i64, argv: i64, principal_class: i64, delegate_class: i64) -> i64;
+}
+extern "C" {
+    fn nat_start_sp() -> i64;
+}
+
+/// The delegate class contract: NSObject, UIApplicationDelegate, and the
+/// exact two-object launch callback with an arm64 BOOL return encoding.
+pub fn uikit_delegate_spec(name: str) -> ObjcClassSpec {
+    var spec: ObjcClassSpec = objc_class_spec(name, "NSObject");
+    spec.protocols.push("UIApplicationDelegate");
+    objc_spec_add_method(&mut spec, UIKIT_LAUNCH_SELECTOR, UIKIT_LAUNCH_TYPES);
+    return spec;
+}
+
+/// Allocate the delegate, add its four-word IMP, then register the class.
+pub fn uikit_register_delegate(rt: &ObjcRuntime, name: str, imp: i64) -> i64 {
+    val spec: ObjcClassSpec = uikit_delegate_spec(name);
+    val cls: i64 = objc_class_begin(rt, &spec);
+    if cls == 0 {
+        return 0;
+    }
+    if objc_add_method4(rt, cls, UIKIT_LAUNCH_SELECTOR, imp, UIKIT_LAUNCH_TYPES) == 0 {
+        return 0;
+    }
+    objc_class_end(rt, cls);
+    return cls;
+}
+
+/// Build the initial UI using object/integer messages only. In particular,
+/// UIWindow uses alloc/init: initWithFrame: would need a struct-return ABI.
+pub fn uikit_build_window(rt: &ObjcRuntime) -> i64 {
+    val window: i64 = objc_new(rt, "UIWindow");
+    if window == 0 {
+        return 0;
+    }
+    val controller: i64 = objc_new(rt, "UIViewController");
+    if controller == 0 {
+        return 0;
+    }
+    var root: Vec<i64> = Vec::new();
+    root.push(controller);
+    objc_msg(rt, window, "setRootViewController:", root);
+    objc_msg(rt, window, "makeKeyAndVisible", Vec::new());
+    return window;
+}
+
+/// Shared body of the application's actual Objective-C IMP. The caller keeps
+/// the returned +1 UIWindow alive for the process lifetime.
+pub fn uikit_handle_launch(rt: &ObjcRuntime, app: i64, options: i64) -> i64 {
+    return if uikit_build_window(rt) != 0 { 1 } else { 0 };
+}
+
+fn uikit_application_entry(argc: i64, argv: i64, principal_class: i64, delegate_class: i64) -> i64 {
+    var r: i64 = 0;
+    // SAFETY: argc/argv are the process's original C arguments; the two class
+    // parameters are nil or NSString objects, never NUL-terminated C strings.
+    unsafe {
+        r = uikit_c_UIApplicationMain(argc, argv, principal_class, delegate_class);
+    }
+    return r;
+}
+
+/// Testable UIApplicationMain call shape. The delegate class name is an
+/// NSString object; principal_class is nil so UIKit chooses UIApplication.
+pub fn uikit_application_main_with(rt: &ObjcRuntime, argc: i64, argv: i64, delegate_name: str, entry: fn(i64, i64, i64, i64) -> i64) -> i64 {
+    val delegate: i64 = objc_nsstring(rt, delegate_name);
+    return entry(argc, argv, 0, delegate);
+}
+
+/// Enter UIKit with the original process arguments from nat_start_sp.
+pub fn uikit_application_main(rt: &ObjcRuntime, delegate_name: str) -> i64 {
+    var start: i64 = 0;
+    // SAFETY: the native runtime exposes its immutable process start block.
+    unsafe {
+        start = nat_start_sp();
+    }
+    return uikit_application_main_with(rt, p_argc(), start + 8, delegate_name, uikit_application_entry);
+}
+
+/// Register the application's delegate and enter the UIKit event loop.
+pub fn uikit_launch(delegate_name: str, imp: i64) -> i64 {
+    val rt: ObjcRuntime = objc_runtime_native();
+    if uikit_register_delegate(&rt, delegate_name, imp) == 0 {
+        return 1;
+    }
+    return uikit_application_main(&rt, delegate_name);
+}

@@ -3,10 +3,8 @@
 # native macOS (stdlib/linux_runtime/darwin.fd pe_mac_on_signal,
 # pe_mac_overflow, pe_mac_uc_pc/fp/sp). Run after the compiler is built:
 #   bash tests/nattools/xt6_darwin_fault_check.sh [fid]   (default release/fid.exe)
-# On a macOS host only (uname -s = Darwin; elsewhere it skips with exit 0),
-# for the host's architecture (aarch64-macos or x86_64-macos), `fid emit`
-# builds three programs and each must exit with status 1 and print on
-# stderr:
+# Everywhere both macOS targets are emitted with the machine verifier and
+# signature-checked. On a macOS host the host's architecture is then run.
 #   tests/nattools/xt6_overflow.fd    "Panic: Stack overflow" (the guard
 #       page under the main thread's stack) and a trace line naming xt6_deep;
 #   tests/nattools/xt6_null_write.fd  "Panic: Invalid memory access" (a
@@ -21,7 +19,27 @@
 set -u
 FID="${1:-release/fid.exe}"
 if [ "$(uname -s)" != Darwin ]; then
-    echo "skip XT6: not a macOS host"
+    OUT="${OUT:-build/xt6-darwin-fault}"
+    PY=python3
+    command -v python3 >/dev/null 2>&1 || PY=python
+    mkdir -p "$OUT"
+    for TGT in aarch64-macos x86_64-macos; do
+        for SRC in xt6_overflow xt6_thread_overflow xt6_null_write xt6_panic; do
+            IMG="$OUT/$SRC-$TGT"
+            if ! FID_VERIFY=1 "$FID" emit "tests/nattools/$SRC.fd" --target "$TGT" -o "$IMG" >"$IMG.log" 2>&1; then
+                tail -8 "$IMG.log"
+                echo "FAIL XT6 $TGT $SRC: emit"
+                exit 1
+            fi
+            if ! "$PY" tools/macho-sign-check.py "$IMG" >"$IMG.sig" 2>&1; then
+                tail -5 "$IMG.sig"
+                echo "FAIL XT6 $TGT $SRC: signature"
+                exit 1
+            fi
+            echo "ok   XT6 $TGT $SRC: emit, machine verifier and signature"
+        done
+    done
+    echo "skip XT6 runtime: not a macOS host"
     exit 0
 fi
 case "$(uname -m)" in
@@ -79,6 +97,7 @@ check() {
 }
 
 check xt6_overflow "Panic: Stack overflow" xt6_deep
+check xt6_thread_overflow "Panic: Stack overflow" xt6_thread_deep
 check xt6_null_write "Panic: Invalid memory access" xt6_poke xt6_store
 check xt6_panic "xt6 failed" xt6_fail
 

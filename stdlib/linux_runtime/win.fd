@@ -1,7 +1,7 @@
-// stdlib/linux_runtime/win.fd — the Linux runtime on Windows x64
+// stdlib/linux_runtime/win.fd — the Linux runtime on Windows x64 / ARM64
 //
-// `fid emit --nat` on Windows (compiler/nat_ir.fd, nat_generate_pe): the
-// x86-64 code of the machine layer in a PE, with the Linux runtime of this
+// `fid emit --nat` on Windows (compiler/nat_ir.fd, nat_generate_pe_arch): the
+// x86-64 or ARM64 code of the machine layer in a PE, with the Linux runtime of this
 // directory unchanged. Its system calls (nat_syscall) come here, to
 // pe_win_syscall, which does each with kernel32, ws2_32 or bcrypt through
 // nat_win_call(k, ...): k is the import's index in ng_win_imports (the
@@ -17,6 +17,7 @@ extern "C" {
     fn nat_win_call(k: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64, j: i64) -> i64;
     fn nat_win_tramp() -> i64;
     fn nat_os() -> i64;
+    fn nat_arch() -> i64;
 }
 
 // The imports (compiler/nat_ir.fd ng_win_imports): keep the same order
@@ -587,9 +588,9 @@ fn pe_win_open(path0: i64, flags: i64) -> i64 {
     return h;
 }
 
-/// x86-64 Linux's struct stat from the attributes: st_mode at 24, st_size
-/// at 48, st_mtime at 88 (nat_arch() is 3 here: the runtime reads that
-/// layout).
+/// Linux's native struct stat from the attributes. x86-64 has st_nlink at
+/// 16 and st_mode at 24; AArch64's asm-generic layout has st_mode at 16 and
+/// a 32-bit st_nlink at 20. Both have st_size at 48 and st_mtime at 88.
 fn pe_win_stat(path0: i64, st: i64) -> i64 {
     var path: i64 = pe_win_path(path0);
     var data: i64 = pert_malloc(40);
@@ -599,12 +600,18 @@ fn pe_win_stat(path0: i64, st: i64) -> i64 {
     }
     pe_zero(st, 144);
     var attr: i64 = pe_win_ld32(data);
+    var mode_at: i64 = 24;
+    var mode: i64 = 33188;
     if (attr & 16) != 0 {
-        pe_win_st32(st + 24, 16877);
-    } else {
-        pe_win_st32(st + 24, 33188);
+        mode = 16877;
     }
-    pe_st(st + 16, 1);
+    if nat_arch() == 1 {
+        mode_at = 16;
+        pe_win_st32(st + 20, 1);
+    } else {
+        pe_st(st + 16, 1);
+    }
+    pe_win_st32(st + mode_at, mode);
     pe_st(st + 48, (pe_win_ld32(data + 28) << 32) | pe_win_ld32(data + 32));
     var ft: i64 = (pe_win_ld32(data + 24) << 32) | pe_win_ld32(data + 20);
     var t: i64 = ft - 116444736000000000;
@@ -2419,16 +2426,23 @@ fn pe_win_prof_start() -> i64 {
     return 0;
 }
 
-/// One sample of suspended thread h from its CONTEXT: Rsp at 0x98, Rbp at
-/// 0xA0, Rip at 0xF8.
+/// One sample of suspended thread h from its CONTEXT. AMD64 uses Rsp 152,
+/// Rbp 160 and Rip 248; ARM64 uses Sp 256, Fp 240, Lr 248 and Pc 264.
 fn pe_win_prof_sample(h: i64) {
     if pe_w32(pe_w(PE_W_SUSPEND_THREAD, h, 0, 0, 0)) < 0 {
         return;
     }
     var ctx: i64 = pe_win_prof_ctx;
-    pe_win_st32(ctx + 48, 1048579);  // ContextFlags: AMD64 | CONTROL | INTEGER
-    if pe_w32(pe_w(PE_W_GET_THREAD_CONTEXT, h, ctx, 0, 0)) != 0 {
-        pe_prof_tick_regs(pe_ld(ctx + 248), pe_ld(ctx + 160), pe_ld(ctx + 152), 0);
+    if nat_arch() == 1 {
+        pe_win_st32(ctx + 48, 4194307);  // ARM64 | CONTROL | INTEGER
+        if pe_w32(pe_w(PE_W_GET_THREAD_CONTEXT, h, ctx, 0, 0)) != 0 {
+            pe_prof_tick_regs(pe_ld(ctx + 264), pe_ld(ctx + 240), pe_ld(ctx + 256), pe_ld(ctx + 248));
+        }
+    } else {
+        pe_win_st32(ctx + 48, 1048579);  // AMD64 | CONTROL | INTEGER
+        if pe_w32(pe_w(PE_W_GET_THREAD_CONTEXT, h, ctx, 0, 0)) != 0 {
+            pe_prof_tick_regs(pe_ld(ctx + 248), pe_ld(ctx + 160), pe_ld(ctx + 152), 0);
+        }
     }
     pe_w(PE_W_RESUME_THREAD, h, 0, 0, 0);
 }

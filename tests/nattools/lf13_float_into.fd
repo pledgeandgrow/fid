@@ -1,0 +1,62 @@
+// LF13: native float rendering writes its final bytes into the caller's area.
+// Every path is compared with the existing heap API: fixed, exact-shortest,
+// large whole values, subnormals and the special values. A short area keeps
+// the old heap fallback and must not alias the supplied area.
+//
+// Expected output:
+// float render into ok
+// float heap fallback ok
+use core;
+
+fn check_value(buf: i64, v: f64) -> bool {
+    val expected: str = float_to_str(v);
+    val got: str = Float_to_str_into(buf, 528, v);
+    if got != expected {
+        println("mismatch: " + expected + " != " + got);
+        return false;
+    }
+    return (got as i64) == buf + 16;
+}
+
+fn main() -> i64 {
+    var buf: i64 = 0;
+    unsafe {
+        buf = p_malloc(528);
+    }
+    var ok: bool = true;
+    ok = check_value(buf, 0.0) && ok;
+    ok = check_value(buf, -0.0) && ok;
+    ok = check_value(buf, 1.5) && ok;
+    ok = check_value(buf, -2.25) && ok;
+    ok = check_value(buf, 1.0000001192092896) && ok;
+    ok = check_value(buf, 9007199254740992.0) && ok;
+    ok = check_value(buf, 1.7976931348623157e308) && ok;
+    ok = check_value(buf, 5e-324) && ok;
+    ok = check_value(buf, p_f64_from_bits(9221120237041090560)) && ok; // NaN
+    ok = check_value(buf, p_f64_from_bits(9218868437227405312)) && ok; // inf
+    ok = check_value(buf, p_f64_from_bits(-4503599627370496)) && ok;    // -inf
+    unsafe {
+        p_free(buf);
+    }
+    if !ok {
+        return 1;
+    }
+    println("float render into ok");
+
+    unsafe {
+        buf = p_malloc(32);
+    }
+    val fallback: str = Float_to_str_into(buf, 32, 1.0000001192092896);
+    if fallback != "1.0000001192092896" || (fallback as i64) == buf + 16 {
+        unsafe {
+        p_free(buf);
+    }
+        println("short area did not take the heap fallback");
+        return 1;
+    }
+    unsafe {
+        p_free(buf);
+    }
+    println("float heap fallback ok");
+    return 0;
+}

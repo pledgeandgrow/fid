@@ -1,0 +1,62 @@
+// XT67: generate the actual bionic TLS primitives from current nat_ir.fd.
+// This checks instruction selection only; it does not run Android or bionic.
+use core;
+use vec;
+use compiler::nat_enc;
+use compiler::nat_ir;
+
+var xt67_bad: i64 = 0;
+
+fn xt67_expect(name: str, ok: bool) {
+    if !ok {
+        println("FAIL " + name);
+        xt67_bad = xt67_bad + 1;
+    }
+}
+
+fn xt67_word(e: &NatEnc, at: i64) -> i64 {
+    return (e.code.get(at) & 255) | ((e.code.get(at + 1) & 255) << 8) |
+        ((e.code.get(at + 2) & 255) << 16) | ((e.code.get(at + 3) & 255) << 24);
+}
+
+fn xt67_has_byte(e: &NatEnc, b: i64) -> bool {
+    var i: i64 = 0;
+    while i < e.code.len() {
+        if e.code.get(i) == b {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn main() -> i64 {
+    g_nat_elf_os = "android";
+
+    var x: NatGen = NatGen_new(NAT_X64);
+    x.ld.names.push("read");
+    xt67_expect("x64 dynamic image is bionic", ng_bionic(&x));
+    ng_gen_bionic_tls(&mut x);
+    xt67_expect("x64 primitive bytes", x.e.code.len() == 22);
+    xt67_expect("x64 get fs slot +16", xt67_word(&x.e, 5) == 16);
+    xt67_expect("x64 set fs slot +16", xt67_word(&x.e, 17) == 16);
+    xt67_expect("x64 no arch_prctl syscall", !xt67_has_byte(&x.e, 0x0f));
+    p_file_write_vec("build/xt67/bionic-tls-x64.bin", x.e.code);
+
+    var a: NatGen = NatGen_new(NAT_A64);
+    a.ld.names.push("read");
+    xt67_expect("AArch64 dynamic image is bionic", ng_bionic(&a));
+    ng_gen_bionic_tls(&mut a);
+    xt67_expect("AArch64 primitive size", a.e.code.len() == 24);
+    xt67_expect("AArch64 reads TPIDR_EL0", xt67_word(&a.e, 0) == 0xD53BD040 && xt67_word(&a.e, 12) == 0xD53BD041);
+    xt67_expect("AArch64 load/store slot +16", xt67_word(&a.e, 4) == 0xF9400800 && xt67_word(&a.e, 16) == 0xF9000820);
+    xt67_expect("AArch64 never writes TPIDR_EL0", xt67_word(&a.e, 0) != 0xD51BD041 && xt67_word(&a.e, 4) != 0xD51BD041 && xt67_word(&a.e, 8) != 0xD51BD041 && xt67_word(&a.e, 12) != 0xD51BD041 && xt67_word(&a.e, 16) != 0xD51BD041 && xt67_word(&a.e, 20) != 0xD51BD041);
+    p_file_write_vec("build/xt67/bionic-tls-a64.bin", a.e.code);
+
+    var raw: NatGen = NatGen_new(NAT_A64);
+    xt67_expect("raw static Android is not bionic", !ng_bionic(&raw));
+    if xt67_bad == 0 {
+        println("xt67 bionic TLS encoder unit ok (11 checks)");
+    }
+    return xt67_bad;
+}

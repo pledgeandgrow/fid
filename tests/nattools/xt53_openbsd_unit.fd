@@ -1,0 +1,121 @@
+// XT53/XT55/XT56/XT58/XT65: current-source dynamic ELF encoder and runtime
+// semantic pipeline. This is not an OpenBSD/Android execution test.
+use core;
+use vec;
+use string;
+use compiler::nat_enc;
+use compiler::nat_obj;
+use compiler::nat_dwarf;
+use compiler::nat_ir;
+use compiler::compiler;
+
+var xt53_bad: i64 = 0;
+
+fn xt53_expect(name: str, ok: bool) {
+    if !ok {
+        println("FAIL " + name);
+        xt53_bad = xt53_bad + 1;
+    }
+}
+
+fn xt53_dynamic(os: str, output: str) {
+    g_nat_elf_os = os;
+    g_nat_elf_os_ver = 34;
+    g_nat_pie = true;
+    g_nat_abs_base = nat_elf_image_base();
+    g_nat_bare_base = 0;
+    g_nat_elf_data_off = 0 - 1;
+    g_nat_ldyn_dyn = 0 - 1;
+    g_nat_ldyn_interp = 0 - 1;
+    g_nat_elf_tls = 0 - 1;
+    var g: NatGen = NatGen_new(NAT_A64);
+    g.ld.names.push("read");
+    g.ld.libs.push("c");
+    if os == "android" {
+        g.ld.names.push("cos");
+        g.ld.libs.push("m");
+        g.ld.names.push("dlopen");
+        g.ld.libs.push("dl");
+        g.ld.names.push("__android_log_write");
+        g.ld.libs.push("log");
+    }
+    var i: i64 = 0;
+    while i < g.ld.names.len() {
+        g.ld.got_labels.push(NatEnc_label(&mut g.e));
+        i = i + 1;
+    }
+    ng_gen_ldyn(&mut g);
+    ng_ldyn_set_segments(&g);
+    var err: str = NatEnc_resolve(&mut g.e);
+    xt53_expect(os + " dynamic fixups", err == "");
+    var elf: Vec<i64> = nat_elf(NAT_A64, g.e.code, 0);
+    xt53_expect(os + " ELF generated", elf.len() > 4096);
+    p_file_write_vec(output, elf);
+
+    // Exercise the section writer too: .dynamic must link to a .dynstr
+    // section whose address, file offset and size are DT_STRTAB/DT_STRSZ.
+    // The fixture uses the real resolved dynamic table, not a stand-in one.
+    var names: Vec<str> = Vec::new();
+    names.push("main");
+    var starts: Vec<i64> = Vec::new();
+    starts.push(0);
+    var ends: Vec<i64> = Vec::new();
+    ends.push(g.e.code.len());
+    var rows: Vec<i64> = Vec::new();
+    var cfi: Vec<i64> = Vec::new();
+    var debug_elf: Vec<i64> = nat_elf_debug(NAT_A64, g.e.code, 0, names, starts, ends, "xt53.fd", rows, cfi);
+    p_file_write_vec(output + ".debug", debug_elf);
+}
+
+fn main() -> i64 {
+    var ob: NatGen = NatGen_new(NAT_A64);
+    g_nat_elf_os = "openbsd";
+    xt53_expect("OpenBSD loader", ng_ldyn_interp(&ob) == "/usr/libexec/ld.so");
+    xt53_expect("OpenBSD libc soname", ng_ldyn_lib_file(&ob, "c") == "libc.so.104.0");
+    xt53_expect("OpenBSD libc identity", ng_obsd(&ob));
+    xt53_dynamic("openbsd", "build/xt53/openbsd-dynamic.elf");
+
+    var an: NatGen = NatGen_new(NAT_A64);
+    g_nat_elf_os = "android";
+    xt53_expect("Android loader", ng_ldyn_interp(&an) == "/system/bin/linker64");
+    xt53_expect("Android libc", ng_ldyn_lib_file(&an, "c") == "libc.so");
+    xt53_expect("Android libm", ng_ldyn_lib_file(&an, "m") == "libm.so");
+    xt53_expect("Android libdl", ng_ldyn_lib_file(&an, "dl") == "libdl.so");
+    xt53_expect("Android liblog", ng_ldyn_lib_file(&an, "log") == "liblog.so");
+    xt53_dynamic("android", "build/xt53/android-dynamic.elf");
+
+    // The semantic pass is deliberately opt-in: the old interpreter needs
+    // several minutes to merge and lower the whole runtime. The default unit
+    // is the fast encoder check used by the focused shell test.
+    if p_str_take(p_getenv("XT53_SEMANTIC")) != "1" {
+        if xt53_bad == 0 {
+            println("xt53 dynamic libc encoder unit ok (12 checks)");
+        }
+        return xt53_bad;
+    }
+
+    // Parse, merge, type/borrow/effect check and lower the actual openbsd.fd
+    // with the shared runtime, without invoking the high-memory code emitter.
+    native_runtime_reset();
+    set_native_runtime("linux_runtime");
+    g_native_rt_obsd = true;
+    g_cfg_os = "openbsd";
+    g_cfg_arch = "aarch64";
+    match lower_to_ir_module_with_path("fn main() -> i64 { return 0; }", "build/xt53/openbsd-runtime-probe.fd", "on") {
+        ResultIrModule::Ok(_) => {
+            println("xt53 OpenBSD runtime semantic pipeline ok");
+        }
+        ResultIrModule::Err(errors) => {
+            xt53_bad = xt53_bad + 1;
+            var i: i64 = 0;
+            while i < errors.len() {
+                println(errors.get(i));
+                i = i + 1;
+            }
+        }
+    }
+    if xt53_bad == 0 {
+        println("xt53 dynamic libc encoder + OpenBSD semantic pipeline ok (12 ELF checks)");
+    }
+    return xt53_bad;
+}

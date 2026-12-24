@@ -3,30 +3,31 @@
 // signals), XT60 (threads: _lwp_create, _lwp_park) and XT61 (sockets,
 // kqueue).
 //
-// Written Dec 4 2026 and NOT yet built or run: nat_ir.fd does not know the
-// NetBSD targets yet. What nat_ir.fd, nat_obj.fd, main.fd and compiler.fd
-// need for it is in docs/reference/netbsd-port.md.
+// Written Dec 4 2026; the compiler-side integration was written Dec 24.
+// Neither that integration nor this runtime has been rebuilt or run yet.
+// NetBSD is not a supported target: validation and remaining kernel-ABI
+// questions are in docs/reference/netbsd-port.md.
 //
-// `fid emit --target x86_64-netbsd|aarch64-netbsd` (to come, as FreeBSD's
-// XT43/XT49): the machine layer's code in a static ELF carrying NetBSD's
-// identification note (.note.netbsd.ident, and the PaX note), the Linux
-// runtime of this directory unchanged over it. Its system calls
-// (nat_syscall, Linux's generic numbers and structures) come here, to
-// pe_nbsd_syscall, which makes each a NetBSD system call through
-// nat_nbsd_sc: NetBSD's number (sys/kern/syscalls.master), the error the
-// carry flag with the errno in the result register, which nat_nbsd_sc
-// returns as -errno.
+// `fid emit --target x86_64-netbsd|aarch64-netbsd` is intended to emit the
+// machine layer's code in a static ELF carrying NetBSD's identification note
+// (.note.netbsd.ident, and the PaX note), with the Linux runtime of this
+// directory unchanged over it. Its system calls (nat_syscall, Linux's
+// generic numbers and structures) come here, to pe_nbsd_syscall, which makes
+// each a NetBSD system call through nat_nbsd_sc: NetBSD's number
+// (sys/kern/syscalls.master), the error the carry flag with the errno in the
+// result register, which nat_nbsd_sc returns as -errno.
 //
-// The calling convention (from NetBSD's libc SYS.h; the AArch64 one is to
-// be checked in the VM):
+// The system-call convention (NetBSD 10 kernel and libc sources):
 //   amd64:   `syscall`, the number in rax, arguments in rdi, rsi, rdx, r10,
 //            r8, r9 and a seventh at [rsp + 8] (the kernel copies arguments
 //            past the sixth from the user stack, above the return-address
 //            slot); carry set on error, errno in rax. A second result (fork,
 //            getpid, pipe) is in rdx.
-//   aarch64: `svc #0`, the number in x17 (NOT x8 as on Linux and FreeBSD),
+//   aarch64: this primitive uses the kernel's indirect-syscall convention:
+//            `svc #0`, the number in x17 (NOT x8 as on Linux and FreeBSD),
 //            arguments in x0-x7; carry (PSTATE.C) set on error, errno in x0;
-//            a second result in x1.
+//            a second result in x1. NetBSD libc commonly encodes the number
+//            in the svc immediate instead; both conventions enter the kernel.
 // nat_nbsd_sc therefore takes seven system-call arguments: mmap has a PAD
 // word before its offset (`mmap(addr, len, prot, flags, fd, PAD, pos)`), so
 // its offset is the seventh.
@@ -46,9 +47,9 @@
 // sockaddr length byte, MSG_NOSIGNAL 0x400, accept4 as paccept) and epoll /
 // eventfd (kqueue, a pipe), as freebsd.fd does them.
 //
-// Numbers marked (?) below are from memory of NetBSD 10's syscalls.master
-// and headers and are to be checked against the NetBSD sources before the
-// first run (docs/reference/netbsd-port.md, "Numbers to check").
+// System calls, kevent, mmap/fcntl, the listed sysctl constants and the
+// amd64/AArch64 ucontext and signal-trampoline layouts were checked against
+// the NetBSD 10 sources on Dec 24. Remaining (?) marks are still unverified.
 
 extern "C" {
     fn nat_nbsd_sc(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64) -> i64;
@@ -104,23 +105,23 @@ const NB_LWP_KILL: i64 = 318;         // (lid, sig)
 const NB_LWP_UNPARK: i64 = 321;       // (lid, hint)
 const NB_SIGACTION_SIGTRAMP: i64 = 340; // (sig, nsa, osa, tramp, vers)
 const NB_KQUEUE: i64 = 344;
-const NB_SCHED_YIELD: i64 = 350;      // (?)
+const NB_SCHED_YIELD: i64 = 350;
 const NB_GETDENTS: i64 = 390;         // __getdents30
 const NB_SOCKET: i64 = 394;           // __socket30
 const NB_SETITIMER: i64 = 425;        // __setitimer50
 const NB_CLOCK_GETTIME: i64 = 427;    // __clock_gettime50
 const NB_NANOSLEEP: i64 = 430;        // __nanosleep50
-const NB_KEVENT: i64 = 435;           // __kevent50 (?: see NB_KEV_SIZE)
+const NB_KEVENT: i64 = 435;           // __kevent50; the 40-byte struct kevent
 const NB_POLLTS: i64 = 437;           // __pollts50: ppoll
 const NB_FSTAT: i64 = 440;            // __fstat50
 const NB_WAIT4: i64 = 449;            // __wait450
-const NB_PIPE2: i64 = 453;            // (?)
-const NB_PACCEPT: i64 = 456;          // (?) (fd, sa, salen, sigmask, flags)
-const NB_RENAMEAT: i64 = 458;         // (?)
-const NB_MKDIRAT: i64 = 461;          // (?)
-const NB_FSTATAT: i64 = 466;          // (?)
-const NB_OPENAT: i64 = 468;           // (?)
-const NB_UNLINKAT: i64 = 471;         // (?)
+const NB_PIPE2: i64 = 453;
+const NB_PACCEPT: i64 = 456;          // (fd, sa, salen, sigmask, flags)
+const NB_RENAMEAT: i64 = 458;
+const NB_MKDIRAT: i64 = 461;
+const NB_FSTATAT: i64 = 466;
+const NB_OPENAT: i64 = 468;
+const NB_UNLINKAT: i64 = 471;
 const NB_LWP_PARK: i64 = 478;         // ___lwp_park60 (clock, flags, ts, unpark, hint, unparkhint)
 
 // sysctl MIB numbers (sys/sysctl.h)
@@ -132,18 +133,18 @@ const NB_VM_UVMEXP2: i64 = 5;         // struct uvmexp_sysctl (free pages at 32)
 const NB_HW_NCPU: i64 = 3;
 const NB_HW_PAGESIZE: i64 = 7;
 const NB_HW_PHYSMEM64: i64 = 13;
-const NB_HW_NCPUONLINE: i64 = 16;     // (?)
+const NB_HW_NCPUONLINE: i64 = 16;
 
 // ucontext (sys/ucontext.h, the machine's mcontext.h)
 const NB_UC_CPU: i64 = 4;             // _UC_CPU
-const NB_UC_TLSBASE: i64 = 524288;    // _UC_TLSBASE 0x00080000 (amd64, aarch64) (?)
+const NB_UC_TLSBASE: i64 = 524288;    // _UC_TLSBASE 0x00080000 (amd64, aarch64)
 const NB_UC_SIZE: i64 = 1088;         // room for sizeof(ucontext_t): 784 amd64, 944 aarch64
 // amd64: uc_mcontext at 56: __gregs[26] (RDI 0, RBP 12, RIP 21, RSP 24),
 // then _mc_tlsbase at 56 + 208
 const NB_X64_MC: i64 = 56;
 const NB_X64_TLSBASE: i64 = 264;
 // aarch64: uc_mcontext at 64 (16-aligned: its __fregs hold 128-bit
-// registers) (?): __gregs[35] (x0..x30, SP 31, PC 32, SPSR 33, TPIDR 34)
+// registers): __gregs[35] (x0..x30, SP 31, PC 32, SPSR 33, TPIDR 34)
 const NB_A64_MC: i64 = 64;
 
 const NB_CLOCK_MONOTONIC: i64 = 3;
@@ -648,7 +649,7 @@ fn pe_nb_mmap(addr: i64, len: i64, prot: i64, flags: i64, fd: i64, off: i64) -> 
 }
 
 /// madvise: NORMAL .. DONTNEED (0-4) are the same; Linux MADV_FREE (8) is
-/// NetBSD's 6 (?); anything else is EINVAL, as a Linux kernel without it
+/// NetBSD's 6; anything else is EINVAL, as a Linux kernel without it
 /// says (conc.fd falls back to mprotect).
 fn pe_nb_madvise(addr: i64, len: i64, advice: i64) -> i64 {
     var na: i64 = 0 - 1;
@@ -1132,8 +1133,10 @@ pub fn pe_nb_thread_main(p: i64) -> i64 {
 /// checks) with the new LWP's registers put in: the trampoline
 /// (nat_nb_thread_tramp) as its pc, the start block as its first argument,
 /// the stack, a zero frame pointer, and the thread pointer through
-/// _UC_TLSBASE (amd64 _mc_tlsbase, the fs base: the block + 72 as Linux's
-/// SETTLS; aarch64 __gregs[_REG_TPIDR]: the block itself). Not
+/// _UC_TLSBASE. Both architectures use the runtime's variant-I layout:
+/// amd64 _mc_tlsbase gets block + 72 (as Linux's SETTLS), and AArch64
+/// __gregs[_REG_TPIDR] gets block + 48, so the executable TLS word at
+/// fs:[-8] / tp + 16 reads the block's self-pointer at +64. Not
 /// LWP_DETACHED: the LWP is reaped by the _lwp_wait of pe_nb_munmap. The
 /// LWP id is the thread id; its word is recorded by the stack's base
 /// before the LWP exists, so the stack's munmap can always find it.
@@ -1164,7 +1167,7 @@ pub fn pe_nb_clone(entry: i64, arg: i64, stack_top: i64, ctid: i64, tls: i64) ->
         pe_st(a + 30 * 8, 0);                          // x30
         pe_st(a + 31 * 8, stack_top);                  // sp
         pe_st(a + 32 * 8, nat_nb_thread_tramp());      // pc
-        pe_st(a + 34 * 8, tls);                        // tpidr_el0
+        pe_st(a + 34 * 8, tls + 48);                   // tpidr_el0, variant I
     }
     // uc_flags (an int: the upper half is the padding before uc_link),
     // uc_link 0
@@ -1653,14 +1656,12 @@ fn pe_nb_accept(fd: i64, sa: i64, salen: i64, flags: i64) -> i64 {
     return r;
 }
 
-// epoll through kqueue, eventfd through a pipe. NetBSD's struct kevent
+// epoll through kqueue, eventfd through a pipe. NetBSD 10's struct kevent
 // (the one of __kevent50): ident @0 (uintptr_t), filter @8 (u32), flags
 // @12 (u32), fflags @16 (u32), data @24 (i64), udata @32 — 40 bytes.
 // EVFILT_READ 0, EVFILT_WRITE 1 (not negative, unlike FreeBSD); EV_ADD 1,
-// EV_DELETE 2, EV_ERROR 0x4000, EV_EOF 0x8000. (?) NetBSD 10 may have
-// added `ext[4]` to struct kevent with a new kevent number (__kevent100):
-// then the 40-byte layout stays right for __kevent50 under the kernel's
-// compatibility code; to check in the VM.
+// EV_DELETE 2, EV_ERROR 0x4000, EV_EOF 0x8000. NetBSD 10's event.h has no
+// ext[4] member and no __kevent100 replacement.
 const NB_KEV_SIZE: i64 = 40;
 
 fn pe_nb_kev(kv: i64, ident: i64, filter: i64, flags: i64, udata: i64) {

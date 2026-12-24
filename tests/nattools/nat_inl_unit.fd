@@ -1,0 +1,104 @@
+// BG243 / TL5: nat_ir turns an iropt inline-site record into a typed
+// DWARF inline record with the callee's declaration line and a non-empty
+// machine-code range. This is the machine-layer counterpart of
+// pe_inl_nops_unit.fd: instruction 0 is a surviving copy of twice's body
+// (inlined at call line 3), instruction 1 is the caller's return.
+// Run (from the repository root):
+//   fid run tests/nattools/nat_inl_unit.fd
+// Expected output:
+// built true
+// inline record true
+// declaration and call lines true
+// machine range true
+// without records: none true
+use core;
+use vec;
+use string;
+use compiler::ast;
+use compiler::ir;
+use compiler::iropt;
+use compiler::nat_dwarf;
+use compiler::nat_ir;
+
+fn module() -> IrModule {
+    var m: IrModule = IrModule_new();
+    var f: IrFunction = IrFunction_new("main", IrType::I64);
+    var c: i64 = IrFunction_emit_line(&mut f, Inst::ConstInt(42, IrType::I64), OptU64::Some(7));
+    var r: i64 = IrFunction_emit_line(&mut f, Inst::Return(OptValueId::Some(c)), OptU64::Some(5));
+    IrModule_add_function(&mut m, f);
+    // nat_ir's entry path references the runtime panic hook; this stand-in
+    // module needs only its label, not the rest of the runtime.
+    var panic_fn: IrFunction = IrFunction_new("p_panic", IrType::Void);
+    IrFunction_emit(&mut panic_fn, Inst::Return(OptValueId::None));
+    IrModule_add_function(&mut m, panic_fn);
+    return m;
+}
+
+fn generate() -> bool {
+    var made: bool = false;
+    match nat_generate_elf(module(), NAT_X64) {
+        ResultBytes::Ok(img) => {
+            made = img.len() > 0;
+        }
+        ResultBytes::Err(err) => {
+            var i: i64 = 0;
+            while i < err.len() {
+                println(err.get(i));
+                i = i + 1;
+            }
+        }
+    }
+    return made;
+}
+
+fn main() {
+    g_nat_lines_file = "nat_inl_unit.fd";
+    g_nat_lines_names = "main,twice";
+    g_nat_lines_decl = "2,6";
+    g_iro_inl_sites = Vec::new();
+    g_iro_inl_sites.push("main\ttwice\t3\t0:7\t1");
+    var made: bool = generate();
+    println("built " + bool_to_str(made));
+    var records: i64 = 0;
+    var found: bool = false;
+    var callee: str = "";
+    var decl_line: i64 = 0;
+    var call_line: i64 = 0;
+    var start: i64 = 0;
+    var end: i64 = 0;
+    var fi: i64 = 0;
+    while fi < g_nat_dbg_inl.len() {
+        var calls: Vec<NatDbgInline> = g_nat_dbg_inl.get(fi);
+        var ci: i64 = 0;
+        while ci < calls.len() {
+            var call: NatDbgInline = calls.get(ci);
+            records = records + 1;
+            if call.callee == "twice" {
+                found = true;
+                callee = call.callee;
+                decl_line = call.decl_line;
+                call_line = call.call_line;
+                start = call.start;
+                end = call.end;
+            }
+            ci = ci + 1;
+        }
+        fi = fi + 1;
+    }
+    println("inline record " + bool_to_str(found && records == 1));
+    println("declaration and call lines " + bool_to_str(found && callee == "twice" && decl_line == 6 && call_line == 3));
+    println("machine range " + bool_to_str(found && start >= 0 && end > start));
+    g_iro_inl_sites = Vec::new();
+    var made_plain: bool = generate();
+    var plain_records: i64 = 0;
+    fi = 0;
+    while fi < g_nat_dbg_inl.len() {
+        plain_records = plain_records + g_nat_dbg_inl.get(fi).len();
+        fi = fi + 1;
+    }
+    println("without records: none " + bool_to_str(made_plain && plain_records == 0));
+    g_nat_dbg_inl = Vec::new();
+    g_nat_lines_file = "";
+    g_nat_lines_names = "";
+    g_nat_lines_decl = "";
+}

@@ -37,7 +37,7 @@
 # Exit 1 on a failure.
 set -u
 FID="${1:-release/fid.exe}"
-OUT="${TMPDIR:-/tmp}/fid-xt7"
+OUT="${OUT:-build/xt7-codesign}"
 mkdir -p "$OUT"
 PY=python3
 command -v python3 >/dev/null 2>&1 || PY=python

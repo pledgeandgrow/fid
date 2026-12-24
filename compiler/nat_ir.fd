@@ -54,6 +54,8 @@ use compiler::iropt;
 use compiler::pgo;
 use compiler::mir;
 use compiler::irverify;
+use compiler::opt_memory;
+use compiler::opt_vector;
 // MI1: the machine IR itself (MInst, the MO_* operations, the compare,
 // extension and panic kinds NCC_* / NEXT_* / NP_*, NG_VBASE, the blocks,
 // liveness, the printer and the structural verifier) is compiler/mir.fd.
@@ -285,10 +287,17 @@ pub var g_nat_fast: bool = false;
 // goes to the UEFI layer of the runtime (stdlib/linux_runtime/uefi.fd
 // pe_uefi_syscall), the image is a relocatable PE32+ (nat_enc.fd nat_pe_efi).
 pub var g_nat_uefi: bool = false;
+// XT79: Mach-O for iOS, with public libSystem imports only.
+pub var g_nat_ios: bool = false;
 // XT93/XT94: a bare-metal target (`<arch>-none`): no OS. nat_syscall is
 // implemented here (UART output, semihosting/SiFive-test exit, bump
 // mmap, -ENOSYS for the rest) and _start sets the stack up itself.
 pub var g_nat_bare: bool = false;
+// XT98: explicit `aarch64-rpi4-none` board configuration. The ordinary
+// aarch64-none target remains QEMU virt and never takes this branch.
+pub var g_nat_bare_rpi4: bool = false;
+pub const NAT_RPI4_PERIPHERAL_BASE: i64 = 0xFE000000;
+pub const NAT_RPI4_PL011_UART0: i64 = 0xFE201000;
 // The heap base and stack top per bare target (qemu virt RAM, 128 MB):
 // aarch64 RAM 0x40000000-0x48000000, riscv64 0x80000000-0x88000000.
 pub var g_nat_bare_heap: i64 = 0;
@@ -678,7 +687,7 @@ fn ng_fregs_on(g: &NatGen) -> bool {
         st = ng_fregs_state();
         winf = ng_on("winfregs");
     }
-    if g.win && st != 3 && !winf {
+    if g.win && ng_x64(g) && st != 3 && !winf {
         return false;
     }
     return st >= 2 && g.td.float_pool.len() > 0;
@@ -926,7 +935,7 @@ fn ng_cbx_begin(m: &IrModule) {
 /// BG166: the label of function `name`'s entry adapter, made on first use
 /// (the function is queued); 0 when it has none.
 fn ng_cbx_label(g: &mut NatGen, name: str) -> i64 {
-    if !ng_on("cbadapt") || (g.win && !ng_x64(g)) {
+    if !ng_on("cbadapt") {
         return 0;
     }
     var i: i64 = 0;
@@ -1204,7 +1213,7 @@ fn ng_cbx_adapter_x64(g: &mut NatGen, sig: str, internal: bool, target: i64) {
 /// each at its natural size and alignment); the layer's argument j + 1 in
 /// its register or outgoing slot, x0 / a0 = 0 (`__env`), call f; the result
 /// in x0 / a0 goes to d0 / s0 / fa0 for a float.
-fn ng_cbx_adapter_risc(g: &mut NatGen, sig: str, internal: bool, target: i64) {
+pub fn ng_cbx_adapter_risc(g: &mut NatGen, sig: str, internal: bool, target: i64) {
     var a64: bool = ng_a64(g);
     var apple: bool = a64 && g.mac;
     var gt: i64 = str_find(sig, ">");
@@ -1343,7 +1352,7 @@ fn ng_fcs_on(g: &NatGen) -> bool {
             g_ng_fcs_sw = 2;
         }
     }
-    if g_ng_fcs_sw != 2 || g_ng_fcs_block || g.win || ng_x64(g) {
+    if g_ng_fcs_sw != 2 || g_ng_fcs_block || (g.win && ng_x64(g)) || ng_x64(g) {
         return false;
     }
     // RA18 (Nov 21): RISC-V's callee-saved float registers cost more than
@@ -1555,10 +1564,16 @@ fn ng_float_direct(m: MInst, f: i64, cls: i64) -> bool {
     if m.op == MO_LOAD || m.op == MO_STORE {
         return (cls == NG_RC_FLOAT && m.i1 == 8) || (cls == NG_RC_F32 && m.i1 == 4);
     }
+    if m.op == MO_VSPLAT {
+        if m.i0 == 4 {
+            return cls == NG_RC_F32;
+        }
+        return cls == NG_RC_FLOAT;
+    }
     return cls == NG_RC_FLOAT;
 }
 
-/// RA10: the class of each vreg of `mir` (index vreg - NG_VBASE), each
+/// The register class of each value of `mir` (index vreg - NG_VBASE), one
 /// vreg alone (see ng_mir_classes_c).
 fn ng_mir_classes(g: &NatGen, mir: &Vec<MInst>, nv: i64) -> Vec<i64> {
     var ident: Vec<i64> = Vec::new();
@@ -8246,6 +8261,9 @@ fn ng_has_fn(g: &NatGen, name: str) -> bool {
 fn ng_sig_fn(g: &NatGen) -> str {
     if ng_fbsd(g) && ng_has_fn(g, "pe_fbsd_on_signal") {
         return "pe_fbsd_on_signal";
+    }
+    if ng_nbsd(g) && ng_has_fn(g, "pe_nbsd_on_signal") {
+        return "pe_nbsd_on_signal";
     }
     if ng_has_fn(g, "pe_on_signal_uc") {
         return "pe_on_signal_uc";
@@ -15949,6 +15967,27 @@ pub fn nat_arghint_check_unit(arch: i64, flat: &Vec<i64>, nv: i64, assign: &Vec<
         assign: a, remat: Vec::new(), remat_val: Vec::new(), spill: Vec::new(), frame: 16, save_regs: Vec::new(), save_off: 0, mask: 0, err: "", cls: Vec::new()
     };
     return ng_mir_check_args(&g, &rec, &mb, &al);
+}
+
+/// WP6/RA7: expose the candidate and implicit read/write masks for a
+/// current-source unit test. The order is candidates, call reads, call
+/// writes, prologue reads, prologue writes, vector reads, vector writes.
+pub fn nat_arg_model_unit(arch: i64) -> Vec<i64> {
+    g_ng_arghint = 2;
+    var g: NatGen = NatGen_new(arch);
+    var cands: i64 = ng_arg_cands(&g);
+    var out: Vec<i64> = Vec::new();
+    out.push(cands);
+    var m: MInst = ng_mi(MO_CALL, 0, 0, 0, 99, 0, 0);
+    out.push(ng_implicit_regs(&g, m, cands));
+    out.push(ng_implicit_writes(&g, m, cands));
+    m = ng_mi(MO_PROLOGUE, 0, 0, 0, 0, 0, 0);
+    out.push(ng_implicit_regs(&g, m, cands));
+    out.push(ng_implicit_writes(&g, m, cands));
+    m = ng_mi(MO_VLD, 0, 0, 0, 0, 16, 0);
+    out.push(ng_implicit_regs(&g, m, cands));
+    out.push(ng_implicit_writes(&g, m, cands));
+    return out;
 }
 
 /// RA3: the free argument registers (ng_arg_free, with RA7's candidates
@@ -28372,6 +28411,10 @@ fn ng_gen_primitives_x64(g: &mut NatGen) {
         ng_gen_primitives_mac(g);
     } else if ng_fbsd(g) {
         ng_gen_primitives_x64_fbsd(g);
+    } else if ng_nbsd(g) {
+        ng_gen_primitives_x64_nbsd(g);
+    } else if ng_obsd(g) {
+        ng_gen_primitives_x64_obsd(g);
     } else {
         ng_gen_primitives_x64_linux(g);
     }
@@ -28384,6 +28427,54 @@ fn ng_gen_primitives_x64(g: &mut NatGen) {
 /// Linux system call with FreeBSD's.
 fn ng_fbsd(g: &NatGen) -> bool {
     return !g.win && !g.mac && g_nat_elf_os == "freebsd";
+}
+
+/// XT59: a NetBSD image over stdlib/linux_runtime/netbsd.fd.
+fn ng_nbsd(g: &NatGen) -> bool {
+    return !g.win && !g.mac && g_nat_elf_os == "netbsd";
+}
+
+/// XT53/XT55: OpenBSD's libc-only runtime (pinsyscalls).
+pub fn ng_obsd(g: &NatGen) -> bool {
+    return !g.win && !g.mac && g_nat_elf_os == "openbsd";
+}
+
+/// XT65/XT67: Android's bionic loader, libraries and TLS layout.
+pub fn ng_android(g: &NatGen) -> bool {
+    return !g.win && !g.mac && g_nat_elf_os == "android";
+}
+
+/// XT67: a dynamic Android image runs with bionic's TCB. Slot 2 (the
+/// application slot at byte offset 16) belongs to the program; all other
+/// slots and the thread-pointer register itself belong to bionic.
+pub fn ng_bionic(g: &NatGen) -> bool {
+    return ng_android(g) && g.ld.names.len() > 0;
+}
+
+/// Emit just the bionic TLS primitives, also directly unit-testable without
+/// generating a whole compiler image. AArch64 TPIDR_EL0 and x86-64 fsbase are
+/// never replaced: bionic's DTV, thread id, stack guard and ART slots survive.
+pub fn ng_gen_bionic_tls(g: &mut NatGen) {
+    ng_prim(g, "nat_tls_get");
+    if ng_x64(g) {
+        x64_load_fs(&mut g.e, 7, 16);
+        x64_ret(&mut g.e);
+    } else {
+        NatEnc_word(&mut g.e, 0xD53BD040);
+        // mrs x0, tpidr_el0; ldr x0, [x0, 16]
+        a64_ldr(&mut g.e, 0, 0, 16);
+        a64_ret(&mut g.e);
+    }
+    ng_prim(g, "nat_tls_set");
+    if ng_x64(g) {
+        x64_store_fs(&mut g.e, 2, 16);
+        x64_ret(&mut g.e);
+    } else {
+        NatEnc_word(&mut g.e, 0xD53BD041);
+        // mrs x1, tpidr_el0; str x0, [x1, 16]
+        a64_str(&mut g.e, 0, 1, 16);
+        a64_ret(&mut g.e);
+    }
 }
 
 /// XT93/XT94: a bare-metal build (`--target <arch>-none`): no operating
@@ -28552,6 +28643,175 @@ fn ng_gen_primitives_x64_fbsd(g: &mut NatGen) {
     x64_ret(&mut g.e);
 }
 
+/// XT53/XT55/XT56: OpenBSD's amd64 entry has no syscall instruction at all.
+/// pe_rt_exit reaches openbsd.fd's libc _exit; a return from it is fatal.
+fn ng_gen_primitives_x64_obsd(g: &mut NatGen) {
+    g.entry_label = NatEnc_label(&mut g.e);
+    NatEnc_place(&mut g.e, g.entry_label);
+    ng_gen_pie_reloc(g);
+    x64_mov(&mut g.e, 0, 4);
+    x64_store_label(&mut g.e, 0, g.start_sp_label);
+    x64_align_sp16(&mut g.e);
+    x64_li(&mut g.e, 5, 0);
+    if ng_has_fn(g, "pe_rt_init") {
+        x64_li(&mut g.e, 7, 0);
+        x64_call(&mut g.e, ng_fn_label(g, "pe_rt_init"));
+    }
+    x64_li(&mut g.e, 7, 0);
+    x64_call(&mut g.e, ng_fn_label(g, "main"));
+    if ng_has_fn(g, "pe_rt_exit") {
+        x64_mov(&mut g.e, 6, 7);
+        x64_li(&mut g.e, 7, 0);
+        x64_call(&mut g.e, ng_fn_label(g, "pe_rt_exit"));
+    }
+    x64_ud2(&mut g.e);
+    ng_prim(g, "nat_syscall");
+    ng_win_forward(g, "pe_obsd_syscall", 3);
+    ng_gen_primitives_obsd_threads(g);
+    // Signal installation is refused by the layer until its OpenBSD sigaction
+    // adapter is used; fail closed instead of emitting a kernel restorer.
+    ng_prim(g, "nat_sig_handler");
+    x64_li(&mut g.e, 7, 0);
+    x64_ret(&mut g.e);
+    ng_prim(g, "nat_sig_restorer");
+    x64_li(&mut g.e, 7, 0);
+    x64_ret(&mut g.e);
+}
+
+/// XT59/XT60: NetBSD's amd64 entry, system calls, LWPs, TLS and signal
+/// trampoline. NetBSD 10's syscall numbers were checked against
+/// sys/kern/syscalls.master on the netbsd-10 branch.
+fn ng_gen_primitives_x64_nbsd(g: &mut NatGen) {
+    g.entry_label = NatEnc_label(&mut g.e);
+    NatEnc_place(&mut g.e, g.entry_label);
+    var main_label: i64 = ng_fn_label(g, "main");
+    // NetBSD exec leaves argc/argv/envp/auxv at rsp, as Linux does.
+    ng_gen_pie_reloc(g);
+    x64_mov(&mut g.e, 0, 4);
+    x64_store_label(&mut g.e, 0, g.start_sp_label);
+    x64_align_sp16(&mut g.e);
+    x64_li(&mut g.e, 5, 0);
+    if ng_has_fn(g, "pe_rt_init") {
+        x64_li(&mut g.e, 7, 0);
+        x64_call(&mut g.e, ng_fn_label(g, "pe_rt_init"));
+    }
+    x64_li(&mut g.e, 7, 0);
+    x64_call(&mut g.e, main_label);
+    if ng_has_fn(g, "pe_rt_exit") {
+        x64_mov(&mut g.e, 6, 7);
+        x64_li(&mut g.e, 7, 0);
+        x64_call(&mut g.e, ng_fn_label(g, "pe_rt_exit"));
+    }
+    x64_li(&mut g.e, 0, 1);
+    x64_syscall(&mut g.e);
+    x64_ud2(&mut g.e);
+
+    ng_prim(g, "nat_syscall");
+    ng_win_forward(g, "pe_nbsd_syscall", 3);
+
+    // nat_nbsd_sc(n, a, b, c, d, e, f, g): mmap's offset is the seventh
+    // kernel argument, copied by the kernel from the user stack at rsp + 8.
+    ng_prim(g, "nat_nbsd_sc");
+    x64_mov(&mut g.e, 0, 7);
+    x64_mov(&mut g.e, 7, 6);
+    x64_mov(&mut g.e, 6, 2);
+    x64_mov(&mut g.e, 2, 1);
+    x64_load(&mut g.e, 10, 4, 8, 8, true);
+    x64_load(&mut g.e, 8, 4, 16, 8, true);
+    x64_load(&mut g.e, 9, 4, 24, 8, true);
+    x64_load(&mut g.e, 11, 4, 32, 8, true);
+    x64_sub_imm(&mut g.e, 4, 16);
+    x64_store(&mut g.e, 11, 4, 8, 8);
+    x64_syscall(&mut g.e);
+    // lea, not add: preserve the carry flag that reports a kernel error.
+    x64_lea(&mut g.e, 4, 4, 16);
+    var sc_ok: i64 = NatEnc_label(&mut g.e);
+    x64_jcc(&mut g.e, X64_AE, sc_ok);
+    x64_f7(&mut g.e, 3, 0);
+    NatEnc_place(&mut g.e, sc_ok);
+    x64_mov(&mut g.e, 7, 0);
+    x64_ret(&mut g.e);
+
+    if ng_has_fn(g, "pe_nb_clone") {
+        ng_prim(g, "nat_clone_thread");
+        ng_win_forward(g, "pe_nb_clone", 1);
+        var nb_tramp: i64 = NatEnc_label(&mut g.e);
+        NatEnc_align(&mut g.e, ng_code_align(g, NG_ALIGN_FN));
+        NatEnc_place(&mut g.e, nb_tramp);
+        x64_mov(&mut g.e, 6, 7);
+        x64_li(&mut g.e, 7, 0);
+        x64_li(&mut g.e, 5, 0);
+        x64_align_sp16(&mut g.e);
+        x64_call(&mut g.e, ng_fn_label(g, "pe_nb_thread_main"));
+        x64_ud2(&mut g.e);
+        ng_prim(g, "nat_nb_thread_tramp");
+        x64_lea_label(&mut g.e, 7, nb_tramp);
+        x64_ret(&mut g.e);
+    } else {
+        ng_prim(g, "nat_clone_thread");
+        x64_li(&mut g.e, 7, 0 - 38);
+        x64_ret(&mut g.e);
+    }
+
+    ng_prim(g, "nat_tls_get");
+    x64_load_fs(&mut g.e, 7, 0 - 8);
+    x64_ret(&mut g.e);
+    // The first thread has no fsbase. _lwp_setprivate establishes both the
+    // LWP's private pointer and fsbase; later calls replace only our word.
+    ng_prim(g, "nat_tls_set");
+    var tls_have: i64 = NatEnc_label(&mut g.e);
+    x64_sub_imm(&mut g.e, 4, 16);
+    x64_store(&mut g.e, 7, 4, 8, 8);
+    x64_li(&mut g.e, 0, 316);
+    x64_syscall(&mut g.e);
+    x64_load(&mut g.e, 2, 4, 8, 8, true);
+    x64_test(&mut g.e, 0, 0);
+    x64_jcc(&mut g.e, X64_NE, tls_have);
+    x64_lea(&mut g.e, 7, 2, 72);
+    x64_li(&mut g.e, 0, 317);
+    x64_syscall(&mut g.e);
+    x64_add_imm(&mut g.e, 4, 16);
+    x64_ret(&mut g.e);
+    NatEnc_place(&mut g.e, tls_have);
+    x64_add_imm(&mut g.e, 4, 16);
+    x64_store_fs(&mut g.e, 2, 0 - 8);
+    x64_ret(&mut g.e);
+
+    var sig_entry: i64 = NatEnc_label(&mut g.e);
+    NatEnc_align(&mut g.e, ng_code_align(g, NG_ALIGN_FN));
+    NatEnc_place(&mut g.e, sig_entry);
+    var x_sig_fn: str = ng_sig_fn(g);
+    if x_sig_fn != "" {
+        x64_push(&mut g.e, 5);
+        x64_mov(&mut g.e, 5, 4);
+        x64_mov(&mut g.e, 1, 2);
+        x64_mov(&mut g.e, 2, 6);
+        x64_mov(&mut g.e, 6, 7);
+        x64_li(&mut g.e, 7, 0);
+        x64_call(&mut g.e, ng_fn_label(g, x_sig_fn));
+        x64_pop(&mut g.e, 5);
+    }
+    x64_ret(&mut g.e);
+    ng_prim(g, "nat_sig_handler");
+    x64_lea_label(&mut g.e, 7, sig_entry);
+    x64_ret(&mut g.e);
+
+    // __sigtramp_siginfo_2: the kernel leaves the ucontext in r15.
+    var restorer: i64 = NatEnc_label(&mut g.e);
+    NatEnc_align(&mut g.e, ng_code_align(g, NG_ALIGN_FN));
+    NatEnc_place(&mut g.e, restorer);
+    x64_mov(&mut g.e, 7, 15);
+    x64_li(&mut g.e, 0, 308);
+    x64_syscall(&mut g.e);
+    x64_li(&mut g.e, 7, 0 - 1);
+    x64_li(&mut g.e, 0, 1);
+    x64_syscall(&mut g.e);
+    x64_ud2(&mut g.e);
+    ng_prim(g, "nat_sig_restorer");
+    x64_lea_label(&mut g.e, 7, restorer);
+    x64_ret(&mut g.e);
+}
+
 /// The Linux-only primitives of x86-64: _start, nat_syscall, threads
 /// through clone, the thread pointer, signals.
 fn ng_gen_primitives_x64_linux(g: &mut NatGen) {
@@ -28657,36 +28917,40 @@ fn ng_gen_primitives_x64_linux(g: &mut NatGen) {
     // from the block's neighbours and faulted at 0x8). A static image (and
     // a thread of nat_clone_thread) sets fs to the block + 72: fs:[-8] is
     // then the block's word at +64, its own address.
-    ng_prim(g, "nat_tls_get");
-    x64_load_fs(&mut g.e, 7, 0 - 8);
-    x64_ret(&mut g.e);
-    // nat_tls_set(v): without a thread pointer yet (arch_prctl(ARCH_GET_FS)
-    // gives 0: a static image's first thread), fs = v + 72; else fs:[-8] = v
-    ng_prim(g, "nat_tls_set");
-    var tls_have: i64 = NatEnc_label(&mut g.e);
-    x64_mov(&mut g.e, 2, 7);
-    x64_add_imm(&mut g.e, 4, 0 - 16);
-    x64_li(&mut g.e, 0, 0);
-    x64_store(&mut g.e, 0, 4, 0, 8);
-    x64_mov(&mut g.e, 6, 4);
-    // ARCH_GET_FS
-    x64_li(&mut g.e, 7, 4099);
-    x64_li(&mut g.e, 0, 158);
-    x64_syscall(&mut g.e);
-    x64_load(&mut g.e, 0, 4, 0, 8, true);
-    x64_add_imm(&mut g.e, 4, 16);
-    x64_test(&mut g.e, 0, 0);
-    x64_jcc(&mut g.e, X64_NE, tls_have);
-    x64_lea(&mut g.e, 6, 2, 72);
-    // ARCH_SET_FS
-    x64_li(&mut g.e, 7, 4098);
-    x64_li(&mut g.e, 0, 158);
-    // arch_prctl
-    x64_syscall(&mut g.e);
-    x64_ret(&mut g.e);
-    NatEnc_place(&mut g.e, tls_have);
-    x64_store_fs(&mut g.e, 2, 0 - 8);
-    x64_ret(&mut g.e);
+    if ng_bionic(g) {
+        ng_gen_bionic_tls(g);
+    } else {
+        ng_prim(g, "nat_tls_get");
+        x64_load_fs(&mut g.e, 7, 0 - 8);
+        x64_ret(&mut g.e);
+        // nat_tls_set(v): without a thread pointer yet (arch_prctl(ARCH_GET_FS)
+        // gives 0: a static image's first thread), fs = v + 72; else fs:[-8] = v
+        ng_prim(g, "nat_tls_set");
+        var tls_have: i64 = NatEnc_label(&mut g.e);
+        x64_mov(&mut g.e, 2, 7);
+        x64_add_imm(&mut g.e, 4, 0 - 16);
+        x64_li(&mut g.e, 0, 0);
+        x64_store(&mut g.e, 0, 4, 0, 8);
+        x64_mov(&mut g.e, 6, 4);
+        // ARCH_GET_FS
+        x64_li(&mut g.e, 7, 4099);
+        x64_li(&mut g.e, 0, 158);
+        x64_syscall(&mut g.e);
+        x64_load(&mut g.e, 0, 4, 0, 8, true);
+        x64_add_imm(&mut g.e, 4, 16);
+        x64_test(&mut g.e, 0, 0);
+        x64_jcc(&mut g.e, X64_NE, tls_have);
+        x64_lea(&mut g.e, 6, 2, 72);
+        // ARCH_SET_FS
+        x64_li(&mut g.e, 7, 4098);
+        x64_li(&mut g.e, 0, 158);
+        // arch_prctl
+        x64_syscall(&mut g.e);
+        x64_ret(&mut g.e);
+        NatEnc_place(&mut g.e, tls_have);
+        x64_store_fs(&mut g.e, 2, 0 - 8);
+        x64_ret(&mut g.e);
+    }
 
     // Signals: the handler (sig, info, uc) calls pe_on_signal_uc(sig, info,
     // uc) (DB9: the profiler reads the interrupted pc from uc), else
@@ -29229,14 +29493,37 @@ fn ng_vbin_hw(g: &mut NatGen, kind: i64, d: i64, b: i64, w: i64) {
 /// MO_VSPLAT: every 64-bit lane of vector register k = r (a general
 /// register holding the bits, or an allocated float register, MI25).
 fn ng_vsplat(g: &mut NatGen, k: i64, r: i64, w: i64) {
+    ng_vsplat_sty(g, k, r, w, 8);
+}
+
+/// MO_VSPLAT with an explicit scalar element width. i0 records 4 for f32;
+/// zero in older hand-built MIR retains the 8-byte behavior.
+fn ng_vsplat_sty(g: &mut NatGen, k: i64, r: i64, w: i64, esz: i64) {
     if g.rec {
-        ng_rec(g, MO_VSPLAT, 0, r, 0, 0, w, k);
+        ng_rec(g, MO_VSPLAT, 0, r, 0, esz, w, k);
         return;
     }
     var x: i64 = ng_vphys(g, k);
     var fr: bool = ng_is_freg(g, r);
     var f: i64 = r - NG_FREG;
     if ng_x64(g) {
+        if esz == 4 {
+            if fr {
+                if w == 32 {
+                    x64_vpbroadcastd(&mut g.e, x, f, true);
+                } else {
+                    x64_pshufd(&mut g.e, x, f, 0);
+                }
+            } else {
+                x64_movq_xr(&mut g.e, x, r, false);
+                if w == 32 {
+                    x64_vpbroadcastd(&mut g.e, x, x, true);
+                } else {
+                    x64_pshufd(&mut g.e, x, x, 0);
+                }
+            }
+            return;
+        }
         if fr {
             if w == 32 {
                 x64_vpbroadcastq(&mut g.e, x, f, true);
@@ -29254,7 +29541,13 @@ fn ng_vsplat(g: &mut NatGen, k: i64, r: i64, w: i64) {
         return;
     }
     if ng_a64(g) {
-        if fr {
+        if esz == 4 {
+            if fr {
+                a64_dup_elem_4s(&mut g.e, x, f, 0);
+            } else {
+                a64_dup_4s(&mut g.e, x, r);
+            }
+        } else if fr {
             a64_dup_elem_2d(&mut g.e, x, f, 0);
         } else {
             a64_dup_2d(&mut g.e, x, r);
@@ -29459,7 +29752,7 @@ fn ng_vec_dispatch(g: &mut NatGen, m: MInst, p0: i64, p1: i64) {
         return;
     }
     if op == MO_VSPLAT {
-        ng_vsplat(g, m.i2, p1, m.i1);
+        ng_vsplat_sty(g, m.i2, p1, m.i1, m.i0);
         return;
     }
     if op == MO_VLANE {
@@ -29535,8 +29828,9 @@ fn ng_vec_verify(g: &NatGen, m: MInst) -> str {
         if m.i0 < 0 || m.i0 > NVK_LAST {
             return "vector operation " + int_to_str(m.i0);
         }
-        if g.arch == NAT_RV64 && (m.i0 == NVK_ADD32 || m.i0 == NVK_SUB32 || m.i0 == NVK_MUL32) {
-            // VSETVLI sets 64-bit elements
+        if g.arch == NAT_RV64 && (m.i0 == NVK_ADD32 || m.i0 == NVK_SUB32 || m.i0 == NVK_MUL32 || nvk_f32(m.i0)) {
+            // VSETVLI still selects e64. Raw rv_vec has the binary32 opcode,
+            // but admitting it here would execute those bits at e64.
             return "32-bit lanes under e64 (vector operation " + int_to_str(m.i0) + ")";
         }
         return "";
@@ -29566,6 +29860,13 @@ pub fn nat_vsel_check(arch: i64) -> str {
         var w: i64 = widths.get(wi);
         var kind: i64 = 0;
         while kind <= NVK_LAST {
+            if arch == NAT_RV64 && nvk_f32(kind) {
+                // ng_rv_vset still establishes e64; TG23's raw RV encoder is
+                // not a machine-layer f32 operation until loads and VSETVLI
+                // select e32 too.
+                kind = kind + 1;
+                continue;
+            }
             var d: i64 = 0;
             while d < nr {
                 var b: i64 = 0;
@@ -29603,15 +29904,25 @@ pub fn nat_vsel_check(arch: i64) -> str {
     return "";
 }
 
-/// d = base + i * 8, the address of f64 element i (MI22's ADDSHL).
-fn ng_simd_elem(g: &mut NatGen, d: i64, base: i64, i: i64) {
-    if ng_on("addshl") {
-        ng_addshl(g, d, base, i, 3);
+/// d = base + i * size, the address of element i (MI22's ADDSHL).
+/// Scalar Vec storage is 1, 2, 4 or 8 bytes; SIMD callers use 4 for f32
+/// and 8 for i64/f64.
+fn ng_simd_elem_size(g: &mut NatGen, d: i64, base: i64, i: i64, size: i64) {
+    var shift: i64 = opt_memory_align_log2(size);
+    if size == 1 {
+        ng_add(g, d, base, i);
+    } else if ng_on("addshl") {
+        ng_addshl(g, d, base, i, shift);
     } else {
-        ng_li(g, d, 3);
+        ng_li(g, d, shift);
         ng_shl(g, d, i, d);
         ng_add(g, d, base, d);
     }
+}
+
+/// d = base + i * 8, the address of an i64/f64 element.
+fn ng_simd_elem(g: &mut NatGen, d: i64, base: i64, i: i64) {
+    ng_simd_elem_size(g, d, base, i, 8);
 }
 
 /// d = core function `name`(__env = 0, a): one argument.
@@ -30127,6 +30438,8 @@ const NG_VZ_SET: i64 = 8;
 const NG_VZ_STI: i64 = 9;
 const NG_VZ_STS: i64 = 10;
 const NG_VZ_GET: i64 = 11;
+// An inlined Vec.get/Vec.set leaves GetElemPtr + Load/Store (XT38).
+const NG_VZ_EPA: i64 = 12;
 // the most instructions (header and body) of a loop looked at
 const NG_VZ_MAX: i64 = 128;
 // TG11: the most vector homes (registers and frame slots) a loop that
@@ -30199,6 +30512,9 @@ pub struct NgVz {
     pub seen_set: bool,
     pub istored: bool,
     pub w: i64,
+    // TG23: scalar lane type, ng_vz_sty (1 i64, 2 f64, 3 f32).
+    // Element width, lane count and the Vec code-word check derive from it.
+    pub sty: i64,
     // TG11: the loop spills (vreg, sreg and acc then name vector homes,
     // not registers), and per home the vector register it keeps (2 or 3),
     // -1 for a frame slot
@@ -30217,7 +30533,7 @@ pub struct NgVz {
 
 fn ng_vz_new() -> NgVz {
     return NgVz {
-        head: 0 - 1, islot: 0 - 1, sslot: 0 - 1, sop: 0 - 1, bound: 0 - 1, ids: Vec::new(), cls: Vec::new(), kind: Vec::new(), vreg: Vec::new(), how: Vec::new(), vecs: Vec::new(), vst: Vec::new(), splat: Vec::new(), sreg: Vec::new(), acc: 0 - 1, nget: 0, nset: 0, nsti: 0, nsts: 0, nred: 0, seen_set: false, istored: false, w: 16, spill: false, pin: Vec::new(), simd: false, nchk: 0, scan: Vec::new(), ichk: Vec::new(), redchk: false
+        head: 0 - 1, islot: 0 - 1, sslot: 0 - 1, sop: 0 - 1, bound: 0 - 1, ids: Vec::new(), cls: Vec::new(), kind: Vec::new(), vreg: Vec::new(), how: Vec::new(), vecs: Vec::new(), vst: Vec::new(), splat: Vec::new(), sreg: Vec::new(), acc: 0 - 1, nget: 0, nset: 0, nsti: 0, nsts: 0, nred: 0, seen_set: false, istored: false, w: 16, sty: 0, spill: false, pin: Vec::new(), simd: false, nchk: 0, scan: Vec::new(), ichk: Vec::new(), redchk: false
     };
 }
 
@@ -30412,6 +30728,9 @@ fn ng_vz_set_val(func: &IrFunction, id: i64) -> i64 {
                         return args.get(args.len() - 1);
                     }
                 }
+                Inst::Store(_, value, _) => {
+                    return value;
+                }
                 _ => {
                 }
             }
@@ -30456,6 +30775,26 @@ fn ng_vz_store_ptr(func: &IrFunction, id: i64) -> i64 {
         }
     }
     return 0 - 1;
+}
+
+/// A Store through GetElemPtr is an element access, not the scalar accumulator
+/// store sought by the loop pre-scan. Its exact base, index and element type
+/// are still checked by ng_vz_class after every value has been classified.
+fn ng_vz_ep_store_ptr(func: &IrFunction, id: i64) -> bool {
+    match IrFunction_get_inst(func, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::GetElemPtr(_, _, _) => {
+                    return true;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return false;
 }
 
 /// OP22: id is an Alloca (of an i64 when `i64_only`).
@@ -30513,7 +30852,7 @@ fn ng_vz_is_one(func: &IrFunction, id: i64) -> bool {
     return false;
 }
 
-/// OP22: 1 for i64, 2 for f64, 0 for any other type.
+/// OP22/TG23: 1 for i64, 2 for f64, 3 for f32, 0 for any other type.
 fn ng_vz_sty(t: IrType) -> i64 {
     if ir_type_eq(t, IrType::I64) {
         return 1;
@@ -30521,10 +30860,23 @@ fn ng_vz_sty(t: IrType) -> i64 {
     if ir_type_eq(t, IrType::F64) {
         return 2;
     }
+    if ir_type_eq(t, IrType::F32) {
+        return 3;
+    }
     return 0;
 }
 
-/// OP22: 1 for Vec<i64>, 2 for Vec<f64>, 0 for any other type.
+/// Scalar bytes and vector lanes of a vectorization plan. The portable plan
+/// owns these layout rules for native, WASM and scalar fallback (OM191).
+fn ng_vz_esz(sty: i64) -> i64 {
+    return opt_vector_scalar_bytes(sty);
+}
+
+fn ng_vz_lanes(sty: i64, w: i64) -> i64 {
+    return opt_vector_lanes(sty, w);
+}
+
+/// OP22: 1 for Vec<i64>, 2 for Vec<f64>, 3 for Vec<f32>, 0 otherwise.
 fn ng_vz_elem(t: IrType) -> i64 {
     match t {
         IrType::Generic(n, targs) => {
@@ -30538,57 +30890,99 @@ fn ng_vz_elem(t: IrType) -> i64 {
     return 0;
 }
 
-/// OP22: the vector kind of lane operation `op` on i64 (sty 1) or f64
-/// (sty 2) lanes, -1 when it has none: an integer + or - only where it
-/// wraps (a @wrapping function, or checks.fd proved operation id cannot
-/// overflow), so that no overflow panic is lost.
-fn ng_vz_kind(g: &NatGen, op: BinOp, sty: i64, id: i64) -> i64 {
-    var wraps: bool = g.cur_wrapping || ng_unchecked(g, id);
-    if sty == 2 {
-        match op {
-            BinOp::Add => {
-                return NVK_FADD64;
-            }
-            BinOp::Sub => {
-                return NVK_FSUB64;
-            }
-            BinOp::Mul => {
-                return NVK_FMUL64;
-            }
-            BinOp::Div => {
-                return NVK_FDIV64;
-            }
-            _ => {
+/// The Vec whose buffer GetElemPtr id `ep` indexes. Iropt's inlined
+/// Vec.get/Vec.set has buffer = load (bitcast vec), hoisted before the loop;
+/// also accept a Vec value as the base. -1: not one of those shapes.
+fn ng_vz_ep_vec(func: &IrFunction, ep: i64) -> i64 {
+    var base: i64 = 0 - 1;
+    match IrFunction_get_inst(func, ep) {
+        OptInst::Some(einst) => {
+            match einst {
+                Inst::GetElemPtr(b, _, _) => {
+                    base = b;
+                }
+                _ => {
+                }
             }
         }
+        OptInst::None => {
+        }
+    }
+    if base < 0 {
         return 0 - 1;
     }
-    if sty == 1 {
-        match op {
-            BinOp::BitAnd => {
-                return NVK_AND;
-            }
-            BinOp::BitOr => {
-                return NVK_OR;
-            }
-            BinOp::BitXor => {
-                return NVK_XOR;
-            }
-            BinOp::Add => {
-                if wraps {
-                    return NVK_ADD64;
+    var src: i64 = ng_vz_load_src(func, base);
+    if src >= 0 {
+        match IrFunction_get_inst(func, src) {
+            OptInst::Some(sinst) => {
+                match sinst {
+                    Inst::BitCast(v, from, _) => {
+                        if ng_vz_elem(from) != 0 {
+                            return v;
+                        }
+                    }
+                    _ => {
+                    }
                 }
             }
-            BinOp::Sub => {
-                if wraps {
-                    return NVK_SUB64;
-                }
-            }
-            _ => {
+            OptInst::None => {
             }
         }
     }
+    if ng_vz_elem(ng_meta_ty(func, base)) != 0 {
+        return base;
+    }
     return 0 - 1;
+}
+
+/// Map the IR operation to the portable vector contract (OM191).
+fn ng_vz_portable_op(op: BinOp) -> i64 {
+    match op {
+        BinOp::Add => { return OV_ADD; }
+        BinOp::Sub => { return OV_SUB; }
+        BinOp::Mul => { return OV_MUL; }
+        BinOp::Div => { return OV_DIV; }
+        BinOp::BitAnd => { return OV_AND; }
+        BinOp::BitOr => { return OV_OR; }
+        BinOp::BitXor => { return OV_XOR; }
+        _ => {}
+    }
+    return 0;
+}
+
+fn ng_vz_target(g: &NatGen) -> str {
+    if ng_x64(g) { return "x86_64"; }
+    if ng_a64(g) { return "aarch64"; }
+    if g.arch == NAT_RV64 { return "riscv64"; }
+    return "scalar";
+}
+
+/// OP22: the vector kind of lane operation `op` on i64 (sty 1), f64
+/// (sty 2) or f32 (sty 3) lanes, -1 when it has none. Overflow legality is
+/// decided once by opt_vector; the @simd checked-op pre-scan is separate.
+fn ng_vz_kind(g: &NatGen, op: BinOp, sty: i64, id: i64) -> i64 {
+    var wraps: bool = g.cur_wrapping || ng_unchecked(g, id);
+    var portable: i64 = ng_vz_portable_op(op);
+    if !opt_vector_operation(sty, portable, wraps) {
+        return 0 - 1;
+    }
+    if sty == 3 {
+        if portable == OV_ADD { return NVK_FADD32; }
+        if portable == OV_SUB { return NVK_FSUB32; }
+        if portable == OV_MUL { return NVK_FMUL32; }
+        return NVK_FDIV32;
+    }
+    if sty == 2 {
+        if portable == OV_ADD { return NVK_FADD64; }
+        if portable == OV_SUB { return NVK_FSUB64; }
+        if portable == OV_MUL { return NVK_FMUL64; }
+        return NVK_FDIV64;
+    }
+    if portable == OV_AND { return NVK_AND; }
+    if portable == OV_OR { return NVK_OR; }
+    if portable == OV_XOR { return NVK_XOR; }
+    if portable == OV_ADD { return NVK_ADD64; }
+    return NVK_SUB64;
 }
 
 /// OP22: a reduction's vector kind (associative and commutative on i64:
@@ -30801,6 +31195,27 @@ fn ng_vz_class(g: &NatGen, func: &IrFunction, vz: &mut NgVz, k: i64, id: i64, in
                 vz.cls.set(k, NG_VZ_ACC);
                 return "";
             }
+            // An element read through GetElemPtr: iropt's inlined Vec.get,
+            // equivalent to the Vec_get call accepted below.
+            if ng_vz_cls(vz, p) == NG_VZ_EPA {
+                if inhead {
+                    return "an element read in the loop header";
+                }
+                if ng_vz_sty(lty) == 0 {
+                    return "an element read of another type";
+                }
+                if vz.seen_set {
+                    return "an element read after an element write";
+                }
+                var ev: i64 = ng_vz_ep_vec(func, p);
+                if ev < 0 || ng_vz_cls(vz, ev) != NG_VZ_INV || ng_vz_sty(lty) != ng_vz_elem(ng_meta_ty(func, ev)) {
+                    return "an element read from a Vec that is not an invariant Vec<i64> or Vec<f64>";
+                }
+                vz.kind.set(k, ng_vz_vec(func, vz, ev, false));
+                vz.cls.set(k, NG_VZ_GET);
+                vz.nget = vz.nget + 1;
+                return "";
+            }
             if ng_vz_at(vz, p) >= 0 || (!ng_vz_alloca(func, p, false) && !ng_vz_ptr_param(func, p)) {
                 return "a load through a pointer other than a local or a parameter";
             }
@@ -30972,12 +31387,285 @@ fn ng_vz_class(g: &NatGen, func: &IrFunction, vz: &mut NgVz, k: i64, id: i64, in
                 vz.cls.set(k, NG_VZ_STS);
                 return "";
             }
+            // An element write through GetElemPtr: iropt's inlined Vec.set,
+            // equivalent to the Vec_set call accepted above.
+            if ng_vz_cls(vz, sp) == NG_VZ_EPA {
+                if inhead {
+                    return "an element write in the loop header";
+                }
+                var wc: i64 = ng_vz_cls(vz, sval);
+                if wc == NG_VZ_INV {
+                    ng_vz_splat(vz, sval);
+                } else if !ng_vz_lane(wc) {
+                    return "an element write of a value that is not a lane";
+                }
+                var wv: i64 = ng_vz_ep_vec(func, sp);
+                if wv < 0 || ng_vz_cls(vz, wv) != NG_VZ_INV || ng_vz_sty(ng_meta_ty(func, sval)) != ng_vz_elem(ng_meta_ty(func, wv)) {
+                    return "an element write into a Vec that is not an invariant Vec<i64> or Vec<f64>";
+                }
+                vz.kind.set(k, ng_vz_vec(func, vz, wv, true));
+                vz.seen_set = true;
+                vz.cls.set(k, NG_VZ_SET);
+                vz.nset = vz.nset + 1;
+                return "";
+            }
             return "a store other than i = i + 1 and s = s op lane";
+        }
+        Inst::GetElemPtr(epb, epi, ety) => {
+            // The address arithmetic of an inlined Vec.get/Vec.set.
+            if ng_vz_cls(vz, epi) != NG_VZ_IDX {
+                return "an element access at an index other than the counter";
+            }
+            if ng_vz_cls(vz, epb) != NG_VZ_INV {
+                return "an element access of a Vec that is not invariant";
+            }
+            var ev: i64 = ng_vz_ep_vec(func, id);
+            if ev < 0 || ng_vz_cls(vz, ev) != NG_VZ_INV || ng_vz_sty(ety) != ng_vz_elem(ng_meta_ty(func, ev)) {
+                return "an element access of a Vec that is not an invariant Vec<i64> or Vec<f64>";
+            }
+            vz.cls.set(k, NG_VZ_EPA);
+            return "";
         }
         _ => {
         }
     }
     return "an instruction the vectorizer does not handle";
+}
+
+/// Unit check for the GetElemPtr + Load/Store shape left by iropt's inlined
+/// Vec.get/Vec.set. The native compiler's own backend is already compiled;
+/// this hook lets a small imported-nat_ir test exercise the current source.
+pub fn nat_vz_inline_unit_check() -> str {
+    var f: IrFunction = IrFunction_new("vz_inline_unit", IrType::I64);
+    var targs: Vec<IrType> = Vec::new();
+    targs.push(IrType::I64);
+    var vt: IrType = IrType::Generic("Vec", targs);
+    var v: i64 = IrFunction_new_value(&mut f, ValueMeta_new(vt));
+    f.params.push(ValueIdType_new(v, vt));
+    var slot: i64 = IrFunction_emit(&mut f, Inst::Alloca(IrType::I64, Region::Stack));
+    var idx: i64 = IrFunction_emit(&mut f, Inst::Load(slot, IrType::I64));
+    var cast: i64 = IrFunction_emit(&mut f, Inst::BitCast(v, vt, IrType::Ptr(Box::new(IrType::I64))));
+    var buf: i64 = IrFunction_emit(&mut f, Inst::Load(cast, IrType::Ptr(Box::new(IrType::I64))));
+    var ep: i64 = IrFunction_emit(&mut f, Inst::GetElemPtr(buf, idx, IrType::I64));
+    var x: i64 = IrFunction_emit(&mut f, Inst::Load(ep, IrType::I64));
+    var one: i64 = IrFunction_emit(&mut f, Inst::ConstInt(1, IrType::I64));
+    var put: i64 = IrFunction_emit(&mut f, Inst::Store(ep, one, OptIrType::None));
+    var vz: NgVz = ng_vz_new();
+    vz.islot = slot;
+    ng_vz_push(&mut vz, idx);
+    ng_vz_push(&mut vz, ep);
+    ng_vz_push(&mut vz, x);
+    ng_vz_push(&mut vz, put);
+    var g: NatGen = NatGen_new(NAT_X64);
+    var why: str = ng_vz_class(&g, &f, &mut vz, 0, idx, Inst::Load(slot, IrType::I64), false, 0 - 1);
+    if why != "" {
+        return "index: " + why;
+    }
+    why = ng_vz_class(&g, &f, &mut vz, 1, ep, Inst::GetElemPtr(buf, idx, IrType::I64), false, 0 - 1);
+    if why != "" {
+        return "element pointer: " + why;
+    }
+    why = ng_vz_class(&g, &f, &mut vz, 2, x, Inst::Load(ep, IrType::I64), false, 0 - 1);
+    if why != "" {
+        return "inlined get: " + why;
+    }
+    if vz.nget != 1 || vz.vecs.len() != 1 || vz.vecs.get(0) != v || vz.cls.get(2) != NG_VZ_GET {
+        return "inlined get: wrong plan";
+    }
+    why = ng_vz_class(&g, &f, &mut vz, 3, put, Inst::Store(ep, one, OptIrType::None), false, 0 - 1);
+    if why != "" {
+        return "inlined set: " + why;
+    }
+    if vz.nset != 1 || vz.cls.get(3) != NG_VZ_SET || ng_vz_set_val(&f, put) != one || !vz.seen_set {
+        return "inlined set: wrong plan";
+    }
+    // The address form is not a license for arbitrary indexed accesses.
+    var bad: NgVz = ng_vz_new();
+    bad.islot = slot;
+    ng_vz_push(&mut bad, one);
+    ng_vz_push(&mut bad, ep);
+    why = ng_vz_class(&g, &f, &mut bad, 0, one, Inst::ConstInt(1, IrType::I64), false, 0 - 1);
+    if why != "" {
+        return "constant: " + why;
+    }
+    why = ng_vz_class(&g, &f, &mut bad, 1, ep, Inst::GetElemPtr(buf, one, IrType::I64), false, 0 - 1);
+    if why == "" {
+        return "accepted an element access not at the counter";
+    }
+    return "";
+}
+
+// A small CFG builder for current-source matcher tests. mode 0 is red6,
+// mode 1 redk, and mode 2 an inlined-GEP Vec<f32> elementwise loop.
+struct NgVzUnitLoop {
+    func: IrFunction,
+    jid: i64,
+    head: i64,
+}
+
+fn ng_vz_unit_param(f: &mut IrFunction, ty: IrType) -> i64 {
+    var id: i64 = IrFunction_new_value(f, ValueMeta_new(ty));
+    f.params.push(ValueIdType_new(id, ty));
+    return id;
+}
+
+fn ng_vz_unit_buf(f: &mut IrFunction, v: i64, vt: IrType, elem: IrType) -> i64 {
+    var pt: IrType = IrType::Ptr(Box::new(elem));
+    var cast: i64 = IrFunction_emit(f, Inst::BitCast(v, vt, pt));
+    return IrFunction_emit(f, Inst::Load(cast, pt));
+}
+
+fn ng_vz_unit_get(f: &mut IrFunction, buf: i64, idx: i64, elem: IrType) -> i64 {
+    var ep: i64 = IrFunction_emit(f, Inst::GetElemPtr(buf, idx, elem));
+    return IrFunction_emit(f, Inst::Load(ep, elem));
+}
+
+fn ng_vz_unit_loop(mode: i64) -> NgVzUnitLoop {
+    var f: IrFunction = IrFunction_new("vz_plan_unit", IrType::I64);
+    var elem: IrType = IrType::I64;
+    if mode == 2 {
+        elem = IrType::F32;
+    }
+    var targs: Vec<IrType> = Vec::new();
+    targs.push(elem);
+    var vt: IrType = IrType::Generic("Vec", targs);
+    var vs: Vec<i64> = Vec::new();
+    var nv: i64 = 5;
+    if mode == 1 {
+        nv = 1;
+    } else if mode == 2 {
+        nv = 3;
+    }
+    var i: i64 = 0;
+    while i < nv {
+        vs.push(ng_vz_unit_param(&mut f, vt));
+        i = i + 1;
+    }
+    var k1: i64 = 0 - 1;
+    var k3: i64 = 0 - 1;
+    if mode == 1 {
+        k1 = ng_vz_unit_param(&mut f, IrType::I64);
+        k3 = ng_vz_unit_param(&mut f, IrType::I64);
+    } else if mode == 2 {
+        k1 = ng_vz_unit_param(&mut f, IrType::F32);
+    }
+    var n: i64 = ng_vz_unit_param(&mut f, IrType::I64);
+    var islot: i64 = IrFunction_emit(&mut f, Inst::Alloca(IrType::I64, Region::Stack));
+    var sslot: i64 = 0 - 1;
+    if mode != 2 {
+        sslot = IrFunction_emit(&mut f, Inst::Alloca(IrType::I64, Region::Stack));
+    }
+    var bufs: Vec<i64> = Vec::new();
+    i = 0;
+    while i < nv {
+        bufs.push(ng_vz_unit_buf(&mut f, vs.get(i), vt, elem));
+        i = i + 1;
+    }
+    var zero: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Store(islot, zero, OptIrType::None));
+    if sslot >= 0 {
+        IrFunction_emit(&mut f, Inst::Store(sslot, zero, OptIrType::None));
+    }
+    var head: i64 = IrFunction_new_block(&mut f);
+    var body: i64 = IrFunction_new_block(&mut f);
+    var exitb: i64 = IrFunction_new_block(&mut f);
+    var jid: i64 = IrFunction_emit(&mut f, Inst::Jump(head));
+    f.current_block_idx = head;
+    var idx: i64 = IrFunction_emit(&mut f, Inst::Load(islot, IrType::I64));
+    var acc: i64 = 0 - 1;
+    if sslot >= 0 {
+        acc = IrFunction_emit(&mut f, Inst::Load(sslot, IrType::I64));
+    }
+    var cond: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Lt, idx, n, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Branch(cond, body, exitb));
+    f.current_block_idx = body;
+    var result: i64 = 0 - 1;
+    if mode == 0 {
+        // s ^= a + (b - (d ^ (e & (f | a))))
+        var a0: i64 = ng_vz_unit_get(&mut f, bufs.get(0), idx, elem);
+        var b0: i64 = ng_vz_unit_get(&mut f, bufs.get(1), idx, elem);
+        var d0: i64 = ng_vz_unit_get(&mut f, bufs.get(2), idx, elem);
+        var e0: i64 = ng_vz_unit_get(&mut f, bufs.get(3), idx, elem);
+        var f0: i64 = ng_vz_unit_get(&mut f, bufs.get(4), idx, elem);
+        var a1: i64 = ng_vz_unit_get(&mut f, bufs.get(0), idx, elem);
+        var x0: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::BitOr, f0, a1, elem));
+        var x1: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::BitAnd, e0, x0, elem));
+        var x2: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::BitXor, d0, x1, elem));
+        var x3: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Sub, b0, x2, elem));
+        var x4: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Add, a0, x3, elem));
+        result = IrFunction_emit(&mut f, Inst::BinOp(BinOp::BitXor, acc, x4, elem));
+    } else if mode == 1 {
+        // s += ((a ^ k1) + (a & 255)) - k3
+        var a2: i64 = ng_vz_unit_get(&mut f, bufs.get(0), idx, elem);
+        var a3: i64 = ng_vz_unit_get(&mut f, bufs.get(0), idx, elem);
+        var mask: i64 = IrFunction_emit(&mut f, Inst::ConstInt(255, IrType::I64));
+        var y0: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::BitXor, a2, k1, elem));
+        var y1: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::BitAnd, a3, mask, elem));
+        var y2: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Add, y0, y1, elem));
+        var y3: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Sub, y2, k3, elem));
+        result = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Add, acc, y3, elem));
+    } else {
+        // out[i] = (a[i] + b[i]) * k, all three buffers packed f32.
+        var fa: i64 = ng_vz_unit_get(&mut f, bufs.get(1), idx, elem);
+        var fb: i64 = ng_vz_unit_get(&mut f, bufs.get(2), idx, elem);
+        var fs: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Add, fa, fb, elem));
+        var fm: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Mul, fs, k1, elem));
+        var ep: i64 = IrFunction_emit(&mut f, Inst::GetElemPtr(bufs.get(0), idx, elem));
+        IrFunction_emit(&mut f, Inst::Store(ep, fm, OptIrType::None));
+    }
+    if sslot >= 0 {
+        IrFunction_emit(&mut f, Inst::Store(sslot, result, OptIrType::None));
+    }
+    var one: i64 = IrFunction_emit(&mut f, Inst::ConstInt(1, IrType::I64));
+    var inc: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Add, idx, one, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Store(islot, inc, OptIrType::None));
+    IrFunction_emit(&mut f, Inst::Jump(head));
+    f.current_block_idx = exitb;
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::None));
+    return NgVzUnitLoop { func: f, jid: jid, head: head };
+}
+
+fn ng_vz_unit_match(mode: i64, arch: i64, vz: &mut NgVz) -> str {
+    var u: NgVzUnitLoop = ng_vz_unit_loop(mode);
+    var g: NatGen = NatGen_new(arch);
+    g.cur_wrapping = true;
+    ng_vz_begin(u.func.name, &u.func);
+    return ng_vz_match(&g, &u.func, u.head, u.jid, vz);
+}
+
+/// TG11/TG23: full matcher and allocation-plan checks on the same GEP shapes
+/// iropt leaves for red6, redk and packed f32 elementwise loops.
+pub fn nat_vz_loop_unit_check() -> str {
+    var vz: NgVz = ng_vz_new();
+    var why: str = ng_vz_unit_match(0, NAT_X64, &mut vz);
+    if why != "" {
+        return "red6: " + why;
+    }
+    if vz.nget != 6 || vz.nred != 1 || vz.sop != NVK_XOR || !vz.spill || vz.sslot < 0 {
+        return "red6: wrong reduction/spill plan";
+    }
+    vz = ng_vz_new();
+    why = ng_vz_unit_match(1, NAT_X64, &mut vz);
+    if why != "" {
+        return "redk: " + why;
+    }
+    if vz.nget != 2 || vz.nred != 1 || vz.sop != NVK_ADD64 || vz.splat.len() != 3 || !vz.spill {
+        return "redk: wrong reduction/spill plan";
+    }
+    vz = ng_vz_new();
+    why = ng_vz_unit_match(2, NAT_X64, &mut vz);
+    if why != "" {
+        return "f32: " + why;
+    }
+    if vz.sty != 3 || ng_vz_esz(vz.sty) != 4 || ng_vz_lanes(vz.sty, vz.w) != 4 || vz.nget != 2 || vz.nset != 1 || vz.splat.len() != 1 {
+        return "f32: wrong element plan";
+    }
+    vz = ng_vz_new();
+    why = ng_vz_unit_match(2, NAT_RV64, &mut vz);
+    if why == "" {
+        return "f32: RVV accepted lanes while its memory path is e64";
+    }
+    return "";
 }
 
 /// OP22: value id's operands (ng_inst_operands of its instruction).
@@ -31203,7 +31891,7 @@ fn ng_vz_match(g: &NatGen, func: &IrFunction, head: i64, jid: i64, vz: &mut NgVz
             if q < nh {
                 return "a store in the loop header";
             }
-            if sp != islot {
+            if sp != islot && !ng_vz_ep_store_ptr(func, sp) {
                 if vz.sslot >= 0 && sp != vz.sslot {
                     return "stores into more than the counter and one accumulator";
                 }
@@ -31274,10 +31962,26 @@ fn ng_vz_match(g: &NatGen, func: &IrFunction, head: i64, jid: i64, vz: &mut NgVz
         }
         q = q + 1;
     }
-    vz.w = 16;
-    if vz.sslot < 0 && ng_x64_avx2(g) {
-        vz.w = 32;
+    // TG23: all buffers in one vector loop have the same scalar layout.
+    // In particular f32 uses packed code-4 storage, not eight-byte words.
+    q = 0;
+    while q < vz.vecs.len() {
+        var esty: i64 = ng_vz_elem(ng_meta_ty(func, vz.vecs.get(q)));
+        if esty == 0 || (vz.sty != 0 && vz.sty != esty) {
+            return "element Vecs with different scalar layouts";
+        }
+        vz.sty = esty;
+        q = q + 1;
     }
+    // OM191: target width, packed-lane support and scalar fallback come from
+    // the same plan used by the WASM matcher. A rejected hardware plan leaves
+    // the original loop as the scalar implementation.
+    var vector_plan: OptVectorPlan = opt_vector_plan(ng_vz_target(g), vz.sty,
+        vz.sslot < 0 && ng_x64_avx2(g));
+    if !vector_plan.hardware {
+        return vector_plan.reason;
+    }
+    vz.w = vector_plan.vector_bytes;
     var rwhy: str = ng_vz_regs(g, func, vz, ng_vec_nregs(g));
     if rwhy == "" || !ng_on("vzspill") {
         return rwhy;
@@ -31459,7 +32163,8 @@ fn ng_vz_inv(g: &mut NatGen, func: &IrFunction, vz: &NgVz, r: i64, id: i64) {
 /// the section's comment).
 fn ng_vz_emit(g: &mut NatGen, func: &IrFunction, vz: &NgVz) {
     var w: i64 = vz.w;
-    var lanes: i64 = w / 8;
+    var esz: i64 = ng_vz_esz(vz.sty);
+    var lanes: i64 = ng_vz_lanes(vz.sty, w);
     // TG11: a loop that spills: its homes' registers (ng_vz_pins) and frame
     // slots (-1: none), and the accumulator's register
     var pin: Vec<i64> = vz.pin;
@@ -31495,15 +32200,21 @@ fn ng_vz_emit(g: &mut NatGen, func: &IrFunction, vz: &NgVz) {
     ng_li(g, t, lanes);
     ng_setcc(g, c, nv, t, NCC_LT);
     ng_bnez(g, c, skip);
-    // each Vec: 8-byte words, at least n of them; one written: not shared,
-    // owning no elements. Then its buffer.
+    // Each Vec has the plan's scalar element layout, at least n elements;
+    // one written is not shared and owns no elements. Then take its buffer.
     var pd: Vec<i64> = Vec::new();
     var k: i64 = 0;
     while k < vz.vecs.len() {
         var h: i64 = ng_new_vreg(g);
         ng_vz_inv(g, func, vz, h, vz.vecs.get(k));
         ng_load(g, t, h, 24, 8, false);
-        ng_bnez(g, t, skip);
+        if vz.sty == 3 {
+            ng_li(g, c, ir_vec_elem_code_word(4));
+            ng_setcc(g, c, t, c, NCC_EQ);
+            ng_beqz(g, c, skip);
+        } else {
+            ng_bnez(g, t, skip);
+        }
         ng_load(g, t, h, 8, 8, false);
         ng_setcc(g, c, t, nv, NCC_LT);
         ng_bnez(g, c, skip);
@@ -31540,10 +32251,10 @@ fn ng_vz_emit(g: &mut NatGen, func: &IrFunction, vz: &NgVz) {
             if pin.get(sh) >= 0 {
                 sx = pin.get(sh);
             }
-            ng_vsplat(g, sx, sv, w);
+            ng_vsplat_sty(g, sx, sv, w, esz);
             ng_vz_vput(g, &pin, &home, sh, sx, w);
         } else {
-            ng_vsplat(g, vz.sreg.get(k), sv, w);
+            ng_vsplat_sty(g, vz.sreg.get(k), sv, w, esz);
         }
         k = k + 1;
     }
@@ -31601,9 +32312,9 @@ fn ng_vz_emit(g: &mut NatGen, func: &IrFunction, vz: &NgVz) {
 }
 
 /// OP22: one vector's worth of the loop's body (ng_vz_emit): the lanes at
-/// element i + disp / 8 of each Vec (pd: the Vecs' buffers; pin, home and
-/// accr as in ng_vz_emit). K10's unrolled loop runs it twice a trip, at
-/// displacements 0 and w.
+/// element i + disp / element-size of each Vec (pd: the Vecs' buffers; pin,
+/// home and accr as in ng_vz_emit). K10's unrolled loop runs it twice a trip,
+/// at displacements 0 and w.
 fn ng_vz_body(g: &mut NatGen, func: &IrFunction, vz: &NgVz, pd: &Vec<i64>, pin: &Vec<i64>, home: &Vec<i64>, accr: i64, vi: i64, disp: i64, w: i64) {
     var k: i64 = 0;
     while k < vz.ids.len() {
@@ -31614,7 +32325,7 @@ fn ng_vz_body(g: &mut NatGen, func: &IrFunction, vz: &NgVz, pd: &Vec<i64>, pin: 
             // pinned one is read where it is), results back to their homes
             if cl == NG_VZ_GET {
                 var sax: i64 = ng_new_vreg(g);
-                ng_simd_elem(g, sax, pd.get(vz.kind.get(k)), vi);
+                ng_simd_elem_size(g, sax, pd.get(vz.kind.get(k)), vi, ng_vz_esz(vz.sty));
                 ng_vld(g, 0, sax, disp, w);
                 ng_vz_vput(g, pin, home, vz.vreg.get(k), 0, w);
             } else if cl == NG_VZ_LANE {
@@ -31629,7 +32340,7 @@ fn ng_vz_body(g: &mut NatGen, func: &IrFunction, vz: &NgVz, pd: &Vec<i64>, pin: 
             } else if cl == NG_VZ_SET {
                 var spv: i64 = ng_vz_vget(g, pin, home, ng_vz_reg(vz, ng_vz_set_val(func, iid)), 0, w);
                 var say: i64 = ng_new_vreg(g);
-                ng_simd_elem(g, say, pd.get(vz.kind.get(k)), vi);
+                ng_simd_elem_size(g, say, pd.get(vz.kind.get(k)), vi, ng_vz_esz(vz.sty));
                 ng_vst(g, say, disp, spv, w);
             } else if cl == NG_VZ_RED {
                 var slr2: Vec<i64> = ng_vz_bin_ops(func, iid);
@@ -31642,7 +32353,7 @@ fn ng_vz_body(g: &mut NatGen, func: &IrFunction, vz: &NgVz, pd: &Vec<i64>, pin: 
             }
         } else if cl == NG_VZ_GET {
             var ax: i64 = ng_new_vreg(g);
-            ng_simd_elem(g, ax, pd.get(vz.kind.get(k)), vi);
+            ng_simd_elem_size(g, ax, pd.get(vz.kind.get(k)), vi, ng_vz_esz(vz.sty));
             ng_vld(g, vz.vreg.get(k), ax, disp, w);
         } else if cl == NG_VZ_LANE {
             var lr: Vec<i64> = ng_vz_bin_ops(func, iid);
@@ -31662,7 +32373,7 @@ fn ng_vz_body(g: &mut NatGen, func: &IrFunction, vz: &NgVz, pd: &Vec<i64>, pin: 
             }
         } else if cl == NG_VZ_SET {
             var ay: i64 = ng_new_vreg(g);
-            ng_simd_elem(g, ay, pd.get(vz.kind.get(k)), vi);
+            ng_simd_elem_size(g, ay, pd.get(vz.kind.get(k)), vi, ng_vz_esz(vz.sty));
             ng_vst(g, ay, disp, ng_vz_reg(vz, ng_vz_set_val(func, iid)), w);
         } else if cl == NG_VZ_RED {
             var lr2: Vec<i64> = ng_vz_bin_ops(func, iid);
@@ -31811,7 +32522,7 @@ fn ng_vz_try(g: &mut NatGen, jid: i64, head: i64, func: &IrFunction) {
                 red = red + ", unrolled x2";
             }
         }
-        p_eprint_str("[vectorize] " + g.cur_name + ": bb" + int_to_str(head) + " vectorized: " + int_to_str(vz.w) + "-byte vectors (" + int_to_str(vz.w / 8) + " lanes), " + int_to_str(vz.nget) + " reads, " + int_to_str(vz.nset) + " writes, " + int_to_str(vz.splat.len()) + " splats" + red + "\n");
+        p_eprint_str("[vectorize] " + g.cur_name + ": bb" + int_to_str(head) + " vectorized: " + int_to_str(vz.w) + "-byte vectors (" + int_to_str(ng_vz_lanes(vz.sty, vz.w)) + " lanes), " + int_to_str(vz.nget) + " reads, " + int_to_str(vz.nset) + " writes, " + int_to_str(vz.splat.len()) + " splats" + red + "\n");
     }
     ng_vz_emit(g, func, &vz);
 }
@@ -34085,6 +34796,84 @@ fn ng_gen_function(g: &mut NatGen, name: str, func: &IrFunction, module: &IrModu
 /// for 0 else code<<16|0x3333), mmap bump-allocates from the heap base
 /// (zero anyway: qemu RAM starts zeroed and the bump never goes back),
 /// everything else returns -ENOSYS.
+/// XT98: the board's PL011 base. This is the only UART address selection;
+// ordinary aarch64-none retains QEMU virt's 0x09000000 byte for byte.
+pub fn nat_bare_uart_base() -> i64 {
+    if g_nat_bare_rpi4 {
+        return NAT_RPI4_PL011_UART0;
+    }
+    return 0x09000000;
+}
+
+/// The real bare AArch64 entry prefix, shared by image generation and the
+/// XT98 fixture. Pi 4 firmware may enter at EL2: configure EL1h with masked
+/// DAIF, set ELR to the common EL1 path, then eret. Other boards keep their
+/// original first instruction and never reference EL2 system registers.
+pub fn ng_a64_bare_board_start(e: &mut NatEnc, stack: i64, start_sp_label: i64, vec_label: i64) {
+    if g_nat_bare_rpi4 {
+        val el1: i64 = NatEnc_label(e);
+        NatEnc_word(e, 0xD5384249);  // mrs x9, CurrentEL
+        a64_li(e, 10, 8);            // CurrentEL = EL2 when its value is 8
+        a64_cmp(e, 9, 10);
+        a64_bcond(e, A64_NE, el1);
+        a64_li(e, 9, 0x80000000);    // HCR_EL2.RW: EL1 is AArch64
+        NatEnc_word(e, 0xD51CC009);  // msr hcr_el2, x9
+        a64_li(e, 9, 0x3C5);         // EL1h, DAIF masked
+        NatEnc_word(e, 0xD51C4009);  // msr spsr_el2, x9
+        a64_addr(e, 9, el1);
+        NatEnc_word(e, 0xD51C4029);  // msr elr_el2, x9
+        NatEnc_word(e, 0xD69F03E0);  // eret
+        NatEnc_place(e, el1);
+    }
+    // sp is no mov/movz destination (31 reads as xzr there): x9, then add sp, x9, 0
+    a64_li(e, 9, stack);
+    a64_add_imm(e, A64_SP, 9, 0);
+    a64_li(e, 9, 0);
+    a64_str(e, 9, A64_SP, 0);  // argc 0 at [sp]
+    a64_add_imm(e, 9, A64_SP, 0);
+    a64_addr(e, 10, start_sp_label);
+    a64_str(e, 9, 10, 0);
+    a64_li(e, A64_FP, 0);
+    // XT95: FP/SIMD on at EL1 (CPACR_EL1.FPEN = 0b11), VBAR_EL1 = vectors.
+    a64_li(e, 9, 0x300000);
+    NatEnc_word(e, 0xD5181040 | 9);  // msr cpacr_el1, x9
+    NatEnc_word(e, 0xD5033FDF);      // isb
+    a64_addr(e, 9, vec_label);
+    NatEnc_word(e, 0xD518C000 | 9);  // msr vbar_el1, x9
+    NatEnc_word(e, 0xD5033FDF);      // isb
+}
+
+/// The real polled PL011 write primitive. MMIO loads/stores are emitted
+/// directly and cannot be reordered or folded by the mid-end. Pi 4 uses a
+/// 32-bit DR store; the historical QEMU virt path retains its byte store.
+pub fn ng_a64_bare_uart_write(e: &mut NatEnc) {
+    a64_li(e, 10, nat_bare_uart_base());
+    a64_li(e, 9, 0);
+    val loop_at: i64 = NatEnc_label(e);
+    val poll: i64 = NatEnc_label(e);
+    val done: i64 = NatEnc_label(e);
+    NatEnc_place(e, loop_at);
+    a64_cmp(e, 9, 3);
+    a64_bcond(e, A64_GE, done);
+    a64_ldr_roff(e, 12, 2, 9, 1, false, true);
+    NatEnc_place(e, poll);
+    a64_ldr_sized(e, 13, 10, 24, 4, false);  // FR at 0x18
+    a64_li(e, 14, 32);
+    a64_and(e, 13, 13, 14);
+    a64_cmp(e, 13, 31);
+    a64_bcond(e, A64_NE, poll);              // TXFF set: wait
+    if g_nat_bare_rpi4 {
+        a64_str_sized(e, 12, 10, 0, 4);
+    } else {
+        a64_str_sized(e, 12, 10, 0, 1);
+    }
+    a64_add_imm(e, 9, 9, 1);
+    a64_b(e, loop_at);
+    NatEnc_place(e, done);
+    a64_mov(e, 0, 3);
+    a64_ret(e);
+}
+
 fn ng_gen_primitives_bare(g: &mut NatGen) {
     // _start
     g.entry_label = NatEnc_label(&mut g.e);
@@ -34093,27 +34882,7 @@ fn ng_gen_primitives_bare(g: &mut NatGen) {
     // XT95: the exception vector table (aarch64) / trap entry (riscv64)
     var vec_label: i64 = NatEnc_label(&mut g.e);
     if ng_a64(g) {
-        // sp is no mov/movz destination (31 reads as xzr there): x9, then add sp, x9, 0
-        a64_li(&mut g.e, 9, g_nat_bare_stack);
-        a64_add_imm(&mut g.e, A64_SP, 9, 0);
-        a64_li(&mut g.e, 9, 0);
-        a64_str(&mut g.e, 9, A64_SP, 0);
-        // argc 0 at [sp]
-        a64_add_imm(&mut g.e, g.t0, A64_SP, 0);
-        a64_addr(&mut g.e, g.t1, g.start_sp_label);
-        a64_str(&mut g.e, g.t0, g.t1, 0);
-        a64_li(&mut g.e, A64_FP, 0);
-        // XT95: FP/SIMD on at EL1 (CPACR_EL1.FPEN = 0b11: the vectors
-        // save q0-q31), then VBAR_EL1 = the exception vector table
-        a64_li(&mut g.e, 9, 0x300000);
-        NatEnc_word(&mut g.e, 0xD5181040 | 9);
-        // msr cpacr_el1, x9
-        NatEnc_word(&mut g.e, 0xD5033FDF);
-        // isb
-        a64_addr(&mut g.e, 9, vec_label);
-        NatEnc_word(&mut g.e, 0xD518C000 | 9);
-        // msr vbar_el1, x9
-        NatEnc_word(&mut g.e, 0xD5033FDF);
+        ng_a64_bare_board_start(&mut g.e, g_nat_bare_stack, g.start_sp_label, vec_label);
         if ng_has_fn(g, "pe_rt_init") {
             a64_li(&mut g.e, 0, 0);
             a64_bl(&mut g.e, ng_fn_label(g, "pe_rt_init"));
@@ -34188,30 +34957,7 @@ fn ng_gen_primitives_bare(g: &mut NatGen) {
         a64_ret(&mut g.e);
         // write(fd x1, buf x2, len x3): the bytes on the PL011
         NatEnc_place(&mut g.e, l_write);
-        a64_li(&mut g.e, 10, 150994944);
-        // 0x09000000
-        a64_li(&mut g.e, 9, 0);
-        var aw_loop: i64 = NatEnc_label(&mut g.e);
-        var aw_poll: i64 = NatEnc_label(&mut g.e);
-        var aw_done: i64 = NatEnc_label(&mut g.e);
-        NatEnc_place(&mut g.e, aw_loop);
-        a64_cmp(&mut g.e, 9, 3);
-        a64_bcond(&mut g.e, A64_GE, aw_done);
-        a64_ldr_roff(&mut g.e, 12, 2, 9, 1, false, true);
-        NatEnc_place(&mut g.e, aw_poll);
-        a64_ldr_sized(&mut g.e, 13, 10, 24, 4, false);
-        // FR at 0x18
-        a64_li(&mut g.e, 14, 32);
-        a64_and(&mut g.e, 13, 13, 14);
-        a64_cmp(&mut g.e, 13, 31);
-        a64_bcond(&mut g.e, A64_NE, aw_poll);
-        // TXFF set: wait
-        a64_str_sized(&mut g.e, 12, 10, 0, 1);
-        a64_add_imm(&mut g.e, 9, 9, 1);
-        a64_b(&mut g.e, aw_loop);
-        NatEnc_place(&mut g.e, aw_done);
-        a64_mov(&mut g.e, 0, 3);
-        a64_ret(&mut g.e);
+        ng_a64_bare_uart_write(&mut g.e);
         // exit(code x1) / exit_group
         NatEnc_place(&mut g.e, l_exit);
         ng_a64_bare_exit(g, 1);
@@ -34596,6 +35342,20 @@ fn ng_gen_primitives(g: &mut NatGen) {
         ng_gen_primitives_x64(g);
         return;
     }
+    if g.win {
+        // XT18: ARM64 has its own Windows primitives; never fall through to
+        // the Linux syscall/TLS/signal generators below.
+        ng_gen_primitives_win_a64(g);
+        ng_gen_primitives2(g);
+        var ssp_w: i64 = NatEnc_label(&mut g.e);
+        HashMap_insert(g.fn_labels, "nat_start_sp", ssp_w);
+        g.fn_label_names.push("nat_start_sp");
+        NatEnc_place(&mut g.e, ssp_w);
+        a64_addr(&mut g.e, 16, g.start_sp_label);
+        a64_ldr(&mut g.e, 0, 16, 0);
+        a64_ret(&mut g.e);
+        return;
+    }
     if g.mac {
         // macOS arm64: the Mach-O entry, nat_syscall and the rest; the
         // shared primitives (ng_gen_primitives2) skip their Linux-only
@@ -34651,14 +35411,23 @@ fn ng_gen_primitives(g: &mut NatGen) {
             a64_li(&mut g.e, 0, 0);
             a64_bl(&mut g.e, ng_fn_label(g, "pe_rt_exit"));
         }
-        if ng_fbsd(g) {
-            // XT49: FreeBSD's SYS_exit is 1
-            a64_li(&mut g.e, 8, 1);
+        if ng_obsd(g) {
+            // XT53: pe_rt_exit called openbsd.fd's libc _exit. Never fall
+            // through to Linux exit_group: OpenBSD pinsyscalls rejects it.
+            a64_brk(&mut g.e);
         } else {
-            a64_li(&mut g.e, 8, 94);
+            if ng_fbsd(g) {
+                // XT49: FreeBSD's SYS_exit is 1, with the number in x8.
+                a64_li(&mut g.e, 8, 1);
+            } else if ng_nbsd(g) {
+                // XT59: NetBSD's indirect-syscall convention uses x17.
+                a64_li(&mut g.e, 17, 1);
+            } else {
+                a64_li(&mut g.e, 8, 94);
+            }
+            a64_svc0(&mut g.e);
+            a64_brk(&mut g.e);
         }
-        a64_svc0(&mut g.e);
-        a64_brk(&mut g.e);
     } else {
         rv_mv(&mut g.e, g.t0, RV_SP);
         rv_addr(&mut g.e, g.t1, g.start_sp_label);
@@ -34687,7 +35456,28 @@ fn ng_gen_primitives(g: &mut NatGen) {
     g.fn_label_names.push("nat_syscall");
     NatEnc_align(&mut g.e, ng_code_align(g, NG_ALIGN_FN));
     NatEnc_place(&mut g.e, sys);
-    if ng_a64(g) && ng_fbsd(g) {
+    if ng_a64(g) && ng_obsd(g) {
+        // XT53/XT55: every OS service crosses openbsd.fd's libc boundary.
+        ng_mac_forward(g, "pe_obsd_syscall", 7, 3);
+    } else if ng_a64(g) && ng_nbsd(g) {
+        // XT59: nat_nbsd_sc uses the kernel's indirect-syscall convention
+        // (svc #0, number in x17) and accepts eight arguments; mmap's PAD
+        // and offset are the sixth and seventh.
+        ng_mac_forward(g, "pe_nbsd_syscall", 7, 3);
+        ng_prim(g, "nat_nbsd_sc");
+        a64_mov(&mut g.e, 17, 0);
+        var kn: i64 = 0;
+        while kn < 7 {
+            a64_mov(&mut g.e, kn, kn + 1);
+            kn = kn + 1;
+        }
+        a64_svc0(&mut g.e);
+        var nb_sc_ok: i64 = NatEnc_label(&mut g.e);
+        a64_bcond(&mut g.e, A64_LO, nb_sc_ok);
+        a64_neg(&mut g.e, 0, 0);
+        NatEnc_place(&mut g.e, nb_sc_ok);
+        a64_ret(&mut g.e);
+    } else if ng_a64(g) && ng_fbsd(g) {
         // XT49: nat_syscall(n, a..f) -> pe_fbsd_syscall(env, n, a..f) (the
         // FreeBSD layer, stdlib/linux_runtime/freebsd.fd), which calls
         // nat_fbsd_sc(n, a..f): FreeBSD system call n (x8; x0-x5), an
@@ -34741,6 +35531,69 @@ fn ng_gen_primitives(g: &mut NatGen) {
         rv_addr(&mut g.e, g.t0, g.start_sp_label);
         rv_load(&mut g.e, RV_A0, g.t0, 0, 8, true);
         rv_ret(&mut g.e);
+    }
+}
+
+/// XT56: OpenBSD pthreads and a pthread key for the Fides thread block.
+/// Libc owns the TCB; unlike raw clone targets, these primitives never
+/// replace TPIDR_EL0/fsbase and never bypass libc with __tfork.
+fn ng_gen_primitives_obsd_threads(g: &mut NatGen) {
+    ng_prim(g, "nat_clone_thread");
+    ng_mac_forward(g, "pe_obsd_clone", 5, 1);
+    var tramp: i64 = NatEnc_label(&mut g.e);
+    NatEnc_align(&mut g.e, ng_code_align(g, NG_ALIGN_FN));
+    NatEnc_place(&mut g.e, tramp);
+    if ng_x64(g) {
+        x64_push(&mut g.e, 5);
+        x64_mov(&mut g.e, 5, 4);
+        x64_mov(&mut g.e, 6, 7);
+        x64_li(&mut g.e, 7, 0);
+        x64_align_sp16(&mut g.e);
+        x64_call(&mut g.e, ng_fn_label(g, "pe_obsd_thread_main"));
+        x64_mov(&mut g.e, 4, 5);
+        x64_pop(&mut g.e, 5);
+        x64_ret(&mut g.e);
+    } else {
+        NatEnc_word(&mut g.e, 0xA9BF7BFD);
+        a64_mov(&mut g.e, 1, 0);
+        a64_li(&mut g.e, 0, 0);
+        a64_li(&mut g.e, A64_FP, 0);
+        a64_bl(&mut g.e, ng_fn_label(g, "pe_obsd_thread_main"));
+        NatEnc_word(&mut g.e, 0xA8C17BFD);
+        a64_ret(&mut g.e);
+    }
+    ng_prim(g, "nat_ob_thread_tramp");
+    ng_addr(g, ng_argreg(g, 0), tramp);
+    if ng_x64(g) {
+        x64_ret(&mut g.e);
+    } else {
+        a64_ret(&mut g.e);
+    }
+    ng_prim(g, "nat_tls_get");
+    if ng_x64(g) {
+        x64_li(&mut g.e, 7, 0);
+        x64_call(&mut g.e, ng_fn_label(g, "nat_tls_get_obsd"));
+        x64_ret(&mut g.e);
+    } else {
+        NatEnc_word(&mut g.e, 0xA9BF7BFD);
+        a64_li(&mut g.e, 0, 0);
+        a64_bl(&mut g.e, ng_fn_label(g, "nat_tls_get_obsd"));
+        NatEnc_word(&mut g.e, 0xA8C17BFD);
+        a64_ret(&mut g.e);
+    }
+    ng_prim(g, "nat_tls_set");
+    if ng_x64(g) {
+        x64_mov(&mut g.e, 6, 7);
+        x64_li(&mut g.e, 7, 0);
+        x64_call(&mut g.e, ng_fn_label(g, "nat_tls_set_obsd"));
+        x64_ret(&mut g.e);
+    } else {
+        NatEnc_word(&mut g.e, 0xA9BF7BFD);
+        a64_mov(&mut g.e, 1, 0);
+        a64_li(&mut g.e, 0, 0);
+        a64_bl(&mut g.e, ng_fn_label(g, "nat_tls_set_obsd"));
+        NatEnc_word(&mut g.e, 0xA8C17BFD);
+        a64_ret(&mut g.e);
     }
 }
 
@@ -35090,9 +35943,9 @@ fn ng_gen_primitives2(g: &mut NatGen) {
     ng_prim_ctx_swap(g);
     ng_prim_task_tramp(g);
 
-    // nat_clone_thread, nat_tls_get/set: macOS defines its own
-    // (ng_gen_primitives_mac); here they are the Linux ones.
-    if !g.mac {
+    // nat_clone_thread, nat_tls_get/set: macOS, Windows and OpenBSD define
+    // their own; here the raw Linux-like clone and TLS primitives.
+    if !g.mac && !g.win && !ng_obsd(g) {
         // nat_clone_thread(entry, arg, stack_top, ctid, tls) -> tid: a thread
         // sharing the address space, files and signal handlers, its thread
         // pointer `tls`, that runs entry(env 0, arg) on its own stack and exits.
@@ -35122,6 +35975,26 @@ fn ng_gen_primitives2(g: &mut NatGen) {
                 // pe_fb_thread_main never returns (thr_exit)
                 ng_prim(g, "nat_fb_thread_tramp");
                 a64_addr(&mut g.e, 0, fb_tramp);
+                a64_ret(&mut g.e);
+            } else {
+                a64_li(&mut g.e, 0, 0 - 38);
+                a64_ret(&mut g.e);
+            }
+        } else if ng_nbsd(g) && a64 {
+            // XT60: _lwp_create enters nat_nb_thread_tramp with x0 = the
+            // start block and the private pointer installed by the ucontext.
+            if ng_has_fn(g, "pe_nb_clone") {
+                ng_mac_forward(g, "pe_nb_clone", 5, 1);
+                var nb_tramp: i64 = NatEnc_label(&mut g.e);
+                NatEnc_align(&mut g.e, ng_code_align(g, NG_ALIGN_FN));
+                NatEnc_place(&mut g.e, nb_tramp);
+                a64_mov(&mut g.e, 1, 0);
+                a64_li(&mut g.e, 0, 0);
+                a64_li(&mut g.e, A64_FP, 0);
+                a64_bl(&mut g.e, ng_fn_label(g, "pe_nb_thread_main"));
+                a64_brk(&mut g.e);
+                ng_prim(g, "nat_nb_thread_tramp");
+                a64_addr(&mut g.e, 0, nb_tramp);
                 a64_ret(&mut g.e);
             } else {
                 a64_li(&mut g.e, 0, 0 - 38);
@@ -35197,8 +36070,11 @@ fn ng_gen_primitives2(g: &mut NatGen) {
         // RISC-V's TP is one past its TCB: the word is at tp + 0. With no TP
         // yet (a static image), point TP at block + 48 (AArch64) or block +
         // 64 (RISC-V), making that slot the block's self-pointer at +64.
-        ng_prim(g, "nat_tls_get");
-        if a64 {
+        if a64 && ng_bionic(g) {
+            ng_gen_bionic_tls(g);
+        } else {
+            ng_prim(g, "nat_tls_get");
+            if a64 {
             NatEnc_word(&mut g.e, 0xD53BD040);
             // mrs x0, tpidr_el0
             var a_get_have: i64 = NatEnc_label(&mut g.e);
@@ -35217,7 +36093,21 @@ fn ng_gen_primitives2(g: &mut NatGen) {
             rv_ret(&mut g.e);
         }
         ng_prim(g, "nat_tls_set");
-        if a64 {
+        if a64 && ng_nbsd(g) {
+            NatEnc_word(&mut g.e, 0xD53BD041);
+            // mrs x1, tpidr_el0
+            var nb_set_have: i64 = NatEnc_label(&mut g.e);
+            a64_cbnz(&mut g.e, 1, nb_set_have);
+            // Keep the runtime's variant-I layout, but ask the kernel to
+            // preserve it across context switches and new LWPs.
+            a64_add_imm(&mut g.e, 0, 0, 48);
+            a64_li(&mut g.e, 17, 317);
+            a64_svc0(&mut g.e);
+            a64_ret(&mut g.e);
+            NatEnc_place(&mut g.e, nb_set_have);
+            a64_str(&mut g.e, 0, 1, 16);
+            a64_ret(&mut g.e);
+        } else if a64 {
             NatEnc_word(&mut g.e, 0xD53BD041);
             // mrs x1, tpidr_el0
             var a_set_have: i64 = NatEnc_label(&mut g.e);
@@ -35239,6 +36129,16 @@ fn ng_gen_primitives2(g: &mut NatGen) {
             rv_store(&mut g.e, RV_A0, 28, 0, 8);
             rv_ret(&mut g.e);
         }
+        }
+    }
+    if ng_obsd(g) {
+        ng_gen_primitives_obsd_threads(g);
+        ng_prim(g, "nat_sig_handler");
+        a64_li(&mut g.e, 0, 0);
+        a64_ret(&mut g.e);
+        ng_prim(g, "nat_sig_restorer");
+        a64_li(&mut g.e, 0, 0);
+        a64_ret(&mut g.e);
     }
 
     // nat_frame_fp() -> the caller's frame pointer (a trace starts there)
@@ -35281,9 +36181,9 @@ fn ng_gen_primitives2(g: &mut NatGen) {
     }
 
     // The signal handler (sig, info, ucontext): the runtime's
-    // pe_on_signal(sig, info); nat_sig_handler() -> its address. macOS
-    // defines its own (ng_gen_primitives_mac).
-    if !g.mac {
+    // pe_on_signal(sig, info); nat_sig_handler() -> its address. macOS and
+    // Windows define their own platform handlers.
+    if !g.mac && !g.win {
         var sig_entry: i64 = NatEnc_label(&mut g.e);
         NatEnc_align(&mut g.e, ng_code_align(g, NG_ALIGN_FN));
         NatEnc_place(&mut g.e, sig_entry);
@@ -35345,16 +36245,33 @@ fn ng_gen_primitives2(g: &mut NatGen) {
         rv_ret(&mut g.e);
     }
 
-    if !g.mac {
-        // nat_sig_restorer() -> 0: the kernel returns from handlers itself here
-        ng_prim(g, "nat_sig_restorer");
-        ng_li(g, ng_argreg(g, 0), 0);
-        if a64 {
+    if !g.mac && !g.win {
+        if a64 && ng_nbsd(g) {
+            // __sigtramp_siginfo_2: NetBSD leaves the ucontext in x28.
+            var nb_restorer: i64 = NatEnc_label(&mut g.e);
+            NatEnc_align(&mut g.e, ng_code_align(g, NG_ALIGN_FN));
+            NatEnc_place(&mut g.e, nb_restorer);
+            a64_mov(&mut g.e, 0, 28);
+            a64_li(&mut g.e, 17, 308);
+            a64_svc0(&mut g.e);
+            a64_li(&mut g.e, 0, 0 - 1);
+            a64_li(&mut g.e, 17, 1);
+            a64_svc0(&mut g.e);
+            a64_brk(&mut g.e);
+            ng_prim(g, "nat_sig_restorer");
+            a64_addr(&mut g.e, 0, nb_restorer);
             a64_ret(&mut g.e);
         } else {
-            rv_ret(&mut g.e);
+            // Linux and FreeBSD return through a kernel-provided trampoline.
+            ng_prim(g, "nat_sig_restorer");
+            ng_li(g, ng_argreg(g, 0), 0);
+            if a64 {
+                a64_ret(&mut g.e);
+            } else {
+                rv_ret(&mut g.e);
+            }
         }
-        // nat_os() -> 0: Linux
+        // nat_os() -> 0: Linux-like runtime
         ng_prim(g, "nat_os");
         ng_li(g, ng_argreg(g, 0), 0);
         if a64 {
@@ -36271,11 +37188,16 @@ pub fn nat_cpu_check(arch: i64, cpu: str) -> str {
         return "Unknown --cpu '" + cpu + "' for RISC-V 64: use rv64gc, rv64gcv, rva22u64, rva23u64, rv64gc_zba_zbb, baseline or native";
     }
     if arch == NAT_THUMB {
-        // PL5: ARMv7-M code (no FPU instructions) runs on all of these
-        if cpu == "cortex-m3" || cpu == "cortex-m4" || cpu == "cortex-m7" || cpu == "armv7-m" {
+        // PL5/FC13: the encoder has no VFP instructions. Do not silently
+        // accept an FPU core and emit the same integer-only image as M3.
+        // M3 and the architecture aliases deliberately remain available.
+        if cpu == "cortex-m4" || cpu == "cortex-m7" {
+            return "--cpu " + cpu + ": Cortex-M4/M7 floating point needs VFP, which the Thumb backend does not implement yet; use cortex-m3, armv7-m or baseline for integer-only code";
+        }
+        if cpu == "cortex-m3" || cpu == "armv7-m" {
             return "";
         }
-        return "Unknown --cpu '" + cpu + "' for thumbv7m: use cortex-m3, cortex-m4, cortex-m7, armv7-m or baseline";
+        return "Unknown --cpu '" + cpu + "' for thumbv7m: use cortex-m3, armv7-m or baseline (cortex-m4/m7 are rejected until VFP is implemented)";
     }
     return "Unknown --cpu '" + cpu + "'";
 }
@@ -36442,7 +37364,7 @@ pub fn nat_select_mir(module: &IrModule) -> NatGen {
             OptIrFunction::Some(func0) => {
                 var func: IrFunction = func0;
                 if ir_switch_on() {
-                    IrFunction_form_switches(&mut func);
+                    IrFunction_form_switches_for(&mut func, "native");
                     ng_verify_switches(&func);
                 }
                 ng_gen_function(&mut g, name, &func, module);
@@ -36464,10 +37386,16 @@ pub fn nat_generate_elf(module: IrModule, arch: i64) -> ResultBytes {
     return nat_generate_image(module, arch, false, false);
 }
 
-/// A Windows x64 executable (PE) from an IR module that has the Linux
-/// runtime and its Windows layer (stdlib/linux_runtime/win.fd) merged in.
+/// A Windows executable (PE) from an IR module that has the Linux runtime
+/// and its Windows layer (stdlib/linux_runtime/win.fd) merged in. The
+/// original entry is the x64 compatibility wrapper.
 pub fn nat_generate_pe(module: IrModule) -> ResultBytes {
-    return nat_generate_image(module, NAT_X64, true, false);
+    return nat_generate_pe_arch(module, NAT_X64);
+}
+
+/// XT15: a Windows x64 or ARM64 PE of the selected machine architecture.
+pub fn nat_generate_pe_arch(module: IrModule, arch: i64) -> ResultBytes {
+    return nat_generate_image(module, arch, true, false);
 }
 
 /// A macOS executable (Mach-O) for `arch` from an IR module that has the
@@ -36783,6 +37711,12 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
             return ResultBytes::Err(c_vec1("native backend: the FreeBSD layer of the runtime (stdlib/linux_runtime/freebsd.fd) is not merged"));
         }
     }
+    // XT59: a NetBSD image needs the NetBSD layer of the runtime
+    if ng_nbsd(&g) {
+        if !ng_has_fn(&g, "pe_nbsd_syscall") {
+            return ResultBytes::Err(c_vec1("native backend: the NetBSD layer of the runtime (stdlib/linux_runtime/netbsd.fd) is not merged"));
+        }
+    }
     // XT89-XT91: a UEFI application needs the UEFI layer of the runtime
     if ng_uefi(&g) {
         if !ng_has_fn(&g, "pe_uefi_syscall") || !ng_has_fn(&g, "pe_uefi_init") {
@@ -36821,6 +37755,12 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
         if sh_err != "" {
             return ResultBytes::Err(c_vec1(sh_err));
         }
+    } else if g_nat_object {
+        // XT84: C adapters for @export/--export, without shared-library init
+        var obj_err: str = ng_object_roots(&mut g, &module, lib_mode);
+        if obj_err != "" {
+            return ResultBytes::Err(c_vec1(obj_err));
+        }
     } else if lib_mode {
         ng_lib_roots(&mut g, &module);
     }
@@ -36849,7 +37789,7 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
                 // (ir.fd, after the mid-end; FID_SWITCH=off: no)
                 var func: IrFunction = func0;
                 if ir_switch_on() {
-                    IrFunction_form_switches(&mut func);
+                    IrFunction_form_switches_for(&mut func, "native");
                     ng_verify_switches(&func);
                 }
                 if g_nat_trace {
@@ -37061,6 +38001,10 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
     // SP7: this build's layout is the one the next build in this process
     // starts from
     nl_commit();
+    if g_nat_object {
+        // XT84: the writers below make these adapters external symbols.
+        ng_object_export_symbols(&g);
+    }
     nat_time_mark("nat data+image", t_emit);
     var entry_off: i64 = NatEnc_label_offset(&g.e, g.entry_label);
     // Symbols (and on Linux DWARF) for the functions in the image, in
@@ -37100,7 +38044,7 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
         // frames (FID_NAT_OFF=unwind: none)
         var pdata_off: i64 = 0;
         var pdata_size: i64 = 0;
-        if ng_on("unwind") {
+        if ng_on("unwind") && ng_x64(&g) {
             pdata_off = nat_pe_unwind_pdata(g.e.code.len());
             var uw: Vec<i64> = nat_pe_unwind(&g.e.code, dstarts, dends);
             var ui: i64 = 0;
@@ -37122,9 +38066,9 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
                 }
                 wai = wai + 1;
             }
-            pe_img = nat_pe_aslr(g.e.code, entry_off, data_off, imp_off, NatEnc_label_offset(&g.e, g.win_imp_end) - imp_off, iat_off, NatEnc_label_offset(&g.e, g.win_iat_end) - iat_off, &win_abs);
+            pe_img = nat_pe_aslr_arch(g.arch, g.e.code, entry_off, data_off, imp_off, NatEnc_label_offset(&g.e, g.win_imp_end) - imp_off, iat_off, NatEnc_label_offset(&g.e, g.win_iat_end) - iat_off, &win_abs);
         } else {
-            pe_img = nat_pe(g.e.code, entry_off, data_off, imp_off, NatEnc_label_offset(&g.e, g.win_imp_end) - imp_off, iat_off, NatEnc_label_offset(&g.e, g.win_iat_end) - iat_off);
+            pe_img = nat_pe_arch(g.arch, g.e.code, entry_off, data_off, imp_off, NatEnc_label_offset(&g.e, g.win_imp_end) - imp_off, iat_off, NatEnc_label_offset(&g.e, g.win_iat_end) - iat_off);
         }
         if pdata_size > 0 {
             nat_pe_set_dir(&mut pe_img, 3, 0x1000 + pdata_off, pdata_size);
@@ -37132,13 +38076,13 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
         // CT6: a debug build's DWARF (line rows, functions, variables,
         // frames) in COFF sections, then the symbols (nat_enc.fd
         // nat_pe_debug); the names and types as on Linux (CT9, DB4)
-        if ng_on("debug") && ng_dbg_win_dwarf() && g.lrows.len() > 2 {
+        if ng_on("debug") && (ng_x64(&g) || ng_a64(&g)) && ng_dbg_win_dwarf() && g.lrows.len() > 2 {
             g_nat_dbg_shown = ng_dbg_shown_names(&module, dnames);
-            g_nat_dbg_types = ng_dbg_type_descs(&module);
+            g_nat_dbg_types = nat_dbg_types_from_legacy(ng_dbg_type_descs(&module));
             g_nat_dbg_ext = ng_on("dbgvars");
-            g_nat_dbg_vars = ng_dbg_vars_for(dnames);
-            g_nat_dbg_inl = ng_inl_fns_for(&dnames);
-            return ResultBytes::Ok(nat_pe_debug(pe_img, g.e.code, dnames, dstarts, dends, g_nat_lines_file, g.lrows, g.cfi_rows));
+            g_nat_dbg_vars = nat_dbg_vars_from_legacy(ng_dbg_vars_for(dnames));
+            g_nat_dbg_inl = nat_dbg_inl_from_legacy(ng_inl_fns_for(&dnames));
+            return ResultBytes::Ok(nat_pe_debug_arch(g.arch, pe_img, g.e.code, dnames, dstarts, dends, g_nat_lines_file, g.lrows, g.cfi_rows));
         }
         if ng_on("debug") {
             nat_pe_symbols(&mut pe_img, dnames, dstarts);
@@ -37155,7 +38099,7 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
             }
             rfi = rfi + 1;
         }
-        var imp_names: Vec<str> = ng_mac_imports(ng_x64(&g));
+        var imp_names: Vec<str> = ng_mac_imports(ng_x64(&g), g_nat_ios);
         var got_base: i64 = NatEnc_label_offset(&g.e, g.mac_got_label);
         var imp_offs: Vec<i64> = Vec::new();
         var mii: i64 = 0;
@@ -37192,10 +38136,10 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
             // CT9: the struct types and the variables too, as on Linux
             // (nat_enc.fd nat_macho_debug_cfi: the full DWARF, frames
             // from the frame rows)
-            g_nat_dbg_types = ng_dbg_type_descs(&module);
+            g_nat_dbg_types = nat_dbg_types_from_legacy(ng_dbg_type_descs(&module));
             g_nat_dbg_ext = ng_on("dbgvars");
-            g_nat_dbg_vars = ng_dbg_vars_for(dnames);
-            g_nat_dbg_inl = ng_inl_fns_for(&dnames);
+            g_nat_dbg_vars = nat_dbg_vars_from_legacy(ng_dbg_vars_for(dnames));
+            g_nat_dbg_inl = nat_dbg_inl_from_legacy(ng_inl_fns_for(&dnames));
             return ResultBytes::Ok(nat_macho_debug_cfi(arch, g.e.code, entry_off, data_off, rebase_offs, imp_names, imp_offs, mnames, mstarts, dends, g_nat_lines_file, g.lrows, g.cfi_rows));
         }
         return ResultBytes::Ok(nat_macho(arch, g.e.code, entry_off, data_off, rebase_offs, imp_names, imp_offs, mnames, mstarts));
@@ -37235,11 +38179,11 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
     }
     // CT9: the names and struct types a debugger shows, as Fides writes them
     g_nat_dbg_shown = ng_dbg_shown_names(&module, dnames);
-    g_nat_dbg_types = ng_dbg_type_descs(&module);
+    g_nat_dbg_types = nat_dbg_types_from_legacy(ng_dbg_type_descs(&module));
     // DB2/DB4: frame bases, declaration lines, variables
     g_nat_dbg_ext = ng_on("dbgvars");
-    g_nat_dbg_vars = ng_dbg_vars_for(dnames);
-    g_nat_dbg_inl = ng_inl_fns_for(&dnames);
+    g_nat_dbg_vars = nat_dbg_vars_from_legacy(ng_dbg_vars_for(dnames));
+    g_nat_dbg_inl = nat_dbg_inl_from_legacy(ng_inl_fns_for(&dnames));
     return ResultBytes::Ok(nat_elf_debug(arch, g.e.code, entry_off, dnames, dstarts, dends, g_nat_lines_file, g.lrows, g.cfi_rows));
 }
 
@@ -37324,8 +38268,15 @@ fn ng_ldyn_rel_type(g: &NatGen) -> i64 {
     return 2;
 }
 
-/// TG15: the program interpreter of the target's glibc systems.
-fn ng_ldyn_interp(g: &NatGen) -> str {
+/// The target's program interpreter. Android uses the 64-bit linker on both
+/// x86-64 and AArch64; OpenBSD uses its own ld.so for pinsyscalls.
+pub fn ng_ldyn_interp(g: &NatGen) -> str {
+    if ng_android(g) {
+        return "/system/bin/linker64";
+    }
+    if ng_obsd(g) {
+        return "/usr/libexec/ld.so";
+    }
     if ng_x64(g) {
         return NG_LDYN_INTERP;
     }
@@ -37425,7 +38376,7 @@ fn ng_ldyn_var_sig(g: &NatGen, sig: str) -> str {
     var j: i64 = dot + 1;
     while j < gt {
         var c: i64 = str_byte_at(sig, j);
-        if c == 115 {
+        if c == 115 && !(g.win && ng_a64(g)) {
             return "";
         }
         if c == 100 && !g.win && !ng_x64(g) && !ng_a64(g) {
@@ -37492,7 +38443,9 @@ fn ng_gen_ldyn_stubs(g: &mut NatGen) {
             NatEnc_align(&mut g.e, ng_code_align(g, NG_ALIGN_FN));
             NatEnc_place(&mut g.e, g.ld.stub_labels.get(wsi));
             var wslot: i64 = g.ld.got_labels.get(g.ld.stub_imp.get(wsi));
-            if g.win {
+            if g.win && ng_a64(g) {
+                nat_pe_arm64_stub(&mut g.e, g.ld.stub_sigs.get(wsi), wslot);
+            } else if g.win {
                 nat_pe_win64_stub(&mut g.e, g.ld.stub_sigs.get(wsi), wslot);
             } else {
                 nat_macho_a64_stub(&mut g.e, g.ld.stub_sigs.get(wsi), wslot);
@@ -37984,14 +38937,39 @@ fn ng_ldyn_sysv_int(i: i64) -> i64 {
     return 9;
 }
 
+/// The libc soname, configurable for OpenBSD because its major/minor version
+/// changes with the target release. The default follows openbsd/src master's
+/// lib/libc/shlib_version (104.0); FID_OPENBSD_LIBC pins another installed ABI.
+pub fn ng_ldyn_libc(g: &NatGen) -> str {
+    if ng_obsd(g) {
+        var v: str = env_or_empty("FID_OPENBSD_LIBC");
+        if str_len(v) > 0 {
+            return v;
+        }
+        return "libc.so.104.0";
+    }
+    if ng_android(g) {
+        return "libc.so";
+    }
+    return "libc.so.6";
+}
+
 /// The file the dynamic linker loads for `link "lib"` ("" or "c": libc).
-fn ng_ldyn_lib_file(lib: str) -> str {
+pub fn ng_ldyn_lib_file(g: &NatGen, lib: str) -> str {
     if lib == "" || lib == "c" || lib == "pthread" || lib == "dl" || lib == "rt" {
-        // glibc 2.34 and later: pthread, dl and rt are part of libc
-        return "libc.so.6";
+        if ng_android(g) && lib == "dl" {
+            return "libdl.so";
+        }
+        return ng_ldyn_libc(g);
     }
     if lib == "m" {
+        if ng_android(g) {
+            return "libm.so";
+        }
         return "libm.so.6";
+    }
+    if lib == "log" && ng_android(g) {
+        return "liblog.so";
     }
     if str_contains(lib, ".so") {
         return lib;
@@ -38017,7 +38995,7 @@ fn ng_ldyn_addr(g: &mut NatGen, label: i64) {
 /// The dynamic linker's tables in the image's data: the GOT, the
 /// interpreter path, .dynstr, .dynsym, the hash table (one bucket, no
 /// symbol of its own defined), the relocations and the dynamic section.
-fn ng_gen_ldyn(g: &mut NatGen) {
+pub fn ng_gen_ldyn(g: &mut NatGen) {
     var n: i64 = g.ld.names.len();
     if n == 0 {
         return;
@@ -38046,15 +39024,16 @@ fn ng_gen_ldyn(g: &mut NatGen) {
     var seen: i64 = HashMap_new();
     i = 0;
     while i < n {
-        var lf: str = ng_ldyn_lib_file(g.ld.libs.get(i));
+        var lf: str = ng_ldyn_lib_file(g, g.ld.libs.get(i));
         if !HashMap_contains(seen, lf) {
             HashMap_insert(seen, lf, 1);
             needed.push(lf);
         }
         i = i + 1;
     }
-    if !HashMap_contains(seen, "libc.so.6") {
-        needed.push("libc.so.6");
+    var libc: str = ng_ldyn_libc(g);
+    if !HashMap_contains(seen, libc) {
+        needed.push(libc);
     }
     var str_label: i64 = NatEnc_label(&mut g.e);
     NatEnc_place(&mut g.e, str_label);
@@ -38160,6 +39139,12 @@ fn ng_gen_ldyn(g: &mut NatGen) {
     NatEnc_quad(&mut g.e, 21);
     // DT_DEBUG
     NatEnc_quad(&mut g.e, 0);
+    if ng_android(g) {
+        // DT_FLAGS_1: DF_1_NOW | DF_1_PIE. Android's linker refuses a
+        // dynamically linked executable without PIE and rejects TEXTREL.
+        NatEnc_quad(&mut g.e, 0x6FFFFFFB);
+        NatEnc_quad(&mut g.e, 0x08000001);
+    }
     NatEnc_quad(&mut g.e, 0);
     // DT_NULL
     NatEnc_quad(&mut g.e, 0);
@@ -38171,7 +39156,7 @@ fn ng_gen_ldyn(g: &mut NatGen) {
 const NG_LDYN_INTERP: str = "/lib64/ld-linux-x86-64.so.2";
 
 /// nat_elf's PT_INTERP and PT_DYNAMIC (g_nat_ldyn_*), or none.
-fn ng_ldyn_set_segments(g: &NatGen) {
+pub fn ng_ldyn_set_segments(g: &NatGen) {
     g_nat_ldyn_interp = 0 - 1;
     g_nat_ldyn_dyn = 0 - 1;
     g_nat_elf_tls = 0 - 1;
@@ -40318,6 +41303,190 @@ fn ng_win_forward(g: &mut NatGen, target: str, nstack: i64) {
     x64_mov(&mut g.e, 4, 5);
     x64_pop(&mut g.e, 5);
     x64_ret(&mut g.e);
+}
+
+/// XT18: an import call with ARM64 arguments already in x0-x7 and its
+/// outgoing stack area prepared. Windows ARM64 has no x64 shadow space.
+fn ng_win_a64_call_import(g: &mut NatGen, name: str) {
+    a64_addr(&mut g.e, 16, g.win_slot_labels.get(ng_win_import_index(name)));
+    a64_ldr(&mut g.e, 16, 16, 0);
+    a64_blr(&mut g.e, 16);
+}
+
+/// XT18: forward a machine primitive with `nargs` arguments to the Fides
+/// runtime function taking (env, those arguments). Save all incoming values
+/// before shifting them: the eighth primitive argument becomes the first
+/// outgoing stack argument of the runtime call.
+fn ng_win_a64_forward(g: &mut NatGen, target: str, nargs: i64) {
+    NatEnc_word(&mut g.e, 0xA9BF7BFD);
+    a64_add_imm(&mut g.e, A64_FP, A64_SP, 0);
+    var out: i64 = 8 * (nargs + 1 - 8);
+    if out < 0 {
+        out = 0;
+    }
+    var frame: i64 = (out + 8 * nargs + 15) & (0 - 16);
+    if frame > 0 {
+        a64_sub_imm(&mut g.e, A64_SP, A64_SP, frame);
+    }
+    var i: i64 = 0;
+    while i < nargs {
+        if i < 8 {
+            a64_str(&mut g.e, i, A64_SP, out + 8 * i);
+        } else {
+            a64_ldr(&mut g.e, 16, A64_FP, 16 + 8 * (i - 8));
+            a64_str(&mut g.e, 16, A64_SP, out + 8 * i);
+        }
+        i = i + 1;
+    }
+    i = 7;
+    while i < nargs {
+        a64_ldr(&mut g.e, 16, A64_SP, out + 8 * i);
+        a64_str(&mut g.e, 16, A64_SP, 8 * (i + 1 - 8));
+        i = i + 1;
+    }
+    i = 0;
+    while i < nargs && i < 7 {
+        a64_ldr(&mut g.e, i + 1, A64_SP, out + 8 * i);
+        i = i + 1;
+    }
+    a64_li(&mut g.e, 0, 0);
+    a64_bl(&mut g.e, ng_fn_label(g, target));
+    a64_add_imm(&mut g.e, A64_SP, A64_FP, 0);
+    NatEnc_word(&mut g.e, 0xA8C17BFD);
+    a64_ret(&mut g.e);
+}
+
+/// XT15-XT21: Windows ARM64 entry, imports, threads, TLS and vectored
+/// exceptions. The OS-independent layer remains stdlib/linux_runtime/win.fd.
+/// x18 is Windows' TEB register and is absent from the allocator's pools.
+fn ng_gen_primitives_win_a64(g: &mut NatGen) {
+    g.entry_label = NatEnc_label(&mut g.e);
+    NatEnc_place(&mut g.e, g.entry_label);
+    var main_label: i64 = ng_fn_label(g, "main");
+    a64_li(&mut g.e, A64_FP, 0);
+    ng_win_a64_call_import(g, "TlsAlloc");
+    a64_addr(&mut g.e, 16, g.win_tls_label);
+    a64_str(&mut g.e, 0, 16, 0);
+    a64_li(&mut g.e, 0, 0);
+    a64_bl(&mut g.e, ng_fn_label(g, "pe_win_start"));
+    a64_addr(&mut g.e, 16, g.start_sp_label);
+    a64_str(&mut g.e, 0, 16, 0);
+    if ng_has_fn(g, "pe_rt_init") {
+        a64_li(&mut g.e, 0, 0);
+        a64_bl(&mut g.e, ng_fn_label(g, "pe_rt_init"));
+    }
+    a64_li(&mut g.e, 0, 0);
+    a64_bl(&mut g.e, main_label);
+    a64_mov(&mut g.e, 19, 0);
+    if ng_has_fn(g, "pe_rt_exit") {
+        a64_mov(&mut g.e, 1, 19);
+        a64_li(&mut g.e, 0, 0);
+        a64_bl(&mut g.e, ng_fn_label(g, "pe_rt_exit"));
+    }
+    if g_nat_leaks && ng_has_fn(g, "pe_leak_report") {
+        a64_li(&mut g.e, 0, 0);
+        a64_bl(&mut g.e, ng_fn_label(g, "pe_leak_report"));
+    }
+    a64_mov(&mut g.e, 0, 19);
+    ng_win_a64_call_import(g, "ExitProcess");
+    a64_brk(&mut g.e);
+
+    ng_prim(g, "nat_syscall");
+    ng_win_a64_forward(g, "pe_win_syscall", 7);
+    ng_prim(g, "nat_clone_thread");
+    ng_win_a64_forward(g, "pe_win_clone", 5);
+
+    // nat_win_call(k, a..j): C positions 0..7 are a..h in x0-x7;
+    // i and j occupy the two outgoing stack slots. There is no shadow area.
+    ng_prim(g, "nat_win_call");
+    NatEnc_word(&mut g.e, 0xA9BF7BFD);
+    a64_add_imm(&mut g.e, A64_FP, A64_SP, 0);
+    a64_sub_imm(&mut g.e, A64_SP, A64_SP, 112);
+    var wi: i64 = 0;
+    while wi < 8 {
+        a64_str(&mut g.e, wi, A64_SP, 16 + 8 * wi);
+        wi = wi + 1;
+    }
+    while wi < 11 {
+        a64_ldr(&mut g.e, 16, A64_FP, 16 + 8 * (wi - 8));
+        a64_str(&mut g.e, 16, A64_SP, 16 + 8 * wi);
+        wi = wi + 1;
+    }
+    wi = 0;
+    while wi < 7 {
+        a64_ldr(&mut g.e, wi, A64_SP, 16 + 8 * (wi + 1));
+        wi = wi + 1;
+    }
+    a64_ldr(&mut g.e, 7, A64_SP, 16 + 8 * 8);
+    a64_ldr(&mut g.e, 16, A64_SP, 16 + 8 * 9);
+    a64_str(&mut g.e, 16, A64_SP, 0);
+    a64_ldr(&mut g.e, 16, A64_SP, 16 + 8 * 10);
+    a64_str(&mut g.e, 16, A64_SP, 8);
+    a64_ldr(&mut g.e, 16, A64_SP, 16);
+    a64_addr(&mut g.e, 17, g.win_slots_label);
+    a64_add_lsl(&mut g.e, 16, 17, 16, 3);
+    a64_ldr(&mut g.e, 16, 16, 0);
+    a64_ldr(&mut g.e, 16, 16, 0);
+    a64_blr(&mut g.e, 16);
+    a64_add_imm(&mut g.e, A64_SP, A64_FP, 0);
+    NatEnc_word(&mut g.e, 0xA8C17BFD);
+    a64_ret(&mut g.e);
+
+    // CreateThread enters with its parameter in x0.
+    var tramp: i64 = NatEnc_label(&mut g.e);
+    NatEnc_align(&mut g.e, ng_code_align(g, NG_ALIGN_FN));
+    NatEnc_place(&mut g.e, tramp);
+    a64_mov(&mut g.e, 1, 0);
+    a64_li(&mut g.e, 0, 0);
+    a64_bl(&mut g.e, ng_fn_label(g, "pe_win_thread_main"));
+    a64_brk(&mut g.e);
+    ng_prim(g, "nat_win_tramp");
+    a64_addr(&mut g.e, 0, tramp);
+    a64_ret(&mut g.e);
+
+    // TEB x18, TlsSlots at +0x1480; the compiler-allocated TLS index is a
+    // 32-bit word. Keep x18 itself untouched.
+    ng_prim(g, "nat_tls_get");
+    a64_addr(&mut g.e, 16, g.win_tls_label);
+    a64_ldr_sized(&mut g.e, 16, 16, 0, 4, false);
+    a64_add_lsl(&mut g.e, 16, 18, 16, 3);
+    a64_ldr(&mut g.e, 0, 16, 0x1480);
+    a64_ret(&mut g.e);
+    ng_prim(g, "nat_tls_set");
+    a64_addr(&mut g.e, 16, g.win_tls_label);
+    a64_ldr_sized(&mut g.e, 16, 16, 0, 4, false);
+    a64_add_lsl(&mut g.e, 16, 18, 16, 3);
+    a64_str(&mut g.e, 0, 16, 0x1480);
+    a64_ret(&mut g.e);
+
+    // EXCEPTION_POINTERS x0, CONTEXT at [x0+8]. ARM64 CONTEXT offsets:
+    // Fp 240, Sp 256, Pc 264. Make the handler's frame record point directly
+    // at the interrupted frame chain while retaining its real fp/lr at +16.
+    var veh: i64 = NatEnc_label(&mut g.e);
+    NatEnc_align(&mut g.e, ng_code_align(g, NG_ALIGN_FN));
+    NatEnc_place(&mut g.e, veh);
+    a64_sub_imm(&mut g.e, A64_SP, A64_SP, 32);
+    a64_stp(&mut g.e, A64_FP, A64_LR, A64_SP, 16);
+    a64_add_imm(&mut g.e, A64_FP, A64_SP, 0);
+    a64_mov(&mut g.e, 1, 0);
+    a64_ldr(&mut g.e, 2, 0, 8);
+    a64_ldr(&mut g.e, 16, 2, 240);
+    a64_ldr(&mut g.e, 17, 2, 264);
+    a64_stp(&mut g.e, 16, 17, A64_SP, 0);
+    a64_li(&mut g.e, 0, 0);
+    a64_bl(&mut g.e, ng_fn_label(g, "pe_win_on_exception"));
+    a64_ldp(&mut g.e, A64_FP, A64_LR, A64_SP, 16);
+    a64_add_imm(&mut g.e, A64_SP, A64_SP, 32);
+    a64_ret(&mut g.e);
+    ng_prim(g, "nat_sig_handler");
+    a64_addr(&mut g.e, 0, veh);
+    a64_ret(&mut g.e);
+    ng_prim(g, "nat_sig_restorer");
+    a64_li(&mut g.e, 0, 0);
+    a64_ret(&mut g.e);
+    ng_prim(g, "nat_os");
+    a64_li(&mut g.e, 0, 1);
+    a64_ret(&mut g.e);
 }
 
 /// The Windows-only primitives of x86-64 (what ng_gen_primitives_x64_linux
@@ -43104,7 +44273,7 @@ fn nc_cur_key(g: &NatGen, m: &IrModule, name: str) -> i64 {
         OptIrFunction::Some(f0) => {
             var f: IrFunction = f0;
             if ir_switch_on() {
-                IrFunction_form_switches(&mut f);
+                IrFunction_form_switches_for(&mut f, "native");
             }
             k = nc_key_of(g, &f);
         }
@@ -44037,7 +45206,7 @@ fn nc_is_retry(r: ResultBytes) -> bool {
 /// 64-bit-inode `struct stat` (the layout darwin.fd reads) comes from
 /// `fstatat$INODE64` (<sys/stat.h> __DARWIN_INODE64); plain `fstatat` there
 /// is the old 32-bit-inode layout. arm64 has no suffix.
-fn ng_mac_imports(x64: bool) -> Vec<str> {
+pub fn ng_mac_imports(x64: bool, ios: bool) -> Vec<str> {
     var fstatat: str = "_fstatat";
     if x64 {
         fstatat = "_fstatat$INODE64";
@@ -44071,8 +45240,13 @@ fn ng_mac_imports(x64: bool) -> Vec<str> {
     v.push("_pthread_key_create");
     v.push("_pthread_getspecific");
     v.push("_pthread_setspecific");
-    v.push("___ulock_wait");
-    v.push("___ulock_wake");
+    if ios {
+        v.push("_pthread_cond_wait");
+        v.push("_pthread_cond_broadcast");
+    } else {
+        v.push("___ulock_wait");
+        v.push("___ulock_wake");
+    }
     v.push("_sigaction");
     v.push("_sysctlbyname");
     v.push("_unlinkat");
@@ -44107,8 +45281,15 @@ fn ng_mac_imports(x64: bool) -> Vec<str> {
     v.push("_getsockopt");
     v.push("_poll");
     v.push("_fcntl");
-    v.push("_fork");
-    v.push("_execve");
+    if ios {
+        // Keep the runtime's numeric import slots, but never bind process
+        // creation: ios.fd fails clone/execve with ENOSYS before a call.
+        v.push("_getpid");
+        v.push("_getpid");
+    } else {
+        v.push("_fork");
+        v.push("_execve");
+    }
     v.push("_wait4");
     v.push("_setitimer");
     v.push("__exit");
@@ -44120,6 +45301,13 @@ fn ng_mac_imports(x64: bool) -> Vec<str> {
     v.push("_kqueue");
     v.push("_kevent");
     v.push("_pipe");
+    if ios {
+        v.push("_pthread_cond_init");
+        v.push("_pthread_mutex_init");
+        v.push("_pthread_mutex_lock");
+        v.push("_pthread_mutex_unlock");
+        v.push("_pthread_cond_timedwait");
+    }
     return v;
 }
 
@@ -44394,9 +45582,13 @@ fn ng_gen_primitives_mac(g: &mut NatGen) {
         a64_ret(&mut g.e);
     }
 
-    // nat_os() -> 2 (macOS)
+    // nat_os() -> 2 (macOS), 3 (iOS)
     ng_prim(g, "nat_os");
-    ng_li(g, ng_argreg(g, 0), 2);
+    if g_nat_ios {
+        ng_li(g, ng_argreg(g, 0), 3);
+    } else {
+        ng_li(g, ng_argreg(g, 0), 2);
+    }
     if ng_x64(g) {
         x64_ret(&mut g.e);
     } else {
@@ -44470,7 +45662,7 @@ fn ng_gen_primitives_mac(g: &mut NatGen) {
 fn ng_gen_mac_got(g: &mut NatGen) {
     NatEnc_align(&mut g.e, 8);
     NatEnc_place(&mut g.e, g.mac_got_label);
-    var n: i64 = ng_mac_imports(ng_x64(g)).len();
+    var n: i64 = ng_mac_imports(ng_x64(g), g_nat_ios).len();
     var i: i64 = 0;
     while i < n {
         NatEnc_quad(&mut g.e, 0);
@@ -44580,8 +45772,7 @@ var g_ng_sh_init: Vec<i64> = Vec::new();
 /// load (the runtime's pe_lib_init, `main`) are called from outside, as
 /// the functions C calls back are: in module.c_callbacks they stay, with
 /// their parameters as declared.
-pub fn nat_shared_pin(module: &mut IrModule) {
-    var entries: Vec<str> = str_split(g_ir_exports + "pe_lib_init,main,", ",");
+fn nat_pin_exports(module: &mut IrModule, entries: Vec<str>) {
     var i: i64 = 0;
     while i < entries.len() {
         var name: str = entries.get(i);
@@ -44604,6 +45795,18 @@ pub fn nat_shared_pin(module: &mut IrModule) {
         }
         i = i + 1;
     }
+}
+
+/// XT69: a shared library also enters pe_lib_init and main from outside.
+pub fn nat_shared_pin(module: &mut IrModule) {
+    nat_pin_exports(module, str_split(g_ir_exports + "pe_lib_init,main,", ","));
+}
+
+/// XT84: an object's @export/--export entries keep their C signatures. Do
+/// not pin pe_lib_init or turn main into an object initializer: global
+/// initialization for a separately linked object is still unsolved.
+pub fn nat_object_pin(module: &mut IrModule) {
+    nat_pin_exports(module, str_split(g_ir_exports, ","));
 }
 
 /// XT69: is this image a shared library (an ELF of `--shared`)?
@@ -44699,20 +45902,14 @@ fn ng_shared_adapter(g: &mut NatGen, module: &IrModule, name: str) -> i64 {
     return ng_cbx_label(g, name);
 }
 
-/// XT69/XT70: the roots of a shared library: every entry of ir.fd's
-/// g_ir_exports that names a function of the module. An entry is `f` (an
-/// `@export` function or a name of `--export`: the symbol is `f`) or
-/// `f=jni:<class>[:<method>[:<signature>]]` (`@jni`: the symbol is
-/// nat_obj.fd nat_jni_symbol's `Java_<class>_<method>`, or with a
-/// signature nat_jni_symbol_long's `Java_<class>_<method>__<signature>`,
-/// the name of an overloaded native method). A name of `--export` that is
-/// no function of the program is an error. "" or what is wrong.
-fn ng_shared_roots(g: &mut NatGen, module: &IrModule, lib_mode: bool) -> str {
-    if lib_mode {
-        // no `main`: the entry code's call of it traps (as ng_lib_roots)
-        NatEnc_place(&mut g.e, 0);
-        ng_trap(g);
-    }
+/// XT69/XT70/XT84: collect the C entry adapters named by ir.fd's
+/// g_ir_exports. An entry is `f` (an `@export` function or a name of
+/// `--export`: the symbol is `f`) or `f=jni:<class>[:<method>[:<signature>]]`
+/// (`@jni`: nat_obj.fd nat_jni_symbol's `Java_<class>_<method>`, or with a
+/// signature nat_jni_symbol_long's overloaded-native-method name). `mode`
+/// names the command in diagnostics; a shared library requires an export,
+/// while an ordinary object may have none. "" or what is wrong.
+fn ng_export_roots(g: &mut NatGen, module: &IrModule, mode: str, require_one: bool) -> str {
     var asked: Vec<str> = str_split(g_nat_export_names, ",");
     var missing: str = "";
     var ai: i64 = 0;
@@ -44727,7 +45924,7 @@ fn ng_shared_roots(g: &mut NatGen, module: &IrModule, lib_mode: bool) -> str {
         ai = ai + 1;
     }
     if str_len(missing) > 0 {
-        return "native backend: --shared: --export names no function of the program: " + missing + " (check the spelling)";
+        return "native backend: " + mode + ": --export names no function of the program: " + missing + " (check the spelling)";
     }
     var entries: Vec<str> = str_split(g_ir_exports, ",");
     var i: i64 = 0;
@@ -44778,7 +45975,7 @@ fn ng_shared_roots(g: &mut NatGen, module: &IrModule, lib_mode: bool) -> str {
             }
             var l: i64 = ng_shared_adapter(g, module, fname);
             if l == 0 {
-                return "native backend: --shared cannot export `" + fname + "`: a function C calls takes and returns words and numbers (no struct result)";
+                return "native backend: " + mode + " cannot export `" + fname + "`: a function C calls takes and returns words and numbers (no struct result)";
             }
             var dup: bool = false;
             var k: i64 = 0;
@@ -44787,9 +45984,9 @@ fn ng_shared_roots(g: &mut NatGen, module: &IrModule, lib_mode: bool) -> str {
                     dup = true;
                     if g_ng_sh_labels.get(k) != l {
                         if jni {
-                            return "native backend: --shared: two @jni functions are exported as `" + sym + "` (`" + fname + "` is one): overloaded native methods need their argument signatures, @jni(\"pkg.Class\", \"method\", \"<JVM argument signature>\"), as in @jni(\"org.fides.Demo\", \"add\", \"II\")";
+                            return "native backend: " + mode + ": two @jni functions are exported as `" + sym + "` (`" + fname + "` is one): overloaded native methods need their argument signatures, @jni(\"pkg.Class\", \"method\", \"<JVM argument signature>\"), as in @jni(\"org.fides.Demo\", \"add\", \"II\")";
                         }
-                        return "native backend: --shared: two functions are exported as `" + sym + "`";
+                        return "native backend: " + mode + ": two functions are exported as `" + sym + "`";
                     }
                 }
                 k = k + 1;
@@ -44801,8 +45998,23 @@ fn ng_shared_roots(g: &mut NatGen, module: &IrModule, lib_mode: bool) -> str {
         }
         i = i + 1;
     }
-    if g_ng_sh_names.len() == 0 {
+    if require_one && g_ng_sh_names.len() == 0 {
         return "native backend: --shared: the program exports no function (mark one @export or @jni(\"pkg.Class\"), or name it with --export)";
+    }
+    return "";
+}
+
+/// XT69: a shared library's exports, then the runtime and program functions
+/// the dynamic linker calls through .init_array.
+fn ng_shared_roots(g: &mut NatGen, module: &IrModule, lib_mode: bool) -> str {
+    if lib_mode {
+        // no `main`: the entry code's call of it traps (as ng_lib_roots)
+        NatEnc_place(&mut g.e, 0);
+        ng_trap(g);
+    }
+    var err: str = ng_export_roots(g, module, "--shared", true);
+    if err != "" {
+        return err;
     }
     // .init_array: the runtime's library start, then `main`
     if ng_has_fn(g, "pe_lib_init") {
@@ -44819,6 +46031,34 @@ fn ng_shared_roots(g: &mut NatGen, module: &IrModule, lib_mode: bool) -> str {
         g_ng_sh_init.push(ml);
     }
     return "";
+}
+
+/// XT84: an object's exports. A no-main object still has the old library
+/// roots and trap entry; exports add C adapters, never an init call. This is
+/// deliberately not ng_shared_roots: objects need no shared-library TLS
+/// block, no .init_array and at least zero exports.
+fn ng_object_roots(g: &mut NatGen, module: &IrModule, lib_mode: bool) -> str {
+    if lib_mode {
+        ng_lib_roots(g, module);
+    }
+    g_ng_sh_names = Vec::new();
+    g_ng_sh_labels = Vec::new();
+    g_ng_sh_init = Vec::new();
+    return ng_export_roots(g, module, "--obj", false);
+}
+
+/// XT84: hand the finished adapters' image offsets to nat_obj.fd's three
+/// object writers. They run after NatEnc_resolve and before any writer reads
+/// g_nat_obj_exports; nat_emit_object clears the handoff on every exit.
+fn ng_object_export_symbols(g: &NatGen) {
+    g_nat_obj_exports = Vec::new();
+    g_nat_obj_export_offs = Vec::new();
+    var i: i64 = 0;
+    while i < g_ng_sh_names.len() {
+        g_nat_obj_exports.push(g_ng_sh_names.get(i));
+        g_nat_obj_export_offs.push(NatEnc_label_offset(&g.e, g_ng_sh_labels.get(i)));
+        i = i + 1;
+    }
 }
 
 /// XT69: the library file of the finished image (nat_obj.fd
@@ -44863,9 +46103,13 @@ fn ng_shared_image(g: &NatGen, arch: i64) -> Vec<i64> {
 /// without `main` is a library build (WP20): its functions are in the
 /// object and the entry only traps.
 pub fn nat_emit_object(module: IrModule, arch: i64, win: bool, mac: bool) -> ResultBytes {
+    g_nat_obj_exports = Vec::new();
+    g_nat_obj_export_offs = Vec::new();
     g_nat_object = true;
     var r: ResultBytes = nat_generate_image(module, arch, win, mac);
     g_nat_object = false;
+    g_nat_obj_exports = Vec::new();
+    g_nat_obj_export_offs = Vec::new();
     return r;
 }
 

@@ -1,0 +1,1018 @@
+// stdlib/linux_runtime/openbsd.fd — Linux runtime services over OpenBSD libc.
+// Target roadmap XT53 (dynamic libc), XT55 (files/processes/time), XT56
+// (pthreads/futex), XT58 (sockets/kqueue). No kernel syscall number or raw
+// syscall primitive appears here: pinsyscalls requires libc to issue them.
+//
+// ABI references: openbsd/src sys/{_types,stat,dirent,fcntl,mman,socket,event,
+// futex}.h and include/pthread.h. LP64 OpenBSD uses a 128-byte struct stat,
+// 24-byte fixed part of struct dirent, and a 32-byte struct kevent.
+
+extern "C" {
+    fn nat_arch() -> i64;
+    fn nat_ob_thread_tramp() -> i64;
+    fn __errno as ob_errno() -> i64;
+    fn _exit as ob_exit(status: i64) -> void;
+    fn read as ob_read(fd: i64, buf: i64, n: i64) -> i64;
+    fn write as ob_write(fd: i64, buf: i64, n: i64) -> i64;
+    fn close as ob_close(fd: i64) -> i64;
+    fn openat as ob_openat(fd: i64, path: i64, flags: i64, mode: i64) -> i64;
+    fn lseek as ob_lseek(fd: i64, off: i64, whence: i64) -> i64;
+    fn fstat as ob_fstat(fd: i64, st: i64) -> i64;
+    fn fstatat as ob_fstatat(fd: i64, path: i64, st: i64, flags: i64) -> i64;
+    fn getdents as ob_getdents(fd: i64, buf: i64, n: i64) -> i64;
+    fn unlinkat as ob_unlinkat(fd: i64, path: i64, flags: i64) -> i64;
+    fn mkdirat as ob_mkdirat(fd: i64, path: i64, mode: i64) -> i64;
+    fn renameat as ob_renameat(oldfd: i64, old: i64, newfd: i64, new: i64) -> i64;
+    fn ftruncate as ob_ftruncate(fd: i64, n: i64) -> i64;
+    fn fcntl as ob_fcntl(fd: i64, cmd: i64, arg: i64) -> i64;
+    fn mmap as ob_mmap(addr: i64, n: i64, prot: i64, flags: i64, fd: i64, off: i64) -> i64;
+    fn munmap as ob_munmap(addr: i64, n: i64) -> i64;
+    fn mprotect as ob_mprotect(addr: i64, n: i64, prot: i64) -> i64;
+    fn madvise as ob_madvise(addr: i64, n: i64, advice: i64) -> i64;
+    fn clock_gettime as ob_clock_gettime(clock: i64, ts: i64) -> i64;
+    fn nanosleep as ob_nanosleep(req: i64, rem: i64) -> i64;
+    fn sched_yield as ob_sched_yield() -> i64;
+    fn getpid as ob_getpid() -> i64;
+    fn getppid as ob_getppid() -> i64;
+    fn getuid as ob_getuid() -> i64;
+    fn geteuid as ob_geteuid() -> i64;
+    fn getgid as ob_getgid() -> i64;
+    fn getegid as ob_getegid() -> i64;
+    fn getthrid as ob_getthrid() -> i64;
+    fn arc4random_buf as ob_random(buf: i64, n: i64) -> void;
+    fn fork as ob_fork() -> i64;
+    fn execve as ob_execve(path: i64, argv: i64, envp: i64) -> i64;
+    fn wait4 as ob_wait4(pid: i64, status: i64, options: i64, ru: i64) -> i64;
+    fn kill as ob_kill(pid: i64, sig: i64) -> i64;
+    fn poll as ob_poll(fds: i64, n: i64, timeout_ms: i64) -> i64;
+    fn pipe2 as ob_pipe2(fds: i64, flags: i64) -> i64;
+    fn futex as ob_futex(addr: i64, op: i64, val: i64, ts: i64, addr2: i64) -> i64;
+    fn pthread_create as ob_pthread_create(thread: i64, attr: i64, start: i64, arg: i64) -> i64;
+    fn pthread_attr_init as ob_pthread_attr_init(attr: i64) -> i64;
+    fn pthread_attr_destroy as ob_pthread_attr_destroy(attr: i64) -> i64;
+    fn pthread_attr_setstacksize as ob_pthread_attr_setstacksize(attr: i64, n: i64) -> i64;
+    fn pthread_attr_setdetachstate as ob_pthread_attr_setdetachstate(attr: i64, state: i64) -> i64;
+    fn pthread_key_create as ob_pthread_key_create(key: i64, destructor: i64) -> i64;
+    fn pthread_getspecific as ob_pthread_getspecific(key: i64) -> i64;
+    fn pthread_setspecific as ob_pthread_setspecific(key: i64, value: i64) -> i64;
+    fn socket as ob_socket(domain: i64, ty: i64, protocol: i64) -> i64;
+    fn bind as ob_bind(fd: i64, sa: i64, n: i64) -> i64;
+    fn connect as ob_connect(fd: i64, sa: i64, n: i64) -> i64;
+    fn listen as ob_listen(fd: i64, backlog: i64) -> i64;
+    fn accept as ob_accept(fd: i64, sa: i64, n: i64) -> i64;
+    fn accept4 as ob_accept4(fd: i64, sa: i64, n: i64, flags: i64) -> i64;
+    fn sendto as ob_sendto(fd: i64, buf: i64, n: i64, flags: i64, sa: i64, salen: i64) -> i64;
+    fn recvfrom as ob_recvfrom(fd: i64, buf: i64, n: i64, flags: i64, sa: i64, salen: i64) -> i64;
+    fn setsockopt as ob_setsockopt(fd: i64, level: i64, name: i64, value: i64, n: i64) -> i64;
+    fn getsockopt as ob_getsockopt(fd: i64, level: i64, name: i64, value: i64, n: i64) -> i64;
+    fn shutdown as ob_shutdown(fd: i64, how: i64) -> i64;
+    fn socketpair as ob_socketpair(domain: i64, ty: i64, protocol: i64, fds: i64) -> i64;
+    fn getsockname as ob_getsockname(fd: i64, sa: i64, n: i64) -> i64;
+    fn getpeername as ob_getpeername(fd: i64, sa: i64, n: i64) -> i64;
+    fn kqueue as ob_kqueue() -> i64;
+    fn kevent as ob_kevent(kq: i64, changes: i64, nchanges: i64, events: i64, nevents: i64,
+        ts: i64) -> i64;
+}
+
+const OB_ENOSYS: i64 = -38;
+var pe_ob_key_ready: bool = false;
+var pe_ob_key: i64 = 0;
+
+fn pe_ob_is_error(r: i64) -> bool {
+    return r == 0 - 1 || r == 4294967295;
+}
+
+/// OpenBSD errno to the Linux errno expected by the shared runtime.
+pub fn pe_obsd_errno_linux(e: i64) -> i64 {
+    if e == 11 {
+        return 35;
+    }
+    if e >= 1 && e <= 34 {
+        return e;
+    }
+    if e == 35 {
+        return 11;
+    }
+    if e == 36 {
+        return 115;
+    }
+    if e == 37 {
+        return 114;
+    }
+    if e >= 38 && e <= 61 {
+        return e + 50;
+    }
+    if e == 62 {
+        return 40;
+    }
+    if e == 63 {
+        return 36;
+    }
+    if e == 64 {
+        return 112;
+    }
+    if e == 65 {
+        return 113;
+    }
+    if e == 66 {
+        return 39;
+    }
+    if e == 67 {
+        return 11;
+    }
+    if e == 68 {
+        return 87;
+    }
+    if e == 69 {
+        return 122;
+    }
+    if e == 70 {
+        return 116;
+    }
+    if e == 71 {
+        return 66;
+    }
+    if e == 77 {
+        return 37;
+    }
+    if e == 78 {
+        return 38;
+    }
+    if e == 79 {
+        return 22;
+    }
+    if e == 82 {
+        return 43;
+    }
+    if e == 83 {
+        return 42;
+    }
+    if e == 84 {
+        return 75;
+    }
+    if e == 85 {
+        return 125;
+    }
+    if e == 86 {
+        return 84;
+    }
+    if e == 87 {
+        return 61;
+    }
+    if e == 89 {
+        return 74;
+    }
+    if e == 90 {
+        return 72;
+    }
+    if e == 91 {
+        return 67;
+    }
+    if e == 92 {
+        return 71;
+    }
+    return 5;
+}
+
+pub fn pe_obsd_ret(r: i64) -> i64 {
+    if pe_ob_is_error(r) {
+        var ep: i64 = ob_errno();
+        var e: i64 = 5;
+        if ep != 0 {
+            e = pe_ld(ep) & 0xFFFFFFFF;
+        }
+        return 0 - pe_obsd_errno_linux(e);
+    }
+    return r;
+}
+
+/// Linux open flags to sys/fcntl.h. AT_FDCWD is -100 on both systems.
+pub fn pe_obsd_oflags(f: i64, arch: i64) -> i64 {
+    var r: i64 = f & 3;
+    if (f & 0x40) != 0 {
+        r = r | 0x200;
+    }
+    if (f & 0x80) != 0 {
+        r = r | 0x800;
+    }
+    if (f & 0x200) != 0 {
+        r = r | 0x400;
+    }
+    if (f & 0x400) != 0 {
+        r = r | 0x8;
+    }
+    if (f & 0x800) != 0 {
+        r = r | 0x4;
+    }
+    var dir: i64 = 0x4000;
+    if arch == 3 {
+        dir = 0x10000;
+    }
+    if (f & dir) != 0 {
+        r = r | 0x20000;
+    }
+    if (f & 0x80000) != 0 {
+        r = r | 0x10000;
+    }
+    if (f & 0x20000) != 0 {
+        r = r | 0x100;
+    }
+    return r;
+}
+
+fn pe_ob_atflags(f: i64) -> i64 {
+    var r: i64 = 0;
+    if (f & 0x100) != 0 {
+        r = r | 0x02;
+    }
+    if (f & 0x200) != 0 {
+        r = r | 0x08;
+    }
+    return r;
+}
+
+/// Fill the runtime's Linux stat from OpenBSD's LP64 layout: mode 0, dev 4,
+/// ino 8, atime 32, mtime 48, ctime 64, size 80, blocks 88, blksize 96.
+fn pe_ob_stat_out(src: i64, dst: i64) {
+    var mode_at: i64 = 16;
+    if nat_arch() == 3 {
+        mode_at = 24;
+    }
+    pe_zero(dst, 144);
+    pe_st(dst, pe_ld(src + 4) & 0xFFFFFFFF);
+    pe_st(dst + 8, pe_ld(src + 8));
+    pe_st(dst + mode_at, pe_ld(src) & 0xFFFFFFFF);
+    pe_st(dst + 48, pe_ld(src + 80));
+    pe_st(dst + 88, pe_ld(src + 48));
+    pe_st(dst + 96, pe_ld(src + 56));
+}
+
+fn pe_ob_fstatat(fd: i64, path: i64, st: i64, flags: i64) -> i64 {
+    var tmp: i64 = pert_malloc(128);
+    pe_zero(tmp, 128);
+    var r: i64 = pe_obsd_ret(ob_fstatat(fd, path, tmp, pe_ob_atflags(flags)));
+    if r >= 0 {
+        pe_ob_stat_out(tmp, st);
+    }
+    pert_free(tmp);
+    return r;
+}
+
+fn pe_ob_fstat(fd: i64, st: i64) -> i64 {
+    var tmp: i64 = pert_malloc(128);
+    pe_zero(tmp, 128);
+    var r: i64 = pe_obsd_ret(ob_fstat(fd, tmp));
+    if r >= 0 {
+        pe_ob_stat_out(tmp, st);
+    }
+    pert_free(tmp);
+    return r;
+}
+
+/// Translate libc getdents records to linux_dirent64 without depending on a
+/// kernel call. OpenBSD's name starts at 24; Linux's starts at 19.
+fn pe_ob_getdents(fd: i64, out: i64, count: i64) -> i64 {
+    if count <= 0 {
+        return 0 - 22;
+    }
+    var tmp: i64 = pert_malloc(count);
+    var got: i64 = pe_obsd_ret(ob_getdents(fd, tmp, count));
+    if got <= 0 {
+        pert_free(tmp);
+        return got;
+    }
+    var at: i64 = 0;
+    var used: i64 = 0;
+    while at < got {
+        var reclen: i64 = pe_ldb(tmp + at + 16) | (pe_ldb(tmp + at + 17) << 8);
+        if reclen < 25 || at + reclen > got {
+            break;
+        }
+        var namlen: i64 = pe_ldb(tmp + at + 19);
+        var need: i64 = (19 + namlen + 1 + 7) & (0 - 8);
+        if used + need > count {
+            break;
+        }
+        pe_st(out + used, pe_ld(tmp + at));
+        pe_st(out + used + 8, pe_ld(tmp + at + 8));
+        pe_stb(out + used + 16, need & 255);
+        pe_stb(out + used + 17, (need >> 8) & 255);
+        pe_stb(out + used + 18, pe_ldb(tmp + at + 18));
+        var j: i64 = 0;
+        while j <= namlen {
+            pe_stb(out + used + 19 + j, pe_ldb(tmp + at + 24 + j));
+            j = j + 1;
+        }
+        used = used + need;
+        at = at + reclen;
+    }
+    pert_free(tmp);
+    return used;
+}
+
+fn pe_ob_mmap(a: i64, n: i64, prot: i64, flags: i64, fd: i64, off: i64) -> i64 {
+    var fl: i64 = flags & 3;
+    if (flags & 0x10) != 0 {
+        fl = fl | 0x10;
+    }
+    if (flags & 0x20) != 0 {
+        fl = fl | 0x1000;
+    }
+    if (flags & 0x100000) != 0 {
+        fl = fl | 0x4000;
+    }
+    return pe_obsd_ret(ob_mmap(a, n, prot, fl, fd, off));
+}
+
+fn pe_ob_fcntl(fd: i64, cmd: i64, arg: i64) -> i64 {
+    if cmd >= 0 && cmd <= 4 {
+        return pe_obsd_ret(ob_fcntl(fd, cmd, arg));
+    }
+    if cmd == 1030 {
+        return pe_obsd_ret(ob_fcntl(fd, 10, arg));
+    }
+    return 0 - 22;
+}
+
+fn pe_ob_clock(c: i64) -> i64 {
+    if c == 0 || c == 5 || c == 6 {
+        return c;
+    }
+    if c == 1 || c == 4 {
+        return 3;
+    }
+    if c == 2 {
+        return 2;
+    }
+    if c == 3 {
+        return 4;
+    }
+    return 0 - 1;
+}
+
+// ─── XT56: pthreads and libc futex ───────────────────────────────────────
+
+fn pe_ob_tls_key() -> i64 {
+    if !pe_ob_key_ready {
+        var p: i64 = pert_malloc(8);
+        pe_zero(p, 8);
+        if ob_pthread_key_create(p, 0) != 0 {
+            pert_free(p);
+            return 0 - 1;
+        }
+        pe_ob_key = pe_ld(p) & 0xFFFFFFFF;
+        pe_ob_key_ready = true;
+        pert_free(p);
+    }
+    return pe_ob_key;
+}
+
+pub fn nat_tls_get_obsd() -> i64 {
+    var k: i64 = pe_ob_tls_key();
+    if k < 0 {
+        return 0;
+    }
+    return ob_pthread_getspecific(k);
+}
+
+pub fn nat_tls_set_obsd(v: i64) {
+    var k: i64 = pe_ob_tls_key();
+    if k >= 0 {
+        ob_pthread_setspecific(k, v);
+    }
+}
+
+pub fn pe_obsd_clone(entry: i64, arg: i64, stack_top: i64, ctid: i64, tls: i64) -> i64 {
+    var p: i64 = pert_malloc(32);
+    pe_st(p, entry);
+    pe_st(p + 8, arg);
+    pe_st(p + 16, ctid);
+    pe_st(p + 24, tls);
+    var th: i64 = pert_malloc(8);
+    pe_zero(th, 8);
+    var attr: i64 = pert_malloc(8);
+    pe_zero(attr, 8);
+    var have_attr: bool = ob_pthread_attr_init(attr) == 0;
+    if have_attr {
+        ob_pthread_attr_setstacksize(pe_ld(attr), PE_THREAD_STACK);
+        ob_pthread_attr_setdetachstate(pe_ld(attr), 1);
+    }
+    var r: i64 = ob_pthread_create(th, if have_attr {
+        pe_ld(attr)
+    } else {
+        0
+    }, nat_ob_thread_tramp(), p);
+    if have_attr {
+        ob_pthread_attr_destroy(attr);
+    }
+    pert_free(attr);
+    pert_free(th);
+    if r != 0 {
+        pert_free(p);
+        return 0 - pe_obsd_errno_linux(r);
+    }
+    return 1;
+}
+
+pub fn pe_obsd_thread_main(p: i64) -> i64 {
+    var entry: i64 = pe_ld(p);
+    var ctid: i64 = pe_ld(p + 16);
+    nat_tls_set_obsd(pe_ld(p + 24));
+    var argv: i64 = pert_malloc(64);
+    pe_zero(argv, 64);
+    pe_st(argv, pe_ld(p + 8));
+    pert_free(p);
+    nat_call_fn(entry, 1, argv);
+    pert_free(argv);
+    nat_atomic_store(ctid, 0);
+    ob_futex(ctid, 2, 2147483647, 0, 0);
+    return 0;
+}
+
+fn pe_ob_futex(addr: i64, op: i64, value: i64, ts: i64) -> i64 {
+    var cmd: i64 = op & 127;
+    var opn: i64 = 0;
+    if cmd == 0 || cmd == 9 {
+        opn = 1;
+    }
+    if cmd == 1 {
+        opn = 2;
+    }
+    if opn == 0 {
+        return 0 - 38;
+    }
+    if (op & 128) != 0 {
+        opn = opn | 128;
+    }
+    return pe_obsd_ret(ob_futex(addr, opn, value, ts, 0));
+}
+
+// ─── XT58: sockaddr, socket options and kqueue ──────────────────────────
+
+pub fn pe_obsd_af(f: i64) -> i64 {
+    if f == 10 {
+        return 24;
+    }
+    return f;
+}
+
+fn pe_ob_af_linux(f: i64) -> i64 {
+    if f == 24 {
+        return 10;
+    }
+    return f;
+}
+
+pub fn pe_obsd_socktype(t: i64) -> i64 {
+    var r: i64 = t & 15;
+    if (t & 0x800) != 0 {
+        r = r | 0x4000;
+    }
+    if (t & 0x80000) != 0 {
+        r = r | 0x8000;
+    }
+    return r;
+}
+
+fn pe_ob_sa_in(sa: i64, out: i64, n: i64) {
+    pe_zero(out, 128);
+    var i: i64 = 2;
+    while i < n && i < 128 {
+        pe_stb(out + i, pe_ldb(sa + i));
+        i = i + 1;
+    }
+    if n > 0 {
+        pe_stb(out, n & 255);
+    }
+    if n > 1 {
+        pe_stb(out + 1, pe_obsd_af(pe_ldb(sa) | (pe_ldb(sa + 1) << 8)) & 255);
+    }
+}
+
+fn pe_ob_sa_out(sa: i64) {
+    var f: i64 = pe_ob_af_linux(pe_ldb(sa + 1));
+    pe_stb(sa, f & 255);
+    pe_stb(sa + 1, (f >> 8) & 255);
+}
+
+fn pe_ob_msg_flags(f: i64) -> i64 {
+    var r: i64 = f & 7;
+    if (f & 64) != 0 {
+        r = r | 0x80;
+    }
+    if (f & 128) != 0 {
+        r = r | 0x08;
+    }
+    if (f & 256) != 0 {
+        r = r | 0x40;
+    }
+    return r | 0x400;  // MSG_NOSIGNAL: preserve Linux send semantics.
+}
+
+fn pe_ob_bind_connect(fd: i64, sa: i64, n: i64, do_connect: bool) -> i64 {
+    if sa == 0 || n <= 0 {
+        return 0 - 22;
+    }
+    var tmp: i64 = pert_malloc(128);
+    pe_ob_sa_in(sa, tmp, n);
+    var r: i64 = 0;
+    if do_connect {
+        r = ob_connect(fd, tmp, n);
+    } else {
+        r = ob_bind(fd, tmp, n);
+    }
+    pert_free(tmp);
+    return pe_obsd_ret(r);
+}
+
+fn pe_ob_accept(fd: i64, sa: i64, n: i64, flags: i64) -> i64 {
+    var r: i64 = 0;
+    if flags == 0 {
+        r = pe_obsd_ret(ob_accept(fd, sa, n));
+    } else {
+        r = pe_obsd_ret(ob_accept4(fd, sa, n, pe_obsd_socktype(flags)));
+    }
+    if r >= 0 && sa != 0 {
+        pe_ob_sa_out(sa);
+    }
+    return r;
+}
+
+fn pe_ob_sendto(fd: i64, buf: i64, n: i64, flags: i64, sa: i64, salen: i64) -> i64 {
+    if sa == 0 {
+        return pe_obsd_ret(ob_sendto(fd, buf, n, pe_ob_msg_flags(flags), 0, 0));
+    }
+    var tmp: i64 = pert_malloc(128);
+    pe_ob_sa_in(sa, tmp, salen);
+    var r: i64 = pe_obsd_ret(ob_sendto(fd, buf, n, pe_ob_msg_flags(flags), tmp, salen));
+    pert_free(tmp);
+    return r;
+}
+
+fn pe_ob_recvfrom(fd: i64, buf: i64, n: i64, flags: i64, sa: i64, salen: i64) -> i64 {
+    var r: i64 = pe_obsd_ret(ob_recvfrom(fd, buf, n, pe_ob_msg_flags(flags) & (0 - 1025), sa,
+        salen));
+    if r >= 0 && sa != 0 {
+        pe_ob_sa_out(sa);
+    }
+    return r;
+}
+
+fn pe_ob_sockopt(level: i64, name: i64, out_level: i64, out_name: i64) {
+    if level == 1 {
+        pe_st(out_level, 0xFFFF);
+        var n: i64 = name;
+        if name == 2 {
+            n = 4;
+        }
+        if name == 3 {
+            n = 0x1008;
+        }
+        if name == 4 {
+            n = 0x1007;
+        }
+        if name == 5 {
+            n = 0x10;
+        }
+        if name == 6 {
+            n = 0x20;
+        }
+        if name == 7 {
+            n = 0x1001;
+        }
+        if name == 8 {
+            n = 0x1002;
+        }
+        if name == 9 {
+            n = 8;
+        }
+        if name == 13 {
+            n = 0x100;
+        }
+        if name == 18 {
+            n = 0x80;
+        }
+        if name == 20 {
+            n = 0x1006;
+        }
+        if name == 21 {
+            n = 0x1005;
+        }
+        pe_st(out_name, n);
+        return;
+    }
+    pe_st(out_level, level);
+    pe_st(out_name, name);
+}
+
+fn pe_ob_setsockopt(fd: i64, level: i64, name: i64, value: i64, n: i64, get: bool) -> i64 {
+    var pair: i64 = pert_malloc(16);
+    pe_ob_sockopt(level, name, pair, pair + 8);
+    var r: i64 = 0;
+    if get {
+        r = ob_getsockopt(fd, pe_ld(pair), pe_ld(pair + 8), value, n);
+    } else {
+        r = ob_setsockopt(fd, pe_ld(pair), pe_ld(pair + 8), value, n);
+    }
+    pert_free(pair);
+    return pe_obsd_ret(r);
+}
+
+fn pe_ob_kev(kv: i64, ident: i64, filter: i64, flags: i64, data: i64) {
+    pe_zero(kv, 32);
+    pe_st(kv, ident);
+    pe_stb(kv + 8, filter & 255);
+    pe_stb(kv + 9, (filter >> 8) & 255);
+    pe_stb(kv + 10, flags & 255);
+    pe_stb(kv + 11, (flags >> 8) & 255);
+    pe_st(kv + 24, data);
+}
+
+fn pe_ob_ep_ev(ev: i64, out: i64) {
+    if nat_arch() == 3 {
+        var w: i64 = pe_ld(ev);
+        pe_st(out, w & 0xFFFFFFFF);
+        pe_st(out + 8, ((w >> 32) & 0xFFFFFFFF) | ((pe_ld(ev + 8) & 0xFFFFFFFF) << 32));
+    } else {
+        pe_st(out, pe_ld(ev) & 0xFFFFFFFF);
+        pe_st(out + 8, pe_ld(ev + 8));
+    }
+}
+
+fn pe_ob_epoll_ctl(ep: i64, op: i64, fd: i64, ev: i64) -> i64 {
+    var e: i64 = pert_malloc(16);
+    pe_zero(e, 16);
+    if ev != 0 {
+        pe_ob_ep_ev(ev, e);
+    }
+    var events: i64 = pe_ld(e);
+    var data: i64 = pe_ld(e + 8);
+    pert_free(e);
+    var cl: i64 = pert_malloc(64);
+    if op == 2 {
+        pe_ob_kev(cl, fd, 0 - 1, 2, 0);
+        pe_ob_kev(cl + 32, fd, 0 - 2, 2, 0);
+        ob_kevent(ep, cl, 1, 0, 0, 0);
+        var rr: i64 = pe_obsd_ret(ob_kevent(ep, cl + 32, 1, 0, 0, 0));
+        pert_free(cl);
+        return rr;
+    }
+    var nch: i64 = 0;
+    pe_ob_kev(cl, fd, 0 - 1, if (events & 8193) != 0 {
+        1
+    } else {
+        2
+    }, data);
+    nch = nch + 1;
+    pe_ob_kev(cl + 32, fd, 0 - 2, if (events & 4) != 0 {
+        1
+    } else {
+        2
+    }, data);
+    nch = nch + 1;
+    var r: i64 = 0;
+    var i: i64 = 0;
+    while i < nch {
+        var x: i64 = pe_obsd_ret(ob_kevent(ep, cl + i * 32, 1, 0, 0, 0));
+        if x < 0 {
+            r = x;
+        }
+        i = i + 1;
+    }
+    pert_free(cl);
+    return r;
+}
+
+fn pe_ob_ep_out(buf: i64, i: i64, kv: i64) {
+    var filter: i64 = pe_ldb(kv + 8) | (pe_ldb(kv + 9) << 8);
+    if filter >= 32768 {
+        filter = filter - 65536;
+    }
+    var events: i64 = 0;
+    if filter == 0 - 1 {
+        events = 1;
+    }
+    if filter == 0 - 2 {
+        events = 4;
+    }
+    var fl: i64 = pe_ldb(kv + 10) | (pe_ldb(kv + 11) << 8);
+    if (fl & 0x8000) != 0 {
+        events = events | 1 | 4 | 16 | 8192;
+    }
+    if (fl & 0x4000) != 0 {
+        events = events | 8;
+    }
+    var data: i64 = pe_ld(kv + 24);
+    if nat_arch() == 3 {
+        var at: i64 = buf + i * 12;
+        pe_st(at, (events & 0xFFFFFFFF) | ((data & 0xFFFFFFFF) << 32));
+        pe_st(at + 8, (data >> 32) & 0xFFFFFFFF);
+    } else {
+        pe_st(buf + i * 16, events);
+        pe_st(buf + i * 16 + 8, data);
+    }
+}
+
+fn pe_ob_epoll_wait(ep: i64, buf: i64, max: i64, ms: i64) -> i64 {
+    if max <= 0 {
+        return 0 - 22;
+    }
+    if max > 64 {
+        max = 64;
+    }
+    var out: i64 = pert_malloc(max * 32);
+    var ts: i64 = pert_malloc(16);
+    var tsp: i64 = 0;
+    if ms >= 0 {
+        pe_st(ts, ms / 1000);
+        pe_st(ts + 8, (ms % 1000) * 1000000);
+        tsp = ts;
+    }
+    var n: i64 = pe_obsd_ret(ob_kevent(ep, 0, 0, out, max, tsp));
+    pert_free(ts);
+    if n > 0 {
+        var i: i64 = 0;
+        while i < n {
+            pe_ob_ep_out(buf, i, out + i * 32);
+            i = i + 1;
+        }
+    }
+    pert_free(out);
+    return n;
+}
+
+// Linux eventfd has one descriptor; OpenBSD uses a nonblocking pipe and this
+// small descriptor-to-write-end table.
+var pe_ob_efd: i64 = 0;
+fn pe_ob_efd_table() -> i64 {
+    if pe_ob_efd == 0 {
+        pe_ob_efd = pert_malloc(256);
+        pe_zero(pe_ob_efd, 256);
+    }
+    return pe_ob_efd;
+}
+
+fn pe_ob_efd_write(fd: i64) -> i64 {
+    var t: i64 = pe_ob_efd_table();
+    var i: i64 = 0;
+    while i < 16 {
+        if pe_ld(t + i * 16) == fd && fd != 0 {
+            return pe_ld(t + i * 16 + 8);
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn pe_ob_eventfd(flags: i64) -> i64 {
+    var fds: i64 = pert_malloc(16);
+    pe_zero(fds, 16);
+    var fl: i64 = 0;
+    if (flags & 0x800) != 0 {
+        fl = fl | 4;
+    }
+    if (flags & 0x80000) != 0 {
+        fl = fl | 0x10000;
+    }
+    var r: i64 = pe_obsd_ret(ob_pipe2(fds, fl));
+    if r < 0 {
+        pert_free(fds);
+        return r;
+    }
+    var rd: i64 = pe_ld(fds) & 0xFFFFFFFF;
+    var wr: i64 = (pe_ld(fds) >> 32) & 0xFFFFFFFF;
+    pert_free(fds);
+    var t: i64 = pe_ob_efd_table();
+    var i: i64 = 0;
+    while i < 16 {
+        if pe_ld(t + i * 16) == 0 {
+            pe_st(t + i * 16, rd);
+            pe_st(t + i * 16 + 8, wr);
+            return rd;
+        }
+        i = i + 1;
+    }
+    ob_close(rd);
+    ob_close(wr);
+    return 0 - 12;
+}
+
+fn pe_ob_close(fd: i64) -> i64 {
+    var wr: i64 = pe_ob_efd_write(fd);
+    if wr != 0 {
+        var t: i64 = pe_ob_efd_table();
+        var i: i64 = 0;
+        while i < 16 {
+            if pe_ld(t + i * 16) == fd {
+                pe_st(t + i * 16, 0);
+                pe_st(t + i * 16 + 8, 0);
+            }
+            i = i + 1;
+        }
+        ob_close(wr);
+    }
+    return pe_obsd_ret(ob_close(fd));
+}
+
+/// The shared runtime's generic Linux syscall surface, implemented by libc.
+pub fn pe_obsd_syscall(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
+    if n == 63 {
+        var wr: i64 = pe_ob_efd_write(a);
+        if wr != 0 {
+            var total: i64 = 0;
+            var chunk: i64 = pe_obsd_ret(ob_read(a, b, c));
+            while chunk > 0 {
+                total = total + chunk;
+                chunk = pe_obsd_ret(ob_read(a, b, c));
+            }
+            if total > 0 {
+                return total;
+            }
+            return chunk;
+        }
+        return pe_obsd_ret(ob_read(a, b, c));
+    }
+    if n == 64 {
+        var wr: i64 = pe_ob_efd_write(a);
+        if wr != 0 {
+            return pe_obsd_ret(ob_write(wr, b, c));
+        }
+        return pe_obsd_ret(ob_write(a, b, c));
+    }
+    if n == 56 {
+        return pe_obsd_ret(ob_openat(a, b, pe_obsd_oflags(c, nat_arch()), d));
+    }
+    if n == 57 {
+        return pe_ob_close(a);
+    }
+    if n == 62 {
+        return pe_obsd_ret(ob_lseek(a, b, c));
+    }
+    if n == 79 {
+        return pe_ob_fstatat(a, b, c, d);
+    }
+    if n == 80 {
+        return pe_ob_fstat(a, b);
+    }
+    if n == 61 {
+        return pe_ob_getdents(a, b, c);
+    }
+    if n == 35 {
+        return pe_obsd_ret(ob_unlinkat(a, b, pe_ob_atflags(c)));
+    }
+    if n == 34 {
+        return pe_obsd_ret(ob_mkdirat(a, b, c));
+    }
+    if n == 276 || n == 38 {
+        if n == 276 && e != 0 {
+            return 0 - 22;
+        }
+        return pe_obsd_ret(ob_renameat(a, b, c, d));
+    }
+    if n == 25 {
+        return pe_ob_fcntl(a, b, c);
+    }
+    if n == 222 {
+        return pe_ob_mmap(a, b, c, d, e, f);
+    }
+    if n == 215 {
+        return pe_obsd_ret(ob_munmap(a, b));
+    }
+    if n == 226 {
+        return pe_obsd_ret(ob_mprotect(a, b, c));
+    }
+    if n == 233 {
+        return pe_obsd_ret(ob_madvise(a, b, c));
+    }
+    if n == 113 {
+        var clk: i64 = pe_ob_clock(a);
+        if clk < 0 {
+            return 0 - 22;
+        }
+        return pe_obsd_ret(ob_clock_gettime(clk, b));
+    }
+    if n == 101 {
+        return pe_obsd_ret(ob_nanosleep(a, b));
+    }
+    if n == 124 {
+        return pe_obsd_ret(ob_sched_yield());
+    }
+    if n == 172 {
+        return pe_obsd_ret(ob_getpid());
+    }
+    if n == 173 {
+        return pe_obsd_ret(ob_getppid());
+    }
+    if n == 174 {
+        return pe_obsd_ret(ob_getuid());
+    }
+    if n == 175 {
+        return pe_obsd_ret(ob_geteuid());
+    }
+    if n == 176 {
+        return pe_obsd_ret(ob_getgid());
+    }
+    if n == 177 {
+        return pe_obsd_ret(ob_getegid());
+    }
+    if n == 178 {
+        return pe_obsd_ret(ob_getthrid());
+    }
+    if n == 278 {
+        ob_random(a, b);
+        return b;
+    }
+    if n == 93 || n == 94 {
+        ob_exit(a);
+        return 0;
+    }
+    if n == 98 {
+        return pe_ob_futex(a, b, c, d);
+    }
+    if n == 129 || n == 131 {
+        return pe_obsd_ret(ob_kill(a, b));
+    }
+    if n == 220 {
+        if (a & 0xFFFFFF00) == 0 && b == 0 {
+            return pe_obsd_ret(ob_fork());
+        }
+        return OB_ENOSYS;
+    }
+    if n == 221 {
+        return pe_obsd_ret(ob_execve(a, b, c));
+    }
+    if n == 260 {
+        return pe_obsd_ret(ob_wait4(a, b, c, d));
+    }
+    if n == 73 {
+        var ms: i64 = 0 - 1;
+        if c != 0 {
+            ms = pe_ld(c) * 1000 + pe_ld(c + 8) / 1000000;
+        }
+        return pe_obsd_ret(ob_poll(a, b, ms));
+    }
+    if n == 198 {
+        return pe_obsd_ret(ob_socket(pe_obsd_af(a), pe_obsd_socktype(b), c));
+    }
+    if n == 200 {
+        return pe_ob_bind_connect(a, b, c, false);
+    }
+    if n == 203 {
+        return pe_ob_bind_connect(a, b, c, true);
+    }
+    if n == 201 {
+        return pe_obsd_ret(ob_listen(a, b));
+    }
+    if n == 202 {
+        return pe_ob_accept(a, b, c, 0);
+    }
+    if n == 242 {
+        return pe_ob_accept(a, b, c, d);
+    }
+    if n == 206 {
+        return pe_ob_sendto(a, b, c, d, e, f);
+    }
+    if n == 207 {
+        return pe_ob_recvfrom(a, b, c, d, e, f);
+    }
+    if n == 208 {
+        return pe_ob_setsockopt(a, b, c, d, e, false);
+    }
+    if n == 209 {
+        return pe_ob_setsockopt(a, b, c, d, e, true);
+    }
+    if n == 210 {
+        return pe_obsd_ret(ob_shutdown(a, b));
+    }
+    if n == 199 {
+        return pe_obsd_ret(ob_socketpair(pe_obsd_af(a), pe_obsd_socktype(b), c, d));
+    }
+    if n == 204 {
+        var r: i64 = pe_obsd_ret(ob_getsockname(a, b, c));
+        if r >= 0 && b != 0 {
+            pe_ob_sa_out(b);
+        }
+        return r;
+    }
+    if n == 205 {
+        var r: i64 = pe_obsd_ret(ob_getpeername(a, b, c));
+        if r >= 0 && b != 0 {
+            pe_ob_sa_out(b);
+        }
+        return r;
+    }
+    if n == 20 {
+        return pe_obsd_ret(ob_kqueue());
+    }
+    if n == 21 {
+        return pe_ob_epoll_ctl(a, b, c, d);
+    }
+    if n == 22 {
+        return pe_ob_epoll_wait(a, b, c, d);
+    }
+    if n == 19 {
+        return pe_ob_eventfd(b);
+    }
+    // Signals, rlimit/sysinfo and unsupported optional operations fail closed.
+    return OB_ENOSYS;
+}

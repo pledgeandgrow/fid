@@ -1,0 +1,96 @@
+// XT74: real Android AArch64 writer with DWARF 4 function, line and CFI
+// records. This produces a fixture only; it does not run adb or lldb.
+use core;
+use vec;
+use string;
+use compiler::nat_enc;
+use compiler::nat_obj;
+use compiler::nat_dwarf;
+use compiler::nat_ir;
+
+var xt74_bad: i64 = 0;
+
+fn xt74_expect(name: str, ok: bool) {
+    if !ok {
+        println("FAIL " + name);
+        xt74_bad = xt74_bad + 1;
+    }
+}
+
+fn main() -> i64 {
+    g_nat_elf_os = "android";
+    g_nat_elf_os_ver = 34;
+    g_nat_pie = true;
+    g_nat_abs_base = nat_elf_image_base();
+    g_nat_bare_base = 0;
+    g_nat_elf_data_off = 0 - 1;
+    g_nat_ldyn_dyn = 0 - 1;
+    g_nat_ldyn_interp = 0 - 1;
+    g_nat_elf_tls = 0 - 1;
+    g_nat_dbg_ext = false;
+    g_nat_dbg_types = Vec::new();
+    g_nat_dbg_shown = Vec::new();
+    g_nat_dbg_vars = Vec::new();
+
+    var g: NatGen = NatGen_new(NAT_A64);
+    var names: Vec<str> = Vec::new();
+    var starts: Vec<i64> = Vec::new();
+    var ends: Vec<i64> = Vec::new();
+    var rows: Vec<i64> = Vec::new();
+    var cfi: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < 2 {
+        val start: i64 = g.e.code.len();
+        if i == 0 {
+            names.push("xt74_first");
+        } else {
+            names.push("xt74_second");
+        }
+        starts.push(start);
+        // stp x29,x30,[sp,#-16]!; mov x0,x(i); ldp x29,x30,[sp],#16; ret
+        NatEnc_word(&mut g.e, 0xA9BF7BFD);
+        NatEnc_word(&mut g.e, 0xAA0003E0 | (i << 5));
+        NatEnc_word(&mut g.e, 0xA8C17BFD);
+        NatEnc_word(&mut g.e, 0xD65F03C0);
+        val end: i64 = g.e.code.len();
+        ends.push(end);
+        rows.push(start);
+        rows.push(10 + i * 7);
+        rows.push(0);
+        rows.push(start + 4);
+        rows.push(11 + i * 7);
+        rows.push(0);
+        rows.push(end);
+        rows.push(12 + i * 7);
+        rows.push(1);
+        // Save x30 at CFA-16 and x29 at CFA-8 after the real prologue.
+        cfi.push(start + 4);
+        cfi.push(0 - 2 - (30 | (2 << 8)));
+        cfi.push(0);
+        cfi.push(start + 4);
+        cfi.push(0 - 2 - (29 | (1 << 8)));
+        cfi.push(0);
+        i = i + 1;
+    }
+
+    g.ld.names.push("read");
+    g.ld.libs.push("c");
+    g.ld.names.push("__android_log_write");
+    g.ld.libs.push("log");
+    var li: i64 = 0;
+    while li < g.ld.names.len() {
+        g.ld.got_labels.push(NatEnc_label(&mut g.e));
+        li = li + 1;
+    }
+    ng_gen_ldyn(&mut g);
+    ng_ldyn_set_segments(&g);
+    val err: str = NatEnc_resolve(&mut g.e);
+    xt74_expect("dynamic fixups", err == "");
+    val elf: Vec<i64> = nat_elf_debug(NAT_A64, g.e.code, 0, names, starts, ends, "xt74_android.fd", rows, cfi);
+    xt74_expect("debug ELF generated", elf.len() > 4096);
+    p_file_write_vec("build/xt74/android-dwarf.elf", elf);
+    if xt74_bad == 0 {
+        println("xt74 Android DWARF writer unit ok (2 checks; 2 functions)");
+    }
+    return xt74_bad;
+}

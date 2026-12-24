@@ -80,10 +80,14 @@ use compiler::checks;
 use compiler::mir;
 use compiler::nat_ir;
 use compiler::build_info;
+use compiler::opt_memory;
+use compiler::opt_vector;
 // FC66: pe_persist_key / pe_persist_word are in checks (FC9)
 // WASM value types
 const WT_I32: i64 = 0x7F;
 const WT_I64: i64 = 0x7E;
+const WT_F32: i64 = 0x7D;
+const WT_F64: i64 = 0x7C;
 const WT_VOID: i64 = 0x40;
 // Section ids
 const SEC_TYPE: i64 = 1;
@@ -117,6 +121,35 @@ const WG_G_CUR: i64 = 6;
 const WG_G_NEXT: i64 = 7;
 // XT30 ("Panic traces"): the innermost frame record of a traced function
 const WG_G_FP: i64 = 8;
+// XT35-XT37: target features of the core module. Browser mode adds typed
+// extern "js" imports and @export adapters; threads mode emits shared
+// memory and atomic primitives. Worker creation is a host concern.
+pub var g_wasm_browser: bool = false;
+pub var g_wasm_threads: bool = false;
+pub fn wasm_set_target(target: str) -> str {
+    g_wasm_browser = false;
+    g_wasm_threads = false;
+    if target == "" || target == "wasi" || target == "wasm32-wasi" || target == "wasm32-wasip1" {
+        return "";
+    }
+    if target == "wasm32-browser" {
+        g_wasm_browser = true;
+        return "";
+    }
+    if target == "wasm32-wasi-threads" {
+        g_wasm_threads = true;
+        return "";
+    }
+    if target == "wasm32-browser-threads" {
+        g_wasm_browser = true;
+        g_wasm_threads = true;
+        return "";
+    }
+    if target == "wasm32-wasip2" {
+        return "wasm32-wasip2 requires the component adapter; the preview-1 core backend cannot be relabelled as a component";
+    }
+    return "unknown wasm target '" + target + "' (wasm32-wasi, wasm32-browser, wasm32-wasi-threads, wasm32-browser-threads, wasm32-wasip2)";
+}
 // The arithmetic panics (nat_ir's NP_*)
 const WP_ADD: i64 = 0;
 const WP_SUB: i64 = 1;
@@ -158,7 +191,8 @@ pub struct WasmGen {
     // The type of each defined function (index - n_imports), in order
     pub def_types: Vec<i64>,
     pub n_imports: i64,
-    // Imports: WASI name, the extern's C name, its signature key
+    // Imports: module name, import name, the extern's C name, its signature key
+    pub imp_modules: Vec<str>,
     pub imp_names: Vec<str>,
     pub imp_sigs: Vec<str>,
     // C name of an extern -> import index + 1
@@ -279,7 +313,7 @@ pub struct WasmGen {
 
 fn WasmGen_new() -> WasmGen {
     return WasmGen {
-        all_fns: HashMap_new(), fn_index: HashMap_new(), queue: Vec::new(), def_types: Vec::new(), n_imports: 0, imp_names: Vec::new(), imp_sigs: Vec::new(), imp_index: HashMap_new(), type_keys: Vec::new(), type_index: HashMap_new(), table: Vec::new(), table_index: HashMap_new(), data: Vec::new(), str_addr: HashMap_new(), glob_addr: HashMap_new(), globs: Vec::new(), named_fns: Vec::new(), named_seen: HashMap_new(), dyn_types: Vec::new(), c_names: HashMap_new(), c_list: Vec::new(), unresolved: Vec::new(), unresolved_seen: HashMap_new(), b: Vec::new(), cur_name: "", cur_wrapping: false, unchecked: Vec::new(), local_of: Vec::new(), alloca_off: Vec::new(), frame: 0, va_off: 0 - 1, t0: 0, t1: 0, t2: 0, t3: 0, fp: 0, cur: 0, block_index: HashMap_new(), nblocks: 0, k: 0, extra: 0, cur_inst_line: 0, as_set: HashMap_new(), as_ind: false, as_fn: false, as_here: false, main_rec: 0, mir_mode: false, mir_recs: Vec::new(), mir_rec_index: HashMap_new(), mir_label_kind: Vec::new(), mir_label_name: Vec::new(), mir_label_text: Vec::new(), mir_label_aux: Vec::new(), mir_nvreg: 0, t4: 0, t5: 0, mir_bad: Vec::new(), cf_switch_only: false, cf_struct: 0, cf_task: 0, cf_irred: 0, cf_forced: 0, bias: WG_BIAS, tr_on: true, tr_names: Vec::new(), tr_off: 0 - 1, wv_on: true, wv_jids: Vec::new(), wv_plans: Vec::new(), wv_count: 0, wv_where: Vec::new(), wv_ni: 0, wv_vb: 0, cfp: false, dbg: false, dbg_fn_file: 0 - 1, dbg_cur: Vec::new(), dbg_line: 0, dbg_file: 0, dbg_rows: Vec::new(), dbg_names: Vec::new(), dbg_lo: Vec::new(), dbg_hi: Vec::new(), dbg_from: Vec::new(),
+        all_fns: HashMap_new(), fn_index: HashMap_new(), queue: Vec::new(), def_types: Vec::new(), n_imports: 0, imp_modules: Vec::new(), imp_names: Vec::new(), imp_sigs: Vec::new(), imp_index: HashMap_new(), type_keys: Vec::new(), type_index: HashMap_new(), table: Vec::new(), table_index: HashMap_new(), data: Vec::new(), str_addr: HashMap_new(), glob_addr: HashMap_new(), globs: Vec::new(), named_fns: Vec::new(), named_seen: HashMap_new(), dyn_types: Vec::new(), c_names: HashMap_new(), c_list: Vec::new(), unresolved: Vec::new(), unresolved_seen: HashMap_new(), b: Vec::new(), cur_name: "", cur_wrapping: false, unchecked: Vec::new(), local_of: Vec::new(), alloca_off: Vec::new(), frame: 0, va_off: 0 - 1, t0: 0, t1: 0, t2: 0, t3: 0, fp: 0, cur: 0, block_index: HashMap_new(), nblocks: 0, k: 0, extra: 0, cur_inst_line: 0, as_set: HashMap_new(), as_ind: false, as_fn: false, as_here: false, main_rec: 0, mir_mode: false, mir_recs: Vec::new(), mir_rec_index: HashMap_new(), mir_label_kind: Vec::new(), mir_label_name: Vec::new(), mir_label_text: Vec::new(), mir_label_aux: Vec::new(), mir_nvreg: 0, t4: 0, t5: 0, mir_bad: Vec::new(), cf_switch_only: false, cf_struct: 0, cf_task: 0, cf_irred: 0, cf_forced: 0, bias: opt_memory_model("wasm").address_bias, tr_on: true, tr_names: Vec::new(), tr_off: 0 - 1, wv_on: true, wv_jids: Vec::new(), wv_plans: Vec::new(), wv_count: 0, wv_where: Vec::new(), wv_ni: 0, wv_vb: 0, cfp: false, dbg: false, dbg_fn_file: 0 - 1, dbg_cur: Vec::new(), dbg_line: 0, dbg_file: 0, dbg_rows: Vec::new(), dbg_names: Vec::new(), dbg_lo: Vec::new(), dbg_hi: Vec::new(), dbg_from: Vec::new(),
     };
 }
 
@@ -486,49 +520,45 @@ fn wexts(g: &mut WasmGen) {
 /// i64 load of `size` bytes at [top-of-stack address + off] (an i64 address)
 fn wload(g: &mut WasmGen, size: i64, signed: bool, off: i64) {
     wwrap_a(g);
+    var alignment: i64 = opt_memory_align_log2(size);
     if size == 1 {
         if signed {
             w(g, 0x30);
         } else {
             w(g, 0x31);
         }
-        wu(g, 0);
     } else if size == 2 {
         if signed {
             w(g, 0x32);
         } else {
             w(g, 0x33);
         }
-        wu(g, 1);
     } else if size == 4 {
         if signed {
             w(g, 0x34);
         } else {
             w(g, 0x35);
         }
-        wu(g, 2);
     } else {
         w(g, 0x29);
-        wu(g, 3);
     }
+    wu(g, alignment);
     wu(g, off);
 }
 
 /// i64 store of `size` bytes; the stack is [i32 address, i64 value]
 fn wstore(g: &mut WasmGen, size: i64, off: i64) {
+    var alignment: i64 = opt_memory_align_log2(size);
     if size == 1 {
         w(g, 0x3C);
-        wu(g, 0);
     } else if size == 2 {
         w(g, 0x3D);
-        wu(g, 1);
     } else if size == 4 {
         w(g, 0x3E);
-        wu(g, 2);
     } else {
         w(g, 0x37);
-        wu(g, 3);
     }
+    wu(g, alignment);
     wu(g, off);
 }
 
@@ -944,6 +974,75 @@ fn wg_type_n(g: &mut WasmGen, n: i64) -> i64 {
         i = i + 1;
     }
     return wg_type(g, key + ">I");
+}
+
+/// XT36's public JavaScript type codes. i/u are Number i32, s/d are
+/// Number f32/f64, and I is an i64 (BigInt at the JS boundary).
+fn wg_ast_js_type(t: Type) -> str {
+    match t {
+        Type::I8 | Type::I16 | Type::I32 => { return "i"; }
+        Type::U8 | Type::U16 | Type::U32 | Type::Bool => { return "u"; }
+        Type::F32 => { return "s"; }
+        Type::F64 => { return "d"; }
+        Type::I64 | Type::U64 | Type::Str | Type::RawPtr(_, _) | Type::Ref(_, _) => { return "I"; }
+        _ => { return "?"; }
+    }
+}
+
+fn wg_ir_js_type(t: IrType) -> str {
+    match t {
+        IrType::I8 | IrType::I16 | IrType::I32 => { return "i"; }
+        IrType::U8 | IrType::U16 | IrType::U32 | IrType::Bool => { return "u"; }
+        IrType::F32 => { return "s"; }
+        IrType::F64 => { return "d"; }
+        IrType::I64 | IrType::U64 | IrType::Ptr(_) | IrType::Opaque(_) => { return "I"; }
+        _ => { return "?"; }
+    }
+}
+
+fn wg_js_sig(ext: ExternDecl) -> str {
+    var key: str = "";
+    var i: i64 = 0;
+    while i < ext.params.len() {
+        var k: str = wg_ast_js_type(ext.params.get(i).ty);
+        if k == "?" {
+            return "!";
+        }
+        key = key + k;
+        i = i + 1;
+    }
+    match ext.ret_ty {
+        Type::Void => { return key + ">"; }
+        _ => {
+        }
+    }
+    var r: str = wg_ast_js_type(ext.ret_ty);
+    if r == "?" {
+        return "!";
+    }
+    return key + ">" + r;
+}
+
+fn wg_export_sig(func: &IrFunction) -> str {
+    var key: str = "";
+    // The internal function's first parameter is __env, not a JS argument.
+    var i: i64 = 1;
+    while i < func.params.len() {
+        var k: str = wg_ir_js_type(func.params.get(i).ty);
+        if k == "?" {
+            return "!";
+        }
+        key = key + k;
+        i = i + 1;
+    }
+    if ir_type_eq(func.ret_ty, IrType::Void) || ir_type_eq(func.ret_ty, IrType::Never) {
+        return key + ">";
+    }
+    var r: str = wg_ir_js_type(func.ret_ty);
+    if r == "?" {
+        return "!";
+    }
+    return key + ">" + r;
 }
 
 /// The function a call to `name` runs: an alias (p_vec_* -> core's
@@ -1665,11 +1764,14 @@ fn wg_panic_if(g: &mut WasmGen, which: i64) {
     wendif(g);
 }
 
-/// A call to a WASI import (C name `wasi_<name>`) with values `args`
+/// A call to a WASI or extern "js" import with internal i64 values.
 fn wg_call_import(g: &mut WasmGen, ix: i64, args: &Vec<i64>) {
     var sig: str = g.imp_sigs.get(ix);
     var gt: i64 = str_find(sig, ">");
-    var ptrs: i64 = wg_wasi_ptrs(g.imp_names.get(ix));
+    var ptrs: i64 = 0;
+    if g.imp_modules.get(ix) == "wasi_snapshot_preview1" {
+        ptrs = wg_wasi_ptrs(g.imp_names.get(ix));
+    }
     var i: i64 = 0;
     while i < gt {
         if i < args.len() {
@@ -1677,17 +1779,31 @@ fn wg_call_import(g: &mut WasmGen, ix: i64, args: &Vec<i64>) {
         } else {
             wi64(g, 0);
         }
+        var tc: i64 = str_byte_at(sig, i);
         if ((ptrs >> i) & 1) != 0 {
             wwrap_a(g);
-        } else if str_byte_at(sig, i) == 105 {
+        } else if tc == 105 || tc == 117 {
             wwrap(g);
+        } else if tc == 115 {
+            wwrap(g);
+            w(g, 0xBE);  // f32.reinterpret_i32
+        } else if tc == 100 {
+            w(g, 0xBF);  // f64.reinterpret_i64
         }
         i = i + 1;
     }
     wcall(g, ix);
     if gt + 1 < str_len(sig) {
-        if str_byte_at(sig, gt + 1) == 105 {
+        var rc: i64 = str_byte_at(sig, gt + 1);
+        if rc == 105 {
             wexts(g);
+        } else if rc == 117 {
+            wextu(g);
+        } else if rc == 115 {
+            w(g, 0xBC);  // i32.reinterpret_f32
+            wextu(g);
+        } else if rc == 100 {
+            w(g, 0xBD);  // i64.reinterpret_f64
         }
     } else {
         wi64(g, 0);
@@ -2684,6 +2800,11 @@ pub struct WvPlan {
     pub nred: i64,
     pub seen_set: bool,
     pub istored: bool,
+    // OM191: the shared SIMD128/scalar-fallback plan for these buffers.
+    pub sty: i64,
+    pub vector_bytes: i64,
+    pub element_bytes: i64,
+    pub lanes: i64,
     // the checked + and - let in, the Vecs (indexes into vecs) the
     // pre-scan reads, the invariants checked, the reduction is a checked +
     pub nchk: i64,
@@ -2694,7 +2815,7 @@ pub struct WvPlan {
 
 fn wv_new() -> WvPlan {
     return WvPlan {
-        jid: 0 - 1, head: 0 - 1, islot: 0 - 1, sslot: 0 - 1, sop: 0 - 1, bound: 0 - 1, ids: Vec::new(), cls: Vec::new(), kind: Vec::new(), vloc: Vec::new(), vecs: Vec::new(), vst: Vec::new(), splat: Vec::new(), sloc: Vec::new(), aloc: 0 - 1, nvl: 0, nget: 0, nset: 0, nsti: 0, nsts: 0, nred: 0, seen_set: false, istored: false, nchk: 0, scan: Vec::new(), ichk: Vec::new(), redchk: false
+        jid: 0 - 1, head: 0 - 1, islot: 0 - 1, sslot: 0 - 1, sop: 0 - 1, bound: 0 - 1, ids: Vec::new(), cls: Vec::new(), kind: Vec::new(), vloc: Vec::new(), vecs: Vec::new(), vst: Vec::new(), splat: Vec::new(), sloc: Vec::new(), aloc: 0 - 1, nvl: 0, nget: 0, nset: 0, nsti: 0, nsts: 0, nred: 0, seen_set: false, istored: false, sty: 0, vector_bytes: 0, element_bytes: 0, lanes: 0, nchk: 0, scan: Vec::new(), ichk: Vec::new(), redchk: false
     };
 }
 
@@ -2947,56 +3068,39 @@ fn wv_is_lt(op: BinOp) -> bool {
     return false;
 }
 
-/// XT38: the lane operation of `op` on i64 (sty 1) or f64 (sty 2) lanes,
-/// -1 when none: an integer + or - only where it wraps (a @wrapping
-/// function, or checks.fd proved operation id cannot overflow)
+fn wv_portable_op(op: BinOp) -> i64 {
+    match op {
+        BinOp::Add => { return OV_ADD; }
+        BinOp::Sub => { return OV_SUB; }
+        BinOp::Mul => { return OV_MUL; }
+        BinOp::Div => { return OV_DIV; }
+        BinOp::BitAnd => { return OV_AND; }
+        BinOp::BitOr => { return OV_OR; }
+        BinOp::BitXor => { return OV_XOR; }
+        _ => {}
+    }
+    return 0;
+}
+
+/// XT38: map an operation admitted by the portable overflow/lane contract to
+/// WASM's own opcode numbers. Checked integer arithmetic still needs wv_guard.
 fn wv_kind(g: &WasmGen, op: BinOp, sty: i64, id: i64) -> i64 {
     var wraps: bool = g.cur_wrapping || wg_unchecked(g, id);
-    if sty == 2 {
-        match op {
-            BinOp::Add => {
-                return WVK_FADD;
-            }
-            BinOp::Sub => {
-                return WVK_FSUB;
-            }
-            BinOp::Mul => {
-                return WVK_FMUL;
-            }
-            BinOp::Div => {
-                return WVK_FDIV;
-            }
-            _ => {
-            }
-        }
+    var portable: i64 = wv_portable_op(op);
+    if !opt_vector_operation(sty, portable, wraps) {
         return 0 - 1;
     }
-    if sty == 1 {
-        match op {
-            BinOp::BitAnd => {
-                return WVK_AND;
-            }
-            BinOp::BitOr => {
-                return WVK_OR;
-            }
-            BinOp::BitXor => {
-                return WVK_XOR;
-            }
-            BinOp::Add => {
-                if wraps {
-                    return WVK_ADD;
-                }
-            }
-            BinOp::Sub => {
-                if wraps {
-                    return WVK_SUB;
-                }
-            }
-            _ => {
-            }
-        }
+    if sty == 2 {
+        if portable == OV_ADD { return WVK_FADD; }
+        if portable == OV_SUB { return WVK_FSUB; }
+        if portable == OV_MUL { return WVK_FMUL; }
+        return WVK_FDIV;
     }
-    return 0 - 1;
+    if portable == OV_AND { return WVK_AND; }
+    if portable == OV_OR { return WVK_OR; }
+    if portable == OV_XOR { return WVK_XOR; }
+    if portable == OV_ADD { return WVK_ADD; }
+    return WVK_SUB;
 }
 
 /// XT38: the position of value id among the loop's instructions (-1: it
@@ -3611,6 +3715,24 @@ fn wv_match(g: &WasmGen, func: &IrFunction, npred: &Vec<i64>, head: i64, jid: i6
         }
         q = q + 1;
     }
+    // OM191: validate all buffers against the same portable plan as native.
+    // Unsupported packed lanes retain the original loop as the scalar fallback.
+    q = 0;
+    while q < p.vecs.len() {
+        var esty: i64 = wv_elem(wg_meta_ty(func, p.vecs.get(q)));
+        if esty == 0 || (p.sty != 0 && p.sty != esty) {
+            return "element Vecs with different scalar layouts";
+        }
+        p.sty = esty;
+        q = q + 1;
+    }
+    var vector_plan: OptVectorPlan = opt_vector_plan("wasm", p.sty, false);
+    if !vector_plan.hardware {
+        return vector_plan.reason;
+    }
+    p.vector_bytes = vector_plan.vector_bytes;
+    p.element_bytes = vector_plan.element_bytes;
+    p.lanes = vector_plan.lanes;
     // v128 locals: each lane value, each splat, the accumulator, then the
     // pre-scan's three
     var nv: i64 = 0;
@@ -3731,7 +3853,7 @@ fn wv_prepare(g: &mut WasmGen, name: str, func: &IrFunction) -> i64 {
                         if p.nchk > 0 {
                             red = red + ", " + int_to_str(p.nchk) + " checked (pre-scan of " + int_to_str(p.scan.len()) + " Vecs, " + int_to_str(p.ichk.len()) + " invariants)";
                         }
-                        p_eprint_str("[vectorize] " + name + ": bb" + int_to_str(head) + " vectorized: v128 (2 lanes), " + int_to_str(p.nget) + " reads, " + int_to_str(p.nset) + " writes, " + int_to_str(p.splat.len()) + " splats" + red + ", unrolled x2\n");
+                        p_eprint_str("[vectorize] " + name + ": bb" + int_to_str(head) + " vectorized: v128 (" + int_to_str(p.lanes) + " lanes), " + int_to_str(p.nget) + " reads, " + int_to_str(p.nset) + " writes, " + int_to_str(p.splat.len()) + " splats" + red + ", unrolled x2\n");
                     }
                     g.wv_plans.push(p);
                 } else if why != "-" && loud {
@@ -3877,12 +3999,12 @@ fn wv_vlocal(g: &WasmGen, p: &WvPlan, id: i64) -> i64 {
     return g.wv_vb;
 }
 
-/// XT38: the address of element i of Vec k (its buffer + i * 8) as a WASM
-/// address
-fn wv_elem_addr(g: &mut WasmGen, buf: i64, idx: i64) {
+/// XT38: the address of element i of Vec k (its buffer + i * element_bytes)
+/// as a WASM address, using the shared lane layout.
+fn wv_elem_addr(g: &mut WasmGen, buf: i64, idx: i64, element_bytes: i64) {
     wlget(g, buf);
     wlget(g, idx);
-    wi64(g, 3);
+    wi64(g, opt_vector_element_shift(element_bytes));
     w(g, 0x86);
     w(g, 0x7C);
     wwrap_a(g);
@@ -3897,9 +4019,9 @@ fn wv_body(g: &mut WasmGen, func: &IrFunction, p: &WvPlan, disp: i64) {
         var cl: i64 = p.cls.get(k);
         var iid: i64 = p.ids.get(k);
         if cl == WV_GET {
-            wv_elem_addr(g, xb + WV_NI + p.kind.get(k), xb);
+            wv_elem_addr(g, xb + WV_NI + p.kind.get(k), xb, p.element_bytes);
             wsimd(g, 0);
-            wu(g, 3);
+            wu(g, opt_memory_align_log2(p.element_bytes));
             wu(g, disp);
             wlset(g, g.wv_vb + p.vloc.get(k));
         } else if cl == WV_LANE {
@@ -3926,11 +4048,11 @@ fn wv_body(g: &mut WasmGen, func: &IrFunction, p: &WvPlan, disp: i64) {
                 OptInst::Some(sinst) => {
                     match sinst {
                         Inst::Call(_, sargs, _, _) => {
-                            wv_elem_addr(g, xb + WV_NI + p.kind.get(k), xb);
+                            wv_elem_addr(g, xb + WV_NI + p.kind.get(k), xb, p.element_bytes);
                             var lv: i64 = wv_vlocal(g, p, sargs.get(sargs.len() - 1));
                             wlget(g, lv);
                             wsimd(g, 11);
-                            wu(g, 3);
+                            wu(g, opt_memory_align_log2(p.element_bytes));
                             wu(g, disp);
                         }
                         _ => {
@@ -4033,7 +4155,7 @@ fn wv_guard(g: &mut WasmGen, func: &IrFunction, p: &WvPlan) {
     wbr_if(g, 1);
     k = 0;
     while k < p.scan.len() {
-        wv_elem_addr(g, xb + WV_NI + p.scan.get(k), xb + 6);
+        wv_elem_addr(g, xb + WV_NI + p.scan.get(k), xb + 6, p.element_bytes);
         wsimd(g, 0);
         wu(g, 3);
         wu(g, 0);
@@ -4094,7 +4216,7 @@ fn wv_emit(g: &mut WasmGen, jid: i64, func: &IrFunction) {
     // block: br_if 0 skips the vector loops
     w(g, 0x02);
     w(g, WT_VOID);
-    // i >= 0 and n >= 2
+    // i >= 0 and n >= the plan's lane count
     wv_slot_ld(g, p.islot);
     wlset(g, vi);
     wlget(g, vi);
@@ -4104,7 +4226,7 @@ fn wv_emit(g: &mut WasmGen, jid: i64, func: &IrFunction) {
     wv_inv(g, func, &p, p.bound);
     wlset(g, nv);
     wlget(g, nv);
-    wi64(g, 2);
+    wi64(g, p.lanes);
     w(g, 0x53);
     wbr_if(g, 0);
     // each Vec: 8-byte words, at least n of them; one written: not shared,
@@ -4140,9 +4262,9 @@ fn wv_emit(g: &mut WasmGen, jid: i64, func: &IrFunction) {
         wlset(g, xb + WV_NI + k);
         k = k + 1;
     }
-    // the vector loop runs while i < n - 1; none: skip it all
+    // the vector loop runs while i < n - (lanes - 1); none: skip it all
     wlget(g, nv);
-    wi64(g, 1);
+    wi64(g, p.lanes - 1);
     w(g, 0x7D);
     wlset(g, lim);
     wlget(g, vi);
@@ -4168,9 +4290,9 @@ fn wv_emit(g: &mut WasmGen, jid: i64, func: &IrFunction) {
         wsimd(g, 18);
         wlset(g, g.wv_vb + p.aloc);
     }
-    // two vectors a trip while i < n - 3, then one while i < n - 1
+    // two vectors a trip while i < n - (2 * lanes - 1), then one
     wlget(g, nv);
-    wi64(g, 3);
+    wi64(g, 2 * p.lanes - 1);
     w(g, 0x7D);
     wlset(g, lim2);
     w(g, 0x02);
@@ -4182,9 +4304,9 @@ fn wv_emit(g: &mut WasmGen, jid: i64, func: &IrFunction) {
     w(g, 0x59);
     wbr_if(g, 1);
     wv_body(g, func, &p, 0);
-    wv_body(g, func, &p, 16);
+    wv_body(g, func, &p, p.vector_bytes);
     wlget(g, vi);
-    wi64(g, 4);
+    wi64(g, 2 * p.lanes);
     w(g, 0x7C);
     wlset(g, vi);
     wbr(g, 0);
@@ -4200,7 +4322,7 @@ fn wv_emit(g: &mut WasmGen, jid: i64, func: &IrFunction) {
     wbr_if(g, 1);
     wv_body(g, func, &p, 0);
     wlget(g, vi);
-    wi64(g, 2);
+    wi64(g, p.lanes);
     w(g, 0x7C);
     wlset(g, vi);
     wbr(g, 0);
@@ -6464,39 +6586,78 @@ fn wg_gen_primitive(g: &mut WasmGen, name: str) {
         }
     } else if name == "nat_atomic_load" {
         wlget(g, 0);
-        wload(g, 8, false, 0);
+        if g_wasm_threads {
+            wwrap_a(g);
+            w(g, 0xFE);
+            wu(g, 0x11);  // i64.atomic.load
+            wu(g, 3);
+            wu(g, 0);
+        } else {
+            wload(g, 8, false, 0);
+        }
     } else if name == "nat_atomic_store" {
         wlget(g, 0);
         wwrap_a(g);
         wlget(g, 1);
-        wstore(g, 8, 0);
+        if g_wasm_threads {
+            w(g, 0xFE);
+            wu(g, 0x18);  // i64.atomic.store
+            wu(g, 3);
+            wu(g, 0);
+        } else {
+            wstore(g, 8, 0);
+        }
         wi64(g, 0);
     } else if name == "nat_atomic_add" {
-        wlget(g, 0);
-        wwrap_a(g);
-        wlget(g, 0);
-        wload(g, 8, false, 0);
-        wlget(g, 1);
-        w(g, 0x7C);
-        wstore(g, 8, 0);
-        wlget(g, 0);
-        wload(g, 8, false, 0);
-        wlget(g, 1);
-        w(g, 0x7D);
+        if g_wasm_threads {
+            wlget(g, 0);
+            wwrap_a(g);
+            wlget(g, 1);
+            w(g, 0xFE);
+            wu(g, 0x1F);  // i64.atomic.rmw.add returns the previous value
+            wu(g, 3);
+            wu(g, 0);
+        } else {
+            wlget(g, 0);
+            wwrap_a(g);
+            wlget(g, 0);
+            wload(g, 8, false, 0);
+            wlget(g, 1);
+            w(g, 0x7C);
+            wstore(g, 8, 0);
+            wlget(g, 0);
+            wload(g, 8, false, 0);
+            wlget(g, 1);
+            w(g, 0x7D);
+        }
     } else if name == "nat_atomic_cas" {
-        wlget(g, 0);
-        wload(g, 8, false, 0);
-        wlget(g, 1);
-        w(g, 0x51);
-        wif_t(g, WT_I64);
-        wlget(g, 0);
-        wwrap_a(g);
-        wlget(g, 2);
-        wstore(g, 8, 0);
-        wi64(g, 1);
-        welse(g);
-        wi64(g, 0);
-        wendif(g);
+        if g_wasm_threads {
+            wlget(g, 0);
+            wwrap_a(g);
+            wlget(g, 1);
+            wlget(g, 2);
+            w(g, 0xFE);
+            wu(g, 0x49);  // i64.atomic.rmw.cmpxchg
+            wu(g, 3);
+            wu(g, 0);
+            wlget(g, 1);
+            w(g, 0x51);   // i64.eq: loaded == expected
+            w(g, 0xAD);   // i64.extend_i32_u
+        } else {
+            wlget(g, 0);
+            wload(g, 8, false, 0);
+            wlget(g, 1);
+            w(g, 0x51);
+            wif_t(g, WT_I64);
+            wlget(g, 0);
+            wwrap_a(g);
+            wlget(g, 2);
+            wstore(g, 8, 0);
+            wi64(g, 1);
+            welse(g);
+            wi64(g, 0);
+            wendif(g);
+        }
     } else if name == "nat_ctx_swap" {
         // nat_ctx_swap(save, sp) (see "Tasks"): reached while rewinding,
         // the context it left is back: it returns. Else the running
@@ -7060,8 +7221,13 @@ fn wb_functype(out: &mut Vec<i64>, key: str) {
     wb_uleb(out, gt);
     var i: i64 = 0;
     while i < gt {
-        if str_byte_at(key, i) == 105 {
+        var tc: i64 = str_byte_at(key, i);
+        if tc == 105 || tc == 117 {
             out.push(WT_I32);
+        } else if tc == 115 {
+            out.push(WT_F32);
+        } else if tc == 100 {
+            out.push(WT_F64);
         } else {
             out.push(WT_I64);
         }
@@ -7071,8 +7237,13 @@ fn wb_functype(out: &mut Vec<i64>, key: str) {
     wb_uleb(out, nr);
     i = gt + 1;
     while i < str_len(key) {
-        if str_byte_at(key, i) == 105 {
+        var tc: i64 = str_byte_at(key, i);
+        if tc == 105 || tc == 117 {
             out.push(WT_I32);
+        } else if tc == 115 {
+            out.push(WT_F32);
+        } else if tc == 100 {
+            out.push(WT_F64);
         } else {
             out.push(WT_I64);
         }
@@ -7808,23 +7979,38 @@ fn wm_call_import_mir(g: &mut WasmGen, ix: i64) {
     var gt: i64 = str_find(sig, ">");
     // XT28: pointer arguments only (wg_wasi_ptrs): fd_write's fd and
     // counts are i32 values, not addresses to unbias
-    var ptrs: i64 = wg_wasi_ptrs(g.imp_names.get(ix));
+    var ptrs: i64 = 0;
+    if g.imp_modules.get(ix) == "wasi_snapshot_preview1" {
+        ptrs = wg_wasi_ptrs(g.imp_names.get(ix));
+    }
     var i: i64 = 0;
     while i < gt {
         wm_rget(g, wm_arg_phys(i));
-        if str_byte_at(sig, i) == 105 {
-            if (ptrs & (1 << i)) != 0 {
-                wwrap_a(g);
-            } else {
-                wwrap(g);
-            }
+        var tc: i64 = str_byte_at(sig, i);
+        if (ptrs & (1 << i)) != 0 {
+            wwrap_a(g);
+        } else if tc == 105 || tc == 117 {
+            wwrap(g);
+        } else if tc == 115 {
+            wwrap(g);
+            w(g, 0xBE);
+        } else if tc == 100 {
+            w(g, 0xBF);
         }
         i = i + 1;
     }
     wcall(g, ix);
     if gt + 1 < str_len(sig) {
-        if str_byte_at(sig, gt + 1) == 105 {
+        var rc: i64 = str_byte_at(sig, gt + 1);
+        if rc == 105 {
             wexts(g);
+        } else if rc == 117 {
+            wextu(g);
+        } else if rc == 115 {
+            w(g, 0xBC);
+            wextu(g);
+        } else if rc == 100 {
+            w(g, 0xBD);
         }
     } else {
         wi64(g, 0);
@@ -7924,6 +8110,78 @@ fn wm_copy(g: &mut WasmGen, n: i64, dr: i64, sr: i64) {
     wbr(g, 0);
     wend(g);
     wend(g);
+}
+
+/// TG16: WebAssembly SIMD opcode for a MIR vector arithmetic kind, or -1.
+/// Kept as data-producing code so the encoding can be tested without a
+/// rebuilt compiler or a JavaScript runtime.
+pub fn wasm_mir_simd_op(kind: i64) -> i64 {
+    if kind == NVK_ADD64 { return 206; }       // i64x2.add
+    if kind == NVK_SUB64 { return 209; }       // i64x2.sub
+    if kind == NVK_ADD32 { return 174; }       // i32x4.add
+    if kind == NVK_SUB32 { return 177; }       // i32x4.sub
+    if kind == NVK_MUL32 { return 181; }       // i32x4.mul
+    if kind == NVK_AND { return 78; }
+    if kind == NVK_OR { return 80; }
+    if kind == NVK_XOR { return 81; }
+    if kind == NVK_FADD64 { return 240; }
+    if kind == NVK_FSUB64 { return 241; }
+    if kind == NVK_FMUL64 { return 242; }
+    if kind == NVK_FDIV64 { return 243; }
+    if kind == NVK_FADD32 { return 228; }
+    if kind == NVK_FSUB32 { return 229; }
+    if kind == NVK_FMUL32 { return 230; }
+    if kind == NVK_FDIV32 { return 231; }
+    return 0 - 1;
+}
+
+/// One vector operation between two 16-byte scratch cells. This deliberately
+/// does not use the IR vectorizer's WvPlan: it is the MIR target's lowering.
+/// Emit one MIR instruction through the same lowering used by MIR modules.
+/// The standalone generator uses raw addresses and no surrounding function;
+/// this is an encoding/execution probe, not a replacement module writer.
+pub fn wasm_mir_simd_inst_bytes(m: MInst) -> Vec<i64> {
+    var g: WasmGen = WasmGen_new();
+    g.bias = 0;
+    var rec: NatFnRec = NatFnRec {
+        name: "simd_probe", mir: Vec::new(), nvreg: 0, base_frame: 0,
+        slots: Vec::new(), is_ct: false, sret_v: 0 - 1, sret_size: 0,
+        secret: false
+    };
+    var module: IrModule = IrModule_new();
+    wm_emit_inst(&mut g, &rec, m, &module);
+    return g.b;
+}
+
+pub fn wasm_mir_simd_binop_bytes(kind: i64, dst: i64, src: i64) -> Vec<i64> {
+    var m: MInst = MInst {
+        op: MO_VBIN, r0: 0, r1: 0, r2: 0,
+        i0: kind, i1: 16, i2: ((dst - 128) / 32) | (((src - 128) / 32) << 4)
+    };
+    return wasm_mir_simd_inst_bytes(m);
+}
+
+fn wm_vaddr(g: &mut WasmGen, r: i64) {
+    wm_rget(g, r);
+    wwrap_a(g);
+}
+
+fn wm_vscratch_addr(g: &mut WasmGen, off: i64) {
+    wi64(g, off);
+    wwrap_a(g);
+}
+
+fn wm_vscratch_load(g: &mut WasmGen, off: i64) {
+    wm_vscratch_addr(g, off);
+    wsimd(g, 0);
+    wu(g, 0);
+    wu(g, 0);
+}
+
+fn wm_vstore(g: &mut WasmGen) {
+    wsimd(g, 11);
+    wu(g, 0);
+    wu(g, 0);
 }
 
 fn wm_binop(g: &mut WasmGen, m: MInst, opcode: i64) {
@@ -8497,28 +8755,169 @@ fn wm_emit_inst(g: &mut WasmGen, rec: &NatFnRec, m: MInst, module: &IrModule) {
         return;
     }
     if op == MO_VLD || op == MO_VST {
-        // WASM has no vector registers in this backend yet. Vector values live
-        // only inside one memory primitive with no call between load and store,
-        // so the 128 bytes after the main context record are enough scratch.
+        // MIR vector registers are represented by cells in the module's
+        // 256-byte main record. Unlike the old byte-copy stub, the cells are
+        // read and written by real v128 memory operations and MO_VBIN below
+        // performs the corresponding lane arithmetic.
         var vw: i64 = m.i1;
         var voff: i64 = g.main_rec + 128 + m.i2 * 32;
         var vo: i64 = 0;
         while vo < vw {
             if op == MO_VLD {
-                wi64(g, voff + vo);
-                wwrap_a(g);
-                wm_rget(g, m.r1);
-                wload(g, 1, false, m.i0 + vo);
-                wstore(g, 1, 0);
+                wm_vscratch_addr(g, voff + vo);
+                wm_vaddr(g, m.r1);
+                wsimd(g, 0);
+                wu(g, 0);
+                wu(g, m.i0 + vo);
+                wm_vstore(g);
             } else {
-                wm_rget(g, m.r0);
-                wwrap_a(g);
-                wi64(g, voff + vo);
-                wload(g, 1, false, 0);
-                wstore(g, 1, m.i0 + vo);
+                wm_vaddr(g, m.r0);
+                wm_vscratch_load(g, voff + vo);
+                wsimd(g, 11);
+                wu(g, 0);
+                wu(g, m.i0 + vo);
             }
-            vo = vo + 1;
+            vo = vo + 16;
         }
+        return;
+    }
+    if op == MO_VBIN {
+        var vd: i64 = m.i2 & 15;
+        var vb: i64 = (m.i2 >> 4) & 15;
+        var vk: i64 = wasm_mir_simd_op(m.i0);
+        if vk < 0 || (m.i1 != 16 && m.i1 != 32) {
+            wm_badop(g, rec, op);
+            return;
+        }
+        var vbo: i64 = 0;
+        while vbo < m.i1 {
+            var vdo: i64 = g.main_rec + 128 + vd * 32 + vbo;
+            wm_vscratch_addr(g, vdo);
+            wm_vscratch_load(g, vdo);
+            wm_vscratch_load(g, g.main_rec + 128 + vb * 32 + vbo);
+            wsimd(g, vk);
+            wm_vstore(g);
+            vbo = vbo + 16;
+        }
+        return;
+    }
+    if op == MO_VSPLAT {
+        if (m.i1 != 16 && m.i1 != 32) || (m.i0 != 4 && m.i0 != 0 && m.i0 != 8) {
+            wm_badop(g, rec, op);
+            return;
+        }
+        var vs: i64 = 0;
+        while vs < m.i1 {
+            wm_vscratch_addr(g, g.main_rec + 128 + m.i2 * 32 + vs);
+            wm_rget(g, m.r1);
+            if m.i0 == 4 {
+                wwrap(g);
+                wsimd(g, 34);       // i32x4.splat (also f32 bit patterns)
+            } else {
+                wsimd(g, 32);       // i64x2.splat (also f64 bit patterns)
+            }
+            wm_vstore(g);
+            vs = vs + 16;
+        }
+        return;
+    }
+    if op == MO_VLANE {
+        // The MIR operation exposes a 64-bit lane. A 32-byte vector has no
+        // single 64-bit-lane interpretation on WASM, so reject it explicitly.
+        if m.i1 != 16 || m.i0 < 0 || m.i0 > 1 {
+            wm_badop(g, rec, op);
+            return;
+        }
+        wm_vscratch_load(g, g.main_rec + 128 + (m.i2 & 15) * 32);
+        wsimd(g, 29);               // i64x2.extract_lane
+        wu(g, m.i0);
+        wm_rset(g, m.r0);
+        return;
+    }
+    if op == MO_VZMASK {
+        // Zero each result lane whose divisor is +0 or -0, preserving NaNs
+        // and every nonzero lane. v128.bitselect avoids a scalar lane copy.
+        var za: i64 = m.i2 & 15;
+        var zb: i64 = (m.i2 >> 4) & 15;
+        if m.i1 != 16 && m.i1 != 32 {
+            wm_badop(g, rec, op);
+            return;
+        }
+        var zo: i64 = 0;
+        while zo < m.i1 {
+            var zd: i64 = g.main_rec + 128 + za * 32 + zo;
+            var zsrc: i64 = g.main_rec + 128 + zb * 32 + zo;
+            wm_vscratch_addr(g, zd);
+            wsimd(g, 12);           // bitselect's zero result (mask true)
+            var zi: i64 = 0;
+            while zi < 16 {
+                w(g, 0);
+                zi = zi + 1;
+            }
+            wm_vscratch_load(g, zd); // original lane (mask false)
+            wm_vscratch_load(g, zsrc);
+            wsimd(g, 12);           // compare each divisor lane with zero
+            zi = 0;
+            while zi < 16 {
+                w(g, 0);
+                zi = zi + 1;
+            }
+            // MIR defines VZMASK over 64-bit float lanes at both widths;
+            // a 32-byte value is four f64 lanes, not eight f32 lanes.
+            wsimd(g, 71);           // f64x2.eq
+            wsimd(g, 82);           // v128.bitselect
+            wm_vstore(g);
+            zo = zo + 16;
+        }
+        return;
+    }
+    if op == MO_VBTEST {
+        // Byte tests operate on each 16-byte half. Equality masks make both
+        // "any byte equal" and "any zero byte" exact, without scalar copies.
+        var ta: i64 = m.i2 & 15;
+        var tb: i64 = (m.i2 >> 4) & 15;
+        if m.i1 != 16 && m.i1 != 32 || m.i0 < 0 || m.i0 > 2 {
+            wm_badop(g, rec, op);
+            return;
+        }
+        var to: i64 = 0;
+        while to < m.i1 {
+            wm_vscratch_load(g, g.main_rec + 128 + ta * 32 + to);
+            if m.i0 == 2 {
+                wsimd(g, 12);
+                var tz: i64 = 0;
+                while tz < 16 {
+                    w(g, 0);
+                    tz = tz + 1;
+                }
+            } else {
+                wm_vscratch_load(g, g.main_rec + 128 + tb * 32 + to);
+            }
+            wsimd(g, 35);           // i8x16.eq
+            if m.i0 == 0 {
+                wsimd(g, 99);       // i8x16.all_true
+            } else {
+                wsimd(g, 100);      // i8x16.bitmask
+                w(g, 0x41);         // i32.const 0
+                w(g, 0);
+                w(g, 0x46);         // i32.ne
+            }
+            wextu(g);
+            if to == 0 {
+                wlset(g, g.t0);
+            } else {
+                wlget(g, g.t0);
+                if m.i0 == 0 {
+                    w(g, 0x83);     // i64.and
+                } else {
+                    w(g, 0x84);     // i64.or
+                }
+                wlset(g, g.t0);
+            }
+            to = to + 16;
+        }
+        wlget(g, g.t0);
+        wm_rset(g, m.r0);
         return;
     }
     if op == MO_VEND {
@@ -9047,6 +9446,54 @@ fn wm_gen_function(g: &mut WasmGen, name: str, module: &IrModule) {
 
 // ─── Public entry points ───────────────────────────────────────────────
 
+/// XT36: a typed JS-facing adapter around an internal all-i64 function.
+/// The wrapper has no __env parameter; it supplies null __env itself.
+fn wg_gen_js_wrapper(g: &mut WasmGen, sig: str, target: i64) {
+    g.b = Vec::new();
+    wu(g, 0);  // no extra locals
+    wi64(g, 0);
+    var gt: i64 = str_find(sig, ">");
+    var i: i64 = 0;
+    while i < gt {
+        wlget(g, i);
+        var tc: i64 = str_byte_at(sig, i);
+        if tc == 105 {
+            w(g, 0xAC);  // i64.extend_i32_s
+        } else if tc == 117 {
+            w(g, 0xAD);  // i64.extend_i32_u
+        } else if tc == 115 {
+            w(g, 0xBC);  // i32.reinterpret_f32
+            w(g, 0xAD);
+        } else if tc == 100 {
+            w(g, 0xBD);  // i64.reinterpret_f64
+        }
+        i = i + 1;
+    }
+    wcall(g, target);
+    if gt + 1 < str_len(sig) {
+        var rc: i64 = str_byte_at(sig, gt + 1);
+        if rc == 105 || rc == 117 {
+            wwrap(g);
+        } else if rc == 115 {
+            wwrap(g);
+            w(g, 0xBE);  // f32.reinterpret_i32
+        } else if rc == 100 {
+            w(g, 0xBF);  // f64.reinterpret_i64
+        }
+    } else {
+        w(g, 0x1A);  // drop the internal void function's zero
+    }
+    wend(g);
+}
+
+/// Encode one public JavaScript adapter body. Kept separate from module
+/// generation so the ABI conversions can be checked without a compiler build.
+pub fn wasm_js_adapter_body(sig: str, target: i64) -> Vec<i64> {
+    var g: WasmGen = WasmGen_new();
+    wg_gen_js_wrapper(&mut g, sig, target);
+    return g.b;
+}
+
 /// A WASI module from an IR module that has the Linux runtime and its
 /// WASI layer (stdlib/linux_runtime/wasi.fd) merged in.
 pub fn wasm_generate(module: IrModule) -> ResultBytes {
@@ -9088,14 +9535,26 @@ pub fn wasm_generate(module: IrModule) -> ResultBytes {
             var wname: str = str_slice(ext.c_name, 5, str_len(ext.c_name));
             var sig: str = wg_wasi_sig(wname);
             if sig != "" {
+                g.imp_modules.push("wasi_snapshot_preview1");
                 g.imp_names.push(wname);
                 g.imp_sigs.push(sig);
                 HashMap_insert(g.imp_index, ext.c_name, g.imp_names.len());
             }
         }
+        if g_wasm_browser && ext.abi == "js" && !HashMap_contains(g.imp_index, ext.c_name) {
+            var jsig: str = wg_js_sig(ext);
+            if jsig == "!" {
+                return ResultBytes::Err(c_vec1("wasm browser: extern \"js\" " + ext.pledge_name + " uses an unsupported parameter or result type"));
+            }
+            g.imp_modules.push("fides");
+            g.imp_names.push(ext.c_name);
+            g.imp_sigs.push(jsig);
+            HashMap_insert(g.imp_index, ext.c_name, g.imp_names.len());
+        }
         ei = ei + 1;
     }
     if !HashMap_contains(g.imp_index, "wasi_proc_exit") {
+        g.imp_modules.push("wasi_snapshot_preview1");
         g.imp_names.push("proc_exit");
         g.imp_sigs.push("i>");
         HashMap_insert(g.imp_index, "wasi_proc_exit", g.imp_names.len());
@@ -9148,6 +9607,37 @@ pub fn wasm_generate(module: IrModule) -> ResultBytes {
     while nfi < g.named_fns.len() {
         wg_table_ref(&mut g, g.named_fns.get(nfi));
         nfi = nfi + 1;
+    }
+    // XT36: root every plain @export function before the worklist drains.
+    // JS adapters are appended after their internal targets are compiled.
+    var js_exports: Vec<str> = Vec::new();
+    var js_export_sigs: Vec<str> = Vec::new();
+    var js_export_targets: Vec<i64> = Vec::new();
+    var js_export_indices: Vec<i64> = Vec::new();
+    var js_seen: i64 = HashMap_new();
+    if g_wasm_browser {
+        var asked: Vec<str> = str_split(g_ir_exports, ",");
+        var ai: i64 = 0;
+        while ai < asked.len() {
+            var an: str = asked.get(ai);
+            if str_len(an) > 0 && !str_contains(an, "=") && wg_has_fn(&g, an) && !HashMap_contains(js_seen, an) {
+                HashMap_insert(js_seen, an, 1);
+                match IrModule_get_function(&module, an) {
+                    OptIrFunction::Some(afunc) => {
+                        var asig: str = wg_export_sig(&afunc);
+                        if asig == "!" {
+                            return ResultBytes::Err(c_vec1("wasm browser: @export " + an + " uses an unsupported JavaScript parameter or result type"));
+                        }
+                        js_exports.push(an);
+                        js_export_sigs.push(asig);
+                        js_export_targets.push(wg_fn_ref(&mut g, an));
+                    }
+                    OptIrFunction::None => {
+                    }
+                }
+            }
+            ai = ai + 1;
+        }
     }
     // Compile what _start reaches, as calls are met. XT39: nat_clone_thread
     // is written last (its place in the code kept), when every function
@@ -9222,6 +9712,21 @@ pub fn wasm_generate(module: IrModule) -> ResultBytes {
         }
         code = spliced;
     }
+    if g_wasm_browser {
+        var jwi: i64 = 0;
+        while jwi < js_exports.len() {
+            var jw_sig: str = js_export_sigs.get(jwi);
+            var jw_type: i64 = wg_type(&mut g, jw_sig);
+            var jw_index: i64 = g.n_imports + g.def_types.len();
+            g.def_types.push(jw_type);
+            js_export_indices.push(jw_index);
+            wg_gen_js_wrapper(&mut g, jw_sig, js_export_targets.get(jwi));
+            wb_uleb(&mut code, g.b.len());
+            wb_append(&mut code, &g.b);
+            nbodies = nbodies + 1;
+            jwi = jwi + 1;
+        }
+    }
     if g.mir_bad.len() > 0 {
         return ResultBytes::Err(c_vec1("wasm MIR backend: unsupported machine operations: " + str_join(g.mir_bad, ", ")));
     }
@@ -9258,7 +9763,7 @@ pub fn wasm_generate(module: IrModule) -> ResultBytes {
     wb_uleb(&mut sec, g.n_imports);
     ii = 0;
     while ii < g.n_imports {
-        wb_name(&mut sec, "wasi_snapshot_preview1");
+        wb_name(&mut sec, g.imp_modules.get(ii));
         wb_name(&mut sec, g.imp_names.get(ii));
         sec.push(0x00);
         wb_uleb(&mut sec, imp_types.get(ii));
@@ -9286,8 +9791,14 @@ pub fn wasm_generate(module: IrModule) -> ResultBytes {
     var pages: i64 = (data_end + 65535) / 65536 + 1;
     sec = Vec::new();
     wb_uleb(&mut sec, 1);
-    sec.push(0x00);
-    wb_uleb(&mut sec, pages);
+    if g_wasm_threads {
+        sec.push(0x03);  // shared limits require an explicit maximum
+        wb_uleb(&mut sec, pages);
+        wb_uleb(&mut sec, 16384);  // 1 GiB virtual reservation
+    } else {
+        sec.push(0x00);
+        wb_uleb(&mut sec, pages);
+    }
     wb_section(&mut m, SEC_MEMORY, &sec);
     // Globals: 0 the stack pointer, 1 the thread block, 2 the named
     // functions' table, 3 the panic-trace table; stack switching's 4 the
@@ -9307,13 +9818,20 @@ pub fn wasm_generate(module: IrModule) -> ResultBytes {
     wb_section(&mut m, SEC_GLOBAL, &sec);
     // Exports
     sec = Vec::new();
-    wb_uleb(&mut sec, 2);
+    wb_uleb(&mut sec, 2 + js_export_indices.len());
     wb_name(&mut sec, "memory");
     sec.push(0x02);
     wb_uleb(&mut sec, 0);
     wb_name(&mut sec, "_start");
     sec.push(0x00);
     wb_uleb(&mut sec, g.n_imports);
+    var jei: i64 = 0;
+    while jei < js_export_indices.len() {
+        wb_name(&mut sec, js_exports.get(jei));
+        sec.push(0x00);
+        wb_uleb(&mut sec, js_export_indices.get(jei));
+        jei = jei + 1;
+    }
     wb_section(&mut m, SEC_EXPORT, &sec);
     // Elements: the table from index 1
     if g.table.len() > 0 {
@@ -9359,6 +9877,11 @@ pub fn wasm_generate(module: IrModule) -> ResultBytes {
         qi = 0;
         while qi < g.queue.len() {
             fnames.push(g.queue.get(qi));
+            qi = qi + 1;
+        }
+        qi = 0;
+        while qi < js_exports.len() {
+            fnames.push(js_exports.get(qi) + "__js_export");
             qi = qi + 1;
         }
         wb_name_section(&mut m, &fnames);

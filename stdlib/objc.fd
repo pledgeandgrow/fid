@@ -58,6 +58,8 @@ extern "C" link "objc" {
     fn objc_registerClassPair as objc_c_register_class_pair(cls: i64) -> void;
     fn objc_disposeClassPair as objc_c_dispose_class_pair(cls: i64) -> void;
     fn class_addMethod as objc_c_class_add_method(cls: i64, sel: i64, imp: fn(i64, i64, i64) -> i64, types: str) -> i64;
+    // XT83: the same C entry point with its actual four-word IMP ABI.
+    fn class_addMethod as objc_c_class_add_method4(cls: i64, sel: i64, imp: i64, types: str) -> i64;
     fn class_addProtocol as objc_c_class_add_protocol(cls: i64, proto: i64) -> i64;
     fn class_addIvar as objc_c_class_add_ivar(cls: i64, name: str, size: i64, log2_align: i64, types: str) -> i64;
     fn class_getName as objc_c_class_get_name(cls: i64) -> i64;
@@ -516,6 +518,8 @@ pub struct ObjcRuntime {
     pub register_class: fn(i64) -> void,
     pub get_protocol: fn(str) -> i64,
     pub add_protocol: fn(i64, i64) -> i64,
+    // XT83: class, selector, raw four-word C IMP address, method types.
+    pub add_method: fn(i64, i64, i64, str) -> i64,
 }
 
 fn objc_rt_get_class(name: str) -> i64 {
@@ -590,10 +594,28 @@ fn objc_rt_add_protocol(cls: i64, proto: i64) -> i64 {
     return r;
 }
 
+fn objc_rt_add_method(cls: i64, sel: i64, imp: i64, types: str) -> i64 {
+    var r: i64 = 0;
+    // SAFETY: cls is unregistered and imp is the address of a capture-less
+    // function with exactly the ABI described by types.
+    unsafe {
+        r = objc_c_class_add_method4(cls, sel, imp, types);
+    }
+    return r;
+}
+
+/// Add a four-word Objective-C method before objc_class_end. `imp` is the
+/// raw address of a named function (for example, `my_launch_imp as i64`).
+pub fn objc_add_method4(rt: &ObjcRuntime, cls: i64, sel_name: str, imp: i64, types: str) -> i64 {
+    val selfn: fn(str) -> i64 = rt.sel;
+    val add: fn(i64, i64, i64, str) -> i64 = rt.add_method;
+    return add(cls, selfn(sel_name), imp, types);
+}
+
 /// The runtime of the device: libobjc.
 pub fn objc_runtime_native() -> ObjcRuntime {
     return ObjcRuntime {
-        get_class: objc_rt_get_class, sel: objc_rt_sel, send: objc_rt_send, allocate_class: objc_rt_allocate, register_class: objc_rt_register, get_protocol: objc_rt_protocol, add_protocol: objc_rt_add_protocol,
+        get_class: objc_rt_get_class, sel: objc_rt_sel, send: objc_rt_send, allocate_class: objc_rt_allocate, register_class: objc_rt_register, get_protocol: objc_rt_protocol, add_protocol: objc_rt_add_protocol, add_method: objc_rt_add_method,
     };
 }
 

@@ -48,6 +48,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
 create relative directory ok
 create relative file ok
 stat relative file ok
+reject unsupported stat flags ok
 rename relative file ok
 remove relative file ok
 directories removed ok'

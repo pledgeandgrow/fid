@@ -62,7 +62,6 @@ if [ "$pages" -le "$modules" ]; then
   exit 1
 fi
 echo "stdlib-docs: $(cat "$OUT/doc.log")"
-[ "$MODE" = gen ] && [ -z "${ZIP:-}" ] && { echo "stdlib-docs: $pages pages in $OUT/md"; exit 0; }
 
 if [ "$MODE" = check ]; then
   bad=0
@@ -89,18 +88,21 @@ if [ "$MODE" = check ]; then
   exit "$bad"
 fi
 
-mkdir -p docs/stdlib
-cp "$OUT/md"/*.md docs/stdlib/
-for f in docs/stdlib/*.md; do
-  b="$(basename "$f")"
-  [ "$b" = README.md ] && continue
-  [ -f "$OUT/md/$b" ] || echo "  note: docs/stdlib/$b documents no current module (remove it by hand)"
-done
-echo "stdlib-docs: wrote $pages pages to docs/stdlib/"
+if [ "$MODE" != gen ]; then
+  mkdir -p docs/stdlib
+  cp "$OUT/md"/*.md docs/stdlib/
+  for f in docs/stdlib/*.md; do
+    b="$(basename "$f")"
+    [ "$b" = README.md ] && continue
+    [ -f "$OUT/md/$b" ] || echo "  note: docs/stdlib/$b documents no current module (remove it by hand)"
+  done
+  echo "stdlib-docs: wrote $pages pages to docs/stdlib/"
+fi
 
 if [ "$ZIP" = 1 ]; then
   mkdir -p build
   if command -v zip > /dev/null; then
+    rm -f build/fides-stdlib-docs.zip
     (cd "$OUT/md" && zip -q -r "$ROOT/build/fides-stdlib-docs.zip" .)
     echo "stdlib-docs: build/fides-stdlib-docs.zip"
   else

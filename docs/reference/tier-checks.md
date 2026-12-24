@@ -23,8 +23,11 @@ passes on every commit:
   (`scripts/bin-target-check.py`); on macOS also a well-formed, signed
   Mach-O (`tools/macho_check.fd`).
 
-CI: `.github/workflows/tier1.yml`, one job per platform (windows-latest,
-ubuntu-latest, ubuntu-24.04-arm, macos-15), on every push and pull request.
+CI: `.github/workflows/main.yml`, one job per platform (windows-latest,
+ubuntu-latest, ubuntu-24.04-arm, macos-15), on every push and pull request:
+`windows-core`, `windows-native`, `linux-tier1`, `linux-native`,
+`linux-arm64`, `macos-arm64-c`, `macos-arm64-native`. `macos-native.yml`
+runs the macOS native jobs on push and pull request as well.
 
 From one Windows machine (`PLATFORM=` names another platform than the host):
 

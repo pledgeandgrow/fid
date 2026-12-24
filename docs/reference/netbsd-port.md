@@ -5,13 +5,18 @@
 > [target-roadmap.md](../roadmap/target-roadmap.md) entries XT59 (runtime and
 > compiler integration), XT60 (threads) and XT61 (sockets and kqueue).
 
-As of Dec 4, 2026, `stdlib/linux_runtime/netbsd.fd` was written but had not
-been built or run. Nothing selected it: the compiler-side work in nat_ir.fd,
-nat_obj.fd, main.fd and compiler.fd remained unwritten. This note records the
-proposed implementation, modelled on FreeBSD (XT43–XT52). Line numbers are as
-of Dec 4 and drift; function names are the stable reference. Constants and
-kernel behaviour marked for checking must be verified against NetBSD 10 before
-implementation or claims of support.
+As of Dec 24, 2026, the compiler-side integration in `nat_ir.fd`,
+`nat_obj.fd`, `main.fd` and `compiler.fd` has been written alongside the Dec 4
+`stdlib/linux_runtime/netbsd.fd` runtime. It has **not been rebuilt, emitted,
+type-checked as an integrated target, or run on NetBSD**. The pinned
+`release/fid.exe` predates this integration, so source-structure checks are
+not compile validation. NetBSD remains unsupported pending a current-compiler
+build and the VM validation in section 9.
+
+The system calls, flags, `kevent`, sysctl constants, ucontext offsets and
+signal-trampoline register conventions identified as checked below were
+compared with NetBSD 10 sources on Dec 24. This note records the implementation
+and its evidence, modelled on FreeBSD (XT43–XT52); it is not a support claim.
 
 ## 1. What netbsd.fd provides and expects
 
@@ -45,10 +50,14 @@ Expected (machine-code primitives nat_ir.fd must emit on NetBSD):
   `rsp + 8` (above the return-address slot; NetBSD amd64 syscall.c copies
   arguments past the sixth from `tf_rsp + 8`). Error: carry flag, errno
   in rax. Second result in rdx (fork, getpid, pipe).
-- aarch64: `svc #0`; number in **x17** (libc's SYS.h: `mov x17, #SYS_x;
-  svc #0`), not x8 as Linux and FreeBSD; arguments x0-x7. Error: carry
-  (C flag), errno in x0 (`b.cs` to cerror). Second result in x1.
-  To check in the VM: that the kernel reads x17 (not the svc immediate).
+- aarch64: this primitive deliberately uses the kernel's **indirect-syscall
+  convention**: `svc #0`; number in **x17**, not x8 as Linux and FreeBSD;
+  arguments x0-x7. `sys/arch/aarch64/aarch64/syscall.c` defines
+  `SYSCALL_INDIRECT_CODE_REG 17` and reads x17 for an indirect `svc #0`.
+  NetBSD libc's `SYS.h` commonly encodes the syscall number in the `svc`
+  immediate instead; that does not invalidate this primitive's convention.
+  Error: carry (C flag), errno in x0 (`b.cs` to cerror). Second result in x1.
+  Runtime execution is still required.
 
 Only `mmap` needs the seventh argument (`mmap(addr, len, prot, flags, fd,
 PAD, pos)`: NetBSD still has the PAD word, so `pos` is the seventh).
@@ -69,7 +78,7 @@ PAD, pos)`: NetBSD still has the PAD word, so `pos` is the seventh).
   svc #0; b.lo ok; neg x0, x0; ok: ret` (nat_fbsd_sc ~34081, with x17
   in place of x8 and seven moves in place of six).
 
-## 3. nat_ir.fd integration plan
+## 3. nat_ir.fd integration (written Dec 24, not built or run)
 
 1. `fn ng_nbsd(g) -> bool { return !g.win && !g.mac && g_nat_elf_os ==
    "netbsd"; }` beside `ng_fbsd` (~27784).
@@ -109,9 +118,10 @@ PAD, pos)`: NetBSD still has the PAD word, so `pos` is the seventh).
      kernel trampoline for native programs: without it a handler cannot
      be installed (EINVAL).
 4. AArch64, in `ng_gen_primitives` (~33981):
-   - Entry (~34021): FreeBSD takes the start block from x0; NetBSD: sp on
-     argc as Linux (to check: if the kernel hands it in x0 instead, do as
-     FreeBSD). Exit (~34041): `mov x17, #1` (SYS_exit in x17), not x8.
+   - Entry (~34021): FreeBSD takes the start block from x0; NetBSD uses sp on
+     argc as Linux (source-inspected, still to be exercised in a VM). Exit
+     (~34041): `mov x17, #1` (the primitive's indirect-syscall convention),
+     not x8.
    - `nat_syscall` (~34077): `if ng_a64(g) && ng_nbsd(g)`:
      `ng_mac_forward(g, "pe_nbsd_syscall", 7, 3)`, then `nat_nbsd_sc`
      (section 2).
@@ -121,13 +131,16 @@ PAD, pos)`: NetBSD still has the PAD word, so `pos` is the seventh).
      the kernel enters it with x0 = the start block, sp = stack_top,
      tpidr_el0 = the TLS base.
    - `nat_tls_set` (~34588: `msr tpidr_el0, x0`): use
-     `_lwp_setprivate(x0)` (x17 = 317) on NetBSD, so the kernel's
-     l_private (what it restores on a context switch and gives new
-     LWPs) agrees. To check: plain `msr` may be enough.
+     `_lwp_setprivate(x0 + 48)` (x17 = 317) on NetBSD, so the kernel's
+     l_private (what it restores on a context switch and gives new LWPs)
+     agrees with the runtime's variant-I layout. `pe_nb_clone` likewise puts
+     `tls + 48` in the new ucontext's TPIDR register. The `tp + 16` load then
+     reads the block self-pointer at `tls + 64`. Runtime execution is needed.
    - `nat_sig_restorer` (~34705, now 0 for every non-mac target): on
      NetBSD the trampoline `mov x0, x28; mov x17, #308; svc #0; mov x0,
-     #-1; mov x17, #1; svc #0; brk` (the kernel's sendsig puts the
-     ucontext's address in x28 and the trampoline in lr — to check).
+     #-1; mov x17, #1; svc #0; brk`. NetBSD 10's AArch64
+     `__sigtramp2.S` confirms that the kernel leaves the ucontext in x28;
+     signal delivery still requires a VM test.
 5. `ng_sig_fn` (~8159): `if ng_nbsd(g) && ng_has_fn(g,
    "pe_nbsd_on_signal") { return "pe_nbsd_on_signal"; }`.
 6. The merge check (~36129, FreeBSD's): a NetBSD image without
@@ -170,10 +183,11 @@ on amd64 and aarch64 since NetBSD 8, to be checked on 10): a mapping
 cannot be both writable and executable. The machine layer's image is one
 RWX PT_LOAD unless code and data are split (`dsplit > 0` in
 `nat_elf_img`, nat_obj.fd ~548; FID_NAT_OFF=wxsplit makes one segment).
-So: emit the PaX note with PAX_NOMPROTECT (0x02) when `dsplit <= 0` (as
-OpenBSD gets PT_OPENBSD_WXNEEDED there, ~549-551), and it does no harm to
-emit it always. Not needed: `.note.netbsd.march` (MIPS and 32-bit ARM
-only) and `.note.netbsd.mcmodel` (SPARC64).
+An invalid positive dsplit also falls back to one RWX segment. The Dec 24
+writer therefore emits PAX_NOMPROTECT (0x02) unconditionally; it is harmless
+when the final image has separate mappings and covers every RWX fallback.
+Not needed: `.note.netbsd.march` (MIPS and 32-bit ARM only) and
+`.note.netbsd.mcmodel` (SPARC64).
 
 Changes in nat_obj.fd (~75-150, FreeBSD's lines in brackets):
 
@@ -256,37 +270,51 @@ Changes in nat_obj.fd (~75-150, FreeBSD's lines in brackets):
   mode 24). dirent: the name at 13 (FreeBSD 24), so a Linux record can be
   longer than the NetBSD one: getdents reads two thirds of the buffer.
 
-## 8. Numbers to check against the NetBSD 10 sources before the first run
+## 8. Source checks and remaining questions
 
-Marked `(?)` in netbsd.fd. From sys/kern/syscalls.master: sched_yield
-350; pipe2 453, paccept 456, renameat 458, mkdirat 461, fstatat 466,
-openat 468, unlinkat 471 (the *at block of NetBSD 6/7); ___lwp_park60
-478; __kevent50 435 and whether NetBSD 10 moved struct kevent to a new
-number with `ext[4]` (then use that number and its larger struct). Also
-the ones believed sure (each worth one look): 197 mmap with PAD, 199
-lseek with PAD, 202 __sysctl, 281 __sigaltstack14, 293 __sigprocmask14,
-307 getcontext, 308 setcontext, 309-321 _lwp_*, 340
-__sigaction_sigtramp, 344 kqueue, 390 __getdents30, 394 __socket30, 425
-__setitimer50, 427 __clock_gettime50, 430 __nanosleep50, 437 __pollts50,
-440 __fstat50, 449 __wait450.
+Checked against the NetBSD 10 `netbsd-10` branch on Dec 24:
 
-Headers: `_UC_TLSBASE` 0x00080000 (amd64 and aarch64 mcontext.h); the
-aarch64 ucontext layout (uc_mcontext at 64, __gregs[35] with SP 31, PC
-32, SPSR 33, TPIDR 34); amd64 (uc_mcontext at 56, __gregs[26]: RDI 0,
-RBP 12, RIP 21, RSP 24; _mc_tlsbase at 264); MADV_FREE 6; F_DUPFD_CLOEXEC
-12; O_DIRECTORY 0x200000, O_CLOEXEC 0x400000, O_DSYNC 0x10000, O_DIRECT
-0x80000; SO_SNDTIMEO 0x100b, SO_RCVTIMEO 0x100c; HW_NCPUONLINE 16;
-VM_UVMEXP2 5 and `free` at 32 in struct uvmexp_sysctl; WCONTINUED 0x10;
-CLOCK_MONOTONIC 3, CLOCK_THREAD_CPUTIME_ID 0x20000000,
-CLOCK_PROCESS_CPUTIME_ID 0x40000000; errno 85-98 (EILSEQ 85 ..
-ENOTRECOVERABLE 98).
+- `sys/kern/syscalls.master`: 197 mmap with PAD, 199 lseek with PAD, 202
+  __sysctl, 281 __sigaltstack14, 293 __sigprocmask14, 307 getcontext, 308
+  setcontext, 309–321 _lwp_*, 340 __sigaction_sigtramp, 344 kqueue, 350
+  sched_yield, 390 __getdents30, 394 __socket30, 425 __setitimer50, 427
+  __clock_gettime50, 430 __nanosleep50, 435 __kevent50, 437 __pollts50,
+  440 __fstat50, 449 __wait450, 453 pipe2, 456 paccept, 458 renameat,
+  461 mkdirat, 466 fstatat, 468 openat, 471 unlinkat and 478
+  ___lwp_park60. NetBSD 10 still uses `__kevent50` at 435.
+- `sys/sys/event.h`: 40-byte `struct kevent` (`ident` 0, `filter` 8,
+  `flags` 12, `fflags` 16, `data` 24, `udata` 32), EVFILT_READ 0,
+  EVFILT_WRITE 1, EV_ADD 1, EV_DELETE 2, EV_ERROR 0x4000 and EV_EOF
+  0x8000. There is no `ext[4]` member or replacement `__kevent100` call.
+- `sys/sys/mman.h`: MADV_FREE 6. `sys/sys/fcntl.h`: F_DUPFD_CLOEXEC 12,
+  O_DIRECTORY 0x200000, O_CLOEXEC 0x400000, O_DSYNC 0x10000 and
+  O_DIRECT 0x80000.
+- `sys/sys/sysctl.h`: KERN_ARND 81, HW_PHYSMEM64 13 and HW_NCPUONLINE 16;
+  `sys/uvm/uvm_param.h`: VM_UVMEXP2 5.
+- amd64 and AArch64 `_UC_TLSBASE` 0x00080000; amd64 uc_mcontext 56,
+  tlsbase 264 and the listed general-register indices; AArch64
+  uc_mcontext 64, 35 gregs, SP 31, PC 32, SPSR 33 and TPIDR 34.
+- amd64 and AArch64 `__sigtramp2.S`: the ucontext arrives in r15 and x28
+  respectively. AArch64 `syscall.c` confirms the indirect `svc #0` / x17
+  convention used by `nat_nbsd_sc`.
 
-Behaviour: the aarch64 number register (x17); the aarch64 entry
-(argc at sp); the signal trampolines' registers (r15 on amd64, x28 on
-aarch64); whether `_lwp_create` copies the lid out before the LWP runs
-(netbsd.fd waits for it either way); PaX MPROTECT's default.
+Still unverified or requiring runtime evidence:
 
-## 9. Validation (once sections 3-6 exist)
+- `struct uvmexp_sysctl`'s `free` offset 32; SO_SNDTIMEO 0x100b and
+  SO_RCVTIMEO 0x100c; WCONTINUED 0x10; CLOCK_MONOTONIC 3,
+  CLOCK_THREAD_CPUTIME_ID 0x20000000 and CLOCK_PROCESS_CPUTIME_ID
+  0x40000000; errno 85–98 (EILSEQ 85 .. ENOTRECOVERABLE 98).
+- Actual entry state, syscall results, LWP creation/park/unpark/wait, TLS
+  across context switches, signal delivery and profiler offsets. The
+  `_lwp_create` lid copyout race is handled by waiting for a nonzero word,
+  but still needs a stress test. PaX MPROTECT's effective policy needs a
+  NetBSD 10 VM check. None of these is settled by source assertions.
+
+## 9. Validation still required
+
+`tests/nattools/xt_netbsd_check.sh` is a source-structure and constant check
+only. It does not compile the new integration. After building a current `fid`
+without a full bootstrap, run these focused emits with `FID_VERIFY=1`:
 
 ```
 fid emit tests/bootstrap/hello.fd --target x86_64-netbsd -o hello

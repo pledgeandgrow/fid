@@ -1,0 +1,84 @@
+// XT35-XT37: current wasm.fd parser/type-check and typed adapter unit.
+// This interprets compiler source with the existing fid; it does not rebuild
+// the compiler or claim a new browser-target end-to-end emission.
+use core;
+use vec;
+use compiler::wasm;
+
+var xt35_bad: i64 = 0;
+
+fn xt35_expect(name: str, got: i64, want: i64) {
+    if got != want {
+        println("FAIL " + name + " got " + int_to_str(got) + " want " + int_to_str(want));
+        xt35_bad = xt35_bad + 1;
+    }
+}
+
+fn xt35_expect_bool(name: str, got: bool) {
+    if !got {
+        println("FAIL " + name);
+        xt35_bad = xt35_bad + 1;
+    }
+}
+
+fn xt35_bytes(name: str, got: &Vec<i64>, want: &Vec<i64>) {
+    if got.len() != want.len() {
+        println("FAIL " + name + " length got " + int_to_str(got.len()) + " want " + int_to_str(want.len()));
+        xt35_bad = xt35_bad + 1;
+        return;
+    }
+    var i: i64 = 0;
+    while i < got.len() {
+        if got.get(i) != want.get(i) {
+            println("FAIL " + name + " byte " + int_to_str(i) + " got " + int_to_str(got.get(i)) + " want " + int_to_str(want.get(i)));
+            xt35_bad = xt35_bad + 1;
+            return;
+        }
+        i = i + 1;
+    }
+}
+
+fn main() -> i64 {
+    xt35_expect("default target", str_len(wasm_set_target("")), 0);
+    xt35_expect("wasi alias", str_len(wasm_set_target("wasm32-wasip1")), 0);
+    xt35_expect("browser target", str_len(wasm_set_target("wasm32-browser")), 0);
+    xt35_expect("threads target", str_len(wasm_set_target("wasm32-wasi-threads")), 0);
+    xt35_expect("browser threads target", str_len(wasm_set_target("wasm32-browser-threads")), 0);
+    xt35_expect_bool("preview2 is not relabelled", str_contains(wasm_set_target("wasm32-wasip2"), "component adapter"));
+    xt35_expect_bool("unknown target rejected", str_contains(wasm_set_target("wasm32-unknown"), "unknown wasm target"));
+    xt35_expect("target state reset", str_len(wasm_set_target("wasm32-wasi")), 0);
+
+    // i32 signed/unsigned, f32/f64 reinterpretation, an i64 passthrough,
+    // null __env, call target 7, and an f64 result.
+    var all: Vec<i64> = Vec::new();
+    var expected: Vec<i64> = Vec::new();
+    var values: Vec<i64> = Vec::new();
+    values.push(0); values.push(0x42); values.push(0);
+    values.push(0x20); values.push(0); values.push(0xAC);
+    values.push(0x20); values.push(1); values.push(0xAD);
+    values.push(0x20); values.push(2); values.push(0xBC); values.push(0xAD);
+    values.push(0x20); values.push(3); values.push(0xBD);
+    values.push(0x20); values.push(4);
+    values.push(0x10); values.push(7); values.push(0xBF); values.push(0x0B);
+    var vi: i64 = 0;
+    while vi < values.len() {
+        expected.push(values.get(vi));
+        vi = vi + 1;
+    }
+    all = wasm_js_adapter_body("iusdI>d", 7);
+    xt35_bytes("typed adapter", &all, &expected);
+
+    var void_body: Vec<i64> = wasm_js_adapter_body("i>", 3);
+    var void_expected: Vec<i64> = Vec::new();
+    void_expected.push(0); void_expected.push(0x42); void_expected.push(0);
+    void_expected.push(0x20); void_expected.push(0); void_expected.push(0xAC);
+    void_expected.push(0x10); void_expected.push(3); void_expected.push(0x1A); void_expected.push(0x0B);
+    xt35_bytes("void adapter", &void_body, &void_expected);
+
+    if xt35_bad == 0 {
+        println("xt35 wasm source and adapter unit ok (10 checks)");
+    } else {
+        println("xt35 wasm unit failures " + int_to_str(xt35_bad));
+    }
+    return xt35_bad;
+}

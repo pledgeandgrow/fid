@@ -1,0 +1,142 @@
+// XT24/XT25: the actual AArch64 callback encoder and architecture-selected
+// PDB writer. This runs the current compiler sources in the interpreter; it
+// is not a Windows ARM64 execution test.
+use core;
+use vec;
+use string;
+use compiler::image_writer;
+use compiler::nat_enc;
+use compiler::nat_ir;
+use compiler::pdb;
+
+var xt24_bad: i64 = 0;
+
+fn xt24_expect(name: str, got: i64, want: i64) {
+    if got != want {
+        println("FAIL " + name + " got " + int_to_str(got) + " want " + int_to_str(want));
+        xt24_bad = xt24_bad + 1;
+    }
+}
+
+fn xt24_word(e: &NatEnc, at: i64) -> i64 {
+    return img_get_u32(&e.code, at * 4);
+}
+
+fn xt24_has(e: &NatEnc, word: i64) -> i64 {
+    var i: i64 = 0;
+    while i < e.code.len() / 4 {
+        if xt24_word(e, i) == word {
+            return 1;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn xt24_put16(b: &mut Vec<i64>, at: i64, v: i64) {
+    b.set(at, v & 255);
+    b.set(at + 1, (v >> 8) & 255);
+}
+
+fn xt24_put32(b: &mut Vec<i64>, at: i64, v: i64) {
+    xt24_put16(b, at, v);
+    xt24_put16(b, at + 2, v >> 16);
+}
+
+fn xt24_put64(b: &mut Vec<i64>, at: i64, v: i64) {
+    xt24_put32(b, at, v);
+    xt24_put32(b, at + 4, 0);
+}
+
+fn xt24_image(machine: i64) -> Vec<i64> {
+    var pe: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < 0x400 {
+        pe.push(0);
+        i = i + 1;
+    }
+    pe.set(0, 0x4D);
+    pe.set(1, 0x5A);
+    xt24_put32(&mut pe, 0x3C, 0x80);
+    pe.set(0x80, 0x50);
+    pe.set(0x81, 0x45);
+    xt24_put16(&mut pe, 0x84, machine);
+    xt24_put16(&mut pe, 0x86, 1);
+    xt24_put16(&mut pe, 0x94, 0xF0);
+    xt24_put16(&mut pe, 0x98, 0x20B);
+    xt24_put64(&mut pe, 0xB0, 0x140000000);
+    var s: i64 = 0x188;
+    pe.set(s, 46);
+    pe.set(s + 1, 116);
+    pe.set(s + 2, 101);
+    pe.set(s + 3, 120);
+    pe.set(s + 4, 116);
+    xt24_put32(&mut pe, s + 8, 0x100);
+    xt24_put32(&mut pe, s + 12, 0x1000);
+    xt24_put32(&mut pe, s + 16, 0x200);
+    xt24_put32(&mut pe, s + 20, 0x200);
+    xt24_put32(&mut pe, s + 36, 0x60000020);
+    return pe;
+}
+
+fn main() -> i64 {
+    xt24_expect("ARM64 CodeView CPU", pdb_cv_cpu(0xAA64), 0xF6);
+    xt24_expect("x64 CodeView CPU unchanged", pdb_cv_cpu(0x8664), 0xD0);
+    xt24_expect("DWARF x0", pdb_cv_reg_arch(0xAA64, 0), 50);
+    xt24_expect("DWARF x18", pdb_cv_reg_arch(0xAA64, 18), 68);
+    xt24_expect("DWARF fp", pdb_cv_reg_arch(0xAA64, 29), 79);
+    xt24_expect("DWARF lr", pdb_cv_reg_arch(0xAA64, 30), 80);
+    xt24_expect("DWARF sp", pdb_cv_reg_arch(0xAA64, 31), 81);
+    xt24_expect("DWARF v8", pdb_cv_reg_arch(0xAA64, 72), 148);
+    xt24_expect("x64 rax unchanged", pdb_cv_reg_arch(0x8664, 0), 328);
+
+    var pe: Vec<i64> = xt24_image(0xAA64);
+    xt24_expect("machine from PE", pdb_pe_machine(&pe), 0xAA64);
+    var names: Vec<str> = Vec::new();
+    names.push("arm_main");
+    var starts: Vec<i64> = Vec::new();
+    starts.push(0);
+    var ends: Vec<i64> = Vec::new();
+    ends.push(16);
+    var rows: Vec<i64> = Vec::new();
+    rows.push(0);
+    rows.push(7);
+    rows.push(0);
+    rows.push(16);
+    rows.push(0);
+    rows.push(1);
+    var files: Vec<str> = Vec::new();
+    var guid: Vec<i64> = Vec::new();
+    var gi: i64 = 0;
+    while gi < 16 {
+        guid.push(gi);
+        gi = gi + 1;
+    }
+    var bytes: Vec<i64> = pdb_build(&pe, &names, &starts, &ends, &rows, &files, "arm.fd", &guid, 1);
+    p_file_write_vec("build/xt24/arm64.pdb", bytes);
+
+    var g: NatGen = NatGen_new(NAT_A64);
+    g.win = true;
+    var target: i64 = NatEnc_label(&mut g.e);
+    ng_cbx_adapter_risc(&mut g, "dids>d", false, target);
+    xt24_expect("callback frame record", xt24_word(&g.e, 0), 0xA9BF7BFD);
+    xt24_expect("double argument v0", xt24_has(&g.e, 0x9E660010), 1);
+    xt24_expect("float argument v2", xt24_has(&g.e, 0x1E260050), 1);
+    xt24_expect("integer argument x0", xt24_has(&g.e, 0xAA0003F0), 1);
+    xt24_expect("double result", xt24_has(&g.e, 0x9E670000), 1);
+
+    var gs: NatGen = NatGen_new(NAT_A64);
+    gs.win = true;
+    var starget: i64 = NatEnc_label(&mut gs.e);
+    ng_cbx_adapter_risc(&mut gs, "iiiiiiiii>w", false, starget);
+    xt24_expect("ninth C argument stack slot", xt24_has(&gs.e, 0xF9400BB0), 1);
+    xt24_expect("x18 absent from integer pool", gs.td.int_caller_mask & (1 << 18), 0);
+    xt24_expect("x18 absent from saved pool", gs.td.int_callee_mask & (1 << 18), 0);
+
+    if xt24_bad == 0 {
+        println("xt24 windows arm64 callback/pdb unit ok (19 checks)");
+    } else {
+        println("xt24 windows arm64 callback/pdb unit failures " + int_to_str(xt24_bad));
+    }
+    return xt24_bad;
+}

@@ -1,0 +1,80 @@
+// LF21: native region control words, real arena block headers and OS-thread
+// isolation. Run with FID_REGION_ARENA=1 through both emit --nat and pe_ir.
+
+fn need(ok: bool, msg: str) {
+    if !ok {
+        p_panic(msg);
+    }
+}
+
+fn word(p: i64) -> i64 {
+    var v: i64 = 0;
+    // SAFETY: callers pass the allocator-header address of a live Vec/string.
+    unsafe {
+        var q: *mut i64 = p;
+        v = *q;
+    }
+    return v;
+}
+
+fn arena_depth(header: i64) -> i64 {
+    if (header & 0xFFFFFF0000000000) == 0xF1DE5C0000000000 {
+        return header & 255;
+    }
+    return 0;
+}
+
+fn make_vec_depth() -> i64 {
+    p_region_word(7, 0);
+    var block: i64 = 0;
+    var depth: i64 = 0;
+    // SAFETY: one 40-byte allocation, its valid header word, then its free.
+    unsafe {
+        block = p_malloc(40);
+        depth = arena_depth(word(block - 8));
+        p_free(block);
+    }
+    return depth;
+}
+
+fn worker() -> i64 {
+    need(p_region_word(0, 0) == 0, "a new thread inherited a region");
+    need(make_vec_depth() == 1, "string header is not in the arena");
+    p_region_word(7, 0);
+    need(p_region_word(0, 0) == 1 && p_region_word(1, 0) == 1, "worker region depth");
+    p_region_word(8, 0);
+    need(p_region_word(0, 0) == 0, "worker region did not close");
+    return 77;
+}
+
+fn main() {
+    need(p_region_word(0, 0) == 0, "initial region state");
+    need(make_vec_depth() == 1, "string header is not in its arena");
+    // Initialize threading before opening the main arena: the pre-threading
+    // main state intentionally migrates neither into a task nor into TLS.
+    val warm = p_thread_spawn("worker", 0);
+    need(p_future_poll(warm) == 77, "initial worker result");
+    p_region_word(7, 0);
+    need(p_region_word(0, 0) == 1 && p_region_word(1, 0) == 1, "outer begin");
+    need(p_region_word(5, 1) == 1, "new region is clean");
+    p_region_word(4, 0);
+    need(p_region_word(5, 1) == 0, "dirty flag");
+
+    // The main thread keeps its own arena while this OS thread opens and
+    // closes another one. Neither thread may observe the other's state.
+    val t = p_thread_spawn("worker", 0);
+    need(p_future_poll(t) == 77, "worker result");
+    need(p_region_word(0, 0) == 1 && p_region_word(1, 0) == 1, "main region changed across join");
+    println("thread isolation ok");
+
+    p_region_word(7, 0);
+    need(p_region_word(10, 0) == 514, "saved nested state");
+    val previous = p_region_word(2, 1);
+    need(previous == 2 && p_region_word(1, 0) == 1, "parent mode");
+    need(p_region_word(2, previous) == 1 && p_region_word(1, 0) == 2, "restore mode");
+    p_region_word(8, 0);
+    need(p_region_word(10, 0) == 257, "nested pop did not restore outer");
+    p_region_word(9, 0);
+    need(p_region_word(0, 0) == 0 && p_region_word(1, 0) == 0, "saved-state restore");
+    println("region control ok");
+}

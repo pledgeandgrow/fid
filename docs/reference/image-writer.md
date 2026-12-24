@@ -25,7 +25,6 @@ layout over it: which records go where, and where the bytes come from.
 | `pe_build_file` → `pe_build_file_img` | pe_ir_enc.fd | PE32+ (pe_ir, the Windows default) |
 | `pe_build_efi` → `pe_build_efi_img`, `pe_efi_relocs` | pe_ir_enc.fd | UEFI application |
 | `pe_append_coff_symbols_pre`, `pe_put_debug_section` | pe_ir_enc.fd | COFF symbols and DWARF sections of a PE |
-| `ElfEmitter_build_elf`, `Linker_build_executable` | elf64.fd, linker.fd | ELF object and executable of `fid build-x86` only |
 
 `fid codegen --elf|--coff|--macho` writes the machine layer's objects
 (main.fd `codegen_target`). COFF and Mach-O objects keep the runtime's and
@@ -49,10 +48,9 @@ it takes none (`ng_ldyn_ok`).
   (`ng_gen_pie_table` runs before `ng_gen_ldyn`), so nothing is biased
   twice. Checks: `tests/nattools/pie_ldyn_prog.fd`,
   `tests/nattools/elf_segments_check.py --dyn`.
-- `elf64.fd`'s object (64-byte section headers, `r_info = symbol << 32 |
-  type`, locals first with `sh_info` the first global, `.rodata` labels
-  defined) and `Linker_build_executable` (`e_shentsize` 0, as it always
-  wrote) serve `build-x86` only.
+- `elf64.fd` and `linker.fd` are no longer imported by the compiler. The old
+  `build-x86` command redirects to the machine layer; their source files remain
+  only until the approved FC103 deletion.
 
 ### Checks
 

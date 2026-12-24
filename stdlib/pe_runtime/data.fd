@@ -159,6 +159,7 @@ fn ped_list_push(l: i64, v: i64) {
         var ncap: i64 = cap * 2;
         var nd: i64 = p_malloc(ncap * 8);
         ped_c_memcpy(nd, ped_ld(l), len * 8);
+        p_free(ped_ld(l));
         ped_st(l, nd);
         ped_st(l + 16, ncap);
     }
@@ -186,6 +187,7 @@ fn ped_sb_reserve(sb: i64, extra: i64) {
         }
         var nb: i64 = p_malloc(ncap + 1);
         ped_c_memcpy(nb, ped_ld(sb), len);
+        p_free(ped_ld(sb));
         ped_st(sb, nb);
         ped_st(sb + 16, ncap);
     }
@@ -836,7 +838,7 @@ pub fn pert_json_string(j: str) -> str {
         c = pe_byte_at(base, i);
     }
     ped_sb_byte(sb, 34);
-    return ped_sb_finish(sb);
+    return ped_sb_take(sb);
 }
 
 pub fn pert_json_type(j: str) -> str {
@@ -1102,7 +1104,7 @@ pub fn pert_http_build_response(status: i64, content_type: str, body: str) -> st
     ped_sb_int(sb, ped_len(b));
     ped_sb_text(sb, "\r\n\r\n");
     ped_sb_text(sb, b);
-    return ped_sb_finish(sb);
+    return ped_sb_take(sb);
 }
 
 /// The index of byte b in [from, to), -1 if it is not there.
@@ -1242,7 +1244,7 @@ pub fn pert_http_parse_request(request: str) -> str {
     }
     ped_json_quote(sb, base + bs, bl);
     ped_sb_byte(sb, 125);
-    return ped_sb_finish(sb);
+    return ped_sb_take(sb);
 }
 
 // ─── In-memory database (block: keys list, values list) ─────────────────
@@ -1309,13 +1311,17 @@ pub fn pert_db_mem_exec(db: i64, query: str) -> i64 {
         var v: i64 = ped_copy_raw(q + vs, vlen);
         var at: i64 = ped_db_find(db, q + ks, klen);
         if at >= 0 {
+            p_str_free(ped_list_get(ped_ld(db + 8), at));
             ped_list_set(ped_ld(db + 8), at, v);
+            p_free(cmd);
             return 1;
         }
         ped_list_push(ped_ld(db), ped_copy_raw(q + ks, klen));
         ped_list_push(ped_ld(db + 8), v);
+        p_free(cmd);
         return 1;
     }
+    p_free(cmd);
     return 0;
 }
 
@@ -1363,7 +1369,7 @@ pub fn pert_db_mem_query(db: i64, query: str) -> str {
         i = i + 1;
     }
     ped_sb_byte(sb, 93);
-    return ped_sb_finish(sb);
+    return ped_sb_take(sb);
 }
 
 /// The store's memory is not reclaimed (the program's heap is).

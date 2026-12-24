@@ -193,6 +193,14 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       direct-call result-slot path (nat_ir.fd, a design piece of the
       machine layer). Another session edits nat_ir.fd this afternoon (debug
       info, call lowering).
+      Dec 24 focused slice: iropt_me's existing SRA already scalarizes local
+      structs and fixed arrays, including whole-local copies, so no duplicate
+      machine-level pass was added. tests/midend/sra.fd now also covers a
+      loop-carried three-word struct and an f32 pair. Its FID_VERIFY=1 native
+      x86_64-windows run matched all twelve expected lines, including
+      "struct loop 71" and "struct float 6.75". This is current-source unit
+      validation, not a rebuilt-compiler or all-target gate; arbitrary
+      machine-local aggregates and the full suites remain. Still partly.
 - [~] MI14. Port Windows x64 to MIR, keeping every optimization `pe_ir.fd` has
       (coalescing, rotation, xmm values, selection) as MIR passes or rules (XL).
       Nov 9: Windows x64 runs on the MIR, opt-in (`fid emit --nat`; pe_ir stays
@@ -392,10 +400,17 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       of its time. It is not consistently better (AArch64 main spills
       214 -> 236), and machine_batch12's per-function checks fail (the
       functions are inlined). Left: the full suite, greedy_compare.sh.
+      Dec 24: tests/nattools/greedy_unit.fd adds `multi`: a shorter, heavier
+      incoming range overlaps two light adjacent ranges sharing the last
+      available register, forcing both to be evicted, requeued and spilled.
+      The FID_VERIFY=1 native x86_64-windows test passed full/evict/multi/
+      touch/random on all three target descriptions (15 lines); no allocator
+      source change was needed. The full suite and performance comparison
+      remain. Still partly.
 
 ## Track TG — Thin targets: selection and encoders (20)
 
-- [~] TG5. A disassembler for our own output (`fid disasm`), table-driven from the
+- [x] TG5. A disassembler for our own output (`fid disasm`), table-driven from the
       same encoder descriptions, so the two cannot drift (L).
       Nov 16: compiler/disasm.fd decodes what nat_enc.fd (and nat_ir.fd's raw
       words) emit on x86-64 (prefixes, REX, VEX BMI2/FMA, ModRM/SIB/rip,
@@ -444,6 +459,21 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       "bt {rms}, {ib}"; that template mismatch is in unchanged code.
       No llvm-objdump comparison was run because it was unavailable. The
       encoder-side EFW_ unification remains open; nat_enc.fd was not touched.
+      Dec 24 (later): the encoder side is now shared too. The 174 EFW_ fixed
+      words moved unchanged into dependency-free compiler/enc_forms.fd, imported
+      by both disasm.fd and nat_enc.fd; nat_enc's AArch64 and RISC-V encoders
+      consume those constants (including derived alias, shift, load/store,
+      branch, floating-point and atomic forms), while rv_r/rv_i/rv_s retain
+      their public API for nat_asm.fd. A static comparison against HEAD's
+      decoder table found all 174 names and values identical. The native
+      x86_64-windows FID_VERIFY=1 enc_table_unit run prints "table ok", "a64
+      ok", "rv64 ok" and "x64 ok" and exits 0; the test now covers sh1add,
+      sh2add and sh3add and uses the table's canonical "bt {rms}, {ib}" row.
+      The first run caught and fixed an incorrect sh2add refactor before the
+      green run. disasm_image_unit also builds natively with FID_VERIFY=1,
+      prints "disasm image symbols ok" and exits 0. This closes the remaining
+      EFW_ unification; the earlier x86-64 shift round-trip fix and decoder
+      image checks are unchanged. No llvm-objdump rerun was available here.
 - [~] TG11. SIMD as MIR vector operations: SSE2/AVX2, NEON, RVV, for the `simd`
       module and loops the vectorizer picks (XL).
       Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
@@ -477,6 +507,15 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       (the Nov 25 compiler prints the same lines). Left: those reductions
       in the vectorizer (nat_ir.fd, another session's file), then the
       vectorizer's loops as MIR vector operations.
+      Dec 24 (later): the rejected instruction is GetElemPtr from iropt's
+      inlined Vec.get, not the reduction arithmetic. nat_ir now recognizes
+      that pointer plus its Load/Store as the equivalent element access,
+      with the same counter, invariant-Vec and 8-byte-element restrictions;
+      tests/nattools/vectorize_inline_unit.fd covers get, set and a
+      non-counter rejection. Its native FID_VERIFY=1 run prints "vectorize
+      inline ok". The installed fid's already-compiled backend still reports
+      red6/redk unvectorized; no compiler rebuild or end-to-end vectorized
+      image was run here. The target-on-MIR work also remains. Still partly.
 - [~] TG16. A WASM target on MIR: structured control flow from MIR's CFG
       (relooper / stackifier), our own module writer, replacing the invalid
       `wasm.fd` output (L).
@@ -521,7 +560,27 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       (fd_write's fd is a value, not an address), matching wg_call_import.
       Verification pending: fid-tg16 built; a MIR-mode stackify-check /
       suite leg has not run.
-- [ ] TG21. `Vec<f32>` as contiguous IEEE f32 storage (L).
+      Dec 24 focused check: FID_WASM_MIR=1 `fid wasm` of tests/bootstrap/
+      hello.fd and the IR-path build both pass Node validation and print the
+      same output under scripts/wasm-run.mjs. The MIR module reports 121
+      structured functions and 24 task switch loops. No suite leg or MIR SIMD
+      execution was run; the roadmap's byte-copy SIMD lowering remains.
+      Dec 24 MIR SIMD slice: MO_VLD/MO_VST now use v128 memory operations;
+      MO_VBIN implements all current integer/float kinds, including f32x4 and
+      the two 16-byte halves of f32x8, and VSPLAT, VLANE, VZMASK and VBTEST have
+      explicit SIMD lowering over the existing per-vector scratch cells.
+      Unsupported widths/kinds still take the backend's controlled bad-op path.
+      tg16_wasm_simd_unit passes as a FID_VERIFY=1 native x86_64-windows current-
+      source test. Its instruction probe now calls wm_emit_inst itself. Node
+      24.21.0 validates and executes f32 add/sub/mul/div with exact expected IEEE
+      bit patterns (40800000, bf800000, 40700000, 3f19999a). The same run checks
+      a 32-byte VZMASK with +0, -0 and nonzero f64 lanes in both halves, plus
+      VBTEST modes 0/1/2 where only the second half can change the answer. Those
+      probes caught and now prevent the i32/i64 VBTEST mixing and the use of
+      i64x2.eq (which made -0 unequal to +0) in VZMASK. This is not a rebuilt-
+      compiler suite run: full MIR @simd modules, integer arithmetic execution,
+      VSPLAT/VLANE execution and relooper coverage remain. Still partly.
+- [~] TG21. `Vec<f32>` as contiguous IEEE f32 storage (L).
       Today a `Vec<f32>` element is an 8-byte word holding the bits of the
       f64 equal to the value (or, in the second word form BG464/BG301
       readers tolerate, the f32 bits in the low half). vec_esz already
@@ -578,7 +637,16 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       uniform, plus sort/eq/to_str readers. vec_sz_push in core.fd already
       routes compact codes away from the 8-byte path, so no core.fd
       storage change is needed.
-- [ ] TG22. Scalar locals in registers on the C path (M).
+      Dec 24 current-tree check: lw_vec_elem_code now gives f32 code 4 and
+      the lowerer converts element words through p_f32_to_bits/from_bits;
+      the compact-storage implementation is from concurrent work, not this
+      check. FID_VERIFY=1 native Windows builds of test_tg21_vec_f32_compact
+      and test_tg21_vec_f32_construct print all their expected lines.
+      tests/nattools/tg21_vec_f32_layout.fd additionally measures adjacent
+      element addresses: stride 4, with 1.5 and -2.25 read back from those
+      addresses, and prints "layout ok". The required run/ccompile/all-target/
+      wasm matrix and old-form audit have not run here. Still partly.
+- [~] TG22. Scalar locals in registers on the C path (M).
       codegen_c.fd has cg_scalar_allocas (BG244 machinery): an alloca read
       and written only as a whole word of its type becomes a plain C local
       instead of an alloca() slot. The f32 GEMM micro-kernel's sixteen f32
@@ -613,7 +681,16 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       away; the C path has no such second chance because generated C
       memory is real memory to the C compiler only when it can prove the
       same facts, which the alloca() formulation prevents.
-- [ ] TG23. f32 vector lanes: MIR operations, a hardware F32x8, and the
+      Dec 24 focused slice: codegen_c's existing cg_scalar_allocas already
+      admits the loop-carried scalar slots without running the whole mid-end,
+      so the C optimizer was not enabled globally. The new
+      tests/nattools/tg22_c_scalars.fd has sixteen f32 accumulators and its
+      check requires typed C float locals with no alloca-backed storage; the
+      generated kernel has 95 float locals and no alloca. A separate
+      FID_VERIFY=1 native x86_64-windows build printed "kernel 800". Generated-C
+      compilation, disassembly, the required 2x performance result and
+      conformance gates remain (no C toolchain was available). Still partly.
+- [~] TG23. f32 vector lanes: MIR operations, a hardware F32x8, and the
       vectorizer shapes a GEMM needs (XL).
       Three parts. (a) TG11's vector MIR is 64-bit lanes only: add NVK
       kinds for f32x4 (SSE, NEON .4s, RVV e32, WASM SIMD128) and f32x8
@@ -633,6 +710,25 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       AVX2 and NEON (the MIR dump shows the f32 vector operations), keeps
       the exact ascending-k rounding or documents reassociation, and the
       AI15 benchmark numbers move within reach of OpenBLAS.
+      Dec 24 first binary32 vector slice: nat_enc adds NVK_FADD32/FSUB32/
+      FMUL32/FDIV32 and nvk_f32, with commutation and x86 SSE/AVX and
+      AArch64 .4s selection; disasm and the encoder-oracle name tables know
+      the same forms. RVV MIR rejects these kinds while its vset and vector
+      memory accesses remain e64, rather than selecting semantically wrong
+      code. enc_table_unit covers A64, SSE and AVX 128/256 forms;
+      tg23_vec_f32_unit checks selector words and the RVV guard. Native
+      FID_VERIFY=1 x86_64-windows runs printed "table ok", "a64 ok", "rv64
+      ok", "x64 ok", "x64 f32 selection ok", "a64 f32 selection ok" and
+      "rv64 e64 guard ok". These validate current source modules in focused
+      test executables, not a rebuilt compiler. The assembler oracle could
+      not run without a C toolchain; hardware-intrinsic lowering, Vec<f32>
+      loop vectorization, F32x8 GEMM, NEON execution and RVV e32 remain.
+      Dec 24 WASM lane lowering: the MIR target maps all four f32 NVK kinds
+      to SIMD128 f32x4 arithmetic and handles a 32-byte vector as two exact
+      16-byte halves. tg16_wasm_simd_unit's generated modules validate and
+      execute under Node with the expected add/sub/mul/div IEEE bit patterns.
+      f32 reductions, full F32x4/F32x8 intrinsic ABI, FMA/GEMM, rounding and
+      benchmark gates remain. Still partly.
 
 ## Track ME — SSA and a rules mid-end (30)
 
@@ -781,6 +877,19 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       allocations" under `explain --alloc` and prints right on run and
       emit. Left: the data-dependent producers
       (float_to_str next per the Nov 22 audit), Vec::new()+push buffers.
+      Dec 24 residual ownership gate: tests/leaks/lf13_residual_heap.fd covers
+      a local float_to_str result, Vec::new()+push and a filled Vec that grows
+      twice. Its FID_VERIFY=1 native x86_64-windows --leaks run matched the
+      expected output and reported "every block was freed". Float_to_str_into
+      is now provided by both native runtimes; pe_runtime's pe_fx_render and
+      pe_fx_sink render into the caller's aligned static area when it fits and
+      otherwise return the normal counted heap string. The lowerer gates the
+      rewrite on the merged Float_to_str_into entry point, so C builds without
+      that entry do not receive an unresolved call. test_stack_lower also
+      passed its 13 focused cases. Vec::new()+push remains conservatively
+      heap-backed: an unbounded growable stack buffer still needs a proved
+      push bound or a runtime promotion marker before Vec_drop_stackbuf is
+      sound. Other unbounded producers remain.
 - [~] LF21. Regions freed in one step instead of object by object (release C6) (M).
       Checked Nov 16: blocked on a design decision (competitive OP29): an
       arena that takes every allocation while a region runs would free
@@ -820,6 +929,21 @@ week), L (several weeks), XL (months). Each goal names where it lands.
         backend or this entry says why not; the two dead fields are read or
         deleted.
       Note (Dec 4 2026 review of overlaps): competitive OP29, which this entry waits on, is finished: done/competitive-roadmap.md.
+      Dec 24 LF21 implementation: both native runtimes now have per-thread
+      arena stacks, P_ARENA_TAGW allocation headers, whole-mapping LIFO release,
+      parent/current switching, dirty flags, save/restore and the unknown-`?`
+      retention operation. The machine-layer allocator recognizes arena blocks
+      in p_free; PE's allocator entry hook and reachability edge are in
+      pe_ir_stubs.fd/ir.fd. Contained panic and thread/exit boundaries restore
+      regions, copying a panic message out first. Focused Windows --nat runs of
+      regions.fd and region_escapes.fd matched the escape outputs and reported
+      "every block was freed"; lf21_region_runtime.fd verified real arena
+      headers, nested control words and OS-thread isolation, and
+      lf21_region_panic.fd recovered with regions 0. The pinned fid predates the
+      new PE machine-code hook, so the PE hook still needs a rebuilt-fid focused
+      run; ordinary PE output alone is not evidence for that hook. Arenas remain
+      opt-in pending the full platform/leak gates, and checked-alloc page closing
+      is still separate. Still partly.
 
 ## Track SP — Compile speed (20)
 
@@ -952,6 +1076,25 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       parser.fd, borrowck.fd, escape.fd and secrecy.fd; another session
       edits lexer.fd, parser.fd and escape.fd today), step 3 (the type
       check in parallel), the parallel code generation.
+      Dec 24 focused current-source check: a FID_VERIFY=1 native
+      x86_64-windows test_parse_par build printed every expected line; AST
+      bytes and ParseSide results matched sequential parsing at 1, 2, 4 and
+      8 threads, twice at each width, including the failed-parse case. The
+      installed fid's sequential and FID_PAR=4/FID_PP_VERIFY=1 checks of
+      parse_ahead_probe.fd also matched after removing timings and cache-hit
+      counts. No broad parse script, rebuilt-compiler run or new benchmark was
+      performed. Parallel body typechecking and on-by-default remain. Still
+      partly.
+      Dec 24 later: the opt-in FID_PAR body-checking slice now uses isolated
+      subprocesses over contiguous body units, preceding-shard inference seeds,
+      ordered parent merges, and whole-round sequential fallback on spawn,
+      report, or convergence failure. The current-source native harness passed
+      ten fixtures at 1/2/4/16 workers plus corrupt-report fallback; parent
+      verification confirmed real merge markers, sequential/parallel output and
+      exit parity for state, forward inference, six diagnostic fixtures, and
+      duplicate/cyclic inference. A rebuilt-fid run and performance evidence
+      remain; imports, escape, and on-by-default all-core front ends are not
+      completed by this slice. Still partly.
 - [~] SP12. Self-compile under 60 s, then under 10 s (M, then L).
       Competitive CS4: `dump-c compiler/main.fd` ~25 s wall with the -O2
       compiler (under 60 s). Left: under 10 s (lowering and C generation
@@ -1211,6 +1354,13 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       (`1:10 1:10 1:10 ...` instead of ascending), the same class of
       native-lowering defect as 2g.118. aarch64/riscv64 dynamic lanes
       skipped (no target glibc), macOS lanes unrun.
+      Dec 24 focused check (release/fid.exe, FID_VERIFY=1, explicit
+      `--nat --target x86_64-windows`): both test_verify_abi_c_records
+      and test_verify_abi_c_mixed built and matched every expected output
+      line. The script's no-target `--nat` lane selected C/Linux and could
+      not run because zig is absent; that is not an ABI result. Left: the
+      native x86_64-linux record-callback defect, aarch64/riscv64 dynamic
+      lanes and macOS.
 
 ## Track DB — Debugging and visibility (10)
 
@@ -1486,6 +1636,12 @@ it replaces that file's lowering.
       test_par_escape pass on run, ccompile and emit. Left: type check of
       bodies, import resolution, lowering and code generation are not
       parallel; FID_PAR is opt-in; no timing comparison was run.
+      Dec 24 later: SP9's isolated-subprocess body typechecking and ordered
+      state/message merge now pass the focused current-source 1/2/4/16-worker
+      and corruption-fallback matrix, including parent-rerun real-merge and
+      diagnostic parity checks. This is another opt-in correctness slice, not
+      CS5 completion: lowering/code generation remain, no speedup is claimed,
+      and rebuilt-compiler plus performance gates are still open.
 - [~] CS6. Incremental native builds per function, under 100 ms for a one-line
       Nov 22 audit: the soundness Left is RESOLVED — build/
       cache-tv-check.out (Nov 22 01:43): irocache-check 0 failed, 0
@@ -1631,6 +1787,13 @@ it replaces that file's lowering.
       not validated yet. Left: catch those faults, triage the inline2
       rejection, SMT obligations, then the SUITE=1 run.
       Nov 21 (c082ee6, 2g.90): tv distinguishes a real fault from a witness out of scope (`n/a` when inline2 changed the blocks) and injects into values the output depends on (tv_live_of).
+      Dec 24 focused current-source validation: FID_VERIFY=1 native
+      x86_64-windows builds of tv_selftest_main and tv_pairs_main printed
+      "tv selftest ok" (26 cases, 26 as expected) and "tv pairs ok" (78 pairs,
+      78 as expected). The self-test also wrote all nine SMT-LIB examples.
+      Neither a z3 module nor executable was available, so those obligations
+      were generated but not proved in this run. No SUITE=1 or compiler fault-
+      injection run was performed; those gates remain. Still partly.
 - [>] VF7. Mutation testing of the compiler: a broken pass must fail a test (L). → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
 
 - [>] VF8. Line and branch coverage of `compiler/*.fd` over 90%, reported in CI (L). → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
@@ -1663,6 +1826,12 @@ it replaces that file's lowering.
       dup/drop insertion, thread copies, collection drops). Left:
       mechanising it, proving the lowering is that translation,
       copy-on-write, structs/enums/closures/regions/Rc.
+      Dec 24 focused model check: `own_model.py --size 4 --self-test`
+      explored the base calculus (70,771 programs, 46,671 accepted) and all
+      five extensions with zero failures, and caught all 17 mutants;
+      `own_diff.py --self-test` also passed. This is the bounded Python
+      model, not the proof-assistant proof. The compiler differential run
+      and the mechanised preservation/progress proof remain.
 - [>] VF14. AddressSanitizer, UBSan and ThreadSanitizer through the C path, in CI → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
 
 - [~] VF17. Chaos tests: dropped connections, full disks, out of memory, clock jumps
@@ -1708,6 +1877,16 @@ it replaces that file's lowering.
       the chaos check accepts any order of the
       three lines for the all-at-once case. The two
       partition cases without a timeout stay.
+      Dec 24 portable judgment slice: chaos.py now rejects a crash even when a
+      scenario's ordinary predicate would accept its nonzero exit, validates
+      every chaos_linux.py RESULT record, and reports malformed JSON/schema as
+      a failed scenario instead of raising in the host driver. The new
+      tests/verify/chaos_judge_test.py covers crash/timeout precedence,
+      deliberate stack-overflow classification, known-finding strictness and
+      backend-specific findings, valid/malformed/missing helper results: 10
+      unit tests passed. No real host/Linux chaos scenario was run; full-disk,
+      OOM, clock, partition and fixed-finding integration gates remain.
+      Still partly.
 - [>] VF18. Sharded tests on thousands of task and thread interleavings (L). → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
 
 ### Track TL — Tooling (competitive)
@@ -1780,6 +1959,22 @@ it replaces that file's lowering.
      functions and loses their lines (BG243); C variables are v0..vN in a
      `ccompile -g` build (BG244); nat_ir location lists are one byte wide
      (BG245).
+     Dec 24: that final paragraph was stale. BG244 and BG245 are in the
+     done roadmap; BG243 now has nat_ir inline records and PDB inline
+     sites. New direct coverage is tests/nattools/nat_inl_unit.fd (typed
+     NatDbgInline callee/declaration/call lines, non-empty code range and
+     no-record fallback), and c_dbg_names_unit.fd's no-debug expectation
+     now follows OM62's scalar C local rather than the retired fixed-stack
+     slot form. Focused runs: nat_inl_unit and all 11 c_dbg_names_unit
+     checks pass; pe_dwarf_inl_check and llvm-dwarfdump --verify pass;
+     pe_dbg_run_check passes the optimized PE's inline checks (4 of 23
+     optimized variables available, so not a strict variable check);
+     pe_pdb_inline_check resolves 3 inline frames through dbghelp;
+     dbg_hold_check passes on x86_64/aarch64/riscv64-linux with 9 marked
+     variables versus 0 with dbghold off, one-byte entries 3 versus 9,
+     and DWARF verification on all three. gdb was not installed, so its
+     optional native run was skipped. TL5 stays partly done: the Mac/lldb
+     acceptance and the platform debugger session records remain.
 
 ## Moved here on Dec 4 2026 from cons-roadmap.md
 
@@ -1871,10 +2066,24 @@ it replaces that file's lowering.
       probe's first runs (hello, 1k lines) a didSave sent after a didChange
       got no publishDiagnostics from release/fid.exe `lsp` and the probe
       waited for ever; it no longer sends didSave.
+      Dec 24 focused consistency check: the existing CB2 implementation now
+      compares top-level item token hashes, propagates changed-name dependencies
+      to a fixpoint and supplies skip_bodies to the checkers. lsp_run enables the
+      module cache, and both lsp_program_entry and check_text_errors enter
+      cb2_request in that long-lived process; an edit therefore reaches the
+      incremental checker rather than only reusing whole-module parses.
+      PART=A FID=release/fid.exe tests/tooling/cb2-incremental-check.sh passed
+      all 12 steps and its checked-body assertions against FID_CB2=off: an
+      unchanged request checked 0 of 7 bodies and a one-function edit checked
+      2 of 7, with equivalent diagnostics for body/type errors, cross-module
+      signature and field edits, sandbox effects and comment-only movement.
+      This is focused current-code behavior through the pinned compiler, not a
+      rebuilt-compiler LSP run. The Dec 2 measurements remain historical; the
+      100k-line sub-200-ms acceptance has not been rerun or met here. Still partly.
 
 ### H. Developer experience (CN81–CN90) (cons)
 
-- [ ] CN88. Debugging native builds with the standard tools (M).
+- [~] CN88. Debugging native builds with the standard tools (M).
       Finishes TL5, N9, BG243, BG244, BG245.
       Today: `emit -g` shows 25 of 25 values through DWARF and 22 of 22
       through the PDB with dbghelp (Nov 25); lldb on a Mac was not run;
@@ -1888,3 +2097,13 @@ it replaces that file's lowering.
       system is under `docs/verification/`; `fid debug` has a recorded
       interactive session.
       Related, not merged (Dec 4 2026 review of overlaps): XT74 (target-roadmap.md), debugging on Android.
+      Dec 24: BG243 is now closed by direct nat_ir inline-record coverage,
+      decoded PE DWARF and three dbghelp-resolved PDB inline frames;
+      BG244's focused unit is all true after updating its no-debug scalar-
+      slot expectation, and BG245's dbg_hold_check passes all three Linux
+      targets (9 marked variables versus 0 with the hold pass disabled;
+      llvm-dwarfdump --verify on each). This recovery round did not add a
+      platform debugger session record. Still required for CN88: the
+      macOS/lldb run, the Linux/gdb run (gdb is absent here), strict local
+      variable checks in optimized builds, and the recorded sessions the
+      acceptance text names. [~].

@@ -1,0 +1,282 @@
+// TG16/TG23: the MIR WebAssembly target emits real SIMD128 arithmetic,
+// including the binary32 kinds. This current-source unit emits standalone
+// modules from real MIR instructions; end-to-end `fid wasm` still requires a
+// compiler rebuilt with compiler/wasm.fd.
+//
+// Expected output:
+// wasm mir simd kinds ok
+// wasm mir f32 encoding ok
+// wasm mir invalid kind rejected
+// wasm mir f32 modules written
+// wasm mir mask modules written
+use core;
+use compiler::nat_enc;
+use compiler::mir;
+use compiler::wasm;
+
+fn has_pair(bytes: Vec<i64>, op: i64) -> bool {
+    var i: i64 = 0;
+    while i + 1 < bytes.len() {
+        if bytes.get(i) == 0xFD && bytes.get(i + 1) == op {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn uleb(out: &mut Vec<i64>, x: i64) {
+    var v: i64 = x;
+    while true {
+        var b: i64 = v & 127;
+        v = v >> 7;
+        if v == 0 {
+            out.push(b);
+            return;
+        }
+        out.push(b | 128);
+    }
+}
+
+fn sleb(out: &mut Vec<i64>, x: i64) {
+    var v: i64 = x;
+    while true {
+        var b: i64 = v & 127;
+        v = v >> 7;
+        if (v == 0 && (b & 64) == 0) || (v == 0 - 1 && (b & 64) != 0) {
+            out.push(b);
+            return;
+        }
+        out.push(b | 128);
+    }
+}
+
+fn append(out: &mut Vec<i64>, xs: Vec<i64>) {
+    var i: i64 = 0;
+    while i < xs.len() {
+        out.push(xs.get(i));
+        i = i + 1;
+    }
+}
+
+fn section(out: &mut Vec<i64>, id: i64, body: Vec<i64>) {
+    out.push(id);
+    uleb(out, body.len());
+    append(out, body);
+}
+
+fn i32const(out: &mut Vec<i64>, x: i64) {
+    out.push(0x41);
+    sleb(out, x);
+}
+
+fn store32(out: &mut Vec<i64>, addr: i64, bits: i64) {
+    i32const(out, addr);
+    var signed: i64 = bits;
+    if signed > 2147483647 {
+        signed = signed - 4294967296;
+    }
+    i32const(out, signed);
+    out.push(0x36);
+    out.push(2);
+    out.push(0);
+}
+
+fn i32_module(ins: &mut Vec<i64>) -> Vec<i64> {
+    var m: Vec<i64> = Vec::new();
+    m.push(0); m.push(97); m.push(115); m.push(109);
+    m.push(1); m.push(0); m.push(0); m.push(0);
+    var ty: Vec<i64> = Vec::new();
+    ty.push(1); ty.push(0x60); ty.push(0); ty.push(1); ty.push(0x7F);
+    section(&mut m, 1, ty);
+    var fs: Vec<i64> = Vec::new();
+    fs.push(1); fs.push(0);
+    section(&mut m, 3, fs);
+    var mem: Vec<i64> = Vec::new();
+    mem.push(1); mem.push(0); mem.push(1);
+    section(&mut m, 5, mem);
+    var ex: Vec<i64> = Vec::new();
+    ex.push(2); ex.push(3); ex.push(114); ex.push(117); ex.push(110); ex.push(0); ex.push(0);
+    ex.push(3); ex.push(109); ex.push(101); ex.push(109); ex.push(2); ex.push(0);
+    section(&mut m, 7, ex);
+    ins.push(0x0B);
+    var body: Vec<i64> = Vec::new();
+    body.push(1);                              // one local declaration group
+    body.push(13); body.push(0x7E);            // MIR probe's scalar i64 locals
+    append(&mut body, ins);
+    var code: Vec<i64> = Vec::new();
+    code.push(1);
+    uleb(&mut code, body.len());
+    append(&mut code, body);
+    section(&mut m, 10, code);
+    return m;
+}
+
+fn f32_module(kind: i64) -> Vec<i64> {
+    var ins: Vec<i64> = Vec::new();
+    store32(&mut ins, 128, 0x3FC00000); // 1.5
+    store32(&mut ins, 132, 0x3FC00000);
+    store32(&mut ins, 136, 0x3FC00000);
+    store32(&mut ins, 140, 0x3FC00000);
+    store32(&mut ins, 160, 0x40200000); // 2.5
+    store32(&mut ins, 164, 0x40200000);
+    store32(&mut ins, 168, 0x40200000);
+    store32(&mut ins, 172, 0x40200000);
+    append(&mut ins, wasm_mir_simd_binop_bytes(kind, 128, 160));
+    i32const(&mut ins, 128);
+    ins.push(0xFD); ins.push(0); ins.push(0); ins.push(0); // v128.load
+    ins.push(0xFD); ins.push(31); ins.push(0); // f32x4.extract_lane 0
+    ins.push(0xBC);                            // i32.reinterpret_f32
+    return i32_module(&mut ins);
+}
+
+fn store_f64(out: &mut Vec<i64>, addr: i64, high: i64) {
+    store32(out, addr, 0);
+    store32(out, addr + 4, high);
+}
+
+fn load_vec(out: &mut Vec<i64>, addr: i64) {
+    i32const(out, addr);
+    out.push(0xFD); out.push(0); out.push(0); out.push(0);
+}
+
+fn zero_vec(out: &mut Vec<i64>) {
+    out.push(0xFD); out.push(12);
+    var i: i64 = 0;
+    while i < 16 {
+        out.push(0);
+        i = i + 1;
+    }
+}
+
+// Four f64 lanes: zero the first two, preserve the last two. The nonzero
+// 1.5 lane has a zero low i32 word, catching an accidental f32x4.eq lowering.
+fn vzmask32_module() -> Vec<i64> {
+    var ins: Vec<i64> = Vec::new();
+    var lane: i64 = 0;
+    while lane < 4 {
+        store_f64(&mut ins, 128 + lane * 8, 0x40040000); // 2.5
+        lane = lane + 1;
+    }
+    store_f64(&mut ins, 160, 0);                         // +0.0
+    store_f64(&mut ins, 168, 0x80000000);                // -0.0
+    store_f64(&mut ins, 176, 0x3FF80000);                // 1.5
+    store_f64(&mut ins, 184, 0x40040000);                // 2.5
+    store_f64(&mut ins, 208, 0x40040000);
+    store_f64(&mut ins, 216, 0x40040000);
+    var m: MInst = MInst {
+        op: MO_VZMASK, r0: 0, r1: 0, r2: 0,
+        i0: 0, i1: 32, i2: 0 | (1 << 4) | (2 << 8)
+    };
+    append(&mut ins, wasm_mir_simd_inst_bytes(m));
+    var half: i64 = 0;
+    while half < 2 {
+        load_vec(&mut ins, 128 + half * 16);
+        load_vec(&mut ins, 192 + half * 16);
+        ins.push(0xFD); ins.push(71);                     // f64x2.eq
+        ins.push(0xFD); ins.push(99);                     // all_true
+        ins.push(0xAD);                                   // i64.extend_i32_u
+        if half == 0 {
+            ins.push(0x21); ins.push(11);                 // local.set 11
+        } else {
+            ins.push(0x42); ins.push(1); ins.push(0x86);     // second half << 1
+            ins.push(0x20); ins.push(11);                 // local.get 11
+            ins.push(0x84);                               // i64.or
+        }
+        half = half + 1;
+    }
+    ins.push(0xA7);                                       // i32.wrap_i64
+    return i32_module(&mut ins);
+}
+
+// Three negative/second-half byte tests ensure that a 32-byte operation does
+// not accidentally return the result of only its first or last 16-byte half.
+fn vbtest32_module(mode: i64) -> Vec<i64> {
+    var ins: Vec<i64> = Vec::new();
+    var off: i64 = 0;
+    while off < 32 {
+        store32(&mut ins, 128 + off, 0x01010101);
+        store32(&mut ins, 160 + off, 0x02020202);
+        off = off + 4;
+    }
+    if mode == 0 {
+        store32(&mut ins, 144, 0x02020202);              // second half equal
+    } else if mode == 1 {
+        store32(&mut ins, 144, 0x02020202);
+    } else {
+        store32(&mut ins, 144, 0x02000000);              // second half zero
+    }
+    var m: MInst = MInst {
+        op: MO_VBTEST, r0: 0, r1: 0, r2: 0,
+        i0: mode, i1: 32, i2: 0 | (1 << 4)
+    };
+    append(&mut ins, wasm_mir_simd_inst_bytes(m));
+    ins.push(0x20); ins.push(11);                         // local.get r0
+    ins.push(0xA7);                                       // i32.wrap_i64
+    return i32_module(&mut ins);
+}
+
+fn main() -> i64 {
+    var kinds: Vec<i64> = Vec::new();
+    kinds.push(NVK_ADD64);
+    kinds.push(NVK_SUB64);
+    kinds.push(NVK_ADD32);
+    kinds.push(NVK_SUB32);
+    kinds.push(NVK_MUL32);
+    kinds.push(NVK_AND);
+    kinds.push(NVK_OR);
+    kinds.push(NVK_XOR);
+    kinds.push(NVK_FADD64);
+    kinds.push(NVK_FSUB64);
+    kinds.push(NVK_FMUL64);
+    kinds.push(NVK_FDIV64);
+    kinds.push(NVK_FADD32);
+    kinds.push(NVK_FSUB32);
+    kinds.push(NVK_FMUL32);
+    kinds.push(NVK_FDIV32);
+    var i: i64 = 0;
+    while i < kinds.len() {
+        if wasm_mir_simd_op(kinds.get(i)) < 0 {
+            return 1;
+        }
+        i = i + 1;
+    }
+    println("wasm mir simd kinds ok");
+    var f32ops: Vec<i64> = Vec::new();
+    f32ops.push(228);
+    f32ops.push(229);
+    f32ops.push(230);
+    f32ops.push(231);
+    i = 0;
+    while i < 4 {
+        var bytes: Vec<i64> = wasm_mir_simd_binop_bytes(NVK_FADD32 + i, 128, 160);
+        if !has_pair(bytes, f32ops.get(i)) || !has_pair(bytes, 0) || !has_pair(bytes, 11) {
+            return 2;
+        }
+        i = i + 1;
+    }
+    println("wasm mir f32 encoding ok");
+    if wasm_mir_simd_op(NVK_LAST + 1) != 0 - 1 {
+        return 3;
+    }
+    println("wasm mir invalid kind rejected");
+    var names: Vec<str> = Vec::new();
+    names.push("add");
+    names.push("sub");
+    names.push("mul");
+    names.push("div");
+    i = 0;
+    while i < 4 {
+        val _w: i64 = p_file_write_vec("build/agent14/tg16_f32_" + names.get(i) + ".wasm", f32_module(NVK_FADD32 + i));
+        i = i + 1;
+    }
+    println("wasm mir f32 modules written");
+    val _z: i64 = p_file_write_vec("build/agent14/tg16_vzmask32.wasm", vzmask32_module());
+    var mode: i64 = 0;
+    while mode < 3 {
+        val _b: i64 = p_file_write_vec("build/agent14/tg16_vbtest32_" + int_to_str(mode) + ".wasm", vbtest32_module(mode));
+        mode = mode + 1;
+    }
+    println("wasm mir mask modules written");
+    return 0;
+}
