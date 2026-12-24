@@ -67,6 +67,9 @@ pub struct EscapeChecker {
     pub summary_index: i64,
     // HashMap: key -> index + 1 into summaries
     pub summaries: Vec<Vec<i64>>,
+    // 0018: the keys of `summaries`, in slot order (esc_set_summary keeps
+    // them parallel), so esc_publish_ties can hand them to the borrow check
+    pub summary_keys: Vec<str>,
     pub scopes: Vec<Vec<EscVar>>,
     pub func_name: str,
     pub flows: Vec<i64>,
@@ -270,6 +273,8 @@ fn esc_collect_lt_structs(program: Program) {
         HashMap_clear(g_esc_lt_structs);
         HashMap_clear(g_esc_lt_fields);
     }
+    // declared first: `struct View<'a>` stays a view struct whatever its
+    // fields say, as before
     var si: i64 = 0;
     while si < program.structs.len() {
         var s: StructDef = program.structs.get(si);
@@ -278,22 +283,47 @@ fn esc_collect_lt_structs(program: Program) {
         }
         si = si + 1;
     }
-    // fields after every struct is known: a field may be another such struct
-    var sj: i64 = 0;
-    while sj < program.structs.len() {
-        var s2: StructDef = program.structs.get(sj);
-        if esc_is_lt_struct(s2.name) {
-            var fi: i64 = 0;
-            while fi < s2.fields.len() {
-                if esc_contains_ref(s2.fields.get(fi).ty) {
-                    HashMap_insert(g_esc_lt_fields, s2.fields.get(fi).name, 1);
+    // 0018 (step 1): a struct whose field holds a reference, or a field of
+    // a view struct, is a view struct itself -- to a fixpoint, so
+    // `struct View { r: &i64 }` and `struct W { v: View }` need no
+    // declaration. The alias flags are refreshed each round (an alias of a
+    // view struct holds references); both sets only grow, so the rounds end
+    // (the summary fixpoint's pattern).
+    var changed: bool = true;
+    while changed {
+        changed = false;
+        var sj: i64 = 0;
+        while sj < program.structs.len() {
+            var s2: StructDef = program.structs.get(sj);
+            if !esc_is_lt_struct(s2.name) {
+                var fi: i64 = 0;
+                while fi < s2.fields.len() && !changed {
+                    if esc_contains_ref(s2.fields.get(fi).ty) {
+                        HashMap_insert(g_esc_lt_structs, s2.name, 1);
+                        changed = true;
+                    }
+                    fi = fi + 1;
                 }
-                fi = fi + 1;
+            }
+            sj = sj + 1;
+        }
+        esc_collect_ref_aliases(program);
+    }
+    // fields after every struct is known: a field may be another such struct
+    var sk: i64 = 0;
+    while sk < program.structs.len() {
+        var s3: StructDef = program.structs.get(sk);
+        if esc_is_lt_struct(s3.name) {
+            var fj: i64 = 0;
+            while fj < s3.fields.len() {
+                if esc_contains_ref(s3.fields.get(fj).ty) {
+                    HashMap_insert(g_esc_lt_fields, s3.fields.get(fj).name, 1);
+                }
+                fj = fj + 1;
             }
         }
-        sj = sj + 1;
+        sk = sk + 1;
     }
-    esc_collect_ref_aliases(program);
 }
 
 // BG252: an alias of a reference type (`type Ref = &A;`) is a reference to
@@ -822,7 +852,7 @@ pub fn EscapeChecker_new(program: Program) -> EscapeChecker {
         fk = fk + 1;
     }
     var c: EscapeChecker = EscapeChecker {
-        ret_noref: Vec::new(), ret_tparam: ret_tparam, param_names: param_names, param_rt: param_rt, par: false, param_tys: Vec::new(), ret_has_ref: ret_has_ref, ret_is_ref: ret_is_ref, param_has_ref: param_has_ref, has_decl_flows: has_decl_flows, decl_flows: decl_flows, all: all, func_index: func_index, method_index: method_index, method_keys: method_keys, globals: globals, summary_index: HashMap_new(), summaries: Vec::new(), scopes: Vec::new(), func_name: "", flows: Vec::new(), loop_depths: Vec::new(), closure_base: 0, unsafe_depth: 0, line: 0, report: false, errors: Vec::new(), type_names: type_names,
+        ret_noref: Vec::new(), ret_tparam: ret_tparam, param_names: param_names, param_rt: param_rt, par: false, param_tys: Vec::new(), ret_has_ref: ret_has_ref, ret_is_ref: ret_is_ref, param_has_ref: param_has_ref, has_decl_flows: has_decl_flows, decl_flows: decl_flows, all: all, func_index: func_index, method_index: method_index, method_keys: method_keys, globals: globals, summary_index: HashMap_new(), summaries: Vec::new(), summary_keys: Vec::new(), scopes: Vec::new(), func_name: "", flows: Vec::new(), loop_depths: Vec::new(), closure_base: 0, unsafe_depth: 0, line: 0, report: false, errors: Vec::new(), type_names: type_names,
     };
     var rk: i64 = 0;
     while rk < c.all.len() {
@@ -1060,6 +1090,7 @@ fn esc_set_summary(self: &mut EscapeChecker, key: str, flows: Vec<i64>) {
     var slot: i64 = HashMap_get(self.summary_index, key);
     if slot == 0 {
         self.summaries.push(flows);
+        self.summary_keys.push(key);
         HashMap_insert(self.summary_index, key, self.summaries.len());
     } else {
         self.summaries.set(slot - 1, flows);
@@ -1684,10 +1715,14 @@ fn esc_stmt(self: &mut EscapeChecker, s: Stmt) {
                     fn_noref = esc_expr_fn_noref(self, expr);
                 }
             }
+            esc_check_temp(self, name, &r);
             esc_declare_fn(self, name, r, is_ref, fn_noref);
         }
         Stmt::LetTuple(names, expr, _, _) => {
             var tr: Vec<EscRoot> = esc_expr(self, expr);
+            if names.len() > 0 {
+                esc_check_temp(self, names.get(0), &tr);
+            }
             var ni: i64 = 0;
             while ni < names.len() {
                 esc_declare(self, names.get(ni), tr, false);
@@ -1881,6 +1916,7 @@ fn esc_assign_to(self: &mut EscapeChecker, target: str, r: Vec<EscRoot>) {
     if r.len() == 0 {
         return;
     }
+    esc_check_temp(self, target, &r);
     var target_depth: i64 = 0;
     match esc_lookup(self, target) {
         OptEscVar::Some(v) => {
@@ -2184,12 +2220,103 @@ fn esc_place(self: &mut EscapeChecker, e: Expr) -> Vec<EscRoot> {
             return esc_expr(self, box_expr_deref(inner));
         }
         _ => {
-            // `&f()`, `&(a + b)`: a temporary in the current block.
+            // `&f()`, `&(a + b)`: a temporary of the current statement.
             esc_expr(self, e);
-            return esc_one(esc_local("a temporary value", esc_depth(self)));
+            return esc_one(esc_temp_root(self, e));
         }
     }
     return esc_none();
+}
+
+/// The name of the root of a temporary that is dropped at the end of its
+/// statement: a variable must not keep a reference to it (esc_check_temp).
+const ESC_TEMP: str = "a temporary value";
+
+/// The root of a reference to the temporary `e`. A number or a literal owns
+/// nothing and keeps its stack slot, so a reference to it lasts as long as
+/// the block; any other temporary is dropped at the end of its statement.
+fn esc_temp_root(self: &EscapeChecker, e: Expr) -> EscRoot {
+    if esc_plain_temp(e) {
+        return esc_local("a literal value", esc_depth(self));
+    }
+    return esc_local(ESC_TEMP, esc_depth(self));
+}
+
+fn esc_plain_temp(e: Expr) -> bool {
+    match e {
+        Expr::IntLit(_) => {
+            return true;
+        }
+        Expr::FloatLit(_) => {
+            return true;
+        }
+        Expr::BoolLit(_) => {
+            return true;
+        }
+        Expr::StringLit(_) => {
+            return true;
+        }
+        Expr::Unary(_, _) => {
+            return true;
+        }
+        // `a + 1` is a number; `a + b` may be a new string
+        Expr::Binary(_, l, r) => {
+            return esc_plain_number(box_expr_deref(l)) || esc_plain_number(box_expr_deref(r));
+        }
+        _ => {
+            return false;
+        }
+    }
+    return false;
+}
+
+fn esc_plain_number(e: Expr) -> bool {
+    match e {
+        Expr::StringLit(_) => {
+            return false;
+        }
+        _ => {
+            return esc_plain_temp(e);
+        }
+    }
+    return false;
+}
+
+/// The storage a method borrows when its receiver `e` is not a reference:
+/// the variable `e` is part of, or a temporary. `e` was already checked by
+/// the caller, so nothing here evaluates it again.
+fn esc_receiver_place(self: &mut EscapeChecker, e: Expr) -> Vec<EscRoot> {
+    match e {
+        Expr::Ident(_) => {
+            return esc_place(self, e);
+        }
+        Expr::FieldAccess(inner, _) => {
+            return esc_receiver_place(self, box_expr_deref(inner));
+        }
+        Expr::Index(array, _) => {
+            return esc_receiver_place(self, box_expr_deref(array));
+        }
+        Expr::Deref(_) => {
+            return esc_none();
+        }
+        _ => {
+            return esc_one(esc_temp_root(self, e));
+        }
+    }
+    return esc_none();
+}
+
+/// `target` is about to keep a value with roots `r`: none may be a temporary
+/// of this statement, which is dropped before `target` is next read.
+fn esc_check_temp(self: &mut EscapeChecker, target: str, r: &Vec<EscRoot>) {
+    var i: i64 = 0;
+    while i < r.len() {
+        if !r.get(i).is_param && r.get(i).name == ESC_TEMP {
+            esc_error(self, "'" + target + "' would refer to a temporary value, which is freed at the end of this statement\n    Fix: give the temporary a name first (`val tmp = ...;`), then borrow `tmp`.");
+            return;
+        }
+        i = i + 1;
+    }
 }
 
 /// The roots of a place inside `base` (`base.field`, `base[i]`): when `base`
@@ -2348,7 +2475,11 @@ fn esc_method_call(self: &mut EscapeChecker, receiver: Expr, method: str, args: 
             var fi: i64 = 0;
             while fi < flows.len() {
                 var idx: i64 = flows.get(fi);
-                if idx == 0 {
+                if idx == 0 && recv.len() == 0 {
+                    // the receiver is no reference: the result borrows the
+                    // storage the receiver itself is in
+                    out = esc_union(out, esc_receiver_place(self, receiver));
+                } else if idx == 0 {
                     out = esc_union(out, recv);
                 } else if idx - 1 < rs.len() {
                     out = esc_union(out, rs.get(idx - 1));
@@ -2869,7 +3000,7 @@ fn esc_par_copy(c: EscapeChecker, tys: Vec<Vec<str>>) -> EscapeChecker {
     var no_loops: Vec<i64> = Vec::new();
     var no_errors: Vec<str> = Vec::new();
     return EscapeChecker {
-        all: no_all, func_index: c.func_index, method_index: c.method_index, method_keys: par_own_strss(c.method_keys), globals: c.globals, summary_index: c.summary_index, summaries: par_own_i64ss(c.summaries), scopes: no_scopes, func_name: "", flows: no_flows, loop_depths: no_loops, closure_base: 0, unsafe_depth: 0, line: 0, report: true, errors: no_errors, type_names: c.type_names, ret_has_ref: par_own_bools(c.ret_has_ref), ret_is_ref: par_own_bools(c.ret_is_ref), param_has_ref: par_own_boolss(c.param_has_ref), has_decl_flows: par_own_bools(c.has_decl_flows), decl_flows: par_own_i64ss(c.decl_flows), param_names: par_own_strss(c.param_names), param_rt: par_own_boolss(c.param_rt), par: true, param_tys: par_own_strss(tys), ret_noref: par_own_bools(c.ret_noref), ret_tparam: par_own_bools(c.ret_tparam),
+        all: no_all, func_index: c.func_index, method_index: c.method_index, method_keys: par_own_strss(c.method_keys), globals: c.globals, summary_index: c.summary_index, summaries: par_own_i64ss(c.summaries), summary_keys: par_own_strs(c.summary_keys), scopes: no_scopes, func_name: "", flows: no_flows, loop_depths: no_loops, closure_base: 0, unsafe_depth: 0, line: 0, report: true, errors: no_errors, type_names: c.type_names, ret_has_ref: par_own_bools(c.ret_has_ref), ret_is_ref: par_own_bools(c.ret_is_ref), param_has_ref: par_own_boolss(c.param_has_ref), has_decl_flows: par_own_bools(c.has_decl_flows), decl_flows: par_own_i64ss(c.decl_flows), param_names: par_own_strss(c.param_names), param_rt: par_own_boolss(c.param_rt), par: true, param_tys: par_own_strss(tys), ret_noref: par_own_bools(c.ret_noref), ret_tparam: par_own_bools(c.ret_tparam),
     };
 }
 
@@ -3309,6 +3440,56 @@ pub fn escape_check_owned(program: Program) {
     }
 }
 
+// --- Published borrow summaries (0018 step 0) ------------------------------
+// The fixpoint's per-function summaries -- the parameters each result borrows
+// from -- published for the borrow checker (bc_sig_ties under
+// FID_INFER_TIES). escape_check_skipped clears them, runs the fixpoint and
+// publishes; the borrow check runs after the escape check and its workers
+// spawn later, so the map is written before any reader and read-only after
+// (the g_bc_lt_ties pattern, CS5). A compilation that does not run the escape
+// check leaves the map not ready, and bc_sig_ties keeps its elided rule.
+var g_esc_ties_index: i64 = 0;
+var g_esc_ties_flows: Vec<Vec<i64>> = Vec::new();
+var g_esc_ties_ready: bool = false;
+
+fn esc_publish_ties(self: &EscapeChecker) {
+    if g_esc_ties_index == 0 {
+        g_esc_ties_index = HashMap_new();
+    } else {
+        HashMap_clear(g_esc_ties_index);
+    }
+    g_esc_ties_flows = Vec::new();
+    var i: i64 = 0;
+    while i < self.summary_keys.len() {
+        HashMap_insert(g_esc_ties_index, self.summary_keys.get(i), i + 1);
+        g_esc_ties_flows.push(self.summaries.get(i));
+        i = i + 1;
+    }
+    g_esc_ties_ready = true;
+}
+
+/// 0018: whether the escape check published borrow summaries for this
+/// compilation (read by borrowck.bc_sig_ties_keyed).
+pub fn esc_ties_ready() -> bool {
+    return g_esc_ties_ready;
+}
+
+/// 0018: whether `key` -- a free function's name, `Struct_method` or
+/// `TraitImplType_method`, the keys of `all` -- has an inferred summary.
+pub fn esc_ties_has(key: str) -> bool {
+    return g_esc_ties_ready && HashMap_get(g_esc_ties_index, key) > 0;
+}
+
+/// 0018: the parameters `key`'s result borrows from (only after
+/// esc_ties_has).
+pub fn esc_ties_get(key: str) -> Vec<i64> {
+    var slot: i64 = HashMap_get(g_esc_ties_index, key);
+    if slot == 0 {
+        return Vec::new();
+    }
+    return g_esc_ties_flows.get(slot - 1);
+}
+
 // --- Entry point ----------------------------------------------------------
 
 /// Run the escape check over every function of `program`.
@@ -3320,6 +3501,9 @@ pub fn escape_check(program: Program) -> Vec<str> {
 // over every function (user code may receive references back), but the
 // reporting pass skips bodies in the skip set.
 pub fn escape_check_skipped(program: Program, skip: i64) -> Vec<str> {
+    // 0018: this compilation publishes its own summaries; `fid serve` reuses
+    // the process, so a previous run's map must not outlive it.
+    g_esc_ties_ready = false;
     var c: EscapeChecker = EscapeChecker_new(program);
     esc_check_decls(&mut c, program);
     // Infer which parameters reach each function's result, to a fixpoint.
@@ -3345,6 +3529,8 @@ pub fn escape_check_skipped(program: Program, skip: i64) -> Vec<str> {
             i = i + 1;
         }
     }
+    // 0018: hand the fixpoint's summaries to the borrow check (FID_INFER_TIES)
+    esc_publish_ties(&c);
     // Owned-value escape analysis (Box, Vec, str) for stack allocation hints.
     // Runs independently of the reference escape check; results are stored
     // in g_esc_owned_escape and consulted by lowering (LF13 stack allocation).

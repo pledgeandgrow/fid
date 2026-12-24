@@ -1,0 +1,48 @@
+// FC74: native runtimes honor the interpreter's scheduler handshake.
+// Single-worker expected output:
+// workers before: 1
+// stack: 0
+// a1
+// b1
+// a2
+// workers after: 1
+// stack again: 268435456
+// With FC74_MULTI=1 and FIDES_WORKERS=2:
+// stack multi: -2
+// workers multi: 2
+use core;
+use task;
+
+fn ticker_a() -> i64 {
+    println("a1");
+    task_sleep(30);
+    println("a2");
+    return 1;
+}
+
+fn ticker_b() -> i64 {
+    task_sleep(10);
+    println("b1");
+    return 2;
+}
+
+fn main() -> i64 {
+    var multi: bool = false;
+    match env_var("FC74_MULTI") {
+        Option::Some(value) => { multi = value == "1"; }
+        Option::None => {}
+    }
+    if multi {
+        println("stack multi: " + int_to_str(p_thread_spawn("__p_co_stack", 1, 268435456)));
+        println("workers multi: " + int_to_str(p_thread_spawn("__p_co_workers", 1, 1)));
+        return 0;
+    }
+    println("workers before: " + int_to_str(p_thread_spawn("__p_co_workers", 1, 1)));
+    println("stack: " + int_to_str(p_thread_spawn("__p_co_stack", 1, 268435456)));
+    task_go("ticker_a", 0);
+    task_go("ticker_b", 0);
+    task_run();
+    println("workers after: " + int_to_str(p_thread_spawn("__p_co_workers", 1, 1)));
+    println("stack again: " + int_to_str(p_thread_spawn("__p_co_stack", 1, 268435456)));
+    return 0;
+}

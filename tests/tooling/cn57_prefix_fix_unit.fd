@@ -1,0 +1,63 @@
+// CN57/CN72: preserve 2026 prefix-cast semantics during edition migration.
+// Expected output: cn57 prefix-cast migration: PASS
+use core;
+use compiler::lexer;
+use compiler::token;
+use compiler::ast;
+use compiler::parser;
+use compiler::ast_hash;
+use compiler::lsp;
+
+fn parse_with_edition(source: str, edition: i64) -> Program {
+    lex_set_default_edition(edition);
+    var lex: Lexer = Lexer::new(source);
+    var tokens: Vec<Token> = lex.tokenize();
+    var p: Parser = Parser::new(tokens);
+    match p.parse() {
+        ParseResultProgram::Ok(program) => { return program; }
+        ParseResultProgram::Err(e) => { p_panic(e); }
+    }
+    return program_new();
+}
+
+fn main() -> i64 {
+    val original: str = "fn main() -> i64 { val x: i32 = 1; val y = -x as i64; return -x as i64; }\n";
+    val fixed: FixEditionSyntax = fix_prefix_casts_2027(original);
+    if fixed.fixes != 2 || !str_contains(fixed.source, "val y = -(x as i64)") || !str_contains(fixed.source, "return -(x as i64)") {
+        println(fixed.source);
+        p_panic("prefix casts were not rewritten with their 2026 grouping");
+    }
+    val again: FixEditionSyntax = fix_prefix_casts_2027(fixed.source);
+    if again.fixes != 0 || again.source != fixed.source {
+        p_panic("prefix-cast migration is not idempotent");
+    }
+    val before: str = ast_semantic_hash(parse_with_edition(original, 2026));
+    val after: str = ast_semantic_hash(parse_with_edition(fixed.source, 2027));
+    lex_set_default_edition(2026);
+    if before != after {
+        println(before);
+        println(after);
+        p_panic("migration changed the semantic AST");
+    }
+
+    val extended: str = "fn f(flag: bool, bits: i64, x: i32) -> i64 { val a = !flag as bool; val b = ~bits as i64; val c = -x as MyInt; val d = -1 as i64; return 0; }\n";
+    val extended_fixed: FixEditionSyntax = fix_prefix_casts_2027(extended);
+    if extended_fixed.fixes != 4 || !str_contains(extended_fixed.source, "!(flag as bool)") || !str_contains(extended_fixed.source, "~(bits as i64)") || !str_contains(extended_fixed.source, "-(x as MyInt)") || !str_contains(extended_fixed.source, "-(1 as i64)") {
+        println(extended_fixed.source);
+        p_panic("extended prefix-cast cases were not preserved");
+    }
+    if ast_semantic_hash(parse_with_edition(extended, 2026)) != ast_semantic_hash(parse_with_edition(extended_fixed.source, 2027)) {
+        p_panic("extended prefix-cast migration changed the semantic AST");
+    }
+    if fix_prefix_casts_2027(extended_fixed.source).fixes != 0 {
+        p_panic("extended prefix-cast migration is not idempotent");
+    }
+
+    val controls: str = "fn f(a: i64, x: i32) -> i64 { val binary = a - x as i64; val explicit = -(x as i64); val generic = -x as Vec<i64>; val text = \"-x as i64\"; return binary; }\n// -x as i64\n";
+    val unchanged: FixEditionSyntax = fix_prefix_casts_2027(controls);
+    if unchanged.fixes != 0 || unchanged.source != controls {
+        p_panic("binary minus, explicit grouping, a generic cast, a string or a comment was rewritten");
+    }
+    println("cn57 prefix-cast migration: PASS");
+    return 0;
+}

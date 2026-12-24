@@ -62,7 +62,9 @@ fn cas_handler(req: HttpRequest) -> str {
                               str_from_bytes(fs_read_bytes(path)));
     }
     if req.method == "PUT" {
-        fs_mkdir(g_root);
+        if !fs_mkdir_all(g_root) {
+            return build_response(500, "text/plain", "cache root unavailable\n");
+        }
         // Content-addressed: an existing key already holds these bytes.
         // Skipping also avoids rename-over-existing (fails on Windows).
         if fs_exists(path) {
@@ -70,11 +72,17 @@ fn cas_handler(req: HttpRequest) -> str {
         }
         g_serial = g_serial + 1;
         var tmp: str = path + ".tmp." + int_to_str(g_serial);
-        fs_write_bytes(tmp, str_bytes(req.body));
-        if !fs_rename(tmp, path) {
-            // A racing writer landed first, or the platform refused the
-            // rename — the key is either present now or the next PUT retries.
+        if !fs_write_bytes(tmp, str_bytes(req.body)) {
             fs_delete(tmp);
+            return build_response(500, "text/plain", "artifact write failed\n");
+        }
+        if !fs_rename(tmp, path) {
+            fs_delete(tmp);
+            // A racing writer may have landed first. Any other rename
+            // failure means this request did not store an artifact.
+            if !fs_exists(path) {
+                return build_response(500, "text/plain", "artifact rename failed\n");
+            }
         }
         return build_response(200, "text/plain", "stored\n");
     }
@@ -95,7 +103,10 @@ fn main() -> i64 {
     if av.len() > 2 { port = str_parse_int(av.get(2)); }
     var env_root: str = env_get("FIDES_CAS_ROOT");
     if str_len(env_root) > 0 { g_root = env_root; }
-    fs_mkdir(g_root);
+    if !fs_mkdir_all(g_root) {
+        p_eprint_str("fidcas: cannot create cache root " + g_root + "\n");
+        return 1;
+    }
     print("fidcas: serving " + g_root + " on http://0.0.0.0:" + int_to_str(port) + "\n");
     if !http_serve(port, cas_handler) {
         print("fidcas: failed to listen on port " + int_to_str(port) + "\n");

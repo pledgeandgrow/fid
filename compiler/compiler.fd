@@ -33,7 +33,6 @@ use compiler::mono;
 use compiler::borrowck;
 use compiler::escape;
 use compiler::checks;
-use compiler::lockcheck;
 use compiler::secrecy;
 use compiler::codegen_c;
 use compiler::comptime_eval;
@@ -42,20 +41,21 @@ use compiler::pe_ir;
 use compiler::inc;
 use compiler::interp;
 use compiler::ast_ser;
+use compiler::ast_hash;
 use compiler::reach;
 use compiler::green_thread;
-use compiler::elf64;
-use compiler::linker;
-use compiler::x86;
 use compiler::wasm;
 use compiler::iropt;
 use compiler::irverify;
 use compiler::cowcheck;
 use compiler::shapecheck;
+use compiler::dp_accounting;
 use compiler::autograd;
 use compiler::ir_ser;
 use compiler::build_info;
 use compiler::flat_ast;
+use compiler::diagnostic;
+use compiler::json;
 // ===========================================================================
 // Result types (Fides has no generic Result<T,E>)
 // ===========================================================================
@@ -1387,6 +1387,87 @@ pub fn StrTriple_new(line: i64, col: i64, msg: str) -> StrTriple {
     };
 }
 
+/// FC67: the machine-readable Diagnostic lives in compiler::diagnostic so
+/// front-end producers can use it without importing this driver circularly.
+pub fn Diagnostic_new(code: ErrCode, message: str, line: OptU64, column: OptU64) -> Diagnostic {
+    return Diagnostic_from_parts(errcode_number(code), message, line, column);
+}
+
+/// Compatibility boundary for the existing Vec<str> producers. A migrated
+/// producer supplies explicit fields in its envelope; all remaining strings
+/// still take the legacy classification and source-position recovery path.
+pub fn diagnostic_from_legacy(err: str) -> Diagnostic {
+    match diagnostic_envelope(err) {
+        OptDiagnosticEnvelope::Some(envelope) => {
+            var typed_line: OptU64 = OptU64::None;
+            var typed_column: OptU64 = OptU64::None;
+            if envelope.line > 0 {
+                typed_line = OptU64::Some(envelope.line);
+            }
+            if envelope.column > 0 {
+                typed_column = OptU64::Some(envelope.column);
+            }
+            return Diagnostic_from_parts(envelope.code, envelope.message, typed_line, typed_column);
+        }
+        OptDiagnosticEnvelope::None => {}
+    }
+    val lc: I64Pair = extract_line_col(err);
+    var line: OptU64 = OptU64::None;
+    var column: OptU64 = OptU64::None;
+    if lc.first > 0 {
+        line = OptU64::Some(lc.first);
+    }
+    if lc.second > 0 {
+        column = OptU64::Some(lc.second);
+    }
+    return Diagnostic {
+        code: errcode_number(classify_error(err)), message: err, line: line, column: column
+    };
+}
+
+/// Convert an already enriched legacy diagnostic for JSON output. Only the
+/// first line is the machine-readable message; source excerpts and carets
+/// stay in the human-oriented renderer.
+pub fn diagnostic_from_rendered(full: str) -> Diagnostic {
+    var message: str = full;
+    val newline: i64 = str_find(full, "\n");
+    if newline >= 0 {
+        message = c_str_substr(full, 0, newline);
+    }
+    var code: str = "E000";
+    if str_starts_with(message, "error[") {
+        val close: i64 = str_find(message, "]: ");
+        if close >= 0 {
+            code = c_str_substr(message, 6, close);
+            message = c_str_substr(message, close + 3, str_len(message));
+        }
+    } else if str_starts_with(message, "error: ") {
+        message = c_str_substr(message, 7, str_len(message));
+    }
+    val lc: I64Pair = extract_line_col(full);
+    var line: OptU64 = OptU64::None;
+    var column: OptU64 = OptU64::None;
+    if lc.first > 0 {
+        line = OptU64::Some(lc.first);
+    }
+    if lc.second > 0 {
+        column = OptU64::Some(lc.second);
+    }
+    return Diagnostic { code: code, message: message, line: line, column: column };
+}
+
+pub fn diagnostics_from_rendered(errors: Vec<str>) -> Vec<Diagnostic> {
+    var out: Vec<Diagnostic> = Vec::new();
+    var i: i64 = 0;
+    while i < errors.len() {
+        out.push(diagnostic_from_rendered(errors.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+// JSON rendering is shared with front-end producers in compiler::diagnostic.
+
 // ===========================================================================
 // Error enrichment -- extract line/col from error strings and render with
 // source context (rewritten from enrich_errors in compiler.rs)
@@ -1744,22 +1825,31 @@ pub fn enrich_errors(errors: Vec<str>, source: str, file: str) -> Vec<str> {
             i = i + 1;
             continue;
         }
-        // TL2: an undefined name gets the closest name of the program
-        err = err + did_you_mean_suffix(err, source);
-        // TL2: the error's code (docs/reference/diagnostics.md), as
-        // "error[E044]: ..."; an uncategorized one stays plain "error: "
+        // FC67: consume producer metadata before adding did-you-mean prose;
+        // neither the private envelope nor its trailer reaches human output.
+        var diag: Diagnostic = diagnostic_from_legacy(err);
+        err = diag.message + did_you_mean_suffix(diag.message, source);
+        diag.message = err;
         var code_head: str = "";
-        val ecode: ErrCode = classify_error(err);
-        match ecode {
-            ErrCode::Custom => {
+        if diag.code != "E000" {
+            code_head = "error[" + diag.code + "]: ";
+        }
+        var line: i64 = 0;
+        var col: i64 = 0;
+        match diag.line {
+            OptU64::Some(l) => {
+                line = l;
             }
-            _ => {
-                code_head = "error[" + errcode_number(ecode) + "]: ";
+            OptU64::None => {
             }
         }
-        var lc: I64Pair = extract_line_col(err);
-        var line: i64 = lc.first;
-        var col: i64 = lc.second;
+        match diag.column {
+            OptU64::Some(c) => {
+                col = c;
+            }
+            OptU64::None => {
+            }
+        }
         // TL2: a "(line N)" names no column; an error with no line at all
         // (one about a whole struct, impl, trait or function) gets the line
         // of that declaration, found in the source
@@ -2503,7 +2593,7 @@ pub fn classify_error(err: str) -> ErrCode {
         return ErrCode::SafetyViolation;
     }
     // CE4: the other check classes (E078)
-    if str_starts_with(normalized, "Event error") || str_starts_with(normalized, "Redundancy error") || str_starts_with(normalized, "Contract error") || str_starts_with(normalized, "Thread safety error") || str_starts_with(normalized, "Partition error") || str_starts_with(normalized, "Transaction error") || str_starts_with(normalized, "Serverless error") || str_starts_with(normalized, "Differential privacy error") || str_starts_with(normalized, "Comptime error") || str_starts_with(normalized, "Shard error") || str_starts_with(normalized, "Quantization error") || str_starts_with(normalized, "Linear type error") || str_starts_with(normalized, "Checkpoint error") || str_starts_with(normalized, "Budget error") || str_starts_with(normalized, "Visibility error") || str_starts_with(normalized, "Privacy error") || str_starts_with(normalized, "Unknown annotation") || str_starts_with(normalized, "Misplaced annotation") || str_starts_with(normalized, "Differentiability error") || str_starts_with(normalized, "DP error") || str_starts_with(normalized, "Adapter error") || str_starts_with(normalized, "Hermetic error") || str_starts_with(normalized, "Allocator error") || str_starts_with(normalized, "KV cache region error") || str_starts_with(normalized, "Injection error") {
+    if str_starts_with(normalized, "Event error") || str_starts_with(normalized, "Redundancy error") || str_starts_with(normalized, "Contract error") || str_starts_with(normalized, "Thread safety error") || str_starts_with(normalized, "Partition error") || str_starts_with(normalized, "Transaction error") || str_starts_with(normalized, "Serverless error") || str_starts_with(normalized, "Differential privacy error") || str_starts_with(normalized, "Comptime error") || str_starts_with(normalized, "Shard error") || str_starts_with(normalized, "Quantization error") || str_starts_with(normalized, "Linear type error") || str_starts_with(normalized, "Checkpoint error") || str_starts_with(normalized, "Budget error") || str_starts_with(normalized, "Visibility error") || str_starts_with(normalized, "Privacy error") || str_starts_with(normalized, "Unknown annotation") || str_starts_with(normalized, "Misplaced annotation") || str_starts_with(normalized, "Differentiability error") || str_starts_with(normalized, "DP error") || str_starts_with(normalized, "Adapter error") || str_starts_with(normalized, "Hermetic error") || str_starts_with(normalized, "Allocator error") || str_starts_with(normalized, "KV cache region error") || str_starts_with(normalized, "Injection error") || str_starts_with(normalized, "Ability error") || str_starts_with(normalized, "Multi-frame error") || str_starts_with(normalized, "Service error") {
         return ErrCode::OtherCheck;
     }
     if str_starts_with(normalized, "Type error") {
@@ -3645,6 +3735,13 @@ pub fn build_program_no_std_borrowck(source: str, source_path: OptStr, borrowck_
         ParseResultProgram::Ok(user) => {
             // CB1: this build's parses fill the parser's import set too
             imp_note_imports(user);
+            match source_path {
+                OptStr::Some(user_path) => {
+                    inc_record_parsed_ast(user_path, ast_semantic_hash(user));
+                }
+                OptStr::None => {
+                }
+            }
             // In no-std mode, skip stdlib merge but DO resolve `use` imports
             // from disk (for multi-module kernels/firmware).
             var program: Program = program_new();
@@ -3751,6 +3848,7 @@ pub fn build_program_no_std_borrowck(source: str, source_path: OptStr, borrowck_
                             }
                             ParseResultProgram::Ok(imported) => {
                                 imp_note_imports(imported);
+                                inc_record_parsed_ast(found_path, ast_semantic_hash(imported));
                                 var module_name: str = import_path;
                                 match imported.module {
                                     OptStr::Some(mn) => {
@@ -3887,6 +3985,9 @@ pub fn build_program_no_std_borrowck(source: str, source_path: OptStr, borrowck_
             TypeChecker_verify_trait_impls(&mut tc, program);
             TypeChecker_collect_capabilities(&mut tc, user);
             TypeChecker_check_bodies(&mut tc, program);
+            if tc_parallel_worker_done() {
+                return ResultProgram::Err(Vec::new());
+            }
             // Also check imported module bodies
             var mi3: i64 = 0;
             while mi3 < imported_modules.len() {
@@ -4049,12 +4150,19 @@ pub var g_native_rt_dir: str = "pe_runtime";  // Windows x64 on the machine laye
 // plus its Windows layer (linux_runtime/win.fd)
 pub var g_native_rt_win: bool = false;  // macOS on the machine layer (`fid emit --target *-macos`): the Linux
 // runtime plus its macOS layer (linux_runtime/darwin.fd)
-pub var g_native_rt_mac: bool = false;  // WebAssembly (`fid wasm`, compiler/wasm.fd): the Linux runtime plus its
+pub var g_native_rt_mac: bool = false;
+// XT79: the iOS layer, separate from the macOS private/process facilities.
+pub var g_native_rt_ios: bool = false;  // WebAssembly (`fid wasm`, compiler/wasm.fd): the Linux runtime plus its
 // WASI layer (linux_runtime/wasi.fd)
 pub var g_native_rt_wasi: bool = false;
 // XT43: FreeBSD on the machine layer (`fid emit --target *-freebsd`): the
 // Linux runtime plus its FreeBSD layer (linux_runtime/freebsd.fd)
 pub var g_native_rt_fbsd: bool = false;
+// XT59: NetBSD on the machine layer (`fid emit --target *-netbsd`): the
+// Linux runtime plus its NetBSD layer (linux_runtime/netbsd.fd)
+pub var g_native_rt_nbsd: bool = false;
+// XT53/XT55/XT56/XT58: OpenBSD over libc, never its raw syscall ABI.
+pub var g_native_rt_obsd: bool = false;
 // XT89-XT91: a UEFI application on the machine layer (`fid emit --target
 // aarch64-uefi|riscv64-uefi`): the Linux runtime plus its UEFI layer
 // (linux_runtime/uefi.fd)
@@ -4084,7 +4192,7 @@ pub fn c_platform_module(path: str) -> str {
         if g_cfg_os == "windows" {
             return "tls_windows";
         }
-        if g_cfg_os == "linux" || g_cfg_os == "macos" || g_cfg_os == "freebsd" {
+        if g_cfg_os == "linux" || g_cfg_os == "macos" || g_cfg_os == "freebsd" || g_cfg_os == "netbsd" {
             return "tls_unix";
         }
         // the host: Windows sets OS=Windows_NT (macOS has no /proc, so the
@@ -4100,7 +4208,7 @@ pub fn c_platform_module(path: str) -> str {
         if g_cfg_os == "windows" {
             return "crypto_bind";
         }
-        if g_cfg_os == "linux" || g_cfg_os == "macos" || g_cfg_os == "freebsd" {
+        if g_cfg_os == "linux" || g_cfg_os == "macos" || g_cfg_os == "freebsd" || g_cfg_os == "netbsd" {
             return "crypto_bind_unix";
         }
         if c_file_exists("/proc/self/exe") || env_or_empty("OS") != "Windows_NT" {
@@ -4344,8 +4452,11 @@ pub fn native_runtime_reset() {
     g_native_rt_dir = "pe_runtime";
     g_native_rt_win = false;
     g_native_rt_mac = false;
+    g_native_rt_ios = false;
     g_native_rt_wasi = false;
     g_native_rt_fbsd = false;
+    g_native_rt_nbsd = false;
+    g_native_rt_obsd = false;
     g_native_rt_uefi = false;
     g_cfg_os = "";
     g_cfg_arch = "";
@@ -4360,12 +4471,16 @@ pub fn serve_reset_build_state() {
     g_native_rt_dir = "pe_runtime";
     g_native_rt_win = false;
     g_native_rt_mac = false;
+    g_native_rt_ios = false;
     g_native_rt_wasi = false;
     g_native_rt_fbsd = false;
+    g_native_rt_nbsd = false;
+    g_native_rt_obsd = false;
     g_native_rt_uefi = false;
     g_cfg_os = "";
     g_cfg_arch = "";
     g_cfg_now_freebsd = false;
+    g_cfg_now_netbsd = false;
     g_cfg_debug = false;
     set_fuzz_cov(false, false);
     g_borrowck_mode = "on";
@@ -5184,6 +5299,9 @@ pub fn cb2_config(lib_hash: i64, borrowck_mode: str, base_dir: str) -> i64 {
     if g_cfg_now_freebsd {
         s = s + "|freebsd";
     }
+    if g_cfg_now_netbsd {
+        s = s + "|netbsd";
+    }
     if g_pe_runtime_merge {
         s = s + "|runtime";
     }
@@ -5555,11 +5673,20 @@ fn astcache_load() -> OptProgram {
             if g_native_rt_mac {
                 rt_files.push("darwin.fd");
             }
+            if g_native_rt_ios {
+                rt_files.push("ios.fd");
+            }
             if g_native_rt_wasi {
                 rt_files.push("wasi.fd");
             }
             if g_native_rt_fbsd {
                 rt_files.push("freebsd.fd");
+            }
+            if g_native_rt_nbsd {
+                rt_files.push("netbsd.fd");
+            }
+            if g_native_rt_obsd {
+                rt_files.push("openbsd.fd");
             }
             if g_native_rt_uefi {
                 rt_files.push("uefi.fd");
@@ -5720,6 +5847,9 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
         }
         OptProgram::Some(stdlib_parsed) => {
             var stdlib: Program = stdlib_parsed;
+            // EV26: the artifact stores core alone here, even when `stdlib`
+            // also contains the selected native runtime files below.
+            inc_record_parsed_ast(c_path_join(stdlib_dir(), "core.fd"), ast_semantic_hash(stdlib_parsed));
             // DB1: core's functions get core.fd's line rows (an artifact hit
             // restored the records in astcache_load)
             if !g_astcache_hit {
@@ -5766,6 +5896,7 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                         }
                         ParseResultProgram::Ok(rt_program) => {
                             imp_note_imports(rt_program);
+                            inc_record_parsed_ast(pe_runtime_path(rt_files.get(rti)), ast_semantic_hash(rt_program));
                             var rsi: i64 = 0;
                             while rsi < rt_program.structs.len() {
                                 struct_names.push(rt_program.structs.get(rsi).name);
@@ -5855,6 +5986,7 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                     // panic names the file of each frame)
                     match source_path {
                         OptStr::Some(user_path) => {
+                            inc_record_parsed_ast(user_path, ast_semantic_hash(user));
                             ir_note_program_files(&user, user_path);
                         }
                         OptStr::None => {
@@ -6131,6 +6263,9 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
 
                                 match pre_result_opt {
                                     OptProgram::Some(pre_prog) => {
+                                        if !is_header {
+                                            inc_record_parsed_ast(found_path, ast_semantic_hash(pre_prog));
+                                        }
                                         // Add this module's type names to name sets
                                         var si: i64 = 0;
                                         while si < pre_prog.structs.len() {
@@ -6269,6 +6404,7 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                                         match full_result {
                                             ParseResultProgram::Ok(imported) => {
                                                 imp_note_imports(imported);
+                                                inc_record_parsed_ast(found_path, ast_semantic_hash(imported));
                                                 var mod_name: str = import_path;
                                                 match imported.module {
                                                     OptStr::Some(mn) => {
@@ -6315,6 +6451,13 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                         match reparse_result {
                             ParseResultProgram::Ok(reparsed) => {
                                 user = reparsed;
+                                match source_path {
+                                    OptStr::Some(reparse_path) => {
+                                        inc_record_parsed_ast(reparse_path, ast_semantic_hash(reparsed));
+                                    }
+                                    OptStr::None => {
+                                    }
+                                }
                             }
                             ParseResultProgram::Err(rp_err) => {
                                 // CN67: the first parse left a placeholder
@@ -6570,6 +6713,15 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                     // program's own
                     program = autograd_transform(program, stdlib);
 
+                    // AI61: the extended @dp annotation records one real RDP
+                    // accountant step per invocation and refuses budget overflow.
+                    program = dp_accounting_transform(program);
+
+                    // AI60: a plain Tensor may flow into a shaped declaration,
+                    // parameter, assignment or result. Preserve the static
+                    // pass below, but check that erased boundary at run time.
+                    shape_insert_guards(&mut program);
+
                     t_t = time_mark("merge+desugar", t_t);
                     blog_str("[build] Type checking...\n");
                     var t_tc: i64 = p_clock_now_ms();
@@ -6612,26 +6764,23 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                     // of core; only re-checking its bodies is skipped
                     var core_checked: bool = false;
                     var core_skip: i64 = 0;
-                    match g_stdlib_cache {
-                        OptProgram::Some(_core_only) => {
-                            // the skip set covers the merged library (core and
-                            // the runtime), keyed by both (lib_hash)
-                            var core_prog: Program = stdlib;
-                            core_checked = inc_core_checked(lib_hash);
-                            if core_checked {
-                                var others: Vec<Program> = Vec::new();
-                                others.push(user);
-                                var oi2: i64 = 0;
-                                while oi2 < imported_modules.len() {
-                                    others.push(imported_modules.get(oi2));
-                                    oi2 = oi2 + 1;
-                                }
-                                core_skip = tc_core_skip_set(core_prog, others);
-                                tc.skip_bodies = core_skip;
-                            }
+                    // Check the stamp file regardless of whether the parsed
+                    // stdlib cache hit: the stamp covers core+runtime merged,
+                    // keyed by lib_hash (core text + runtime files + edition).
+                    core_checked = inc_core_checked(lib_hash);
+                    if core_checked {
+                        // the skip set covers the merged library (core and
+                        // the runtime), keyed by both (lib_hash)
+                        var core_prog: Program = stdlib;
+                        var others: Vec<Program> = Vec::new();
+                        others.push(user);
+                        var oi2: i64 = 0;
+                        while oi2 < imported_modules.len() {
+                            others.push(imported_modules.get(oi2));
+                            oi2 = oi2 + 1;
                         }
-                        OptProgram::None => {
-                        }
+                        core_skip = tc_core_skip_set(core_prog, others);
+                        tc.skip_bodies = core_skip;
                     }
                     t_t = time_mark("tc register", t_t);
                     // CB2: a `fid serve` check request leaves out the bodies
@@ -6642,6 +6791,9 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                         t_t = time_mark("cb2 plan", t_t);
                     }
                     TypeChecker_check_bodies(&mut tc, program);
+                    if tc_parallel_worker_done() {
+                        return ResultProgram::Err(Vec::new());
+                    }
                     t_t = time_mark("typecheck", t_t);
 
                     if tc.errors.len() > 0 {
@@ -9227,19 +9379,12 @@ fn lint_perf_expr(e: Expr, fname: str, depth: i64, site: i64, str_names: Vec<str
     }
 }
 
-// CA4/BG118: the lock-order check every build path runs, not only
-// `fid check` — a cycle is a compile error ("error: <desc>"), and
-// FID_LOCKCHECK=off disables it as in cmd_check.
+// FC48: lock order is checked once, on the typed AST in build_program
+// (TypeChecker_verify_lock_order). Keep this compatibility entry point for
+// embedders that used to request a second, IR-level pass; running that pass
+// here produced duplicate diagnostics with different field/capture names.
 pub fn c_lockcheck_errors(module: &IrModule) -> Vec<str> {
-    var errs: Vec<str> = Vec::new();
-    if env_or_empty("FID_LOCKCHECK") == "off" {
-        return errs;
-    }
-    var lcr: LockCheckResult = lockcheck_module(module);
-    if lcr.cycle {
-        errs.push("error: " + lcr.cycle_desc);
-    }
-    return errs;
+    return Vec::new();
 }
 
 /// Lower source to an IR module.
@@ -9284,7 +9429,7 @@ pub fn lower_to_ir_module_with_path(source: str, source_path: str, borrowck_mode
             var reach_env: str = p_getenv("FID_C_REACH");
             var reach_set: bool = (reach_env as i64) != 0 && str_len(reach_env) > 0;
             if (reach_set && reach_env != "0") || (g_c_reach && !reach_set) {
-                g_lower_keep = c_reach_keep_set(program);
+                g_lower_keep = c_reach_keep_set(&program);
             }
             var module: IrModule = lower(program);
             g_lower_keep = 0;
@@ -9397,7 +9542,7 @@ fn c_ir_units(module: IrModule) -> IrModule {
 
 /// Core-name list for reach_keep_set from the cached core program (the same
 /// shape main.fd's lw_keep_set builds for the native emit path).
-fn c_reach_keep_set(program: Program) -> i64 {
+fn c_reach_keep_set(program: &Program) -> i64 {
     // OM31: registration for runtime-computed names must happen before the
     // C backend sees the module. Lower every function or its target has
     // already disappeared before g_c_register_all can preserve it.
@@ -9533,6 +9678,12 @@ pub fn run_limit_defaults(mem_bytes: i64, cpu_ms: i64) {
     interp_limit_defaults(mem_bytes, cpu_ms);
 }
 
+/// CN92: simulated heap ceiling for interpreters constructed by `fid run`.
+/// Zero restores INTERP_MEM_LIMIT; this is separate from --max-memory.
+pub fn run_heap_limit(bytes: i64) {
+    interp_heap_default(bytes);
+}
+
 /// BG329: `fid run --timeout <seconds>` (0: none): the next interpreted
 /// run's wall-clock limit (interp.fd interp_wall_timeout).
 pub fn run_wall_timeout(secs: i64) {
@@ -9606,48 +9757,6 @@ pub fn interpret_source_with_path(source: str, source_path: str, max_recursion: 
 // runtime_linux/arm64/riscv.fd -> linker.fd) was removed with it on Nov 17:
 // no command reached it since Nov 16 (`build --native` is the machine layer
 // on every target, main.fd cmd_build).
-
-/// Build a native Linux ELF executable using the x86.rs stack-machine backend.
-/// This is the simpler backend (no PIR, no register allocation) — each SSA value
-/// lives on the stack. Emits AT&T assembly -> elf64 assembler -> linker with no
-/// runtime (the x86 backend includes its own runtime stubs).
-/// Mirrors src/compiler.rs::build_x86_linux.
-pub fn build_x86_linux(source: str, source_path: str) -> ResultBytes {
-    var mod_result: ResultIrModule = lower_to_ir_module_with_path(source, source_path, "on");
-    match mod_result {
-        ResultIrModule::Err(errs) => {
-            return ResultBytes::Err(errs);
-        }
-        ResultIrModule::Ok(ir_mod) => {
-            // Generate AT&T assembly via the x86 backend
-            var asm: str = generate_asm_x86(ir_mod);
-
-            // Assemble to ELF64 object (module param unused — assembler only reads asm text)
-            var obj_result: ResultVec = emit_object_file(0, asm);
-            match obj_result {
-                ResultVec::Err(e) => {
-                    return ResultBytes::Err(c_vec1(e));
-                }
-                ResultVec::Ok(obj) => {
-                    // Link with an empty runtime — the x86 backend emits its own _start + stubs
-                    var objects: Vec<Vec> = Vec::new();
-                    objects.push(obj);
-                    var empty_text: Vec = Vec::new();
-                    var empty_rodata: Vec = Vec::new();
-                    var empty_syms: Vec<LinkerSymbol> = Vec::new();
-                    var empty_rodata_syms: Vec<LinkerRodataSym> = Vec::new();
-                    var empty_relocs: Vec<LinkerReloc> = Vec::new();
-                    var link_result: LinkerResult = link_with_runtime(objects, "_start", empty_text, empty_syms, empty_rodata, empty_rodata_syms, empty_relocs);
-                    if LinkerResult_is_ok(link_result) {
-                        return ResultBytes::Ok(LinkerResult_bytes(link_result));
-                    }
-                    return ResultBytes::Err(c_vec1(LinkerResult_err_msg(link_result)));
-                }
-            }
-        }
-    }
-    return ResultBytes::Err(c_vec1("unreachable"));
-}
 
 pub fn get_diagnostics(source: str, source_path: OptStr) -> Vec<StrTriple> {
     var errors: Vec<str> = check_text_errors(source, source_path);
@@ -10603,6 +10712,8 @@ pub var g_cfg_features: str = "";
 /// PL3: whether the build's system is FreeBSD (set by apply_cfg_filter from
 /// the target, or the host when there is none; read by check_cfg).
 pub var g_cfg_now_freebsd: bool = false;
+/// XT59: whether the build's system is NetBSD.
+pub var g_cfg_now_netbsd: bool = false;
 
 /// PL3: does an OS condition hold? `linux`, `windows`, `macos`, `freebsd`,
 /// `wasi`; `unix` is Linux, macOS or FreeBSD. 0 = holds, 1 = does not,
@@ -10617,8 +10728,10 @@ fn cfg_os_cond(name: str, is_linux: bool, is_windows: bool, is_macos: bool) -> i
         holds = is_macos;
     } else if name == "freebsd" {
         holds = g_cfg_now_freebsd;
+    } else if name == "netbsd" {
+        holds = g_cfg_now_netbsd;
     } else if name == "unix" {
-        holds = is_linux || is_macos || g_cfg_now_freebsd;
+        holds = is_linux || is_macos || g_cfg_now_freebsd || g_cfg_now_netbsd;
     } else if name == "wasi" {
         holds = g_cfg_os == "wasi";
     } else {
@@ -10692,7 +10805,7 @@ pub fn cfg_ark_features(base_dir: str) -> str {
 fn ct_sync_target() {
     var os: str = g_cfg_os;
     if str_len(os) == 0 {
-        var is_windows: bool = p_getenv("OS") == "Windows_NT";
+        var is_windows: bool = host_is_windows();
         var is_linux: bool = !is_windows && c_file_exists("/proc/self/exe");
         var is_freebsd: bool = !is_windows && !is_linux && c_file_exists("/bin/freebsd-version");
         var is_macos: bool = !is_windows && !is_linux && !is_freebsd;
@@ -10721,7 +10834,7 @@ fn ct_sync_target() {
 /// build mode is left out. Lists are rebuilt with plain pushes (the old
 /// Vec-of-struct copy problem that made this a no-op is long fixed).
 pub fn apply_cfg_filter(program: &mut Program) {
-    var is_windows: bool = p_getenv("OS") == "Windows_NT";
+    var is_windows: bool = host_is_windows();
     var is_linux: bool = !is_windows && c_file_exists("/proc/self/exe");
     // PL3: a FreeBSD host has no /proc by default but has freebsd-version
     var is_freebsd: bool = !is_windows && !is_linux && c_file_exists("/bin/freebsd-version");
@@ -10734,6 +10847,7 @@ pub fn apply_cfg_filter(program: &mut Program) {
         is_freebsd = g_cfg_os == "freebsd";
     }
     g_cfg_now_freebsd = is_freebsd;
+    g_cfg_now_netbsd = g_cfg_os == "netbsd";
     var any: bool = false;
     var i: i64 = 0;
     while i < program.funcs.len() && !any {
@@ -11831,7 +11945,84 @@ pub fn default_expr_for_type(ty: Type) -> Expr {
 // desugar_layers_models -- desugar layer/model declarations
 // ===========================================================================
 
+fn nn_model_module_available(program: &Program) -> bool {
+    var i: i64 = 0;
+    while i < program.traits.len() {
+        if program.traits.get(i).name == "Module" {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn nn_model_module_declared(program: &Program, name: str) -> bool {
+    var i: i64 = 0;
+    while i < program.trait_impls.len() {
+        val ti: TraitImpl = program.trait_impls.get(i);
+        if ti.trait_name == "Module" && ti.type_name == name {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn nn_model_child_call(model: &ModelDef, field: i64, method: str, args: Vec<Expr>) -> Stmt {
+    val child: str = model.layers.get(field).field;
+    val recv: Expr = Expr::FieldAccess(Box::new(Expr::Ident("self")), child);
+    return Stmt::Expr(Expr::MethodCall(Box::new(recv), method, args), 0);
+}
+
+fn nn_model_module_method(model: &ModelDef, method: str) -> Func {
+    var params: Vec<Param> = Vec::new();
+    val self_mut: bool = method != "visit";
+    params.push(Param_new("self", Type::Ref(Box::new(Type::Named(model.name)), self_mut), false));
+    var args: Vec<Expr> = Vec::new();
+    if method == "visit" || method == "load" {
+        params.push(Param_new("prefix", Type::Str, false));
+        val sd_mut: bool = method == "visit";
+        params.push(Param_new("sd", Type::Ref(Box::new(Type::Named("StateDict")), sd_mut), false));
+        args.push(Expr::Ident("prefix"));
+        args.push(Expr::Ident("sd"));
+    } else if method == "set_training" {
+        params.push(Param_new("flag", Type::Bool, false));
+        args.push(Expr::Ident("flag"));
+    }
+    var body: Vec<Stmt> = Vec::new();
+    var i: i64 = 0;
+    while i < model.layers.len() {
+        var call_args: Vec<Expr> = Vec::new();
+        var a: i64 = 0;
+        while a < args.len() {
+            if a == 0 && (method == "visit" || method == "load") {
+                call_args.push(Expr::StrConcat(Box::new(Expr::Ident("prefix")), Box::new(Expr::StringLit(model.layers.get(i).field + "."))));
+            } else {
+                call_args.push(args.get(a));
+            }
+            a = a + 1;
+        }
+        body.push(nn_model_child_call(model, i, method, call_args));
+        i = i + 1;
+    }
+    return Func_new_full(method, params, Type::Void, body, true);
+}
+
+fn nn_model_generate_module(program: &mut Program, model: &ModelDef) {
+    if !nn_model_module_available(program) || nn_model_module_declared(program, model.name) {
+        return;
+    }
+    var ti: TraitImpl = TraitImpl_new("Module", model.name);
+    ti.methods.push(nn_model_module_method(model, "visit"));
+    ti.methods.push(nn_model_module_method(model, "load"));
+    ti.methods.push(nn_model_module_method(model, "set_training"));
+    ti.methods.push(nn_model_module_method(model, "zero_grad"));
+    program.trait_impls.push(ti);
+}
+
 /// Desugar layer/model declarations into structs + impls + constructor functions.
+/// A model with nn_module in scope also receives its mechanical Module impl;
+/// an explicit user impl always wins.
 pub fn desugar_layers_models(program: &mut Program) {
     // Desugar layers: struct + impl + constructor
     var i: i64 = 0;
@@ -11905,6 +12096,7 @@ pub fn desugar_layers_models(program: &mut Program) {
         var mctor_body: Vec<Stmt> = Vec::new();
         mctor_body.push(Stmt::Return(OptBoxExpr::Some(Box::new(Expr::StructLit(model.name, mfield_inits, OptBoxExpr::None))), 0));
         program.funcs.push(Func_new_full(mctor_name, Vec::new(), Type::Named(model.name), mctor_body, model.is_pub));
+        nn_model_generate_module(program, &model);
         i = i + 1;
     }
     var empty_models: Vec<ModelDef> = Vec::new();
@@ -14792,6 +14984,7 @@ fn set_func_module(name: str, module: str) {
 
 /// Record which module defines each function of `prog`.
 fn record_func_modules(prog: Program, module: str) {
+    definition_edition_register(prog, edition_of(module));
     var i: i64 = 0;
     while i < prog.funcs.len() {
         set_func_module(prog.funcs.get(i).name, module);

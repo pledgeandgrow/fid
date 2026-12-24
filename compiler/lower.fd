@@ -35,6 +35,7 @@ use compiler::cowcheck;
 use compiler::ir;
 use compiler::pgo;
 use compiler::parser;
+use compiler::independent;
 use compiler::reach;
 use compiler::gas;
 // --- Box unbox helpers ---------------------------------------------------
@@ -603,6 +604,18 @@ fn runtime_classify_effects(name: str) -> OptEffectSet {
     }
     var effects: EffectSet = EffectSet_new();
 
+    // OM211: named allocators have observable state. Creation, allocation
+    // and free may change both the heap and the allocator's accounting;
+    // statistics read that accounting and must not cross those writes.
+    if name == "p_allocator_create" || name == "p_allocator_alloc" || name == "p_allocator_free" {
+        EffectSet_add(&mut effects, Effect::Alloc);
+        EffectSet_add(&mut effects, Effect::Write);
+        return OptEffectSet::Some(effects);
+    }
+    if name == "p_allocator_stats" {
+        EffectSet_add(&mut effects, Effect::Read);
+        return OptEffectSet::Some(effects);
+    }
     // Mutating vec operations
     if name == "p_vec_push" || name == "p_vec_push_str" || name == "p_vec_set" || name == "p_vec_clear" || name == "p_vec_insert" || name == "p_vec_remove" || name == "p_vec_reverse" || name == "p_vec_extend" || name == "p_vec_truncate" || name == "p_vec_sort" || name == "p_vec_resize" {
         EffectSet_add(&mut effects, Effect::Write);
@@ -976,6 +989,11 @@ pub struct Lowerer {
     pub rg_ids: Vec<i64>,
     pub rg_loop_marks: Vec<i64>,
     pub rg_keep_out: bool,
+    /// FC33: per-function reference/await facts and nested closure depth.
+    /// These used to be process globals, making nested or parallel lowering
+    /// overwrite another function's state.
+    pub ref_taken: i64,
+    pub closure_depth: i64,
 }
 
 // --- Lowerer methods ------------------------------------------------------
@@ -995,7 +1013,7 @@ pub fn c_vec2_i64(x: i64, y: i64) -> Vec<i64> {
 
 pub fn Lowerer_new() -> Lowerer {
     return Lowerer {
-        module: IrModule_new(), current_func: IrFunction_new("", IrType::Void), has_current_func: false, current_block: 0, loop_stack: Vec::new(), structs: Vec::new(), allocas: Vec::new(), alloca_types: Vec::new(), var_ast_types: Vec::new(), alloca_ix: HashMap_new(), var_ast_ix: HashMap_new(), alloca_type_ix: 0, match_scrutinee_ty: Type::I64, constants: Vec::new(), current_sret: OptValueId::None, enums: Vec::new(), enum_index: HashMap_new(), struct_index: HashMap_new(), impl_index: HashMap_new(), extern_index: HashMap_new(), impl_methods: Vec::new(), defer_stack: Vec::new(), current_captures: Vec::new(), try_stack: Vec::new(), effect_handler_stack: Vec::new(), global_inits: Vec::new(), global_ast_types: Vec::new(), global_ast_ix: HashMap_new(), handle_slot_fn: "", handle_slot: -1, scope_executor_stack: Vec::new(), current_line: OptU64::None, type_aliases: Vec::new(), current_self_type: OptStringLower::None, region_stack: Vec::new(), gpu_region_stack: Vec::new(), sandbox_depth: 0, func_ret_types: Vec::new(), async_funcs: Vec::new(), async_tasks: Vec::new(), async_adapted: Vec::new(), cur_body: Vec::new(), cur_has_defer: false, own_adopt: "", no_struct_share: false, rest_of: Vec::new(), rest_from: 0, fr_lists: Vec::new(), fr_idx: Vec::new(), fr_lu: Vec::new(), rest_lv: -1, fn_externs: Vec::new(), current_func_param_types: Vec::new(), vec_allocas: Vec::new(), linear_structs: Vec::new(), let_hint: OptType::None, func_param_names: Vec::new(), func_defaults: Vec::new(), func_info_at: HashMap_new(), func_param_asts: Vec::new(), continuation_counter: 0, to_toks: Vec::new(), to_loops: Vec::new(), to_trys: Vec::new(), to_base: 0, to_hit: -1, own_slots: Vec::new(), own_marks: Vec::new(), own_temps: Vec::new(), own_loop_slots: Vec::new(), own_loop_temps: Vec::new(), own_prologue: Vec::new(), txn_stack: Vec::new(), own_on: false, own_ret_ty: Type::Void, own_raw_ret: false, cur_line: 0, own_str_externs: Vec::new(), own_nomove: Vec::new(), own_types: Vec::new(), own_type_index: HashMap_new(), own_kind_cache: HashMap_new(), own_ret_index: HashMap_new(), rg_on: false, rg_fns: Vec::new(), rg_ids: Vec::new(), rg_loop_marks: Vec::new(), rg_keep_out: false,
+        module: IrModule_new(), current_func: IrFunction_new("", IrType::Void), has_current_func: false, current_block: 0, loop_stack: Vec::new(), structs: Vec::new(), allocas: Vec::new(), alloca_types: Vec::new(), var_ast_types: Vec::new(), alloca_ix: HashMap_new(), var_ast_ix: HashMap_new(), alloca_type_ix: 0, match_scrutinee_ty: Type::I64, constants: Vec::new(), current_sret: OptValueId::None, enums: Vec::new(), enum_index: HashMap_new(), struct_index: HashMap_new(), impl_index: HashMap_new(), extern_index: HashMap_new(), impl_methods: Vec::new(), defer_stack: Vec::new(), current_captures: Vec::new(), try_stack: Vec::new(), effect_handler_stack: Vec::new(), global_inits: Vec::new(), global_ast_types: Vec::new(), global_ast_ix: HashMap_new(), handle_slot_fn: "", handle_slot: -1, scope_executor_stack: Vec::new(), current_line: OptU64::None, type_aliases: Vec::new(), current_self_type: OptStringLower::None, region_stack: Vec::new(), gpu_region_stack: Vec::new(), sandbox_depth: 0, func_ret_types: Vec::new(), async_funcs: Vec::new(), async_tasks: Vec::new(), async_adapted: Vec::new(), cur_body: Vec::new(), cur_has_defer: false, own_adopt: "", no_struct_share: false, rest_of: Vec::new(), rest_from: 0, fr_lists: Vec::new(), fr_idx: Vec::new(), fr_lu: Vec::new(), rest_lv: -1, fn_externs: Vec::new(), current_func_param_types: Vec::new(), vec_allocas: Vec::new(), linear_structs: Vec::new(), let_hint: OptType::None, func_param_names: Vec::new(), func_defaults: Vec::new(), func_info_at: HashMap_new(), func_param_asts: Vec::new(), continuation_counter: 0, to_toks: Vec::new(), to_loops: Vec::new(), to_trys: Vec::new(), to_base: 0, to_hit: -1, own_slots: Vec::new(), own_marks: Vec::new(), own_temps: Vec::new(), own_loop_slots: Vec::new(), own_loop_temps: Vec::new(), own_prologue: Vec::new(), txn_stack: Vec::new(), own_on: false, own_ret_ty: Type::Void, own_raw_ret: false, cur_line: 0, own_str_externs: Vec::new(), own_nomove: Vec::new(), own_types: Vec::new(), own_type_index: HashMap_new(), own_kind_cache: HashMap_new(), own_ret_index: HashMap_new(), rg_on: false, rg_fns: Vec::new(), rg_ids: Vec::new(), rg_loop_marks: Vec::new(), rg_keep_out: false, ref_taken: 0, closure_depth: 0,
     };
 }
 
@@ -6997,11 +7015,10 @@ fn lw_tq_func_bounds(func: Func) -> Vec<str> {
 pub fn Lowerer_lower_func(self: &mut Lowerer, func: Func) {
     if g_irc_on {
         var irc_key: i64 = irc_fn_key(func);
-        var irc_bytes: Vec<i64> = irc_lookup(irc_key, func.name);
-        if irc_bytes.len() > 0 {
-            var rr: ArBuf = arbuf_new(irc_bytes);
+        var rr: ArBuf = irc_lookup_reader(irc_key, func.name);
+        if arbuf_ok(&rr) {
             var cached_fn: IrFunction = irc_replay(&mut rr, &mut self.module, self);
-            if rr.ok && cached_fn.name == func.name {
+            if arbuf_done(&rr) && cached_fn.name == func.name {
                 var ri: i64 = 0;
                 while ri < g_irc_rtypes.len() {
                     // (a tuple too: a struct of its shape, its layout
@@ -7020,6 +7037,7 @@ pub fn Lowerer_lower_func(self: &mut Lowerer, func: Func) {
         }
         var irc_before: i64 = self.module.functions.len();
         var irc_own_before: i64 = self.own_types.len();
+        var irc_str_before: i64 = self.module.string_constants.len();
         Lowerer_lower_func_uncached(self, func);
         var irc_types: Vec<Type> = Vec::new();
         var ti: i64 = irc_own_before;
@@ -7033,11 +7051,21 @@ pub fn Lowerer_lower_func(self: &mut Lowerer, func: Func) {
             irc_spawned.push(self.module.functions.get(si).func);
             si = si + 1;
         }
+        // Only source literals intern strings during lowering. Synthetic
+        // ConstStr operands (spawn task names, for example) deliberately do
+        // not: preserve the exact ordered additions for replay instead of
+        // deriving module roots from every string instruction.
+        var irc_strings: Vec<str> = Vec::new();
+        var stri: i64 = irc_str_before;
+        while stri < self.module.string_constants.len() {
+            irc_strings.push(self.module.string_constants.get(stri).key);
+            stri = stri + 1;
+        }
         // SP10: the first function of this name, through fn_index (a scan of
         // every function per lowered function was quadratic)
         var ci: i64 = IrModule_fn_pos(&self.module, func.name);
         if ci >= 0 {
-            irc_record(irc_key, self.module.functions.get(ci).func, irc_spawned, irc_types);
+            irc_record(irc_key, self.module.functions.get(ci).func, irc_spawned, irc_types, irc_strings);
         }
         return;
     }
@@ -7071,8 +7099,8 @@ fn Lowerer_lower_func_uncached(self: &mut Lowerer, func: Func) {
     self.cur_body = func.body;
     self.cur_has_defer = lw_has_defer(func.body);
     // OW7: the variables this function takes a reference to (Lowerer_last_use)
-    var saved_ref_taken: i64 = g_lw_ref_taken;
-    g_lw_ref_taken = lw_ref_taken_of(func.body);
+    var saved_ref_taken: i64 = self.ref_taken;
+    self.ref_taken = lw_ref_taken_of(func.body);
     var base: Vec<Vec<Stmt>> = Vec::new();
     base.push(func.body);
     var base_idx: Vec<i64> = Vec::new();
@@ -7112,10 +7140,10 @@ fn Lowerer_lower_func_uncached(self: &mut Lowerer, func: Func) {
     self.cur_has_defer = saved_has_defer;
     self.defer_stack = saved_defers;
     self.current_func_param_types = saved_param_types;
-    if g_lw_ref_taken != 0 {
-        HashMap_drop(g_lw_ref_taken);
+    if self.ref_taken != 0 {
+        HashMap_drop(self.ref_taken);
     }
-    g_lw_ref_taken = saved_ref_taken;
+    self.ref_taken = saved_ref_taken;
     self.fr_lists = saved_lists;
     self.fr_idx = saved_idx;
     var lui: i64 = 0;
@@ -7399,6 +7427,8 @@ fn Lowerer_lower_func_body(self: &mut Lowerer, func: Func) {
     ir_func.is_medical = has_annotation(func.annotations, "medical");
     ir_func.is_kernel = has_annotation(func.annotations, "kernel") || has_annotation(func.annotations, "shader");
     ir_func.is_simd = has_annotation(func.annotations, "simd");
+    // EV18: private marker attached by mn_push_redundant to channel B only.
+    ir_func.skip_function_passes = has_annotation(func.annotations, "__ev18_skip_function_passes");
 
     // Parse @gas(N) annotation
     match find_annotation(func.annotations, "gas") {
@@ -7830,6 +7860,11 @@ fn Lowerer_lower_func_body(self: &mut Lowerer, func: Func) {
     } else {
         i = 0;
     }
+    // OM158: an ordinary body has its own loop below rather than going
+    // through Lowerer_lower_stmts_in; track the same last-use drops there.
+    val body_ed_on: bool = self.own_on && lw_drop_early_on() && self.effect_handler_stack.len() == 0 && func.body.len() <= LW_ED_MAX_STMTS;
+    var body_ed_slots: Vec<OwnSlot> = Vec::new();
+    var body_ed_last: Vec<i64> = Vec::new();
     while i < func.body.len() {
         // CF36: a comptime-selected branch can return from the function.
         // Nothing after that terminator is reachable; lowering it would put
@@ -7840,6 +7875,7 @@ fn Lowerer_lower_func_body(self: &mut Lowerer, func: Func) {
         }
         var stmt: Stmt = func.body.get(i);
         var smark: i64 = self.own_temps.len();
+        val body_ed_before: i64 = self.own_slots.len();
         self.rest_of = func.body;
         self.rest_from = i + 1;
         // SP12: fr_lists' level 0 is func.body (Lowerer_lower_func_uncached)
@@ -7913,6 +7949,9 @@ fn Lowerer_lower_func_body(self: &mut Lowerer, func: Func) {
             }
         }
         Lowerer_rc_flush(self, smark);
+        if body_ed_on {
+            Lowerer_early_drop_after_stmt(self, func.body, i, body_ed_before, &mut body_ed_slots, &mut body_ed_last);
+        }
         self.cur_line = body_saved_line;
         i = i + 1;
     }
@@ -8524,42 +8563,48 @@ fn Lowerer_lower_stmts_in(self: &mut Lowerer, stmts: Vec<Stmt>) {
         val ed_before: i64 = self.own_slots.len();
         Lowerer_lower_stmt(self, stmts.get(i));
         if ed_on {
-            // a `val` / `var` that made exactly one owner: its variable's
-            match stmts.get(i) {
-                Stmt::Let(ed_name, _, _, _, _, _, _) => {
-                    if self.own_slots.len() == ed_before + 1 {
-                        val ed_os: OwnSlot = self.own_slots.get(ed_before);
-                        val ed_k: i64 = Lowerer_rc_kind(self, ed_os.ty);
-                        var ed_mine: bool = false;
-                        match Lowerer_lookup_alloca(self, ed_name) {
-                            OptValueId::Some(ed_a) => {
-                                ed_mine = ed_a == ed_os.slot;
-                            }
-                            OptValueId::None => {
-                            }
-                        }
-                        if ed_mine && (ed_k == RC_STR || ed_k == RC_VEC || ed_k == RC_MAP) && !str_starts_with(ed_name, "__") && !lw_ed_risky_from(self, stmts, i + 1, ed_name) {
-                            ed_slots.push(ed_os);
-                            ed_last.push(lw_ed_last_use(stmts, i, ed_name));
-                        }
+            Lowerer_early_drop_after_stmt(self, stmts, i, ed_before, &mut ed_slots, &mut ed_last);
+        }
+        i = i + 1;
+    }
+}
+
+/// OM158's common statement epilogue for function bodies and nested lists.
+/// `ed_before` is the owner count before statement `i` was lowered.
+fn Lowerer_early_drop_after_stmt(self: &mut Lowerer, stmts: Vec<Stmt>, i: i64, ed_before: i64, ed_slots: &mut Vec<OwnSlot>, ed_last: &mut Vec<i64>) {
+    // a `val` / `var` that made exactly one owner: its variable's
+    match stmts.get(i) {
+        Stmt::Let(ed_name, _, _, _, _, _, _) => {
+            if self.own_slots.len() == ed_before + 1 {
+                val ed_os: OwnSlot = self.own_slots.get(ed_before);
+                val ed_k: i64 = Lowerer_rc_kind(self, ed_os.ty);
+                var ed_mine: bool = false;
+                match Lowerer_lookup_alloca(self, ed_name) {
+                    OptValueId::Some(ed_a) => {
+                        ed_mine = ed_a == ed_os.slot;
+                    }
+                    OptValueId::None => {
                     }
                 }
-                _ => {
-                }
-            }
-            if !Lowerer_current_block_has_terminator(self) && (!self.rg_on || Lowerer_rg_open(self) == 0) {
-                var ed_i: i64 = 0;
-                while ed_i < ed_slots.len() {
-                    if ed_last.get(ed_i) == i {
-                        // (the slot is emptied: the scope's own drop of it,
-                        // on this path or another, then frees nothing)
-                        Lowerer_rc_drop_slot(self, ed_slots.get(ed_i));
-                    }
-                    ed_i = ed_i + 1;
+                if ed_mine && (ed_k == RC_STR || ed_k == RC_VEC || ed_k == RC_MAP) && !str_starts_with(ed_name, "__") && !lw_ed_risky_from(self, stmts, i + 1, ed_name) {
+                    ed_slots.push(ed_os);
+                    ed_last.push(lw_ed_last_use(stmts, i, ed_name));
                 }
             }
         }
-        i = i + 1;
+        _ => {
+        }
+    }
+    if !Lowerer_current_block_has_terminator(self) && (!self.rg_on || Lowerer_rg_open(self) == 0) {
+        var ed_i: i64 = 0;
+        while ed_i < ed_slots.len() {
+            if ed_last.get(ed_i) == i {
+                // (the slot is emptied: the scope's own drop of it,
+                // on this path or another, then frees nothing)
+                Lowerer_rc_drop_slot(self, ed_slots.get(ed_i));
+            }
+            ed_i = ed_i + 1;
+        }
     }
 }
 
@@ -8621,7 +8666,7 @@ fn lw_arms_have_guard(arms: Vec<MatchArm>) -> bool {
 const LW_ED_MAX_STMTS: i64 = 600;
 var g_lw_drop_early: i64 = -1;
 
-fn lw_drop_early_on() -> bool {
+pub fn lw_drop_early_on() -> bool {
     if g_lw_drop_early < 0 {
         g_lw_drop_early = 0;
         val ev: str = p_getenv("FID_DROP_EARLY");
@@ -9716,6 +9761,21 @@ fn lw_is_future_type(t: Type) -> bool {
     match t {
         Type::Generic(n, a) => {
             return n == "Future" && a.len() > 0;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// A field or an element, not a value a call returns.
+fn lw_is_str_place(e: Expr) -> bool {
+    match e {
+        Expr::FieldAccess(_, _) => {
+            return true;
+        }
+        Expr::Index(_, _) => {
+            return true;
         }
         _ => {
         }
@@ -11901,7 +11961,7 @@ fn Lowerer_txn_open(self: &mut Lowerer, body: Vec<Stmt>) -> LwTxn {
     var i: i64 = 0;
     while i < n {
         var ent: StringValueIdEntry = self.allocas.get(i);
-        var named: bool = cow_uses_stmts(body, ent.key) > 0 || (g_lw_ref_taken != 0 && HashMap_contains(g_lw_ref_taken, ent.key));
+        var named: bool = cow_uses_stmts(body, ent.key) > 0 || (self.ref_taken != 0 && HashMap_contains(self.ref_taken, ent.key));
         if ent.val >= 0 && named && Lowerer_txn_latest(self, i) {
             var slot: i64 = ent.val;
             var irty: IrType = IrType::Void;
@@ -12900,6 +12960,25 @@ fn Lowerer_generic_struct_ir(self: &Lowerer, ir: IrType) -> IrType {
     return ir;
 }
 
+/// Is `e` a `&` of a string (Expr::Ref: lowered as the string's pointer)?
+fn Lowerer_is_str_borrow(self: &Lowerer, e: Expr) -> bool {
+    match e {
+        Expr::Ref(inner, is_mut) => {
+            if is_mut {
+                return false;
+            }
+            val x: Expr = lw_box_expr_unbox(inner);
+            if lw_is_str_type(Lowerer_infer_expr_ast_type(self, x)) {
+                return true;
+            }
+            return lw_is_str_place(x) && lw_is_str_type(Lowerer_resolve_type(self, Lowerer_rc_expr_type(self, x)));
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
 fn Lowerer_lower_let_stmt(self: &mut Lowerer, name: str, ty: OptType, expr: Expr, _is_mut: bool, is_persist: bool, annotations: Vec<Annotation>, _line: i64) {
     // 0008: the surface constructor of Vec<E..> is Vec::new(), but its
     // header is VecV_new's (element code 247), not a fixed-mode Vec's.
@@ -13301,6 +13380,11 @@ fn Lowerer_lower_let_stmt(self: &mut Lowerer, name: str, ty: OptType, expr: Expr
             }
             if !known_own {
                 var inferred: Type = Lowerer_infer_expr_ast_type(self, expr);
+                // `val r = &s;` of a string: a borrowed string, so `*r` is the
+                // string (Expr::Deref)
+                if Lowerer_is_str_borrow(self, expr) {
+                    inferred = Type::Ref(Box::new(Type::Str), false);
+                }
                 match inferred {
                     Type::I64 => {
                     }
@@ -14844,7 +14928,7 @@ pub fn Lowerer_lower_stmt(self: &mut Lowerer, stmt: Stmt) {
     // FC27: a future this function awaits more than once
     match stmt {
         Stmt::Let(aw_name, _, _, _, _, _, aw_line) => {
-            if self.own_on && lw_awaited_again(aw_name) && !Lowerer_current_block_has_terminator(self) {
+            if self.own_on && lw_awaited_again(self, aw_name) && !Lowerer_current_block_has_terminator(self) {
                 Lowerer_await_keep_declare(self, aw_name, aw_line);
             }
         }
@@ -14880,9 +14964,11 @@ fn Lowerer_await_result_type(self: &Lowerer, name: str) -> Type {
 ///   - a str, Vec or map result: `__awres_<name>`, an empty variable of the
 ///     result's type that the first await fills with the task's own value
 ///     (each await still hands out a value of its own);
-///   - a plain struct result: `__awst_<name>`, the struct itself, and the
+///   - a struct or enum result: `__awst_<name>`, the value itself, and the
 ///     flag `__awfl_<name>`: the first await copies the task's heap block
-///     there and frees the block, the later ones read the copy.
+///     there and frees the block, the later ones read the copy. For a value
+///     with owned fields this hidden slot owns the task's original fields;
+///     each await duplicates them into its own binding.
 /// Before, the task's value (or its block) was left allocated.
 fn Lowerer_await_keep_declare(self: &mut Lowerer, name: str, line: i64) {
     var rt: Type = Lowerer_await_result_type(self, name);
@@ -14898,9 +14984,6 @@ fn Lowerer_await_keep_declare(self: &mut Lowerer, name: str, line: i64) {
             OptValueId::None => {
             }
         }
-        return;
-    }
-    if k != RC_NONE {
         return;
     }
     match Lowerer_lower_type(self, rt) {
@@ -19602,17 +19685,14 @@ fn lw_is_last_use(self: &Lowerer, expr: Expr) -> bool {
     return false;
 }
 
-/// OW7: the set (raw HashMap name -> 1; 0: none worked out) of the
-/// variables the function being lowered takes a reference to anywhere,
-/// worked out once per function where cur_has_defer is. Lowerer_last_use
-/// does not move such a variable: a reference read after the move would
-/// read the moved-out value (a null Vec handle on C:
-/// tests/verify/bugs/ow7_copy_moves_while_borrowed.fd).
-var g_lw_ref_taken: i64 = 0;
-/// BG46: while lw_ref_roots walks a function body, the depth of the loop
-/// the walk is inside — an `await x` there runs once per iteration, not
-/// once, so it counts as awaited again (lw_ref_roots_expr).
-var g_lw_roots_loop: i64 = 0;
+/// OW7: `Lowerer.ref_taken` is the set (raw HashMap name -> 1; 0: none
+/// worked out) of variables the function being lowered references anywhere,
+/// worked out once per function where cur_has_defer is. Lowerer_last_use does
+/// not move such a variable: a reference read after the move would read the
+/// moved-out value (tests/verify/bugs/ow7_copy_moves_while_borrowed.fd).
+/// BG46: the walk below keeps its loop depth in the local map under `#loop`;
+/// an `await x` there runs once per iteration, not once, so it counts as
+/// awaited again (lw_ref_roots_expr).
 
 /// OW7: the variables `stmts` takes a reference to (`&x`, `&mut x`, or of
 /// a field or element path rooted at x: cow_root), into the set `m`.
@@ -19662,6 +19742,14 @@ fn lw_ref_roots_arms(arms: Vec<MatchArm>, m: i64) {
     }
 }
 
+fn lw_ref_loop_enter(m: i64) {
+    HashMap_insert(m, "#loop", HashMap_get(m, "#loop") + 1);
+}
+
+fn lw_ref_loop_leave(m: i64) {
+    HashMap_insert(m, "#loop", HashMap_get(m, "#loop") - 1);
+}
+
 fn lw_ref_roots_stmt(s: Stmt, m: i64) {
     match s {
         Stmt::Let(_, _, le, _, _, _, _) => {
@@ -19701,21 +19789,21 @@ fn lw_ref_roots_stmt(s: Stmt, m: i64) {
         }
         Stmt::While(wc, wb, _) => {
             // the condition awaits again each round as the body does
-            g_lw_roots_loop = g_lw_roots_loop + 1;
+            lw_ref_loop_enter(m);
             lw_ref_roots_expr(wc, m);
             lw_ref_roots_stmts(wb, m);
-            g_lw_roots_loop = g_lw_roots_loop - 1;
+            lw_ref_loop_leave(m);
         }
         Stmt::For(_, fit, fb, _) => {
             lw_ref_roots_expr(fit, m);
-            g_lw_roots_loop = g_lw_roots_loop + 1;
+            lw_ref_loop_enter(m);
             lw_ref_roots_stmts(fb, m);
-            g_lw_roots_loop = g_lw_roots_loop - 1;
+            lw_ref_loop_leave(m);
         }
         Stmt::Loop(lb, _) => {
-            g_lw_roots_loop = g_lw_roots_loop + 1;
+            lw_ref_loop_enter(m);
             lw_ref_roots_stmts(lb, m);
-            g_lw_roots_loop = g_lw_roots_loop - 1;
+            lw_ref_loop_leave(m);
         }
         Stmt::Defer(db, _) => {
             lw_ref_roots_stmts(db, m);
@@ -19905,7 +19993,7 @@ fn lw_ref_roots_expr(e: Expr, m: i64) {
                     // one await inside a loop body is awaited again every
                     // iteration: each takes an owner of its own, as two
                     // awaits do
-                    if g_lw_roots_loop > 0 {
+                    if HashMap_get(m, "#loop") > 0 {
                         HashMap_insert(m, awk, HashMap_get(m, awk) + 2);
                     } else {
                         HashMap_insert(m, awk, HashMap_get(m, awk) + 1);
@@ -19930,12 +20018,11 @@ fn lw_ref_roots_expr(e: Expr, m: i64) {
     }
 }
 
-/// OW7: the set g_lw_ref_taken is for a function body.
-fn lw_ref_taken_of(stmts: Vec<Stmt>) -> i64 {
-    g_lw_roots_loop = 0;
+/// OW7: the reference set for a function body. All traversal state is local
+/// to the returned map, so concurrent analyses cannot affect one another.
+pub fn lw_ref_taken_of(stmts: Vec<Stmt>) -> i64 {
     var m: i64 = HashMap_new();
     lw_ref_roots_stmts(stmts, m);
-    g_lw_roots_loop = 0;
     return m;
 }
 
@@ -20018,11 +20105,11 @@ fn Lowerer_await_keep_struct(self: &mut Lowerer, fut: Expr, polled: i64, fut_ty:
 /// `n` more than once (lw_ref_roots_expr counts them). Every await of it
 /// then polls the same result: each takes an owner of its own, where one
 /// await alone is handed the task's.
-fn lw_awaited_again(n: str) -> bool {
-    if g_lw_ref_taken == 0 {
+fn lw_awaited_again(self: &Lowerer, n: str) -> bool {
+    if self.ref_taken == 0 {
         return false;
     }
-    return HashMap_get(g_lw_ref_taken, "#aw:" + n) > 1;
+    return HashMap_get(self.ref_taken, "#aw:" + n) > 1;
 }
 
 fn lw_has_defer(stmts: Vec<Stmt>) -> bool {
@@ -20147,7 +20234,7 @@ fn Lowerer_last_use(self: &Lowerer, n: str) -> bool {
     // OW7: a variable the function takes a reference to anywhere is not
     // moved out: a reference read after the move would read the moved-out
     // value (tests/verify/bugs/ow7_copy_moves_while_borrowed.fd)
-    if g_lw_ref_taken != 0 && HashMap_contains(g_lw_ref_taken, n) {
+    if self.ref_taken != 0 && HashMap_contains(self.ref_taken, n) {
         return false;
     }
     var k: i64 = 0;
@@ -23281,9 +23368,8 @@ fn Lowerer_try_value_type(self: &Lowerer, stmts: Vec<Stmt>) -> Type {
     return Lowerer_enum_arg_ast_type(self, last);
 }
 
-// Closures being lowered right now, one inside another (the depth of the
-// next one): see Lowerer_lower_closure_expr
-var g_lw_closure_depth: i64 = 0;
+// Closures being lowered right now, one inside another, are tracked by
+// Lowerer.closure_depth (FC33): see Lowerer_lower_closure_expr.
 
 fn Lowerer_lower_closure_expr(self: &mut Lowerer, params: Vec<Param>, body: Vec<Stmt>, ret_ty: OptType) -> i64 {
     var closure_id: i64 = self.module.functions.len();
@@ -23293,8 +23379,8 @@ fn Lowerer_lower_closure_expr(self: &mut Lowerer, params: Vec<Param>, body: Vec<
     // through the inner one, dispatched by name, ran the outer one). A
     // nested closure's name says its depth: siblings at one depth start
     // after the previous one joined, so the count differs between them.
-    if g_lw_closure_depth > 0 {
-        closure_name = closure_name + "_" + int_to_str(g_lw_closure_depth);
+    if self.closure_depth > 0 {
+        closure_name = closure_name + "_" + int_to_str(self.closure_depth);
     }
 
     var param_names: Vec<str> = Vec::new();
@@ -23335,9 +23421,9 @@ fn Lowerer_lower_closure_expr(self: &mut Lowerer, params: Vec<Param>, body: Vec<
     var saved_block: i64 = self.current_block;
     var saved_sret: OptValueId = self.current_sret;
 
-    g_lw_closure_depth = g_lw_closure_depth + 1;
+    self.closure_depth = self.closure_depth + 1;
     Lowerer_lower_func(self, closure_func);
-    g_lw_closure_depth = g_lw_closure_depth - 1;
+    self.closure_depth = self.closure_depth - 1;
 
     self.current_func = saved_func;
     self.has_current_func = saved_has_func;
@@ -23495,10 +23581,15 @@ fn Lowerer_lower_struct_lit_expr(self: &mut Lowerer, name: str, fields: Vec<Fiel
                     } else {
                         field_val = Lowerer_lower_keep(self, field_init.value);
                     }
-                    if Lowerer_rc_kind(self, lfty) == RC_NONE {
-                        lfty = Lowerer_rc_value_type(self, field_init.value, field_val);
+                    // a `&str` field borrows: a `&str` is lowered as the
+                    // string itself, and the struct's drop does not free it,
+                    // so an owner taken here was never given back
+                    if !lw_is_borrowed_str(lfty) {
+                        if Lowerer_rc_kind(self, lfty) == RC_NONE {
+                            lfty = Lowerer_rc_value_type(self, field_init.value, field_val);
+                        }
+                        field_val = Lowerer_rc_own_value(self, field_val, lfty);
                     }
-                    field_val = Lowerer_rc_own_value(self, field_val, lfty);
                 } else {
                     field_val = Lowerer_lower_value(self, field_init.value);
                 }
@@ -25019,7 +25110,9 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
         }
         Expr::Ref(e, is_mut) => {
             // `&s` of a string: the borrowed string is its pointer (M11)
-            if !is_mut && lw_is_str_type(Lowerer_infer_expr_ast_type(self, lw_box_expr_unbox(e))) {
+            // the same of a string field or element (`&o.s`, `&v[0]`): it gave
+            // the address of the slot, which a `&str` parameter read as text
+            if Lowerer_is_str_borrow(self, Expr::Ref(e, is_mut)) {
                 return Lowerer_lower_expr(self, lw_box_expr_unbox(e));
             }
             // Take a reference - for alloca variables, return the alloca pointer.
@@ -25160,6 +25253,12 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
         }
         Expr::Deref(e) => {
             var ptr_val: i64 = Lowerer_lower_expr(self, lw_box_expr_unbox(e));
+            // `*r` of a borrowed string is the string (M11), not its first byte
+            // (a local may be recorded as the str it borrows)
+            val pointee: Type = Lowerer_resolve_type(self, Lowerer_rc_expr_type(self, lw_box_expr_unbox(e)));
+            if lw_is_borrowed_str(pointee) || lw_is_str_type(pointee) {
+                return ptr_val;
+            }
             var ptr_ty: IrType = Lowerer_get_value_type(self, ptr_val);
             // Load through the pointer
             var load_ty: IrType = IrType::I64;
@@ -26040,7 +26139,7 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
             var aw_again: bool = false;
             match lw_box_expr_unbox(e) {
                 Expr::Ident(fut_var) => {
-                    aw_again = self.own_on && lw_awaited_again(fut_var);
+                    aw_again = self.own_on && lw_awaited_again(self, fut_var);
                 }
                 _ => {
                 }
@@ -26133,7 +26232,12 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                                             var pfe: EffectSet = EffectSet_new();
                                             EffectSet_add(&mut pfe, Effect::Alloc);
                                             Lowerer_emit_inst(self, Inst::Call("p_free", pf, IrType::Void, pfe));
+                                            // One await hands the task result's fields to this copy.
+                                            Lowerer_rc_temp(self, local, fargs.get(0));
                                         }
+                                        // A repeated await of an owned-field struct/enum still
+                                        // duplicates each shallow copy. Claiming every copy here
+                                        // would free the task's same fields more than once.
                                         return local;
                                     }
                                     // An array result is the task's heap
@@ -27727,6 +27831,13 @@ fn Lowerer_for_generic_enum_elem(self: &Lowerer, t: Type) -> bool {
 }
 
 pub fn Lowerer_lower_for(self: &mut Lowerer, loop_var: str, iterator: Expr, body: Vec<Stmt>) {
+    // The parser creates this marker only after independent_verify accepts
+    // the source. Consume it here; it never becomes a runtime call.
+    var independent_line: i64 = independent_marker_line(&body);
+    var range_body: Vec<Stmt> = body;
+    if independent_line >= 0 {
+        range_body = independent_unmark(body);
+    }
     // For ranges: for x in start..end { body }
     match iterator {
         Expr::Range(start, end, inclusive) => {
@@ -27765,7 +27876,7 @@ pub fn Lowerer_lower_for(self: &mut Lowerer, loop_var: str, iterator: Expr, body
             var lwr_t: i64 = self.alloca_types.len();
             var lwr_v: i64 = self.var_ast_types.len();
             var lwr_l: i64 = self.current_func.locals.len();
-            Lowerer_lower_stmts(self, body);
+            Lowerer_lower_stmts(self, range_body);
             self.allocas.truncate(lwr_a);
             self.alloca_types.truncate(lwr_t);
             self.var_ast_types.truncate(lwr_v);
@@ -27783,6 +27894,11 @@ pub fn Lowerer_lower_for(self: &mut Lowerer, loop_var: str, iterator: Expr, body
             var inc: i64 = Lowerer_emit_inst(self, Inst::BinOp(BinOp::Add, current, one, IrType::I64));
             var _s2: i64 = Lowerer_emit_inst(self, Inst::Store(alloca, inc, OptIrType::None));
             Lowerer_emit_terminator(self, Inst::Jump(cond_block));
+            if independent_line >= 0 {
+                self.current_func.independent_loops.push(IrIndependentLoop_new(
+                    INDEPENDENT_PROOF_VERSION, independent_line, cond_block,
+                    body_block, inc_block, exit_block));
+            }
 
             Lowerer_set_current_block(self, exit_block);
         }
@@ -35869,7 +35985,7 @@ fn lw_rc_stack_vecs(module: &mut IrModule) {
     // concatenated strings that stay in their frame, where core has the
     // entry points
     var vbuf_ok: bool = LOWER_STACK_VBUFS && lw_module_has_fn(module, "Vec_init_filled_at") && lw_module_has_fn(module, "Vec_drop_stackbuf");
-    var strs_ok: bool = LOWER_STACK_STRS && (lw_module_has_fn(module, "Str_concat_into") || lw_module_has_fn(module, "Int_to_str_into") || lw_module_has_fn(module, "Bool_to_str_into") || lw_module_has_fn(module, "Str_slice_into") || lw_module_has_fn(module, "Str_repeat_into") || lw_module_has_fn(module, "Str_map_case_into"));
+    var strs_ok: bool = LOWER_STACK_STRS && (lw_module_has_fn(module, "Str_concat_into") || lw_module_has_fn(module, "Int_to_str_into") || lw_module_has_fn(module, "Bool_to_str_into") || lw_module_has_fn(module, "Float_to_str_into") || lw_module_has_fn(module, "Str_slice_into") || lw_module_has_fn(module, "Str_repeat_into") || lw_module_has_fn(module, "Str_map_case_into"));
     // OP27: Boxes that stay in their frame, where core can drop what a
     // Box holds in place
     var boxes_ok: bool = LOWER_STACK_BOXES && lw_module_has_fn(module, "__p_mem_drop");
@@ -36628,7 +36744,7 @@ fn lw_rc_vbuf_esz(code: i64) -> i64 {
 /// values in place and never grows, shares or frees its buffer (1 for
 /// core's Vec_* functions, 0 for the p_vec_* builtins), or -1.
 fn lw_rc_vbuf_call_at(cn: str) -> i64 {
-    if cn == "Vec_get" || cn == "Vec_set" || cn == "Vec_len" || cn == "Vec_is_empty" || cn == "Vec_contains" || cn == "Vec_first" || cn == "Vec_last" || cn == "Vec_capacity" || cn == "Vec_reverse" || cn == "Vec_to_str" || cn == "Vec_clone" {
+    if cn == "Vec_get" || cn == "Vec_set" || cn == "Vec_len" || cn == "Vec_is_empty" || cn == "Vec_contains" || cn == "Vec_first" || cn == "Vec_last" || cn == "Vec_capacity" || cn == "Vec_reverse" || cn == "Vec_to_str" || cn == "Vec_clone" || cn == "Vec_push" {
         return 1;
     }
     if cn == "p_vec_get" || cn == "p_vec_len" || cn == "p_vec_is_empty" {
@@ -36714,6 +36830,7 @@ fn lw_rc_vbuf_fits(f: &IrFunction, h: i64, sl: i64) -> bool {
         }
         i = i + 1;
     }
+    var pushes: i64 = 0;
     i = 0;
     while i < f.insts.len() {
         var refs: Vec<i64> = inst_value_refs(&f.insts.get(i).inst);
@@ -36740,6 +36857,9 @@ fn lw_rc_vbuf_fits(f: &IrFunction, h: i64, sl: i64) -> bool {
                 match f.insts.get(i).inst {
                     Inst::Call(lcn, lcargs, _, _) => {
                         fine_l = lw_rc_vbuf_use(lcn, lcargs, u);
+                        if fine_l && lcn == "Vec_push" {
+                            pushes = pushes + 1;
+                        }
                     }
                     _ => {
                     }
@@ -36752,7 +36872,49 @@ fn lw_rc_vbuf_fits(f: &IrFunction, h: i64, sl: i64) -> bool {
         }
         i = i + 1;
     }
+    // A syntactic push count is a runtime upper bound only in straight-line
+    // code. Loops and branches keep the old heap buffer. In one block every
+    // push executes once, so n + pushes is an exact final length.
+    if pushes > 0 {
+        if f.blocks.len() != 1 || n + pushes <= 0 || (n + pushes) * esz > LOWER_STACK_VBUF_MAX {
+            return false;
+        }
+    }
     return true;
+}
+
+/// Number of pushes on values loaded directly from `sl`. lw_rc_vbuf_fits has
+/// already proved that these are all in one block when the result is nonzero.
+fn lw_rc_vbuf_push_count(f: &IrFunction, sl: i64) -> i64 {
+    var n: i64 = 0;
+    var i: i64 = 0;
+    while i < f.insts.len() {
+        match f.insts.get(i).inst {
+            Inst::Call(cn, cargs, _, _) => {
+                if cn == "Vec_push" && cargs.len() == 3 {
+                    match IrFunction_get_inst(f, cargs.get(1)) {
+                        OptInst::Some(recv) => {
+                            match recv {
+                                Inst::Load(lp, _) => {
+                                    if lp == sl {
+                                        n = n + 1;
+                                    }
+                                }
+                                _ => {
+                                }
+                            }
+                        }
+                        OptInst::None => {
+                        }
+                    }
+                }
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    return n;
 }
 
 /// LF13: turn creation `h = Vec_filled_typed(env, n, x, code, tid)` (stored
@@ -36779,7 +36941,8 @@ fn lw_rc_stack_vbuf_rewrite(f: &mut IrFunction, h: i64, sl: i64, pro: &mut Vec<i
             if n <= 0 || esz <= 0 {
                 return false;
             }
-            var words: i64 = (n * esz + 7) / 8;
+            var total: i64 = n + lw_rc_vbuf_push_count(f, sl);
+            var words: i64 = (total * esz + 7) / 8;
             var area: i64 = lw_detached(f, Inst::Alloca(IrType::Array(Box::new(IrType::I64), 5), Region::Stack));
             var ai: i64 = lw_detached(f, Inst::BitCast(area, IrType::Ptr(Box::new(IrType::Array(Box::new(IrType::I64), 5))), IrType::I64));
             var barea: i64 = lw_detached(f, Inst::Alloca(IrType::Array(Box::new(IrType::I64), words), Region::Stack));
@@ -36793,10 +36956,17 @@ fn lw_rc_stack_vbuf_rewrite(f: &mut IrFunction, h: i64, sl: i64, pro: &mut Vec<i
             na.push(ai);
             na.push(bi);
             na.push(cargs.get(1));
+            var init_name: str = "Vec_init_filled_at";
+            if total > n {
+                var capv: i64 = lw_detached(f, Inst::ConstInt(total, IrType::I64));
+                pro.push(capv);
+                na.push(capv);
+                init_name = "Vec_init_filled_at_cap";
+            }
             na.push(cargs.get(2));
             na.push(cargs.get(3));
             na.push(cargs.get(4));
-            e.inst = Inst::Call("Vec_init_filled_at", na, cty, ceff);
+            e.inst = Inst::Call(init_name, na, cty, ceff);
             f.insts.set(pos, e);
         }
         _ => {
@@ -36852,6 +37022,7 @@ pub fn lw_rc_stack_strs_fn(f: &mut IrFunction, module: &IrModule) -> bool {
     var slice_len_into: bool = lw_module_has_fn(module, "Str_slice_len_into");
     var repeat_into: bool = lw_module_has_fn(module, "Str_repeat_into");
     var case_into: bool = lw_module_has_fn(module, "Str_map_case_into");
+    var float_into: bool = lw_module_has_fn(module, "Float_to_str_into");
     var created: Vec<i64> = Vec::new();
     var slot_of: Vec<i64> = Vec::new();
     var h_of: Vec<i64> = Vec::new();
@@ -36876,7 +37047,7 @@ pub fn lw_rc_stack_strs_fn(f: &mut IrFunction, module: &IrModule) -> bool {
         if ve_id >= 0 && ve_id < nv {
             match f.insts.get(i).inst {
                 Inst::Call(cn, cargs, _, _) => {
-                    if (cn == "p_str_concat" && cargs.len() == 2) || (cn == "p_to_str" && cargs.len() == 1) || ((cn == "p_bool_to_str" || cn == "p_to_str_bool") && cargs.len() == 1) {
+                    if (cn == "p_str_concat" && cargs.len() == 2) || (cn == "p_to_str" && cargs.len() == 1) || ((cn == "p_bool_to_str" || cn == "p_to_str_bool") && cargs.len() == 1) || (float_into && (cn == "p_float_to_str" || cn == "p_to_str_float") && cargs.len() == 1) {
                         created.set(ve_id, 1);
                         any = true;
                     }
@@ -37106,20 +37277,28 @@ fn lw_rc_stack_str_rewrite(f: &mut IrFunction, h: i64, pro: &mut Vec<i64>) -> bo
     match e.inst {
         Inst::Call(cn, cargs, cty, ceff) => {
             var to_str: bool = cn == "p_to_str" && cargs.len() == 1;
+            var to_float: bool = (cn == "p_float_to_str" || cn == "p_to_str_float") && cargs.len() == 1;
             var to_bool: bool = (cn == "p_bool_to_str" || cn == "p_to_str_bool") && cargs.len() == 1;
             var slice3: bool = (cn == "String_slice" || cn == "str_slice") && cargs.len() == 3;
             var slice4: bool = (cn == "String_slice_len" || cn == "str_slice_len") && cargs.len() == 4;
             var repeat: bool = cn == "String_repeat" && cargs.len() == 2;
             var to_upper: bool = cn == "String_to_uppercase" && cargs.len() == 1;
             var to_lower: bool = cn == "String_to_lowercase" && cargs.len() == 1;
-            if (cn != "p_str_concat" || cargs.len() != 2) && !to_str && !to_bool && !slice3 && !slice4 && !repeat && !to_upper && !to_lower {
+            if (cn != "p_str_concat" || cargs.len() != 2) && !to_str && !to_float && !to_bool && !slice3 && !slice4 && !repeat && !to_upper && !to_lower {
                 return false;
             }
-            var words: i64 = LOWER_STACK_STR_BYTES / 8;
+            // A shortest fixed-point f64 needs at most 326 text bytes; reserve
+            // the C renderer's full 512-byte text area plus its 16-byte header.
+            // Other string producers keep the original 128-byte areas.
+            var area_bytes: i64 = LOWER_STACK_STR_BYTES;
+            if to_float {
+                area_bytes = 528;
+            }
+            var words: i64 = area_bytes / 8;
             var area: i64 = lw_detached(f, Inst::Alloca(IrType::Array(Box::new(IrType::I64), words), Region::Stack));
             var ai: i64 = lw_detached(f, Inst::BitCast(area, IrType::Ptr(Box::new(IrType::Array(Box::new(IrType::I64), words))), IrType::I64));
             var env: i64 = lw_detached(f, Inst::ConstInt(0, IrType::I64));
-            var capv: i64 = lw_detached(f, Inst::ConstInt(LOWER_STACK_STR_BYTES, IrType::I64));
+            var capv: i64 = lw_detached(f, Inst::ConstInt(area_bytes, IrType::I64));
             pro.push(area);
             pro.push(ai);
             pro.push(env);
@@ -37128,7 +37307,12 @@ fn lw_rc_stack_str_rewrite(f: &mut IrFunction, h: i64, pro: &mut Vec<i64>) -> bo
             na.push(env);
             na.push(ai);
             na.push(capv);
-            if to_str {
+            if to_float {
+                // LF13: p_float_to_str / p_to_str_float render straight into
+                // the area through the native runtime's common float sink.
+                na.push(cargs.get(0));
+                e.inst = Inst::Call("Float_to_str_into", na, cty, ceff);
+            } else if to_str {
                 // LF13 (Nov 21): int_to_str of a local, into the area
                 na.push(cargs.get(0));
                 e.inst = Inst::Call("Int_to_str_into", na, cty, ceff);

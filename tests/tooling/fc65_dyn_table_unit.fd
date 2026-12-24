@@ -1,0 +1,73 @@
+// FC65: generated C dispatches dyn calls through a type-id hash table.
+// Expected output:
+// fc65 dyn type-id table: PASS
+use core;
+use file;
+use compiler::ir;
+use compiler::codegen_c;
+
+fn ptr_u8() -> IrType {
+    return IrType::Ptr(Box::new(IrType::U8));
+}
+
+fn target(name: str, value: i64) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    var env: i64 = IrFunction_new_value(&mut f, ValueMeta_new(ptr_u8()));
+    f.params.push(ValueIdType_new(env, ptr_u8()));
+    var recv: i64 = IrFunction_new_value(&mut f, ValueMeta_new(ptr_u8()));
+    f.params.push(ValueIdType_new(recv, ptr_u8()));
+    var r: i64 = IrFunction_emit(&mut f, Inst::ConstInt(value, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(r)));
+    return f;
+}
+
+fn void_target() -> IrFunction {
+    var f: IrFunction = IrFunction_new("Alpha_show", IrType::Void);
+    var env: i64 = IrFunction_new_value(&mut f, ValueMeta_new(ptr_u8()));
+    f.params.push(ValueIdType_new(env, ptr_u8()));
+    var recv: i64 = IrFunction_new_value(&mut f, ValueMeta_new(ptr_u8()));
+    f.params.push(ValueIdType_new(recv, ptr_u8()));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::None));
+    return f;
+}
+
+fn caller() -> IrFunction {
+    var f: IrFunction = IrFunction_new("main", IrType::I64);
+    var raw: i64 = IrFunction_emit(&mut f, Inst::ConstInt(7, IrType::I64));
+    var a: i64 = IrFunction_emit(&mut f, Inst::MakeDyn(raw, "Alpha", "Show"));
+    var b: i64 = IrFunction_emit(&mut f, Inst::MakeDyn(raw, "Beta", "Show"));
+    var aa: Vec<i64> = Vec::new(); aa.push(a);
+    var ar: i64 = IrFunction_emit(&mut f, Inst::DynCall("Show", "get", aa, IrType::I64, EffectSet_new()));
+    var ba: Vec<i64> = Vec::new(); ba.push(b);
+    var br: i64 = IrFunction_emit(&mut f, Inst::DynCall("Show", "get", ba, IrType::I64, EffectSet_new()));
+    var sum: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Add, ar, br, IrType::I64));
+    IrFunction_emit(&mut f, Inst::DynCall("Show", "show", aa, IrType::Void, EffectSet_new()));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(sum)));
+    return f;
+}
+
+fn main() {
+    var m: IrModule = IrModule_new();
+    IrModule_add_function(&mut m, target("Alpha_get", 11));
+    IrModule_add_function(&mut m, target("Beta_get", 31));
+    IrModule_add_function(&mut m, void_target());
+    IrModule_add_function(&mut m, caller());
+    var g: CCodeGen = CCodeGen_new();
+    var c: str = CCodeGen_generate(&mut g, m);
+    if !str_contains(c, "FC65 type-id table") || !str_contains(c, "static const struct { uint64_t hash; const char* name; _DynFn fn; }") {
+        p_panic("type-id tables were not emitted");
+    }
+    if !str_contains(c, "_fn = _dt[_slot].fn") || !str_contains(c, "if (_fn) v") {
+        p_panic("dynamic call does not use the selected table entry");
+    }
+    if str_contains(c, "else if (strcmp(_t,") || !str_contains(c, "strcmp(_dt[_slot].name, _t)") {
+        p_panic("old strcmp chain remains or collision check is missing");
+    }
+    match env_var("FID_C_OUT") {
+        Option::Some(out) => {
+            if file::file_write(out, c) != 0 { p_panic("could not save generated C"); }
+        }
+        Option::None => {}
+    }
+    println("fc65 dyn type-id table: PASS");
+}

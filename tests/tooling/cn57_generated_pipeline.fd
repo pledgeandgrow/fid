@@ -1,0 +1,211 @@
+// CN57/CN71: generated declarations and splices inherit the main file's
+// explicit edition through the real parser -> comptime expansion pass.
+// Expected output: cn57 generated edition pipeline: PASS
+use core;
+use compiler::ast;
+use compiler::lexer;
+use compiler::parser;
+use compiler::comptime_eval;
+
+fn cast_grouping(e: Expr) -> i64 {
+    match e {
+        Expr::Cast(inner, _) => {
+            match box_expr_deref(inner) {
+                Expr::Unary(_, _) => {
+                    return 2027;
+                }
+                _ => {
+                }
+            }
+        }
+        Expr::Unary(_, inner) => {
+            match box_expr_deref(inner) {
+                Expr::Cast(_, _) => {
+                    return 2026;
+                }
+                _ => {
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    return 0;
+}
+
+fn check_pipeline(source: str, expected: i64) -> bool {
+    var lex: Lexer = Lexer::new(source);
+    var parser: Parser = Parser_new(lex.tokenize());
+    match parser.parse() {
+        ParseResultProgram::Ok(parsed) => {
+            var p: Program = process_gen(parsed);
+            var generated: i64 = 0;
+            var spliced: i64 = 0;
+            var fi: i64 = 0;
+            while fi < p.funcs.len() {
+                val f: Func = p.funcs.get(fi);
+                if f.name == "generated" && f.body.len() > 0 {
+                    match f.body.get(0) {
+                        Stmt::Return(value, _) => {
+                            match value {
+                                OptBoxExpr::Some(e) => {
+                                    generated = cast_grouping(box_expr_deref(e));
+                                }
+                                OptBoxExpr::None => {
+                                }
+                            }
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                if f.name == "main" {
+                    var si: i64 = 0;
+                    while si < f.body.len() {
+                        match f.body.get(si) {
+                            Stmt::Let(name, _, init, _, _, _, _) => {
+                                if name == "y" {
+                                    spliced = cast_grouping(init);
+                                }
+                            }
+                            _ => {
+                            }
+                        }
+                        si = si + 1;
+                    }
+                }
+                fi = fi + 1;
+            }
+            if generated != expected || spliced != expected {
+                println("generated grouping: " + int_to_str(generated));
+                println("spliced grouping: " + int_to_str(spliced));
+                return false;
+            }
+            return true;
+        }
+        ParseResultProgram::Err(error) => {
+            println(error);
+            return false;
+        }
+    }
+    return false;
+}
+
+fn source_for(edition: i64) -> str {
+    return "#[edition(" + int_to_str(edition) + ")]\n" + "fn main() -> i64 {\n"
+        + "    comptime gen { return \"fn generated(x: i32) -> i64 { return -x as i64; }\"; }\n"
+        + "    val x: i32 = 1;\n" + "    val y: i64 = comptime splice { return \"-x as i64\"; };\n"
+        + "    return y;\n" + "}\n";
+}
+
+fn parse_source(source: str) -> Program {
+    var lex: Lexer = Lexer::new(source);
+    var parser: Parser = Parser_new(lex.tokenize());
+    match parser.parse() {
+        ParseResultProgram::Ok(program) => { return program; }
+        ParseResultProgram::Err(error) => { p_panic(error); }
+    }
+    return program_new();
+}
+
+fn imported_source(edition: i64) -> str {
+    return "#[edition(" + int_to_str(edition) + ")]\n"
+        + "struct Imported { x: i32 }\n"
+        + "const IMPORTED_C: i64 = comptime splice { return \"-1 as i64\"; };\n"
+        + "fn imported_gen(x: i32) -> i64 {\n"
+        + "    comptime gen { return \"fn imported_generated(x: i32) -> i64 { return -x as i64; }\"; }\n"
+        + "    return x as i64;\n}\n"
+        + "fn imported_splice() -> i64 { val x: i32 = 1; val y: i64 = comptime splice { return \"-x as i64\"; }; return y; }\n"
+        + "impl Imported { fn inherent(self) -> i64 { val x: i32 = 1; val y: i64 = comptime splice { return \"-x as i64\"; }; return y; } }\n"
+        + "cap ImportedCap { fn trait_value(self) -> i64; }\n"
+        + "impl ImportedCap for Imported { fn trait_value(self) -> i64 { val x: i32 = 1; val y: i64 = comptime splice { return \"-x as i64\"; }; return y; } }\n";
+}
+
+fn check_y(body: Vec<Stmt>, expected: i64, label: str) {
+    var i: i64 = 0;
+    while i < body.len() {
+        match body.get(i) {
+            Stmt::Let(name, _, init, _, _, _, _) => {
+                if name == "y" && cast_grouping(init) != expected {
+                    p_panic(label + " used the wrong definition edition");
+                }
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+}
+
+fn check_mixed_editions(import_edition: i64, main_edition: i64) {
+    var merged: Program = parse_source(source_for(main_edition));
+    val imported: Program = parse_source(imported_source(import_edition));
+    // This is the registration record_func_modules performs at the real merge.
+    definition_edition_register(merged, main_edition);
+    definition_edition_register(imported, import_edition);
+    var i: i64 = 0;
+    while i < imported.funcs.len() { merged.funcs.push(imported.funcs.get(i)); i = i + 1; }
+    i = 0;
+    while i < imported.consts.len() { merged.consts.push(imported.consts.get(i)); i = i + 1; }
+    i = 0;
+    while i < imported.structs.len() { merged.structs.push(imported.structs.get(i)); i = i + 1; }
+    i = 0;
+    while i < imported.impls.len() { merged.impls.push(imported.impls.get(i)); i = i + 1; }
+    i = 0;
+    while i < imported.traits.len() { merged.traits.push(imported.traits.get(i)); i = i + 1; }
+    i = 0;
+    while i < imported.trait_impls.len() { merged.trait_impls.push(imported.trait_impls.get(i)); i = i + 1; }
+
+    val expanded: Program = process_gen(merged);
+    if comptime_gen_errors().len() != 0 { p_panic("mixed-edition comptime expansion failed"); }
+    i = 0;
+    while i < expanded.funcs.len() {
+        val f: Func = expanded.funcs.get(i);
+        if f.name == "imported_generated" {
+            match f.body.get(0) {
+                Stmt::Return(value, _) => {
+                    match value {
+                        OptBoxExpr::Some(e) => {
+                            if cast_grouping(box_expr_deref(e)) != import_edition { p_panic("imported generator used main's edition"); }
+                        }
+                        _ => { p_panic("imported generated return is missing"); }
+                    }
+                }
+                _ => { p_panic("imported generated body is missing"); }
+            }
+        }
+        if f.name == "main" { check_y(f.body, main_edition, "main splice"); }
+        if f.name == "imported_splice" { check_y(f.body, import_edition, "imported splice"); }
+        i = i + 1;
+    }
+    if expanded.impls.len() != 1 { p_panic("imported inherent impl was lost"); }
+    check_y(expanded.impls.get(0).methods.get(0).body, import_edition, "imported method splice");
+    if expanded.trait_impls.len() != 1 { p_panic("imported trait impl was lost"); }
+    check_y(expanded.trait_impls.get(0).methods.get(0).body, import_edition, "imported trait method splice");
+    if expanded.consts.len() != 1 || cast_grouping(expanded.consts.get(0).expr) != import_edition {
+        p_panic("imported constant splice used the wrong edition");
+    }
+}
+
+fn main() -> i64 {
+    // Each explicit file edition is opposite to the process default: merely
+    // inheriting the global default cannot make these checks pass.
+    set_default_edition(2026);
+    lex_set_default_edition(2026);
+    if !check_pipeline(source_for(2027), 2027) {
+        p_panic("2027 generated-code edition did not reach the real pipeline");
+    }
+    set_default_edition(2027);
+    lex_set_default_edition(2027);
+    if !check_pipeline(source_for(2026), 2026) {
+        p_panic("2026 generated-code semantics were not preserved");
+    }
+    set_default_edition(2026);
+    lex_set_default_edition(2026);
+    check_mixed_editions(2027, 2026);
+    check_mixed_editions(2026, 2027);
+    set_default_edition(2026);
+    lex_set_default_edition(2026);
+    println("cn57 generated edition pipeline: PASS");
+    return 0;
+}

@@ -1,0 +1,117 @@
+// FC151/FC152: every public serialize API, including real binary file I/O.
+// Expected output:
+// serialize API: PASS (42 functions)
+use core;
+use serialize;
+
+fn require(condition: bool, message: str) {
+    if !condition {
+        p_panic(message);
+    }
+}
+
+fn main() -> i64 {
+    var writer: SerializeWriter = serialize_writer_create();
+    serialize_write_u8(&mut writer, 0xAB);
+    serialize_write_u16(&mut writer, 0x1234);
+    serialize_write_i32(&mut writer, -1234567);
+    serialize_write_f64(&mut writer, 3.25);
+    serialize_write_bool(&mut writer, true);
+    serialize_write_bool(&mut writer, false);
+    serialize_write_str(&mut writer, "hé");
+    var byte_values: Vec<i64> = Vec::new();
+    byte_values.push(0);
+    byte_values.push(127);
+    byte_values.push(255);
+    serialize_write_bytes(&mut writer, &mut byte_values);
+    require(serialize_size(&writer) == 31, "binary writer size");
+    require(serialize_data(&writer).len() == 31, "binary writer data");
+
+    var reader: SerializeReader = serialize_reader_create(serialize_data(&writer));
+    require(serialize_reader_remaining(&reader) == 31, "initial remaining");
+    require(serialize_read_u8(&mut reader) == 0xAB, "u8 round trip");
+    require(serialize_read_u16(&mut reader) == 0x1234, "u16 round trip");
+    require(serialize_read_i32(&mut reader) == -1234567, "i32 round trip");
+    require(serialize_read_f64(&mut reader) == 3.25, "f64 round trip");
+    require(serialize_read_bool(&mut reader), "true round trip");
+    require(!serialize_read_bool(&mut reader), "false round trip");
+    require(serialize_read_str(&mut reader) == "hé", "UTF-8 string round trip");
+    val bytes_back: Vec<i64> = serialize_read_bytes(&mut reader);
+    require(bytes_back.len() == 3, "byte array length");
+    require(bytes_back.get(0) == 0 && bytes_back.get(1) == 127 && bytes_back.get(2) == 255,
+        "byte array contents");
+    require(serialize_reader_remaining(&reader) == 0, "final remaining");
+    require(serialize_reader_eof(&reader), "EOF after exact read");
+    require(serialize_read_u8(&mut reader) == 0, "EOF read sentinel");
+    serialize_reader_reset(&mut reader);
+    require(!serialize_reader_eof(&reader), "reset clears EOF");
+    require(serialize_read_u8(&mut reader) == 0xAB, "reset restores position");
+
+    val binary_path: str = "tests/_serialize_api.bin";
+    require(serialize_save(&writer, binary_path), "binary save");
+    var loaded: SerializeReader = serialize_load(binary_path);
+    require(serialize_reader_remaining(&loaded) == 31, "binary load size");
+    var i: i64 = 0;
+    val expected_data: Vec<i64> = serialize_data(&writer);
+    while i < expected_data.len() {
+        require(serialize_read_u8(&mut loaded) == expected_data.get(i), "binary file round trip");
+        i = i + 1;
+    }
+    require(serialize_reader_eof(&loaded), "binary file EOF");
+    require(p_file_delete(binary_path) == 0, "delete binary fixture");
+    var missing: SerializeReader = serialize_load(binary_path);
+    require(serialize_reader_eof(&missing) && serialize_reader_remaining(&missing) == 0,
+        "missing file empty-reader sentinel");
+
+    var json: JsonWriter = json_writer_create();
+    json_object_begin(&mut json);
+    json_key(&mut json, "s");
+    json_write_string(&mut json, "Player");
+    json_comma(&mut json);
+    json_key(&mut json, "n");
+    json_int(&mut json, 7);
+    json_comma(&mut json);
+    json_key(&mut json, "f");
+    json_number(&mut json, 1.5);
+    json_comma(&mut json);
+    json_key(&mut json, "t");
+    json_write_bool(&mut json, true);
+    json_comma(&mut json);
+    json_key(&mut json, "z");
+    json_write_null(&mut json);
+    json_comma(&mut json);
+    json_key(&mut json, "a");
+    json_array_begin(&mut json);
+    json_int(&mut json, 1);
+    json_comma(&mut json);
+    json_write_bool(&mut json, false);
+    json_array_end(&mut json);
+    json_object_end(&mut json);
+    val document: str = json_result(&json);
+    require(document == "{\"s\":\"Player\",\"n\":7,\"f\":1.5,\"t\":true,\"z\":null,\"a\":[1,false]}",
+        "compact JSON writer");
+    require(json_parse_string(document, "s") == "Player", "JSON string parser");
+    require(json_parse_int(document, "n") == 7, "JSON integer parser");
+    require(json_parse_float(document, "f") == 1.5, "JSON float parser");
+    require(json_parse_bool(document, "t"), "JSON boolean parser");
+    require(json_parse_int(document, "absent") == 0, "missing integer sentinel");
+    require(json_parse_float(document, "absent") == 0.0, "missing float sentinel");
+    require(json_parse_string(document, "absent") == "", "missing string sentinel");
+    require(!json_parse_bool(document, "absent"), "missing boolean sentinel");
+
+    val json_path: str = "tests/_serialize_api.json";
+    require(json_save(&json, json_path), "JSON save");
+    require((read_file(json_path) ?? "") == document, "JSON file round trip");
+    require(p_file_delete(json_path) == 0, "delete JSON fixture");
+
+    var pretty: JsonWriter = json_writer_pretty();
+    json_object_begin(&mut pretty);
+    json_key(&mut pretty, "n");
+    json_int(&mut pretty, 9);
+    json_object_end(&mut pretty);
+    require(str_contains(json_result(&pretty), "\n"), "pretty JSON newline");
+    require(json_parse_int(json_result(&pretty), "n") == 9, "pretty JSON parser");
+
+    println("serialize API: PASS (42 functions)");
+    return 0;
+}

@@ -8,6 +8,13 @@ kept entry keeps its id and a fixed one is deleted, not renumbered.
 
 ## Open bugs
 
+**2g.124 — two leak checks no longer compile (E079).** `tests/leaks/box_of_str.fd`:
+`v: Box::new(Vec::new())` for a `Box<Vec<i64>>` field is rejected as `Box<Vec>`.
+`tests/leaks/rc_sharing.fd`: `*r` of an `Rc<str>` is rejected as "cannot
+dereference non-reference type". The Dec 22 `release/fid.exe` rejects both too,
+so `scripts/leak-check.sh` fails on them. Not fixed; the commit that began it
+is not known.
+
 **Stdlib quadratic string builders — Dec 21, 2026, no goal ID yet (the
 roadmap files were under edit by another session).** `fid lint --perf`
 flags loop-concat accumulation across the 468 modules; the ratchet

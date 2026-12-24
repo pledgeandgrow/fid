@@ -342,7 +342,7 @@ def merge(covdir, nbits, into=None):
     return acc
 
 
-GOAL_MODULES = "compiler/nat_ir.fd,compiler/nat_enc.fd,compiler/rules.fd,compiler/egraph.fd"
+GOAL_MODULES = "compiler/nat_ir.fd,compiler/nat_enc.fd,compiler/nat_obj.fd,compiler/nat_dwarf.fd,compiler/nat_asm.fd,compiler/nat_sel_eval.fd,compiler/rules.fd,compiler/egraph.fd"
 
 
 def gen_tests(n, out):

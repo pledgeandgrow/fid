@@ -111,6 +111,8 @@ ENV = {
     "FID_MAC_IDENTIFIER": ("out", "link", "the code signature's identifier in a Mach-O image (nat_obj.fd)"),
     "FID_MAC_HARDENED": ("out", "link", "the hardened-runtime flag of the code signature (nat_obj.fd)"),
     "FID_MAC_ENTITLEMENTS": ("out", "link", "entitlements embedded in the code signature (nat_obj.fd)"),
+    "FID_MAC_SIGN_KEY": ("out", "link", "private key used for the Mach-O CMS signature (nat_obj.fd)"),
+    "FID_MAC_SIGN_CERT": ("out", "link", "certificate embedded in the Mach-O CMS signature (nat_obj.fd)"),
     "FID_THUMB_BOARD": ("out", "thumb", "the Cortex-M board when no --board is given (nat_thumb.fd): memory map of the image"),
     "FID_THUMB_FLAT": ("out", "thumb", "FID_THUMB_FLAT=1 writes raw flash contents instead of the image (nat_thumb.fd)"),
     # -- validation ------------------------------------------------------

@@ -110,58 +110,61 @@ pub fn sync_tls_set(key: i64, value: i64) -> void {
 /// Create a reader-writer lock. Returns a handle.
 /// Allows multiple concurrent readers or one exclusive writer.
 pub fn sync_rwlock_create() -> i64 {
-    // RwLock is implemented as a mutex + reader count
-    var lock = p_mutex_init();
+    // [gate mutex, reader count, reader-count mutex]. The gate is held by
+    // the first reader or a writer; the second mutex only serializes count
+    // changes, so later readers do not wait for the first reader's critical
+    // section.
+    var gate = p_mutex_init();
     var reader_count = p_shared_alloc(8);
     p_atomic_store(reader_count, 0);
-    // Pack: handle = lock | (reader_count << 32) — but we just return the lock
-    // and use a separate allocation for reader count.
-    // For simplicity, we return a struct pointer: [lock, reader_count]
-    var handle = p_shared_alloc(16);
-    // SAFETY: writes the two words of the 16-byte block p_shared_alloc just
-    // returned.
+    var count_lock = p_mutex_init();
+    var handle = p_shared_alloc(24);
+    // SAFETY: writes the three words of the 24-byte block p_shared_alloc
+    // just returned.
     unsafe {
-        var lock_ptr: *mut i64 = handle;
-        *lock_ptr = lock;
+        var gate_ptr: *mut i64 = handle;
+        *gate_ptr = gate;
         var rc_ptr: *mut i64 = handle + 8;
         *rc_ptr = reader_count;
+        var count_lock_ptr: *mut i64 = handle + 16;
+        *count_lock_ptr = count_lock;
     }
     return handle;
 }
 
 /// Acquire a read lock (shared — multiple readers allowed).
 pub fn sync_rwlock_read_lock(rwlock: i64) -> void {
-    var lock_ptr: *mut i64 = rwlock as *mut i64;
+    var gate_ptr: *mut i64 = rwlock as *mut i64;
     var rc_ptr: *mut i64 = (rwlock + 8) as *mut i64;
-    // SAFETY: rwlock must be a handle from sync_rwlock_create (a 16-byte
-    // block: the mutex, then the reader-count word). The i64 API cannot
-    // catch a forged handle; SyncRwLock (below) keeps it private, so its
-    // callers can only pass one sync_rwlock_create made (release M10).
+    var count_lock_ptr: *mut i64 = (rwlock + 16) as *mut i64;
+    // SAFETY: rwlock must be a handle from sync_rwlock_create (a 24-byte
+    // block: gate mutex, reader count, reader-count mutex). The i64 API
+    // cannot catch a forged handle; SyncRwLock keeps it private (M10).
     unsafe {
-        p_mutex_lock(*lock_ptr);
-        // Atomically increment reader count. p_atomic_add returns the OLD value.
-        // If old value was 0, we're the first reader — keep the lock.
-        // Otherwise, release the lock (other readers already have access).
+        p_mutex_lock(*count_lock_ptr);
         var old_rc = p_atomic_add(*rc_ptr, 1);
-        if old_rc != 0 {
-            p_mutex_unlock(*lock_ptr);
+        if old_rc == 0 {
+            // Holding the count mutex while waiting is safe: a writer only
+            // needs the gate to finish, and later readers can then join us.
+            p_mutex_lock(*gate_ptr);
         }
+        p_mutex_unlock(*count_lock_ptr);
     }
 }
 
 /// Release a read lock.
 pub fn sync_rwlock_read_unlock(rwlock: i64) -> void {
-    var lock_ptr: *mut i64 = rwlock as *mut i64;
+    var gate_ptr: *mut i64 = rwlock as *mut i64;
     var rc_ptr: *mut i64 = (rwlock + 8) as *mut i64;
-    // SAFETY: as in sync_rwlock_read_lock: words 0 and 1 of a
-    // sync_rwlock_create block.
+    var count_lock_ptr: *mut i64 = (rwlock + 16) as *mut i64;
+    // SAFETY: as in sync_rwlock_read_lock.
     unsafe {
-        // Atomically decrement reader count. If old value was 1, we're the
-        // last reader — release the lock so writers can acquire it.
+        p_mutex_lock(*count_lock_ptr);
         var old_rc = p_atomic_add(*rc_ptr, -1);
         if old_rc == 1 {
-            p_mutex_unlock(*lock_ptr);
+            p_mutex_unlock(*gate_ptr);
         }
+        p_mutex_unlock(*count_lock_ptr);
     }
 }
 
@@ -321,7 +324,7 @@ pub fn with_read_lock(rwlock: i64, f: fn() -> i64) -> i64 {
 //
 // The i64 functions above take handles that any integer can forge: a
 // mutex handle is the address of a pthread mutex, an rwlock handle the
-// address of its two words, an atomic slot the address of a word, a
+// address of its three words, an atomic slot the address of a word, a
 // channel handle the address of the channel. A made-up one makes them read
 // or write memory nobody owns. The types below keep the handle in a private
 // field: code outside this module gets one only from `new`, so every call
@@ -553,7 +556,9 @@ impl<T> Mutex<T> {
     /// Read, transform and store under one hold of the lock.
     pub fn update(self: &mut Mutex<T>, f: fn(T) -> T) -> void {
         sync_mutex_lock(self.handle);
+        defer {
+            sync_mutex_unlock(self.handle);
+        }
         self.value = f(self.value);
-        sync_mutex_unlock(self.handle);
     }
 }

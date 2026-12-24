@@ -65,11 +65,14 @@ def enum_program(count: int) -> str:
 
 def static_checks() -> None:
     text = TC.read_text(encoding="utf-8")
-    # Two read-only compatibility fallbacks and the cold unique-variant
-    # search may still visit the complete enum table. All hot qualified-name
-    # paths use indexes.
+    # Indexed lookups may scan only registrations not yet added to an index;
+    # neither a compatibility lookup nor unique-variant resolution may restart
+    # at the beginning of the complete enum table.
     actual = text.count("while ei < self.enum_variants.len()")
-    assert actual == 3, f"unexpected full enum scan count: {actual}"
+    assert actual == 2, f"unexpected enum-table loop count: {actual}"
+    assert "var ei: i64 = self.ename_indexed;" in text
+    assert "return TypeChecker_unique_variant_enum(self, variant);" in text
+    assert "while self.variant_indexed < self.enum_variants.len()" in text
     assert "while mi < g_tc_must_use.len()" not in text
     assert "HashMap_contains(g_tc_must_use_set, callee)" in text
     assert "TypeChecker_enum_first2(self, resolved, enum_name)" in text

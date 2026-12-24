@@ -12,6 +12,9 @@ LOWER_RC lowering), and runs them through the compiler:
   run      `fid run`                 (the interpreter, compiler/interp.fd)
   leaks    `fid run --leaks`         (C, the leak report of the debug allocator)
   checked  `fid run --checked-alloc` (C, a use after free or double free faults)
+  nat      `fid emit --nat`, then the machine-layer executable
+  nat-leaks / nat-checked
+           the same machine layer with --leaks / --checked-alloc
 
 For every program, what it prints must be what the model's value run reads
 (the values, and for Rc the counts: `h.count()` is the model's number of
@@ -28,8 +31,9 @@ A batch that does not build is split until the programs `fid` rejects are
 found (each by `fid check`).
 
     python3 scripts/verify/own_diff.py --fid release/fid.exe [--size 3]
-        [--ext all|none|a,b] [--per 120] [--batch 60] [--modes run,leaks,checked]
-        [--rejected 0] [--out DIR] [--self-test]
+        [--ext all|none|a,b] [--per 120] [--batch 60]
+        [--modes run,leaks,checked,nat,nat-leaks,nat-checked]
+        [--target x86_64-windows] [--rejected 0] [--out DIR] [--self-test]
 
 --self-test checks the translator alone (no fid): fixed programs give the
 expected Fides text and expected output. FID_HOME is passed through (the
@@ -310,12 +314,36 @@ def build_file(items):
 
 # ---------------------------------------------------------------- running fid
 def run_fid(fid, args, cwd, timeout):
+    return run_command([fid] + args, cwd, timeout)
+
+
+def run_command(cmd, cwd, timeout):
     try:
-        p = subprocess.run([fid] + args, cwd=cwd, capture_output=True, text=True,
+        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
                            timeout=timeout, encoding="utf-8", errors="replace")
         return p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired:
         return 124, "", "timeout after %d s" % timeout
+
+
+def native_mode(mode):
+    return mode in ("nat", "nat-leaks", "nat-checked")
+
+
+def native_build_args(name, mode, target=None):
+    """The machine-layer equivalent of the three `fid run` modes."""
+    args = ["emit", name, "--nat"]
+    if target:
+        args += ["--target", target]
+    if mode == "nat-leaks":
+        args.append("--leaks")
+    elif mode == "nat-checked":
+        args.append("--checked-alloc")
+    stem = os.path.splitext(name)[0]
+    suffix = {"nat": "nat", "nat-leaks": "nat_leaks", "nat-checked": "nat_checked"}[mode]
+    exe = stem + "_" + suffix + ".exe"
+    args += ["-o", exe]
+    return args, exe
 
 
 def clean_stdout(s):
@@ -503,6 +531,17 @@ class Runner:
             f.write(text)
         return name, spans
 
+    def native(self, name, mode):
+        """Build and run one machine-layer mode. A build failure is returned
+        separately: it is not a program fault and no stale exe is executed."""
+        args, exe = native_build_args(name, mode, self.a.target)
+        rc, out, err = self.fid(args)
+        if rc != 0:
+            return False, rc, out, err
+        rc, out, err = run_command([os.path.join(self.work, exe)], self.work,
+                                   self.a.timeout)
+        return True, rc, out, err
+
     def rejected_by_fid(self, items, tag):
         """Split items until each program fid rejects is found alone.
         -> (kept items, {id: first error line})"""
@@ -548,10 +587,17 @@ def check_feature(R, feat, ext, rep):
         ids = [pid for pid, _ in batch]
         fr["checked"] += len(ids)
         for mode in a.modes:
-            args = ["run", name] + {"run": [], "leaks": ["--leaks"],
-                                    "checked": ["--checked-alloc"]}[mode]
-            rc, out, err = R.fid(args)
-            if rc != 0 and "#%d" % ids[0] not in out and mode != "run" and \
+            if native_mode(mode):
+                built, rc, out, err = R.native(name, mode)
+                if not built:
+                    fr["build_errors"].append({"mode": mode, "file": name,
+                                               "error": (err.strip().splitlines() or out.strip().splitlines() or ["?"])[-1][:300]})
+                    continue
+            else:
+                args = ["run", name] + {"run": [], "leaks": ["--leaks"],
+                                        "checked": ["--checked-alloc"]}[mode]
+                rc, out, err = R.fid(args)
+            if rc != 0 and "#%d" % ids[0] not in out and not native_mode(mode) and mode != "run" and \
                     ("C compilation failed" in err or "build failed" in err):
                 fr["build_errors"].append({"mode": mode, "file": name,
                                            "error": (err.strip().splitlines() or ["?"])[-1][:300]})
@@ -573,7 +619,7 @@ def check_feature(R, feat, ext, rep):
                 # the rest of the batch did not run in this mode
                 fr.setdefault("not_reached", 0)
                 fr["not_reached"] += len(ids) - ids.index(missing) - 1
-            if mode == "leaks":
+            if mode == "leaks" or mode == "nat-leaks":
                 per, other = leak_sites(err, spans, name)
                 for pid, sites in sorted(per.items()):
                     fr["leaks"].append({"id": pid, "program": om.show(progs[pid][0]),
@@ -587,9 +633,16 @@ def check_feature(R, feat, ext, rep):
         rc, out, err = R.fid(["check", name])
         if rc == 0:
             entry = {"program": om.show(prog), "model": why}
-            if "checked" in a.modes:
-                rc2, out2, err2 = R.fid(["run", name, "--checked-alloc"])
-                entry["checked_alloc_exit"] = rc2
+            if "checked" in a.modes or "nat-checked" in a.modes:
+                if "nat-checked" in a.modes:
+                    built, rc2, out2, err2 = R.native(name, "nat-checked")
+                    if not built:
+                        entry["checked_alloc_exit"] = "native build failed"
+                    else:
+                        entry["checked_alloc_exit"] = rc2
+                else:
+                    rc2, out2, err2 = R.fid(["run", name, "--checked-alloc"])
+                    entry["checked_alloc_exit"] = rc2
                 entry["stderr"] = [ln for ln in err2.splitlines() if ln.strip()][-3:]
             fr["rejected_but_accepted"].append(entry)
     fr["seconds"] = round(time.time() - t0, 1)
@@ -679,6 +732,15 @@ def self_test():
     if "fn m7() {" not in text or 'println("#7");' not in text or "fn f2(p: &mut Bx) {" not in text:
         print("  self-test: generated file lacks m7, its marker or f2")
         bad = 1
+    args, exe = native_build_args("own_base_1.fd", "nat-leaks", "x86_64-windows")
+    want_args = ["emit", "own_base_1.fd", "--nat", "--target", "x86_64-windows",
+                 "--leaks", "-o", "own_base_1_nat_leaks.exe"]
+    if args != want_args or exe != "own_base_1_nat_leaks.exe":
+        print("  self-test: native command %r -> %s" % (args, exe))
+        bad = 1
+    if not native_mode("nat-checked") or native_mode("checked"):
+        print("  self-test: native mode classification")
+        bad = 1
     print("own_diff self-test: %s" % ("ok" if not bad else "FAILED"))
     return bad
 
@@ -692,6 +754,8 @@ def main():
                     help="programs per feature, spread over the accepted ones (0: none, -1: all)")
     ap.add_argument("--batch", type=int, default=60)
     ap.add_argument("--modes", default="run,leaks,checked")
+    ap.add_argument("--target", default=None,
+                    help="target for nat modes, e.g. x86_64-windows (default: fid's host)")
     ap.add_argument("--rejected", type=int, default=0)
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--out", default=None, help="work folder (default: a new temporary one)")
@@ -703,7 +767,7 @@ def main():
         return self_test()
     a.modes = [m for m in a.modes.split(",") if m]
     for m in a.modes:
-        if m not in ("run", "leaks", "checked"):
+        if m not in ("run", "leaks", "checked", "nat", "nat-leaks", "nat-checked"):
             ap.error("unknown mode " + m)
     if a.ext == "all":
         feats = [("base", None)] + [(e, e) for e in om.EXTS]
@@ -724,7 +788,8 @@ def main():
     work = a.out or tempfile.mkdtemp(prefix="own_diff_")
     os.makedirs(work, exist_ok=True)
     R = Runner(a, work)
-    rep = {"fid": a.fid, "size": a.size, "modes": a.modes, "programs": [], "features": []}
+    rep = {"fid": a.fid, "size": a.size, "modes": a.modes, "target": a.target,
+           "programs": [], "features": []}
     bad = 0
     t0 = time.time()
     for feat, ext in feats:

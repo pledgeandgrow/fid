@@ -1080,6 +1080,152 @@ impl StrView {
     }
 }
 
+// ─── StrRef: borrowed substrings (proposal 0018) ────────────────────────
+//
+// A view that borrows its string instead of owning a share of it: it keeps
+// the address of its first byte and its length, so making one changes no
+// owner count and reading a byte is one bounds check and one load. The
+// borrow checker keeps the string alive and unchanged while the view is in
+// use, so a StrRef is held like a reference (reference section 8.4): in a
+// local, passed or returned; never stored in a Vec or a struct, or sent to
+// a task. Use StrView where a view must be stored.
+//
+//   val line = "key=value";
+//   val v = str_ref(&line, 4, 9);
+//   v.eq_str("value")              // true
+
+// The failed checks of StrRef, each in a function of its own: one that calls
+// panic itself is never inlined, and the views' reads have to be.
+fn str_ref_bounds_fail() {
+    panic("StrRef bounds out of range");
+}
+
+fn str_ref_index_fail() {
+    panic("StrRef index out of bounds");
+}
+
+pub struct StrRef<'a> {
+    r: &'a str,
+    p: i64,
+    n: i64,
+}
+
+/// The bytes a .. b-1 of `s`, borrowed (panics unless 0 <= a <= b <= len).
+///
+/// Example:
+///   val line = "key=value";
+///   val v = str_ref(&line, 4, 9);
+///   assert_eq(v.len(), 5);
+///   assert(v.eq_str("value"));
+///   assert_eq(v.to_str(), "value");
+pub fn str_ref<'a>(s: &'a str, a: i64, b: i64) -> StrRef<'a> {
+    val n: i64 = str_len(s);
+    if a < 0 || b < a || b > n {
+        str_ref_bounds_fail();
+    }
+    return StrRef {
+        r: s, p: (s as i64) + a, n: b - a
+    };
+}
+
+/// The whole of `s`, borrowed.
+pub fn str_ref_all<'a>(s: &'a str) -> StrRef<'a> {
+    return StrRef {
+        r: s, p: s as i64, n: str_len(s)
+    };
+}
+
+impl<'a> StrRef<'a> {
+    /// The number of bytes in view.
+    pub fn len(self: &StrRef) -> i64 {
+        return self.n;
+    }
+
+    pub fn is_empty(self: &StrRef) -> bool {
+        return self.n == 0;
+    }
+
+    /// Byte `i` of the view (panics unless 0 <= i < len).
+    pub fn byte(self: &StrRef, i: i64) -> i64 {
+        if i < 0 || i >= self.n {
+            str_ref_index_fail();
+        }
+        var x: u8 = 0;
+        // SAFETY: 0 <= i < n (checked above), and p .. p+n lies inside the
+        // string `r`, which its borrow keeps alive and unchanged.
+        unsafe {
+            val q: *mut u8 = (self.p + i) as *mut u8;
+            x = *q;
+        }
+        return x as i64;
+    }
+
+    /// Bytes a .. b-1 of this view, borrowed from the same string.
+    pub fn sub(self: &StrRef, a: i64, b: i64) -> StrRef {
+        if a < 0 || b < a || b > self.n {
+            str_ref_bounds_fail();
+        }
+        return StrRef {
+            r: self.r, p: self.p + a, n: b - a
+        };
+    }
+
+    pub fn eq(self: &StrRef, other: &StrRef) -> bool {
+        return self.n == other.n && p_bytes_eq(self.p, other.p, self.n);
+    }
+
+    pub fn eq_str(self: &StrRef, s: str) -> bool {
+        return self.n == str_len(s) && p_bytes_eq(self.p, s as i64, self.n);
+    }
+
+    pub fn starts_with(self: &StrRef, s: str) -> bool {
+        val k: i64 = str_len(s);
+        return k <= self.n && p_bytes_eq(self.p, s as i64, k);
+    }
+
+    pub fn ends_with(self: &StrRef, s: str) -> bool {
+        val k: i64 = str_len(s);
+        return k <= self.n && p_bytes_eq(self.p + self.n - k, s as i64, k);
+    }
+
+    /// Offset of the first byte equal to `c` at or after `from`, or -1.
+    pub fn find_byte(self: &StrRef, c: i64, from: i64) -> i64 {
+        var i: i64 = from;
+        if i < 0 {
+            i = 0;
+        }
+        while i < self.n {
+            if self.byte(i) == c {
+                return i;
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    /// Without leading and trailing spaces, tabs, CR and LF.
+    pub fn trim(self: &StrRef) -> StrRef {
+        var a: i64 = 0;
+        var b: i64 = self.n;
+        while a < b && sv_is_ws(self.byte(a)) {
+            a = a + 1;
+        }
+        while b > a && sv_is_ws(self.byte(b - 1)) {
+            b = b - 1;
+        }
+        return self.sub(a, b);
+    }
+
+    /// A new string with the view's bytes (the one copy).
+    pub fn to_str(self: &StrRef) -> str {
+        if self.n == 0 {
+            return "";
+        }
+        // copies n bytes from the address; p is not a counted string itself
+        return String_slice_len(self.p, self.n, 0, self.n);
+    }
+}
+
 fn sv_is_ws(c: i64) -> bool {
     return c == 32 || c == 9 || c == 10 || c == 13;
 }

@@ -83,6 +83,8 @@ commands now mean:
 | `fid codegen <f> --elf\|--coff\|--macho <o>` | the machine layer's object file (as `fid emit --obj`) |
 | `fid codegen ... --peephole` | accepted, does nothing |
 
-`fid build-x86` (x86.fd, elf64.fd, linker.fd) remains. Checks:
+`fid build-x86` now redirects to `emit --target x86_64-linux` (FC103);
+compiler.fd no longer imports x86.fd, elf64.fd or linker.fd. The source files
+remain only until their approved deletion. Checks:
 `tests/tooling/mi18-pir-retired-check.sh` (`STRICT=1` fails while a retired
 module is still imported), `repl-inspect-check.sh`, `repl-exit-check.sh`.

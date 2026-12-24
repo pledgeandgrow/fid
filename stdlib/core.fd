@@ -434,15 +434,15 @@ pub fn create_allocator(name: str) -> Allocator {
 }
 
 pub fn allocator_alloc(alloc: &Allocator, size: i64) -> i64 {
-    return p_allocator_alloc(alloc, size);
+    return p_allocator_alloc(*alloc, size);
 }
 
 pub fn allocator_free(alloc: &Allocator, ptr: i64) -> void {
-    p_allocator_free(alloc, ptr);
+    p_allocator_free(*alloc, ptr);
 }
 
 pub fn allocator_bytes_used(alloc: &Allocator) -> i64 {
-    return p_allocator_stats(alloc);
+    return p_allocator_stats(*alloc);
 }
 
 // ─── Iterator capability (Phase 7.7) ───────────────────────────────────
@@ -493,10 +493,10 @@ pub cap Error {
 // values, len, cap, shared, int keys, types}.
 
 // ─── Regions freed in one step (proposal 0005) ──────────────────────────
-// While a region is the current one, the C runtime's p_malloc takes its
-// blocks from the region's arena, and the region's end releases them all at
-// once. p_region_word(0, 0) is the number of regions open on this task: 0
-// on backends without arenas (the interpreter, pe_ir, nat_ir), where every
+// While a region is the current one, a supporting runtime's p_malloc takes
+// its blocks from the region's arena, and the region's end releases them all
+// at once (C and both native runtimes). p_region_word(0, 0) is the number of
+// regions open on this task: 0 on backends without arenas (the interpreter),
 // check below falls through; (1, 0) is the depth of the current one. A
 // block of a region's arena has a header of its own: P_ARENA_TAGW, its size
 // << 8, its region's depth. What keeps it sound, with the lowering's part
@@ -904,6 +904,34 @@ pub fn Vec_drop_sso(v: i64) {
 /// compiler calls it for a Vec<u8>, Vec<i32>, Vec<bool>, ...).
 pub fn Vec_new_sized(code: i64) -> i64 {
     return Vec_new_typed(code, 0);
+}
+
+/// A byte buffer exposed through the historical Vec<i64> file API. Element
+/// code 1 stores one byte per element (Vec_get still returns 0..255), and the
+/// initial capacity is allocated once instead of reached through doubling.
+pub fn Vec_new_bytes(capacity: i64) -> Vec<i64> {
+    var v: i64 = Vec_new_sized(1);
+    if capacity > 0 {
+        vec_sz_reserve(v, 1, capacity);
+    }
+    return v as Vec<i64>;
+}
+
+/// Append `n` bytes read from `src` to a Vec_new_bytes buffer in one copy.
+/// SAFETY: `src` names at least `n` readable bytes and `v` is a live byte Vec.
+@unsafe
+pub fn Vec_append_bytes(v: i64, src: i64, n: i64) {
+    if n <= 0 {
+        return;
+    }
+    if vec_code(v) != 1 {
+        p_panic("Vec_append_bytes: not a byte Vec");
+    }
+    vec_own(v);
+    var len: i64 = vec_sz_hdr(v, 1);
+    vec_sz_reserve(v, 1, len + n);
+    vec_copy_bytes(vec_sz_hdr(v, 0) + len, src, n);
+    vec_sz_put(v, 1, len + n);
 }
 
 /// An empty Vec of elements stored at `code`'s size that owns them as
@@ -2663,6 +2691,14 @@ pub fn Vec_init_filled(p: i64, n: i64, x: i64, code: i64, tid: i64) -> i64 {
 /// size. The lowering passes such a Vec only to core functions that never
 /// grow, share or free its buffer, and ends it with Vec_drop_stackbuf.
 pub fn Vec_init_filled_at(p: i64, buf: i64, n: i64, x: i64, code: i64, tid: i64) -> i64 {
+    return Vec_init_filled_at_cap(p, buf, n, n, x, code, tid);
+}
+
+/// LF13 bounded-growth variant: `buf` has `cap` elements, of which the first
+/// `n` are filled. The lowering uses this only for a straight-line Vec whose
+/// exact number of pushes is n..cap, so core's ordinary Vec_push never grows
+/// or moves the stack buffer.
+pub fn Vec_init_filled_at_cap(p: i64, buf: i64, n: i64, cap: i64, x: i64, code: i64, tid: i64) -> i64 {
     Vec_init_typed(p, code, tid);
     if n <= 0 {
         return p;
@@ -2672,11 +2708,11 @@ pub fn Vec_init_filled_at(p: i64, buf: i64, n: i64, x: i64, code: i64, tid: i64)
     var p8: *mut i64 = p + 8;
     var p16: *mut i64 = p + 16;
     // SAFETY: header words 0-2 of the 5-word stack header the lowering
-    // reserved (LF13), set up by Vec_init_typed above.
+    // reserved (LF13), set up by Vec_init_typed above. cap >= n by contract.
     unsafe {
         *p0 = buf;
         *p8 = n;
-        *p16 = n;
+        *p16 = cap;
     }
     return p;
 }

@@ -33,6 +33,22 @@ cross-platform correctness, CI and compiler-maturity work; it is not the stable
   concurrent workers/processes, cache corruption fallback and determinism,
   translation validation, and enabled/disabled retention; compiler-scale peak
   memory remains a separate open measurement.
+- **Views and borrowed strings (Dec 23):** `Slice<T>` keeps the address of its
+  first element, and the new `StrRef` reads part of a string without copying
+  it (proposal 0018, part 2). A reference to a temporary value is now an
+  error; it compiled and read freed memory.
+- **Fixes found on the way (Dec 23):** `&o.name` and `&v[0]` of a string passed
+  as `&str` gave the address of the field, so the callee read the wrong bytes;
+  `*r` of a borrowed string gave its first byte; a struct with a `&str` field
+  leaked the string; a generic call declared inside a loop or other nested
+  block failed with "Unknown function"; a method chained on a generic call's
+  result crashed. Tests: `test_str_place_ref`, `test_generic_call_chain`,
+  `test_slice_in_block` and `tests/leaks/{views,str_place_ref,generic_call_chain}`.
+- **Task panics on native Windows (Dec 23):** a panic in a task or a `spawn`
+  thread ends only that task or thread in pe_ir executables, `await` raises
+  it again and `task_panicked` reads it (proposal 0012). A panic's `task
+  chain:` line was missing from pe_ir executables, because the dead-function
+  pass dropped the function that prints it. Tests: `test_task_panic_*`.
 - **Cross-platform correctness:** repaired typed and raw channel value
   lowering, task stack growth, Windows recursion exit behavior, Ark lock
   recovery after expected-denied capability operations, macOS runtime

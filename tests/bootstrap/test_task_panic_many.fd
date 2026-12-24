@@ -1,0 +1,59 @@
+// CN74: many tasks panic, also after waits, and none is lost or counted
+// twice: task_run and the scope end return, and awaiting a task that only
+// waited does not panic (its wait result was once read as the panic flag).
+//@ backends: run,emit
+// Expected output:
+// ok 100 panicked 100
+// waited 7
+// after scope
+// Expected exit: 0
+
+use task;
+
+fn unit(n: i64) -> i64 {
+    if n % 3 == 0 {
+        task_sleep(1);
+    } else {
+        task_yield();
+    }
+    if n % 2 == 1 {
+        panic("unit " + int_to_str(n));
+    }
+    return n;
+}
+
+fn waits(n: i64) -> i64 {
+    task_sleep(2);
+    task_sleep(1);
+    return n;
+}
+
+fn main() -> i64 {
+    var ts: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < 200 {
+        ts.push(task_go("unit", i));
+        i = i + 1;
+    }
+    task_run();
+    var ok: i64 = 0;
+    var bad: i64 = 0;
+    i = 0;
+    while i < 200 {
+        if task_panicked(ts.get(i)) {
+            bad = bad + 1;
+        } else if task_result(ts.get(i)) == i {
+            ok = ok + 1;
+        }
+        i = i + 1;
+    }
+    println("ok " + int_to_str(ok) + " panicked " + int_to_str(bad));
+    val w: Future<i64> = spawn waits(7);
+    println("waited " + int_to_str(await w));
+    spawn scope {
+        spawn unit(1);
+        spawn unit(2);
+    }
+    println("after scope");
+    return 0;
+}

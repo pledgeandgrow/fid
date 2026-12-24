@@ -288,9 +288,8 @@ pub fn net_recv(sock: i64, buf: i64, len: i64) -> i64 {
 /// itself, so they are never copied into the program -- sendfile on Linux
 /// (C builds and native builds) and macOS, TransmitFile on Windows (C
 /// builds). Elsewhere (the Windows native runtime, a socket or file
-/// system without them) the file is read and sent, with the same bytes on
-/// the wire. `fid run` only simulates sockets and has no send for this
-/// (it stops with "Unknown runtime function: p_socket_write_str").
+/// system without them) the file is read and sent as bytes through net_send,
+/// with the same bytes on the wire, NUL bytes included.
 pub fn net_send_file(sock: i64, path: str) -> i64 {
     val t0: i64 = trace_span_begin();
     val r: i64 = p_net_send_file(sock, path);
@@ -303,28 +302,41 @@ pub fn net_send_file(sock: i64, path: str) -> i64 {
 /// __p_zc_send_file instead (compiler/codegen_c.fd fast_zero_copy_body) and
 /// native Linux pert_net_send_file (stdlib/linux_runtime/sys.fd).
 pub fn p_net_send_file(sock: i64, path: str) -> i64 {
-    match read_file(path) {
-        Option::Some(content) => {
-            val n: i64 = str_len(content);
-            var done: i64 = 0;
-            while done < n {
-                var w: i64 = 0;
-                if done == 0 {
-                    w = p_socket_write_str(sock, content);
-                } else {
-                    w = p_socket_write_str(sock, str_slice(content, done, n));
-                }
-                if w <= 0 {
-                    return -1;
-                }
-                done = done + w;
-            }
-            return done;
-        }
-        Option::None => {
-        }
+    val size: i64 = p_file_size(path);
+    if size < 0 {
+        return -1;
     }
-    return -1;
+    val bytes: Vec<i64> = p_file_read_bytes(path);
+    if bytes.len() != size {
+        return -1;
+    }
+    if size == 0 {
+        return 0;
+    }
+    val buf: i64 = net_bytes_block(&bytes, size);
+    if buf == 0 {
+        return -1;
+    }
+    var done: i64 = 0;
+    while done < size {
+        var w: i64 = 0;
+        // SAFETY: buf holds size bytes and done is within them; net_send
+        // reads at most the remaining size - done bytes before buf is freed.
+        unsafe {
+            w = net_send(sock, buf + done, size - done);
+        }
+        if w <= 0 {
+            unsafe {
+                p_free(buf);
+            }
+            return -1;
+        }
+        done = done + w;
+    }
+    unsafe {
+        p_free(buf);
+    }
+    return done;
 }
 
 // ─── Byte-vector send / receive (release M10) ───────────────────────────

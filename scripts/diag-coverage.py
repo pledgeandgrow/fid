@@ -107,7 +107,8 @@ OTHER_CHECK_PREFIXES = (
     "Budget error", "Visibility error", "Privacy error", "Unknown annotation",
     "Misplaced annotation", "Differentiability error", "DP error",
     "Adapter error", "Hermetic error", "Allocator error",
-    "KV cache region error", "Injection error",
+    "KV cache region error", "Injection error", "Ability error",
+    "Multi-frame error", "Service error",
 )
 
 
@@ -293,6 +294,13 @@ def collect_messages():
                 lits = literals(strip_fix_calls(stmt))
                 if helper and helper.group(1) == "sec_error":
                     lits = lits[1:]
+            # FC67: diagnostic_producer("E040", line, column, message)
+            # carries its code as data. Keep it out of the prose being
+            # classified, and report the explicit code in the inventory.
+            producer_code = ""
+            if "diagnostic_producer(" in stmt and lits and re.fullmatch(r"E[0-9]{3}", lits[0]):
+                producer_code = lits[0]
+                lits = lits[1:]
             # a message that starts with a local made a few lines above
             # (`var head: str = "Event error: @event '" + func.name + "' ";`
             # then `errors.push(head + "is generic. ...")`): its text too
@@ -334,7 +342,7 @@ def collect_messages():
                 "templates": templates_of(lits),
                 "fix": fix,
                 # lex_error(line, col, msg) prints "Error:L:C: msg"
-                "code": classify(("Error:1:1: " + full) if "lex_error(" in stmt else cls),
+                "code": producer_code or classify(("Error:1:1: " + full) if "lex_error(" in stmt else cls),
             })
     return msgs
 

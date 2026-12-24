@@ -554,6 +554,37 @@ fn bc_lt_self_mut_at(self: &BorrowChecker, k: i64) -> bool {
 /// infers which; the borrow checker takes all of them, which is sound).
 /// Empty: the result borrows nothing.
 pub fn bc_sig_ties(f: Func) -> Vec<i64> {
+    return bc_sig_ties_keyed(f.name, f);
+}
+
+/// 0018 (steps 0-2): the result of a function with a body borrows from the
+/// parameters the escape check's fixpoint proved it can borrow from
+/// (escape.fd's published summaries), where the elided rule assumes every
+/// reference parameter. A signature without a body (a trait method) has no
+/// summary and keeps the coarse rule; so has a compilation that did not run
+/// the escape check. On by default since the Dec 23 gate
+/// (scripts/infer-ties-diff.sh: 0 of 4643 tests differed between the two
+/// rules); FID_INFER_TIES=0 restores the elided rule.
+var g_bc_infer_ties: bool = false;
+
+fn bc_infer_ties_asked() -> bool {
+    match env_var("FID_INFER_TIES") {
+        Option::Some(v) => {
+            return v != "0";
+        }
+        Option::None => {
+            return true;
+        }
+    }
+}
+
+/// LG3: the same as `bc_sig_ties`, with `key` the function's escape.fd
+/// summary key (a free function's name, `Struct_method`,
+/// `TraitImplType_method`).
+pub fn bc_sig_ties_keyed(key: str, f: Func) -> Vec<i64> {
+    if g_bc_infer_ties && esc_ties_has(key) {
+        return esc_ties_get(key);
+    }
     if func_has_lifetimes(f) {
         return func_lifetime_ties(f);
     }
@@ -736,6 +767,7 @@ fn bc_lt_add(key: str, ties: Vec<i64>, self_mut: bool) {
 }
 
 fn bc_collect_lifetime_ties(program: Program) {
+    g_bc_infer_ties = bc_infer_ties_asked();
     if g_bc_lt_index == 0 {
         g_bc_lt_index = HashMap_new();
     } else {
@@ -766,6 +798,31 @@ fn bc_collect_lifetime_ties(program: Program) {
         }
         si = si + 1;
     }
+    // 0018 (step 1): the same fixpoint as escape.fd's esc_collect_lt_structs
+    // -- a struct whose field holds a reference, or a view struct, is one,
+    // with no declaration. esc_contains_ref reads the escape check's
+    // finished map (it ran before the borrow check), so both passes settle
+    // on the same set.
+    var bc_changed: bool = true;
+    while bc_changed {
+        bc_changed = false;
+        var sj: i64 = 0;
+        while sj < program.structs.len() {
+            var sd2: StructDef = program.structs.get(sj);
+            if HashMap_get(g_bc_lt_structs, sd2.name) == 0 {
+                var fi: i64 = 0;
+                while fi < sd2.fields.len() && !bc_changed {
+                    if esc_contains_ref(sd2.fields.get(fi).ty) {
+                        HashMap_insert(g_bc_lt_structs, sd2.name, 1);
+                        g_bc_lt_multi = true;
+                        bc_changed = true;
+                    }
+                    fi = fi + 1;
+                }
+            }
+            sj = sj + 1;
+        }
+    }
     var i: i64 = 0;
     while i < program.funcs.len() {
         var f: Func = program.funcs.get(i);
@@ -782,7 +839,7 @@ fn bc_collect_lifetime_ties(program: Program) {
         var mi: i64 = 0;
         while mi < imp.methods.len() {
             var m: Func = imp.methods.get(mi);
-            var ties: Vec<i64> = bc_sig_ties(m);
+            var ties: Vec<i64> = bc_sig_ties_keyed(imp.struct_name + "_" + m.name, m);
             var smut: bool = bc_param0_mut(m);
             bc_meth_kind_add(m.name, m.params);
             bc_lt_add("." + m.name, ties, smut);
@@ -802,7 +859,7 @@ fn bc_collect_lifetime_ties(program: Program) {
         while tm < timp.methods.len() {
             var m2: Func = timp.methods.get(tm);
             bc_meth_kind_add(m2.name, m2.params);
-            bc_lt_add("." + m2.name, bc_sig_ties(m2), bc_param0_mut(m2));
+            bc_lt_add("." + m2.name, bc_sig_ties_keyed(timp.type_name + "_" + m2.name, m2), bc_param0_mut(m2));
             tm = tm + 1;
         }
         ti = ti + 1;

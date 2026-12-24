@@ -1,0 +1,40 @@
+// FC33: the reference/await walk keeps its loop depth in its own result map.
+// Independent analyses can be interleaved without resetting shared globals.
+// Expected output:
+// fc33 local reference analysis: PASS
+use core;
+use compiler::ast;
+use compiler::lower;
+
+fn await_stmt() -> Stmt {
+    return Stmt::Expr(Expr::Await(box_expr_new(Expr::Ident("f"))), 1);
+}
+
+fn main() -> i64 {
+    var loop_body: Vec<Stmt> = Vec::new();
+    loop_body.push(await_stmt());
+    var body: Vec<Stmt> = Vec::new();
+    body.push(await_stmt());
+    body.push(Stmt::While(Expr::BoolLit(true), loop_body, 2));
+    body.push(Stmt::For("i", Expr::IntLit(3), loop_body, 3));
+    body.push(Stmt::Let("r", OptType::None, Expr::Ref(box_expr_new(Expr::Ident("x")), false), false, false, Vec::new(), 4));
+
+    var other_body: Vec<Stmt> = Vec::new();
+    other_body.push(await_stmt());
+    var first: i64 = lw_ref_taken_of(body);
+    // A second analysis must not reset or increment the first one's depth.
+    var second: i64 = lw_ref_taken_of(other_body);
+    if HashMap_get(first, "#aw:f" as i64) != 5 || HashMap_get(second, "#aw:f" as i64) != 1 {
+        p_panic("await counts leaked between analyses");
+    }
+    if HashMap_get(first, "#loop" as i64) != 0 || HashMap_get(second, "#loop" as i64) != 0 {
+        p_panic("loop depth did not return to zero");
+    }
+    if !HashMap_contains(first, "x" as i64) || HashMap_contains(second, "x" as i64) {
+        p_panic("reference roots leaked between analyses");
+    }
+    HashMap_drop(first);
+    HashMap_drop(second);
+    println("fc33 local reference analysis: PASS");
+    return 0;
+}

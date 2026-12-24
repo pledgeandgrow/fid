@@ -26,6 +26,7 @@ use string;
 use compiler::ast;
 use compiler::ir;
 use compiler::checks;
+use compiler::ownership;
 const IV_MAX_ERRORS: i64 = 20;
 /// The problems of `module`, at most IV_MAX_ERRORS; empty when it is sound.
 /// `stage` names the point of the pipeline in each message.
@@ -423,8 +424,14 @@ fn ov_skip_function(name: str) -> bool {
 /// memory drop (__own_drop_<i>), whose argument is the slot pointer, which
 /// stays valid memory and is not tracked as an SSA owner.
 fn ov_drop_kind(name: str) -> i64 {
-    if name == "Str_drop" || name == "Vec_drop" || name == "Vec_drop_inplace" || name == "Vec_drop_strs" || name == "Vec_drop_vecs" || name == "Vec_drop_stackbuf" || name == "HashMap_drop" || name == "Clos_drop" || name == "Rc_drop_t" || name == "Arc_drop_t" || name == "Box_drop_t" {
-        return 1;
+    match own_call_transition(name) {
+        OptOwnTransition::Some(transition) => {
+            match transition {
+                OwnTransition::Drop => { return 1; }
+                _ => {}
+            }
+        }
+        OptOwnTransition::None => {}
     }
     if str_starts_with(name, "__own_drop_") {
         return 2;

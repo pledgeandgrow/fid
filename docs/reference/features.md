@@ -31,7 +31,7 @@ a limit named in the row; ❌ not implemented.
 | Cortex-M Thumb-2, UEFI, multiboot, `--bare` | ⚠️ | Built; bare and kernel images checked under QEMU where it is installed |
 | Cross-compilation through C | ✅ | `ccompile --target` with `zig cc` ([cross-compilation.md](cross-compilation.md)) |
 | GPU (`fid gpu --target spirv\|ptx`) | ⚠️ | Generates code; not part of the suite |
-| `build-x86` (old stack-machine backend) | ⚠️ | Objects are well-formed; the executable is untested |
+| `build-x86` (compatibility alias) | ✅ | Uses `emit --target x86_64-linux` and the machine layer |
 | Self-hosting | ✅ | `RELEASE=1 scripts/bootstrap.sh`: 3 stages, stage 2 == stage 3; `NATIVE=1` does the same through `fid emit` ([selfhost.md](selfhost.md)) |
 | Incremental builds | ⚠️ | Output stamps, `.fidcache/` artifact and function caches, the core check stamp; `fid serve` memory-cache byte stability is still open ([incremental.md](incremental.md), [tool.md](tool.md#builds-and-caches)) |
 | IR optimizer, machine-layer passes | ✅ | Each pass has an off switch ([optimization.md](optimization.md), docs/verification/kill-switches.md) |

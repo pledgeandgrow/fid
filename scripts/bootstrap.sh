@@ -208,10 +208,20 @@ else
 # how a stage's compiler ended: "exit 1", or "killed by signal 11" for a death
 # by signal (bash prints those itself, as "Segmentation fault")
 ended() { if [ "$1" -gt 128 ]; then echo "killed by signal $(( $1 - 128 ))"; else echo "exit $1"; fi; }
+# A pinned stage 0 can predate replay side effects required by this tree (for
+# example Lowerer_make_fn_env's module globals). Always lower stage 1 from
+# source; later stages use the requested caches with the compiler just built.
+dump_stage() {
+  if [ "$1" -eq 1 ]; then
+    env -u FID_IRCACHE -u FID_IROCACHE -u FID_MECACHE "$prev" dump-c compiler/main.fd
+  else
+    "$prev" dump-c compiler/main.fd
+  fi
+}
 for n in $(seq 1 "$STAGES"); do
   start=$(date +%s)
   drc=0
-  "$prev" dump-c compiler/main.fd > "$OUT/c$n.c" 2> "$OUT/c$n.log" || drc=$?
+  dump_stage "$n" > "$OUT/c$n.c" 2> "$OUT/c$n.log" || drc=$?
   if [ "$drc" -ne 0 ]; then
     # A death by signal leaves no error line (Nov 27, the Windows release
     # job: the pinned stage 0 "Segmentation fault" in dump-c): say how it
@@ -222,7 +232,7 @@ for n in $(seq 1 "$STAGES"); do
     if [ "$drc" -gt 128 ]; then
       echo "[stage $n] dump-c once more"
       drc=0
-      "$prev" dump-c compiler/main.fd > "$OUT/c$n.c" 2> "$OUT/c$n.log" || drc=$?
+      dump_stage "$n" > "$OUT/c$n.c" 2> "$OUT/c$n.log" || drc=$?
     fi
     if [ "$drc" -ne 0 ]; then
       echo "[stage $n] dump-c failed ($(ended "$drc"))"

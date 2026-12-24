@@ -80,9 +80,10 @@ programs today. Fix them first.
       Only test_thumb_core.fd (23 checks) and thumb_check.sh exercise nat_thumb's 3,213 lines; cross-test.sh has no thumb target.
       Done when: cross-test.sh thumbv7m-linux reports pass/skip/fail with a documented skip list and every failure triaged. Related: PL5.
       Dec 4 (written, not run): `scripts/cross-test.sh thumbv7m-linux` is a lane: always the native backend (`emit --target thumbv7m-linux`), run under qemu-arm. Tests are skipped by their text for what nat_thumb does not generate (floats until FC13, threads and tasks, C calls, autograd/tensors), each with its reason; `THUMB_ALL=1` builds them all; scripts/lane-skips.txt has a FC12 section for target-specific skips (none yet). Left: run it (Linux or WSL with qemu-user) and triage every failure.
-- [ ] FC13. Give Cortex-M floats, and make `--cpu cortex-m4/m7` mean something (L, feature).
+- [x] FC13. Give Cortex-M floats, and make `--cpu cortex-m4/m7` mean something (L, feature).
       `nat_cpu_check` (nat_ir.fd ~34573) accepts cortex-m4/m7 but nat_thumb never reads `g_nat_cpu`; every float operation is a `th_unsupported` panic (nat_thumb.fd:864, 994, 1477, 1533-1537, 1579).
       Done when: a float test prints the run output under qemu-arm on both thumb targets, and `--cpu cortex-m4` changes the code (VFP), or FPU cores are rejected. Related: PL5.
+      Dec 24: took the explicit rejection alternative. `nat_cpu_check` now rejects cortex-m4/m7 with a diagnostic that Thumb VFP is not implemented, instead of silently emitting the M3 integer-only image; cortex-m3, armv7-m and baseline remain accepted. `release/fid.exe run tests/tooling/fc13_cortex_m_cpu_unit.fd --target x86_64-windows`: PASS; `check compiler/nat_ir.fd`: no errors. Thumb floating-point operations remain unsupported, so no qemu float run is claimed or needed for the rejection alternative.
 - [~] FC14. Make `reach_keep_set` a worklist instead of a rescan per round (S, perf).
       Dec 4 (written, not yet built or run): reach has its own `--time` row: compiler.fd `c_reach_keep_set` marks "reach (in lower)" around `reach_keep_set`. Left: a quiet `ccompile --time compiler/main.fd` before and after the worklist.
       Dec 4: reach_keep_set indexes the definitions once and handles each new name once (g_rc_new). Verified Dec 4 with a compiler built from the tree (build/r5): the kept set is identical (FID_REACH_ANN_ALL=1: 12,413 functions on compiler/main.fd, 1,186 on hello+crypto, as r4). Left: reach time is inside `lower` and was not shown lower (26.2 s vs 21.2 s on a loaded machine); needs a separate reach timer and a quiet run.
@@ -101,21 +102,24 @@ programs today. Fix them first.
 - [ ] FC26. Lower from the type checker's expression types instead of re-inferring them (L, health).
       `Lowerer_infer_expr_type` (421 lines) and `Lowerer_infer_expr_ast_type` (394) re-infer types, falling back to I64 (lower.fd:2768-2782; `Expr::Index` treats any I64 as a Vec, :17865, :22828); this caused bugs-roadmap entries at :1745, :3670, :3703, :9798 and the dyn-call leak (:16254).
       Done when: both functions are gone, the fixpoint and conformance hold, and the leak gate passes.
-- [ ] FC27. Close the leaks lowering documents as deliberate (M, bug).
+- [~] FC27. Close the leaks lowering documents as deliberate (M, bug).
       lower.fd:16254-16257 (a dyn call's struct result), :21491-21496 (an untyped Result at a region exit keeps its regions forever), :24118-24121 (a future awaited twice).
       Done when: three new tests/leaks programs covering them free every block. Related: CN54.
+      Dec 24 audit: the three ownership fixes and their required fixtures are already in HEAD (3acf7ebf): fc27_region_try_untyped, fc27_await_twice and fc27_dyn_struct_result cover untyped Result region exit, repeated await and dynamic struct results. No duplicate source fix was added. The installed release compiler generated C for all three; WSL cc with `P_LEAKS=1` compiled and ran each with exact expected output and `fid --leaks: every block was freed`. This completes the three behavioral leak probes through the available compiler. Left: central rebuild/gate validation with a current-tree compiler before treating the source integration as closed.
 
-- [ ] FC33. Make lowering re-entrant so functions can be lowered in parallel (L, perf).
+- [~] FC33. Make lowering re-entrant so functions can be lowered in parallel (L, perf).
       About 55 `g_lw_*` globals are written while lowering (:8639-9410, :7553-7566, :24954-24981, …) plus `g_irc_*` in ir_ser.fd; lowering is the biggest front-end phase (11.8 of 43.5 s of self dump-c) and the only one SP9 does not parallelize.
       Done when: no `g_lw_` global is written during `Lowerer_lower_func`, and FID_PAR=4 lowering gives byte-identical C. Related: CS5, SP9.
+      Dec 24: reference-taking and closure depth moved from g_lw_ref_taken, g_lw_roots_loop and g_lw_closure_depth into Lowerer fields. Reference/await traversal carries loop depth in its result map, restores it after nested loops, and retains the +2 loop / +1 non-loop await accounting; nested closure names use per-lowerer depth. `tests/tooling/fc33_lower_state_unit.fd`: PASS (independent analyses, loop-depth restoration, await count 5 versus 1, root isolation); `check compiler/lower.fd`: no errors. Left: migrate the other mutable lowering globals, add a nested-closure naming assertion, then compare FID_PAR=4 C byte-for-byte.
 
 ## The checkers (typechecker, borrowck, escape, secrecy, cowcheck, lockcheck, mono, checks)
 
 Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" means it compiled.
 
-- [ ] FC48. Merge the two lock-order analyses (M, health).
+- [~] FC48. Merge the two lock-order analyses (M, health).
       typechecker.fd:11921-12656 (`lo_*`, AST) and lockcheck.fd (IR) both find lock cycles and name field locks differently (lockcheck merges a struct's mutex fields, lockcheck.fd:248-251).
       Done when: one code path reports "Deadlock error", every lock-order test passes, and a field-lock cycle test passes on it. Related: CA4, BG413, CN52.
+      Dec 24: the typed-AST analysis is the single active reporter. TypeChecker_verify_lock_order honors FID_LOCKCHECK=off; compiler.fd no longer imports lockcheck, c_lockcheck_errors is a compatibility shim returning no duplicate diagnostics, and cmd_check no longer lowers locking programs for a second IR analysis. New test_fc48_field_lock_cycle_fail.fd names the LEFT.mu/RIGHT.mu cycle; fc48_lock_order_unit.fd passes both normally and with FID_LOCKCHECK=off. `check` is clean for typechecker.fd, compiler.fd and main.fd. Left: run the complete lock-order suite with a current-tree compiler; compiler/lockcheck.fd remains as unused source for now.
 - [~] FC49. Replace the type checker's linear name scans with indexes (M, perf).
       Dec 4: tc_enum_next_ro read ename_next past its end when TypeChecker_enum_is_send ended its walk by setting `after` to the last position (a panic type-checking any spawn of an enum, s10_1_spawn_*_owned and the leak gate's spawn_structs); it returns -1 there now (build/r14).
       Dec 4, fifth batch (written, not yet built or run): the type checker
@@ -136,6 +140,7 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       16 loops over `self.enum_variants` though `ename_index` exists (:834); 41 `tc_str_vec_contains` calls on Vec-held sets; `g_tc_must_use` scanned per call (:1574); `verify_method_calls` (:4888-4905) copies every function each check.
       Done when: `check compiler/main.fd --time` shows less typecheck time with identical diagnostics, and a 2,000-enum scaling test stays under ratio 3.5. Related: CN34, CN42.
       Dec 17: enum/qualified-scrutinee lookups, enum-name membership, `@must_use` membership and method-call sites now use indexes or integer coordinates; three compatibility/cold unique-variant scans remain. `tests/tooling/fc49-typecheck-index-check.py` passes on `build/goal-om15/fid-linux12`: eight diagnostic comparisons are identical, and 200/2,000 enums take 71/692 ms (linear-normalized ratio 0.975). Three interleaved full checks against `fid-linux10` give baseline typecheck times 9,390/10,404/10,098 ms and indexed times 9,346/10,130/10,321 ms (medians 10,098 vs 10,130 ms); no consistent compiler-time improvement is demonstrated, so this stays partial. The scaling/diagnostic gate is wired in main.yml.
+      Dec 24: the remaining unique-variant lookup now has a lazy index. variant_enum_at, variant_ambiguous and variant_indexed rebuild with the enum maps, resolve_pattern_enum/pattern_binding_types take mutable checkers, and the read-only enum cursors walk the indexed prefix and only the unindexed suffix. Repeated variants within one enum stay distinct from genuinely ambiguous variants in a second enum. fc49_enum_index_unit.fd and fc49-typecheck-index-check.py pass; `check compiler/typechecker.fd`: no errors. This adds correctness coverage, not a new compiler performance claim.
 - [~] FC50. Prove counted loops through ownership helpers and pure calls (M, perf).
       Dec 4, third batch (written, not yet built or run): `peir_may_shorten`
       (checks.fd) treats Str_dup, Vec_share, HashMap_share and `__own_dup_N`
@@ -164,13 +169,16 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       Dec 4 (written, not yet built or run): an unmatched dyn call panics on C whatever its return type (codegen_c.fd DynCall: `p_panic("dyn call T::m: no implementation for this value's type")`; a void call did nothing). Left: the type-id table, the 2x benchmark, linear C generation.
       `Inst::DynCall` (codegen_c.fd ~9014-9054) rescans all functions per call site at compile time and emits an `if strcmp(_t, "Type")` chain at run time; an unmatched void call does nothing; every MakeDyn mallocs a box.
       Done when: a dyn-heavy benchmark is at least 2x faster through C, an unmatched void dyn call panics, and C generation of a 1,000-impl program is linear.
-- [ ] FC67. Carry error codes and spans as data, not text to re-parse (L, health).
+      Dec 24: generated C now uses a static open-addressed type-id table per dynamic call, with at least twice as many slots as candidates. A 32-bit FNV-1a hash selects the probe, and an exact type-name comparison on equal hashes prevents collisions from selecting the wrong implementation; valued and void unmatched calls retain their panic. The dispatch emitter is extracted as cg_emit_dyn_call. fc65_dyn_table_unit.fd passes and its generated C passes WSL cc -fsyntax-only; with unrelated unused runtime sections garbage-collected, the generated Alpha/Beta program executes and returns 42. `check compiler/codegen_c.fd`: no errors. Left: the required dyn-heavy >=2x timing and 1,000-implementation linear C-generation evidence.
+- [~] FC67. Carry error codes and spans as data, not text to re-parse (L, health).
       `enrich_errors` (compiler.fd:1710) recovers line and column by parsing "(line N)", and `classify_error` (:2365, 144 lines) assigns E-codes by message prefix, so rewording a message changes its code.
       Done when: `classify_error` is gone, every message keeps its code (diag-coverage), and `fid check --error-format=json` output parses.
+      Dec 24: added compiler/diagnostic.fd with Diagnostic { code, message, line, column }, typed constructors, JSON rendering and a temporary explicit producer envelope. compiler.fd consumes that metadata before legacy classification and strips it before human enrichment; five real typechecker producers now supply E040/E041 directly. `fc67_diagnostic_unit.fd` passes typed-code independence, legacy and producer spans, exact JSON/escaping and human-prefix compatibility; `fc67_producer_unit.fd` passes envelope decoding, exact JSON parsing and inspection of the five migrated call sites. `scripts/diag-coverage.py`: 705 messages, 699 with a test, 705 with a Fix line, 705 with a code, and OK against the existing baseline. The driver metadata remains in step with the parser (`fc69-flag-table-check.sh`: all 167 flags). Left: migrate the remaining producers so diagnostic_from_legacy/classify_error can be removed, then validate the JSON command with a current-tree compiler.
 
-- [ ] FC70. Move the C runtime out of `wln` strings into C files, compiled and cached once (L, perf).
+- [~] FC70. Move the C runtime out of `wln` strings into C files, compiled and cached once (L, perf).
       `emit_runtime_impl` is one 7,368-line function of `wln("…")` lines (codegen_c.fd:12803), plus 730 and 612 more; it cannot be checked as C, and every plain `ccompile` recompiles it within hello's 1.97 MB of C.
       Done when: a second `ccompile` of another program does not recompile the runtime (measured), and the runtime files pass `clang -fsyntax-only` alone. Related: CN38.
+      Dec 24: extracted the contiguous vector/map runtime into `runtime/c/collections.c`, with `collections_prelude.h` for standalone compilation. Ordinary generated C still embeds the exact source at compiler build time; `FIDES_COLLECTIONS_EXTERNAL` omits it and exports adapters for private Vec load/store/pop. `fc70_collections_unit.fd`: PASS. WSL cc compiled the standalone object once and linked two genuinely different generated programs against it; both ran with `P_LEAKS=1` and reported `every block was freed`, the first printed true/30/3/9/2/true, and the object SHA-256 stayed `8031354b5491c99875d42183bb483b70a7c956b15358429cbee89d322ef091c2` before and after both links. `compiler/main.fd` also implements opt-in `FIDES_COLLECTIONS_CACHE=1` object caching keyed by exact source/prelude bytes and compiler/target/flags. Left: exercise and measure that integrated CLI cache with a current-tree compiler, and run the requested standalone `clang -fsyntax-only` check (Clang remains unavailable here).
 
 ## Front end and interpreter (interp, parser, lexer, token, ast, ast_ser, flat_ast, fmt, comptime_eval)
 
@@ -178,9 +186,11 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       Dec 4, second batch (written, not yet built or run): when the interpreter cannot interleave tasks (a natively built fid's runtime answers -2 for task stacks, or tasks already run on several workers) it says so once on stderr, that tasks run to their end and order-dependent output can differ from a C-built fid (interp.fd `itask_eager_warn`; FID_ITASK_QUIET=1 silences it). Left: the interleaving itself under an emit-built fid.
       `itask_mode` (interp.fd:12186-12217) interleaves only when the host answers `p_thread_spawn("__p_co_stack")`; the native runtimes return -2 (stdlib/pe_runtime/conc.fd:2303-2309), so an `emit`-built fid runs every interpreted task to its end and the reference oracle prints different output for test_task_interleave, test_chan_send_waits_full and test_async_first_wait.
       Done when: test_task_interleave prints the same under a C-built and an emit-built fid (the suite reference no longer has to be C-built), and any eager fallback warns on stderr.
-- [ ] FC78. Call `extern "C"` functions under `fid run` through the host loader (L, feature).
+      Dec 24: the PE and Linux native runtimes now answer the interpreter's worker/stack handshake. `fc74_native_handshake.fd` was emitted and executed on Windows x86-64 and Linux x86-64 (under WSL), with identical results: workers before 1, stack 0, task output a1/b1/a2, workers after 1, stack again 268435456; with `FC74_MULTI=1 FIDES_WORKERS=2`, stack multi was -2 and workers multi was 2. Left: compare `test_task_interleave` under C-built and emit-built fid; no full compiler was built in this lane.
+- [~] FC78. Call `extern "C"` functions under `fid run` through the host loader (L, feature).
       Any extern without a stub is the FFI panic (interp.fd:9680-9700); `p_dl_call` (:13430) takes one integer argument while `p_dl_load`/`p_dl_find` already reach the host loader (:13446-13470).
       Done when: `sys_cpu_count()` and a libm call give native results under `fid run`, the panic left only for by-value struct signatures.
+      Dec 24: interpreter host handles now retain their verified symbol names. Interpreter_dl_typed_call dispatches zero/one-word integer loader calls, refuses simulated pointers, and supports typed sqrt(f64) and pow(f64,f64); typed __fid_c_fnptr CallPtr values use it when their real loader symbol is recoverable. libc shams add POSIX sysconf/getpagesize, GetCurrentProcessId and the GetSystemInfo fields read by stdlib/sys.fd. fc78_host_loader_unit.fd passes llabs, sqrt, pow, page-size and processor-count checks; `check compiler/interp.fd`: no errors. This is not a general floating/multiword ABI trampoline. Left: arbitrary extern signatures, additional libm functions and actual lowered end-to-end execution; the current-source nested harness remained in type checking beyond the focused run budget, so no end-to-end PASS is claimed.
 - [~] FC85. Dispatch interpreter builtins through a table resolved once (M, perf).
       Dec 4, fourth batch (written, not yet built or run): the interpreter's
       Vec side table is indexed by address and by handle (interp.fd
@@ -225,6 +235,7 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       TREE_FMT_WIDTH's default of 0, handle deep indentation and lines
       ending inside a multi-line string, docs/reference/tool.md; then
       [x].
+      Dec 24: `release/fid.exe run tests/tooling/fc92_formatter_unit.fd --target x86_64-windows` executes the current fmt.fd directly and passes all seven wrap fixtures (input equals expected, formatting expected is stable, and a second format is idempotent). This replaces the old Python-port-only evidence for those fixtures; tree reformatting, deep indentation, multiline-string edges and the full fmt-check lanes remain.
 
 ## Encoders, object writers and the Windows backend (pe_ir)
 
@@ -317,9 +328,10 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       lines are the same both ways. Left: SELF=1 (the compiler's own
       .text both ways, two native self-compiles) and the Windows emit lane
       with FID_PE_OFF=relax on and off.
-- [ ] FC103. Retire `fid build-x86` and its x86.fd, elf64.fd and linker.fd (M, health).
+- [~] FC103. Retire `fid build-x86` and its x86.fd, elf64.fd and linker.fd (M, health).
       Only `build-x86` reaches them (compiler.fd:46-48, 9662; main.fd:253, ~6.6K lines); x86.fd emits placeholders for MakeDyn/DynCall/TryUnwrap/asm (:858-941), elf64 turns unknown instructions into NOPs (:1787, :2128), the linker drops RELA addends (:729, :768).
       Done when: the modules are deleted, `fid build-x86` names `emit --target x86_64-linux`, and the fixpoint holds. Related: MI18.
+      Dec 24: build-x86 is now a compatibility redirect to cmd_build with an x86_64-linux machine-layer target and an explanatory note. compiler.fd no longer imports elf64/linker/x86 and build_x86_linux is removed, so the unsafe placeholder backend is unreachable; CLI help and current reference documents name the alias. Left: delete the three unused source modules with approval, execute the redirect with a current-tree compiler, and run the fixpoint.
 - [~] FC107. Correct the PE import directory size and import only used names (S, bug).
       Verified Dec 4 with build/r14 (a two-step build of the tree): hello imports 82 names in 20 descriptors instead of 141 in 2, directory size (20+1)*20 = 420; tests/nattools/fc107_pe_imports_check.py --exports --compare (FID_PE_OFF=impprune) ok and hello runs. Left: llvm-readobj on the r14 image and the Windows emit lane.
       Partly done Dec 2: the import directory size is (descriptors + 1) * 20. Left: importing only the names a program uses (IAT slots are indexed statically).
@@ -333,13 +345,15 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       llvm-readobj --coff-imports lists the same 20 descriptors and 81
       symbols of that image. Left: the Windows emit lane.
 
-- [ ] FC109. Pass debug info to the DWARF and PDB writers as typed records (M, health).
+- [~] FC109. Pass debug info to the DWARF and PDB writers as typed records (M, health).
       Variables, inlined calls and types travel as tab-separated `Vec<str>` globals (`g_nat_dbg_vars` :4528, `g_nat_dbg_inl` :4541, `g_nat_dbg_types` :4318) that nat_enc parses back (:5154); nat_enc has 43 globals.
       Done when: the globals are gone, pe_dwarf_vars and pe_pdb_check pass, and hello -g's DWARF is byte-identical.
+      Dec 24: g_nat_dbg_vars, g_nat_dbg_inl and g_nat_dbg_types now hold NatDbgVars/NatDbgInline/NatDbgType records, including typed lexical scopes, location places and numeric code ranges. Legacy producer text is decoded once by explicit handoff adapters; the DWARF writer no longer splits records or reparses locations/runs, and PE saves/restores the typed globals. pe_dwarf_vars_unit + pe_dwarf_vars_check.py and pe_dwarf_inl_unit + pe_dwarf_inl_check.py pass (including llvm-dwarfdump --verify). Left: construct records directly in nat_ir/pe_ir and remove the legacy adapters, run pe_pdb_check, and compare hello -g DWARF byte-for-byte with a current-tree compiler.
 - [~] FC110. Split nat_enc.fd and move the selection evaluator out (M, health).
       13,818 lines: three ISAs' encoders (:238-2670), ELF/PE/Mach-O, DWARF, SHA-256 (:8090) and ~3,100 lines of the FID_VERIFY-only evaluator (`nsel_*`, :10685-13818) linked into every fid.
       Done when: no file is over ~5K lines, emit output is byte-identical and the fixpoint holds.
       Dec 4 (written, not run): compiler/nat_enc.fd (14,031 lines) was split by pure move into nat_enc.fd (4,243: the code buffer and the A64/RV/RVC/x86-64/vector/Thumb encoders), nat_obj.fd (3,284: ELF/PE/Mach-O/COFF writers, SHA-256, hot order, line files), nat_dwarf.fd (2,638: debug sections, eh_frame), nat_asm.fd (774: asm! thunks) and nat_sel_eval.fd (3,145: the FID_VERIFY selection evaluator). nat_enc.fd imports the four, so its importers see every moved function as before; the new modules call nat_enc's `pub` items without importing it, as iropt_me does iropt's. Eleven helpers became `pub` (now called across a module boundary). A line-by-line check found every original line present and in order; `fid check compiler/nat_enc.fd` passes. Still needed: a build, byte-identical emit output on the Linux targets, `--nat`, Mach-O and objects (and -g), the 3-stage fixpoint, the four files added to the coverage goal list (scripts/verify/coverage.py, tools/coverage.fd), and the module count (64) in counts.md and AGENTS.md; then [x].
+      Dec 24: both coverage goal defaults now include nat_obj.fd, nat_dwarf.fd, nat_asm.fd and nat_sel_eval.fd alongside nat_ir/nat_enc/rules/egraph. The build, byte-identity/fixpoint and generated module-count updates remain.
 
 ## Optimizer, translation validation, WebAssembly and GPU
 
@@ -553,8 +567,9 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       - nat_ir.fd: `ng_mir_alloc_body` 984, `ng_gen_inst` 583, `nat_generate_image1` 552.
       The C build has to compile units holding a function over 500 KB of C one at a time (AGENTS.md).
       Done when: no function in these files exceeds 400 lines; self dump-c, `check compiler/main.fd`, conformance output and native images are byte-identical before and after each split; lowering and type-check times are not worse.
+      Dec 24: extracted codegen_c.fd's dynamic-call emission from gen_inst into cg_emit_dyn_call as part of FC65, reducing one listed giant function while preserving its behavior through the generated-C execution test above. The other listed functions and the <=400-line criterion remain open; this is a small increment, not FC149 closure.
 
-- [ ] FC151. Stdlib coverage debt: the modules whose tests call under half their public functions (L, quality).
+- [~] FC151. Stdlib coverage debt: the modules whose tests call under half their public functions (L, quality).
       Today (Dec 21, 2026): scripts/stdlib-coverage.py counts 8,573 of
       12,409 pub fns called (69.1%), 59 modules under half. Tranches
       banked: units 12.8->73.0 (test_units_api.fd), ros2_msg
@@ -568,8 +583,9 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       Done when: fewer than 30 modules under half and core, wide, vec and
       serialize each above 50%; every tranche is a test file passing on
       run and ccompile.
+      Dec 24: tests/bootstrap/test_serialize_api.fd covers all 42 public serialize functions and passes on `run`, generated C compiled/executed by WSL cc, and Windows `emit --target x86_64-windows`. scripts/stdlib-coverage.py reports serialize 42/42 (100.0%, up from 6/42, 14.3%). tests/bootstrap/test_vec_api.fd then covered every extended vector API; it exposed vec_find_opt_value returning the matching index instead of the matching value, now corrected in stdlib/vec.fd (vec_find_index remains the index lookup). The vector test passes on run, generated C and Windows emit; focused coverage reports vec 59/59 (100.0%). Core, wide and the remaining under-half modules are still open.
 
-- [ ] FC152. Converge the stdlib error model on docs/reference/stdlib-error-policy.md (L, quality).
+- [~] FC152. Converge the stdlib error model on docs/reference/stdlib-error-policy.md (L, quality).
       Today (Dec 21, 2026): of 11,697 typed pub fns, 81 return Result and
       68 Option; 48 document "0 on failure" sentinels; `_safe` variants
       exist in 4 of 468 modules; 1,081 panic(/assert( calls. The policy
@@ -583,6 +599,7 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       paths, the policy doc's audit table has no undocumented row, and
       convergence proceeds per module — old entry points staying until
       the changelog says otherwise.
+      Dec 24: repaired serialize without changing its entry points. serialize_save now writes the actual byte vector and returns false on write failure; serialize_load returns real file bytes and documents its empty-reader missing/unreadable/empty sentinel. f64 conversion uses p_f64_to_bits/p_f64_from_bits, and the nonexistent pledge_serialize.h dependency and null-pointer save/load calls are gone. The 42-function run/C/emit regression above verifies the contracts. Other modules and undocumented audit rows remain.
 
 ## Moved here on Dec 4 2026 from competitive-roadmap.md
 
@@ -1140,7 +1157,7 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
 
 ### Found while fixing the Nov 25 batch (TL2/TL4/TL5, the six bugs) (bugs)
 
-- [~] BG243. **`tests/tooling/dbg_decl_lines_check` fails: an inlined
+- [x] BG243. **`tests/tooling/dbg_decl_lines_check` fails: an inlined
       function has no DWARF subprogram**, so its declaration line is missing
       from the debug info. Found Nov 25 (TL5). Same cause on pe_ir: `fid emit
       -g` without `--debug` inlines `scale`/`area` in test_pe_dbg_vars.fd,
@@ -1225,6 +1242,18 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       debugger run included. tests/nattools/dbg_decl_lines_check.py: 5
       targets, 0 failed. Left: what the notes above still name, the
       PDB's inline sites.
+      Dec 24: the remaining implementations are now in the tree and have
+      focused evidence. nat_ir's ng_inl_setup/ng_inl_load/ng_inl_note feed
+      typed NatDbgInline records; the new tests/nattools/nat_inl_unit.fd
+      builds a stand-in module through nat_generate_elf and checks the
+      callee, declaration line 6, call line 3, a non-empty machine-code
+      range, and the no-record fallback. compiler/pdb.fd now writes
+      LF_FUNC_ID, S_INLINESITE and DEBUG_S_INLINEELINES. On the current
+      release compiler, pe_dwarf_inl_unit plus pe_dwarf_inl_check decodes
+      two inline calls and passes llvm-dwarfdump --verify; the optimized
+      test_pe_dbg_vars PE passes pe_dbg_run_check, including its inline
+      checks; pe_pdb_inline_check with LLVM 21.1.0 and dbghelp resolves
+      one scale and two area inline frames (3 sites). [x].
 
 ## Moved here on Dec 4 2026 from cons-roadmap.md
 
@@ -1255,10 +1284,22 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       passing for the chain reason the comments always described), the new
       `test_cap_transitive_chain`/`_grant`/`_method`/`_fs`, the sandbox
       tests unchanged, `err_capability`/`err_cap_prop` unchanged.
-      Left: the merged program is scanned per typecheck pass (the fixpoint
-      is recomputed for a strict program's modules, the largest scan kept
-      for the chains); a call through a function value carries no bits
-      (the effects system knows them — wiring the two is CN48b);
+      Dec 24: function values now follow the effect system's provenance
+      rules: named functions (including direct builtins), local aliases,
+      closure bodies and higher-order arguments carry their capability bits;
+      forwarded function parameters are checked at their call sites, and an
+      unknown target conservatively needs every transitive capability.
+      `release/fid.exe run tests/tooling/cn48_capability_unit.fd --target
+      x86_64-windows`: PASS (10 granted/denied cases, 213.596 s).
+      `release/fid.exe check compiler/typechecker.fd --target x86_64-windows`:
+      no errors on retry (116.862 s; the first run hit the known
+      nondeterministic E082). Added s9_2_fn_value_not_granted.fd and
+      s9_2_fn_value_granted.fd. The old release compiler still accepts the
+      rejection repro, confirming that it exercises the hole; run both with
+      a current-tree fid.
+      Left: the merged-program conformance run above; the merged program is
+      scanned per typecheck pass (the fixpoint is recomputed for a strict
+      program's modules, the largest scan kept for the chains);
       `use m with { … }` grants the program, not only `m`'s use of it —
       per-module grant scoping is the rest of the item.
 - [~] CN51. Nothing is accepted and ignored (M).
@@ -1424,7 +1465,7 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       values across threads) until capture-ness is typed; the useful one
       is marking capture-less values at creation, since higher-order
       parallel APIs stay sequential otherwise.
-- [ ] CN54. What leaks today is freed, and the leak gate covers it (M).
+- [~] CN54. What leaks today is freed, and the leak gate covers it (M).
       Finishes BG203, BG204, BG228, BG230, BG369, BG384, BG431.
       Today: BG369, BG384 and BG431 are partial leak fixes (arrays copied
       into a tuple or a struct, an escaping closure); four more BG entries
@@ -1444,6 +1485,7 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       cases and prints "every block was freed" for each; the
       30M-temporary-strings measurement is in benchmarks.md against the
       50 MB target, or the target is revised with the reason.
+      Dec 24: expanded the gate inventory to 50 programs with 13 focused cases for reassignment, enum/struct payloads, collections of owned values, closures, boxes, regions, repeated tuple ownership, arrays, generics and awaited Option results. The lowering now creates hidden `__awst_<name>` owners for repeated awaits, including awaits inside loops, so each binding owns its copy and the task's original fields are dropped once. `cn54_await_lowering_unit.fd`: PASS with single await 0 dup/1 drop and repeated non-loop/loop awaits 2 dup/3 drops. Current-source generated C for the repeated-await loop compiled and ran under WSL with `P_LEAKS=1`: exactly four `a!` lines and `fid --leaks: every block was freed`; the single and repeated non-loop probes were also clean. Left: close the seven historical BG entries in a built compiler and measure 30M temporary strings against the 50 MB target.
 - [~] CN55. The `unsafe` rules hold in the standard library too (M).
       Today: reference §8.5: the rules hold in the program and in imports
       from outside the standard library; "the stdlib and the compiler's
@@ -1556,7 +1598,7 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
 
 - [>] CN91. Every standard-library module is tested on every backend (M). → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
 
-- [ ] CN92. `fid run` runs every suite program (M). Finishes BG229.
+- [~] CN92. `fid run` runs every suite program (M). Finishes BG229.
       Today: the interpreter holds at most 127 MB of simulated memory
       (`INTERP_MEM_LIMIT`, interp.fd:368), about 1 GB of the host's; the
       ecdsa and rsa tests run out of it after about 500 s; 83 of 1,899
@@ -1567,7 +1609,8 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       time limit on `run`; the limit is a flag (`--heap MB`) whose default
       is what the suite needs; the 20 slowest programs on `run` are listed
       with their times.
-- [ ] CN93. The interpreter is ten times faster (L).
+      Dec 24: added the requested `--heap MB` run flag, parsed as a positive value capped at 1,048,576 MiB and removed before program-argument forwarding. Memory.heap_max now controls allocation checks and OOM diagnostics; the default setter and per-interpreter setter propagate the limit. Zero internally restores the historical 127 MiB default, deliberately retained until suite needs are measured. cn92_heap_unit.fd passes default, refusal, propagation, setter and reset checks; `check` is clean for interp.fd, compiler.fd and main.fd. Left: suite-wide OOM/time results, a measured suite-sufficient default, and the 20 slowest programs with times.
+- [~] CN93. The interpreter is ten times faster (L).
       Today: a loop of 300,000 iterations (one multiplication, one
       remainder, two additions) takes 1.8 to 2.0 s on `fid run` (Nov 28,
       loaded machine); the native build's time for it was below what that
@@ -1587,6 +1630,7 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       20,000 (memory-heavy) 7.66 -> 6.34 s and 6.09 -> 5.49 s in
       paired runs, ~10-20%. Correctness exact on both benchmarks.
       The 10x needs the dispatch/value representation work, untouched.
+      Dec 24: integer `Inst::BinOp` now dispatches directly to `Interpreter_eval_int_binop` when both operands are `Value::Int` and the result is a plain integer, avoiding two metadata lookups per arithmetic instruction. `Interpreter_finish_binop` shares the existing overflow diagnostics and f32 rounding with the general path; Bool-result comparisons still use metadata for string and erased-u64 semantics. `cn93_integer_dispatch_unit.fd`: PASS, covering arithmetic, narrow-integer overflow, division by zero, wrapping, f32, pointers, ordinary/erased-u64 comparisons and string-address content comparison. No performance measurement was made: the 20-program 10x benchmark, sub-30-minute interpreter `fid test`, and native-output identity remain open.
 
 ## Found by the Dec 18 pass on the small roadmap goals
 
@@ -1617,7 +1661,7 @@ While closing small goals with a compiler built from the working tree
       Added tests/conformance/s3_4_literal_comparison_i64.fd (five output
       checks). Left: run that conformance test with a fid built from this
       tree; release/fid.exe predates the fix and this lane built no compiler.
-- [ ] BG515. A file read into bytes costs one word per byte in a
+- [~] BG515. A file read into bytes costs one word per byte in a
   vector that doubles (M, slow and large). `fs_read_bytes`
   gives a `Vec<i64>` with one element per byte: 8 bytes for
   each byte of the file, in a vector whose capacity is the
@@ -1649,7 +1693,23 @@ While closing small goals with a compiler built from the working tree
       test_bg467_read_at_large, test_npy,
       test_png). The peak is as before, 1,608.4
       MiB: the memory half is left.
-- [ ] BG516. A panic inside a chain of one-line functions is placed
+      Dec 24: the memory half is written. `Vec_new_bytes` keeps the public
+      `Vec<i64>` API but stores element code 1 (one byte per element) and
+      reserves the known file size once; `Vec_append_bytes` bulk-copies each
+      64 KB read. The C, PE, Linux and interpreter paths use it, and the PE
+      reader now frees its 64 KB temporary. The native regression passes on
+      Windows emit, Windows `--nat` and x86_64-linux under WSL: code 1,
+      65,539 bytes, capacity 65,539, byte-exact round trip, missing-file and
+      growth cases. Native `test_files_spec` passes. The new peak check on an
+      8 MiB file passes repeatedly: 12,076-12,464 KiB compact versus
+      70,552-70,560 KiB for the word/doubling control; observed read times
+      were 37.4-325.3 ms compact and 99.6-345.3 ms control on the shared,
+      loaded machine, so no quiet timing claim is made. `check` is clean for
+      core, codegen_c.fd and interp.fd. Left: execute the C and `fid run`
+      paths with a compiler built from this tree (the C lane also needs a C
+      compiler); this lane used release/fid.exe only for the native stdlib
+      runtime tests, so the compiler-side changes are not marked done.
+- [~] BG516. A panic inside a chain of one-line functions is placed
   in the outermost one, without the lines of the others (M, wrong
   output). tests/tooling/om8/nested.fd (inner, middle, outer, main)
   built with `fid ccompile` (zig cc 0.16.0, -O2, Windows) prints
@@ -1668,5 +1728,16 @@ While closing small goals with a compiler built from the working tree
   om8-panic-modes-check.sh, MODES="pruned whole iropt iropt-whole",
   fails 22 checks; in its size mode 10. Not a regression of Dec 18,
   and the check runs in no gate. Found Dec 18 while measuring OM76.
-  Left: the walk from a cold block (start at the row of the code the
-  panicking function was inlined from), then the check in a gate.
+  Dec 24: `__p_lt_walk` now preserves an inline start row when it is
+  the only row above the panic PC and no positive row for that function
+  follows at the same address. A one-line function gets its exact line
+  from `__p_fn_lines`; a larger one gets line 0 instead of a guess. No
+  blanket `noinline` or production `always_inline` was added. The
+  current-source `bg516_trace_rows_unit.fd` probe and reusable WSL
+  `bg516-trace-rows-check.sh` pass: nonzero panic status and exactly
+  `Panic: bg516 cold inline at tests/tooling/om8/nested.fd:4 in inner`,
+  then inner :4, middle :8, outer :12 and main :20. The original nested
+  reproduction's generated artifact, patched only with the same emitted
+  runtime block, likewise gives the Vec panic at inner :4 and those four
+  exact frames. Left: run the complete OM8 mode matrix and add the check
+  to a gate.

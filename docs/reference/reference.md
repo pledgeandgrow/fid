@@ -68,15 +68,105 @@ layer model grad backward kernel component system query state on
 i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 bool str void
 ```
 
+The Dec 24 CN71 audit covers every reserved word. **K** means keyword in the
+indicated edition; **name** means an ordinary identifier. There are 78 K words
+in edition 2026 and 76 in edition 2027. No word has become a library name;
+the domain-word contextualization is recorded as open in CN71 rather than
+claimed by this table.
+
+| Word | 2026 | 2027 | Reason for the verdict |
+|---|---|---|---|
+| `fn` | K | K | function and closure syntax |
+| `val` | K | K | immutable local declaration |
+| `var` | K | K | mutable local or global declaration |
+| `mut` | K | K | mutable reference and binding modifier |
+| `const` | K | K | compile-time constant declaration |
+| `given` | K | K | precondition clause |
+| `ensure` | K | K | postcondition clause |
+| `cap` | K | K | trait (capability) declaration |
+| `type` | K | K | type alias and comptime type parameter |
+| `return` | K | K | function return |
+| `if` | K | K | conditional statement and expression |
+| `else` | K | K | alternative branch |
+| `match` | K | K | pattern matching |
+| `select` | K | K | channel selection |
+| `struct` | K | K | structure declaration |
+| `enum` | K | K | enumeration declaration |
+| `impl` | K | K | inherent and trait implementation |
+| `pub` | K | K | exported item modifier |
+| `use` | K | K | module import |
+| `module` | K | K | module identity declaration |
+| `with` | K | K | capability/effect clause |
+| `async` | K | K | asynchronous function modifier |
+| `await` | K | K | future wait expression |
+| `comptime` | K | K | compile-time expression and generation |
+| `defer` | K | K | scope-exit statement |
+| `spawn` | K | K | task creation and scoped task syntax |
+| `yield` | K | name | no generators; edition 2027 removes CN68's rejected form |
+| `move` | K | name | unused closure modifier; captures already move or copy by rule |
+| `static` | K | K | global storage declaration |
+| `try` | K | K | typed try block |
+| `in` | K | K | `for` iterator separator |
+| `as` | K | K | cast, import alias and extern rename |
+| `dyn` | K | K | trait-object type |
+| `where` | K | K | trait and const-parameter bounds (§7.1) |
+| `region` | K | K | region block |
+| `sandbox` | K | K | sandbox block |
+| `unsafe` | K | K | explicitly audited unsafe block |
+| `txn` | K | K | transaction block |
+| `persist` | K | K | persistent local declaration |
+| `for` | K | K | iterator loop |
+| `while` | K | K | conditional loop |
+| `loop` | K | K | unconditional loop expression/statement |
+| `break` | K | K | loop exit, optionally with a value |
+| `continue` | K | K | next loop iteration |
+| `handle` | K | K | effect handler statement |
+| `do` | K | K | effect operation statement |
+| `interrupt` | K | K | interrupt declaration |
+| `extern` | K | K | foreign declaration |
+| `guard` | K | K | guard statement |
+| `is` | K | K | runtime type test |
+| `resume` | K | K | effect resumption |
+| `true` | K | K | Boolean literal |
+| `false` | K | K | Boolean literal |
+| `layer` | K | K | neural-network layer declaration; contextualization open |
+| `model` | K | K | model declaration; contextualization open |
+| `grad` | K | K | gradient block; contextualization open |
+| `backward` | K | K | backward statement; contextualization open |
+| `kernel` | K | K | `@kernel` domain vocabulary; contextualization open |
+| `component` | K | K | component declaration; contextualization open |
+| `system` | K | K | system declaration; contextualization open |
+| `query` | K | K | query statement; contextualization open |
+| `state` | K | K | state-machine declaration; contextualization open |
+| `on` | K | K | event/transition handler; contextualization open |
+| `i8` | K | K | signed 8-bit integer type |
+| `i16` | K | K | signed 16-bit integer type |
+| `i32` | K | K | signed 32-bit integer type |
+| `i64` | K | K | signed 64-bit integer type |
+| `i128` | K | K | signed 128-bit integer type |
+| `u8` | K | K | unsigned 8-bit integer type |
+| `u16` | K | K | unsigned 16-bit integer type |
+| `u32` | K | K | unsigned 32-bit integer type |
+| `u64` | K | K | unsigned 64-bit integer type |
+| `u128` | K | K | unsigned 128-bit integer type |
+| `f32` | K | K | 32-bit floating-point type |
+| `f64` | K | K | 64-bit floating-point type |
+| `bool` | K | K | Boolean type |
+| `str` | K | K | string type |
+| `void` | K | K | no-value type |
+
 - Only the exact word is a keyword: `i8x`, `u16v`, `f64s` are identifiers.
 - `q8` and `q4` are other spellings of `i8` in a type (`parse_type`), not
   reserved words: they may also name a variable (`val q4: i64 = 1;`;
   `test_fix_type_word_idents.fd`). The type names
   above are reserved: `val f32 = 1;` is an error that says so
   (`test_fix_type_word_name_fail.fd`).
-- `where` introduces bounds after a signature (§7.1). `move` before a
-  closure is an error that says why: a closure copies what it captures
-  already (CN51, `s1_4_move_closure_rejected.fd`); `move` may still name a
+- `where` introduces bounds after a signature (§7.1), so it remains a keyword
+  in both editions. `move` before a closure is an edition-2026 error that says
+  why: a closure copies what it captures already (CN51,
+  `s1_4_move_closure_rejected.fd`). Edition 2027 removes the unused `move`
+  keyword and treats it as an ordinary name everywhere
+  (`s1_4_move_name_in_2027.fd`). In either edition it may still name a
   function or a variable.
 - `yield` is a keyword in edition 2026 only, where any use of it is an error
   that says what to write instead (§10.2). Edition 2027 has no `yield`: in a
@@ -875,22 +965,45 @@ Levels 4 to 13 are one precedence-climbing loop, `pd_binary`, which
 | 14 | prefix `-` `!` `~` `&` `&mut` `*` `comptime` | `parse_unary` |
 | 15 | postfix `.f` `.m(…)` `?.f` `[i]` `?` `as T` `~> T` | `parse_postfix` |
 
+Edition 2027 (CN57) changes only levels 4–13 and the prefix/cast boundary.
+Its binary table, again lowest to highest, is:
+
+| Level | Operators | Parser function |
+|---|---|---|
+| 4 | `\|\|` | `parse_or`, `pd_binary` |
+| 5 | `&&` | `pd_binary` |
+| 6 | `\|` | `pd_binary` |
+| 7 | `^` | `pd_binary` |
+| 8 | `&` | `pd_binary` |
+| 9 | `==` `!=` | `pd_binary` |
+| 10 | `<` `>` `<=` `>=`, `is` | `pd_binary` |
+| 11 | `<<` `>>` | `pd_binary` |
+| 12 | `+` `-` | `pd_binary` |
+| 13 | `*` `/` `%` `@` | `pd_binary` |
+
+There, `-x as i32` is `(-x) as i32`; writing `-(x as i32)` keeps the other
+grouping. `pd_prefix_cast_2027` preserves that explicit parenthesized form.
+Edition 2026 keeps the table above and its postfix-cast rule without change.
+
 Consequences:
 
-- `&&`, `==`, `!=`, `<`, `>`, `<=` and `>=` bind tighter than `|`, `^`, `&`,
-  `<<` and `>>` here, where C, Rust and Go have it the other way round. So
-  that no program means what its author did not read, an operand of `|`,
-  `^`, `&`, `<<` or `>>` that is a comparison or an `&&` written without
-  parentheses is a parse error that shows both groupings: `flags & 1 != 0`
-  is rejected; write `(flags & 1) != 0` (or `flags & (1 != 0)`), and
-  `a == b & c` is rejected the same way (`parser.fd:pd_bit_operand_err`;
-  `s4_1_bitand_of_comparison_rejected.fd`).
-- `+` binds tighter than `<<`: `1 << 2 + 1` is `8`.
-- `as` is a postfix operator, so it binds tighter than any prefix or binary
-  operator: `-x as i32` is `-(x as i32)`, `a + b as i64` is `a + (b as i64)`,
-  and `*s as f64` is `*(s as f64)` (an error, "cannot dereference
-  non-reference type f64", which says to write `(*s) as f64`;
-  `test_fix_deref_cast_line_fail.fd`).
+- In edition 2026, `&&`, `==`, `!=`, `<`, `>`, `<=` and `>=` bind tighter
+  than `|`, `^`, `&`, `<<` and `>>` here, where C, Rust and Go have `&&` on
+  the other side of the bitwise operators. So that no program means what its
+  author did not read, an operand of `|`, `^`, `&`, `<<` or `>>` that is a
+  comparison or an `&&` written without parentheses is a parse error that
+  shows both groupings: `flags & 1 != 0` is rejected; write `(flags & 1) != 0`
+  (or `flags & (1 != 0)`), and `a == b & c` is rejected the same way
+  (`parser.fd:pd_bit_operand_err`; `s4_1_bitand_of_comparison_rejected.fd`).
+  Edition 2027 instead applies its table directly and has no such ambiguity
+  error.
+- `+` binds tighter than `<<` in both editions: `1 << 2 + 1` is `8`.
+- In edition 2026, `as` is a postfix operator, so it binds tighter than any
+  prefix or binary operator: `-x as i32` is `-(x as i32)`,
+  `a + b as i64` is `a + (b as i64)`, and `*s as f64` is `*(s as f64)` (an
+  error, "cannot dereference non-reference type f64", which says to write
+  `(*s) as f64`; `test_fix_deref_cast_line_fail.fd`). Edition 2027 puts casts
+  below unary prefix operators, as described above.
 - A call's result can be called on the same line: `pick(1)(5)`,
   `fs.get(1)(5)`, `(fn(x: i64) -> i64 { return x * x; })(7)`. The parser
   reads `e(args)` as `{ val __pcall_k = e; __pcall_k(args) }`
@@ -1172,7 +1285,10 @@ fn make_adder(n: i64) -> fn(i64) -> i64 {
   declares (`helper__gs1`, …), for helpers that must not collide with the
   program's names (`test_frontend_gensym.fd`); it is also known in a
   `comptime fn` (`test_frontend_gensym_comptime_fn.fd`); `==` compares a
-  generated struct or enum by content (`test_frontend_gen_eq.fd`).
+  generated struct or enum by content (`test_frontend_gen_eq.fd`). Generated
+  declarations inherit the program's stated edition (or its default when none
+  is stated), so precedence, prefix casts and edition keywords do not silently
+  revert to the compiler process default.
 - `comptime splice { ... }` / `comptime splice make(args)` (expression): the
   block's value, or the comptime fn call's, is a string that is parsed as
   one expression in the splice's place before type checking
@@ -1482,7 +1598,8 @@ status 1 (`safety/test_oob_vec_get.fd`, `test_unwrap_none.fd`,
 `test_empty_vec_first.fd`).
 
 **The panic rule** (CN74, proposal 0012; `fid run` implements it in
-full. The compiled backends land the same rule leg by leg — until then
+full, and native Windows executables (pe_ir) for all but CPU faults. The
+other compiled backends land the same rule leg by leg — until then
 a task's panic still ends the program there, as it did everywhere
 before):
 
@@ -1878,6 +1995,16 @@ recursive cycles carry what they reach. A method call is looked up as
 `Type.method` with the receiver type the checker infers; one whose
 receiver type is not known carries the needs of every method of that name
 in the program.
+
+A call through a function value follows the same provenance rules as the
+effect system: a named function carries its direct and transitive needs, a
+closure carries the calls in its body, and a higher-order call checks the
+function values passed to its function-typed parameters. Forwarding the
+caller's own function parameter defers the check to its call site; a value
+whose target is unknown conservatively needs every transitive capability.
+A named raw allocation primitive still needs `Alloc` at that call
+(`TypeChecker_check_cap_indirect`, `TypeChecker_check_cap_fn_args`;
+`tests/tooling/cn48_capability_unit.fd`).
 
 Two capabilities do not propagate the same way. `Alloc` guards the raw
 memory primitives at their own call sites only: every managed value

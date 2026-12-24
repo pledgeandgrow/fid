@@ -1,0 +1,45 @@
+// CN71: `move` is an ordinary identifier in edition 2027, while `where`
+// remains a keyword because trait bounds use it. This tests the current
+// lexer directly; it does not claim the domain-word contextualization.
+use core;
+use compiler::token;
+use compiler::lexer;
+
+fn word_at_val(edition: i64, word: str) -> TokenKind {
+    var lex: Lexer = Lexer::new("#[edition(" + int_to_str(edition) + ")]\nfn probe() { val " + word + " = 1; }\n");
+    val tokens: Vec<Token> = lex.tokenize();
+    var i: i64 = 0;
+    while i < tokens.len() {
+        val t: Token = tokens.get(i);
+        if t.line == 2 && token_kind_eq(t.kind, TokenKind::Val) && i + 1 < tokens.len() {
+            return tokens.get(i + 1).kind;
+        }
+        i = i + 1;
+    }
+    return TokenKind::Eof;
+}
+
+fn main() -> i64 {
+    if !token_kind_eq(word_at_val(2026, "move"), TokenKind::Move) {
+        println("2026 move lost its keyword token");
+        return 1;
+    }
+    match word_at_val(2027, "move") {
+        TokenKind::Ident(name) => {
+            if name != "move" {
+                println("wrong 2027 identifier");
+                return 1;
+            }
+        }
+        _ => {
+            println("2027 move is not an identifier");
+            return 1;
+        }
+    }
+    if !token_kind_eq(word_at_val(2026, "where"), TokenKind::Where) || !token_kind_eq(word_at_val(2027, "where"), TokenKind::Where) {
+        println("where must stay reserved for trait bounds");
+        return 1;
+    }
+    println("cn71 move/where edition tokens: ok");
+    return 0;
+}

@@ -73,6 +73,17 @@ sha256_of() {
 # fid.exe (Windows). The x64 Windows asset already is fid.exe.
 canon="$DEST/fid"; [ "$osk" = windows ] && canon="$DEST/fid.exe"
 
+install_canonical() {
+  [ "$out" = "$canon" ] && return 0
+  local tmp="$canon.tmp.$$"
+  rm -f "$tmp"
+  if ! cp "$out" "$tmp" || ! chmod +x "$tmp" || ! mv -f "$tmp" "$canon"; then
+    rm -f "$tmp"
+    echo "stage0-fetch: failed to install canonical binary $canon" >&2
+    return 1
+  fi
+}
+
 out="$DEST/$asset"
 if [ -x "$out" ]; then
   have=$(sha256_of "$out")
@@ -80,7 +91,7 @@ if [ -x "$out" ]; then
     # BG359: the canonical copy is what bootstrap.sh runs: make sure it is
     # this binary too (it was left missing or stale)
     if [ "$out" != "$canon" ] && { [ ! -x "$canon" ] || [ "$(sha256_of "$canon")" != "$want" ]; }; then
-      cp "$out" "$canon" && chmod +x "$canon" 2>/dev/null || true
+      install_canonical
     fi
     cp "$pin" "$canon.sha256"
     echo "stage0-fetch: $out already matches pin"
@@ -90,16 +101,19 @@ fi
 
 url="https://github.com/pledgeandgrow/fid/releases/download/$REF/$asset"
 echo "stage0-fetch: $url -> $out"
+download="$out.tmp.$$"
+rm -f "$download"
+trap 'rm -f "$download"' EXIT
 if command -v curl >/dev/null; then
-  curl -fsSL "$url" -o "$out"
+  curl -fsSL "$url" -o "$download"
 elif command -v wget >/dev/null; then
-  wget -qO "$out" "$url"
+  wget -qO "$download" "$url"
 else
   echo "stage0-fetch: need curl or wget"; exit 1
 fi
-chmod +x "$out" 2>/dev/null || true
+chmod +x "$download"
 
-have=$(sha256_of "$out")
+have=$(sha256_of "$download")
 if [ -z "$have" ]; then
   echo "stage0-fetch: no sha256 tool; cannot verify"; exit 1
 fi
@@ -107,13 +121,12 @@ if [ "$have" != "$want" ]; then
   echo "stage0-fetch: HASH MISMATCH for $asset"
   echo "  want $want"
   echo "  have $have"
-  rm -f "$out"
   exit 1
 fi
+mv -f "$download" "$out"
+trap - EXIT
 
-if [ "$out" != "$canon" ]; then
-  cp "$out" "$canon" && chmod +x "$canon" 2>/dev/null || true
-fi
+install_canonical
 # Record the pin that verified this binary: bootstrap.sh's hash check uses
 # it instead of guessing (stage0.sha256 pins only the windows-x64 fid.exe).
 cp "$pin" "$canon.sha256"

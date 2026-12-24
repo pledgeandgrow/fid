@@ -155,10 +155,12 @@ suite but have never gone green.
 - **Leaks where ownership is not proven.** What the compiler cannot prove
   dead lives until exit. Long-running services should measure with `fid run
   --leaks`.
-- **A panic in a task is confined to it on `fid run`** (proposal 0012,
+- **A panic in a task is confined to it on `fid run` and in native Windows
+  executables (pe_ir)** (proposal 0012,
   CN74): the task ends, `await` propagates the failure, `task_panicked`
-  observes it. The compiled backends still end the program at a task's
-  panic — their legs are in flight. Everywhere: no unwinding, so a dead
+  observes it. The C backend still ends the program at a task's panic; the
+  machine layer's leg is in flight. On pe_ir a CPU fault (a bad pointer, a
+  stack overflow) in a task still ends the program. Everywhere: no unwinding, so a dead
   task's memory leaks and a mutex it held stays locked.
 - **`check` is not proof.** The reviews still find programs that check clean
   and then fault.

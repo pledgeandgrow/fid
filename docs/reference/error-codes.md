@@ -392,8 +392,9 @@ error`, `Quantization error`, `Linear type error` (when no linear rule
 matched first), `Checkpoint error`, `Budget error`, `Visibility error`,
 `Privacy error`, `Unknown annotation`, `Misplaced annotation`,
 `Differentiability error`, `DP error`, `Adapter error`, `Hermetic error`,
-`Allocator error`, `KV cache region error`, `Injection error`, and inline
-assembly naming no 64-bit register (`asm! in f: ...`).
+`Allocator error`, `KV cache region error`, `Injection error`, `Ability error`,
+`Multi-frame error`, `Service error`, and inline assembly naming no 64-bit
+register (`asm! in f: ...`).
 
 ```fides
 fn main() -> i64 {

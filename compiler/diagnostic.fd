@@ -1,0 +1,92 @@
+// FC67: producer-supplied diagnostic data, independent of the compiler driver.
+// This module may be imported by front-end passes without importing compiler.fd.
+module compiler::diagnostic;
+use core;
+use compiler::ir;
+use compiler::json;
+
+pub struct Diagnostic {
+    pub code: str,
+    pub message: str,
+    pub line: OptU64,
+    pub column: OptU64,
+}
+
+pub fn Diagnostic_from_parts(code: str, message: str, line: OptU64, column: OptU64) -> Diagnostic {
+    return Diagnostic { code: code, message: message, line: line, column: column };
+}
+
+/// Temporary compatibility envelope for a front end still returning Vec<str>.
+/// The human message remains unchanged; explicit metadata follows on a private
+/// trailer and is consumed by compiler.fd's diagnostic_from_legacy boundary.
+pub struct DiagnosticEnvelope {
+    pub code: str,
+    pub message: str,
+    pub line: i64,
+    pub column: i64,
+}
+
+pub enum OptDiagnosticEnvelope {
+    Some(DiagnosticEnvelope),
+    None,
+}
+
+pub fn diagnostic_producer(code: str, line: i64, column: i64, message: str) -> str {
+    return message + "\n__FID_DIAG_V1__|" + code + "|" + int_to_str(line) + "|" + int_to_str(column);
+}
+
+pub fn diagnostic_envelope(err: str) -> OptDiagnosticEnvelope {
+    val marker: i64 = str_find(err, "\n__FID_DIAG_V1__|");
+    if marker < 0 {
+        return OptDiagnosticEnvelope::None;
+    }
+    val message: str = str_slice(err, 0, marker);
+    val rest: str = str_slice(err, marker + 17, str_len(err));
+    val code_end: i64 = str_find(rest, "|");
+    if code_end <= 0 {
+        return OptDiagnosticEnvelope::None;
+    }
+    val code: str = str_slice(rest, 0, code_end);
+    val after_code: str = str_slice(rest, code_end + 1, str_len(rest));
+    val line_end: i64 = str_find(after_code, "|");
+    if line_end <= 0 {
+        return OptDiagnosticEnvelope::None;
+    }
+    val line: i64 = str_parse_int(str_slice(after_code, 0, line_end));
+    val column_text: str = str_slice(after_code, line_end + 1, str_len(after_code));
+    val column: i64 = str_parse_int(column_text);
+    if str_len(code) != 4 || line < 0 || column < 0 {
+        return OptDiagnosticEnvelope::None;
+    }
+    return OptDiagnosticEnvelope::Some(DiagnosticEnvelope {
+        code: code, message: message, line: line, column: column
+    });
+}
+
+/// Stable JSON for editor and CI consumers. Absent spans are null rather than
+/// a fabricated line 1; all strings use the compiler JSON escaper.
+pub fn diagnostics_to_json(diags: Vec<Diagnostic>, file: str) -> str {
+    var out: str = "[";
+    var i: i64 = 0;
+    while i < diags.len() {
+        val d: Diagnostic = diags.get(i);
+        if i > 0 {
+            out = out + ",";
+        }
+        out = out + "{\"code\":" + json_escape_string(d.code)
+            + ",\"message\":" + json_escape_string(d.message)
+            + ",\"file\":" + json_escape_string(file) + ",\"line\":";
+        match d.line {
+            OptU64::Some(line) => { out = out + int_to_str(line); }
+            OptU64::None => { out = out + "null"; }
+        }
+        out = out + ",\"column\":";
+        match d.column {
+            OptU64::Some(column) => { out = out + int_to_str(column); }
+            OptU64::None => { out = out + "null"; }
+        }
+        out = out + "}";
+        i = i + 1;
+    }
+    return out + "]";
+}

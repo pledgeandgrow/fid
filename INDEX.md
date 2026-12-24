@@ -120,7 +120,7 @@ Read [AGENTS.md](AGENTS.md) and [architecture.md](docs/reference/architecture.md
 |------|---------------|
 | [book/](docs/book/README.md) | The Fid Book: first program to a network service (code samples checked by `tests/book/check_book.py`). |
 | [course/](docs/course/README.md) | University course: 13 weeks of notes and a lab per week. |
-| [guides/](docs/guides/) | Coming from Rust, Go, Zig, C or Python; cookbook; debugging and profiling; fuzzing; C++ interop. |
+| [guides/](docs/guides/) | Coming from Rust, Go, Zig, C or Python; cookbook; debugging and profiling; fuzzing; C++ interop; FFI system dependencies; shared-library ABI. |
 | [playground/](docs/playground/README.md) | The browser playground and its embed script. |
 | [stdlib/README.md](docs/stdlib/README.md) | Curated index of the standard library ([coverage](docs/stdlib/coverage.md) is generated). |
 

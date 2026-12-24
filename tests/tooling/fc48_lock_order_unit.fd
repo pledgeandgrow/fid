@@ -1,0 +1,52 @@
+// FC48: drive the current self-hosted checker without rebuilding fid.
+// The source-level pass finds a cycle between global struct fields, and
+// FID_LOCKCHECK=off disables that pass now that no IR pass follows it.
+// Expected output with the switch absent or off:
+// fc48 single lock-order analysis: PASS
+use core;
+use compiler::lexer;
+use compiler::token;
+use compiler::ast;
+use compiler::parser;
+use compiler::typechecker;
+
+fn has_deadlock(errors: Vec<str>) -> bool {
+    var i: i64 = 0;
+    while i < errors.len() {
+        if str_contains(errors.get(i), "Deadlock error") {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn main() -> i64 {
+    val source: str = "struct Holder { mu: i64 }\nvar LEFT: Holder = Holder { mu: 0 };\nvar RIGHT: Holder = Holder { mu: 0 };\nfn left_then_right() { p_mutex_lock(LEFT.mu); p_mutex_lock(RIGHT.mu); p_mutex_unlock(RIGHT.mu); p_mutex_unlock(LEFT.mu); }\nfn right_then_left() { p_mutex_lock(RIGHT.mu); p_mutex_lock(LEFT.mu); p_mutex_unlock(LEFT.mu); p_mutex_unlock(RIGHT.mu); }\nfn main() { }\n";
+    var lex: Lexer = Lexer::new(source);
+    var tokens: Vec<Token> = lex.tokenize();
+    var p: Parser = Parser::new(tokens);
+    match p.parse() {
+        ParseResultProgram::Ok(program) => {
+            var tc: TypeChecker = TypeChecker::new();
+            TypeChecker_register_program(&mut tc, program, "main");
+            TypeChecker_check_bodies(&mut tc, program);
+            var disabled: bool = false;
+            match env_var("FID_LOCKCHECK") {
+                Option::Some(value) => {
+                    disabled = value == "off";
+                }
+                Option::None => {
+                }
+            }
+            if has_deadlock(tc.errors) == disabled {
+                p_panic("FID_LOCKCHECK switch and deadlock result disagree");
+            }
+        }
+        ParseResultProgram::Err(e) => {
+            p_panic("parse error: " + e);
+        }
+    }
+    println("fc48 single lock-order analysis: PASS");
+    return 0;
+}

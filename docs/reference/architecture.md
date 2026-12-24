@@ -143,7 +143,7 @@ runs on every compiled path.
 | `emit --bare` (= `--boot`), `emit --uefi` | pe_ir's bootable image (Multiboot, loaded at 0x100000 unless `--load <address>`) / a UEFI application ([uefi.md](uefi.md)); no stdlib |
 | `wasm` | wasm.fd: a WASI preview 1 module ([wasi.md](cross-compilation.md)) |
 | `gpu` | gpu.fd: SPIR-V / PTX for integer kernels (experimental) |
-| `build-x86` | x86.fd, elf64.fd, linker.fd: an x86-64 stack-machine backend writing ELF objects (experimental) |
+| `build-x86` | Compatibility alias for `emit --target x86_64-linux`; the old x86.fd/elf64.fd/linker.fd path is no longer imported |
 | `codegen`, `disasm`, `dump-mir` | print the machine layer's code (disasm.fd also reads `.exe` files) |
 
 Executable and object files are written by image_writer.fd (ELF, PE/COFF,

@@ -1,0 +1,67 @@
+// FC67: a real front-end producer family supplies typed metadata through the
+// compatibility channel; wording does not participate in code classification.
+// Expected output:
+// fc67 producer diagnostics: PASS
+use core;
+use file;
+use compiler::ir;
+use compiler::diagnostic;
+use compiler::json;
+
+fn main() -> i64 {
+    val wire: str = diagnostic_producer("E040", 12, 4, "completely reworded \"diagnostic\"");
+    var diags: Vec<Diagnostic> = Vec::new();
+    match diagnostic_envelope(wire) {
+        OptDiagnosticEnvelope::Some(envelope) => {
+            if envelope.code != "E040" || envelope.line != 12 || envelope.column != 4 {
+                p_panic("FC67 producer metadata changed");
+            }
+            if envelope.message != "completely reworded \"diagnostic\"" {
+                p_panic("FC67 producer message changed");
+            }
+            diags.push(Diagnostic_from_parts(envelope.code, envelope.message,
+                OptU64::Some(envelope.line), OptU64::Some(envelope.column)));
+        }
+        OptDiagnosticEnvelope::None => { p_panic("FC67 producer envelope was not decoded"); }
+    }
+    match diagnostic_envelope("Type error (line 7): undefined variable `legacy`") {
+        OptDiagnosticEnvelope::Some(_) => { p_panic("FC67 legacy text was misclassified as an envelope"); }
+        OptDiagnosticEnvelope::None => {}
+    }
+    diags.push(Diagnostic_from_parts("E041", "spanless", OptU64::None, OptU64::None));
+    val encoded: str = diagnostics_to_json(diags, "sample.fd");
+    val expected: str = "[{\"code\":\"E040\",\"message\":\"completely reworded \\\"diagnostic\\\"\",\"file\":\"sample.fd\",\"line\":12,\"column\":4},{\"code\":\"E041\",\"message\":\"spanless\",\"file\":\"sample.fd\",\"line\":null,\"column\":null}]";
+    if encoded != expected {
+        p_panic("FC67 JSON changed: " + encoded);
+    }
+    match json_parse(encoded) {
+        JsonResult::Ok(root) => {
+            match root {
+                Json::Arr(rows) => {
+                    if rows.len() != 2 { p_panic("FC67 JSON count changed"); }
+                }
+                _ => { p_panic("FC67 JSON root is not an array"); }
+            }
+        }
+        JsonResult::Err(error) => { p_panic("FC67 generated invalid JSON: " + error); }
+    }
+
+    // These are the actual migrated typechecker call sites, not another
+    // rendering-only adapter. Legacy producers elsewhere remain unchanged.
+    var checker: str = "";
+    match read_file("compiler/typechecker.fd") {
+        Option::Some(text) => { checker = text; }
+        Option::None => { p_panic("FC67 could not inspect typechecker producers"); }
+    }
+    if !str_contains(checker, "diagnostic_producer(\"E040\", self.current_line, 1") {
+        p_panic("FC67 undefined-variable producer is not migrated");
+    }
+    if !str_contains(checker, "diagnostic_producer(\"E040\", line, 1") {
+        p_panic("FC67 undefined-variable assignment/index producers are not migrated");
+    }
+    if !str_contains(checker, "diagnostic_producer(\"E041\", self.current_line, 1") {
+        p_panic("FC67 undefined-function producers are not migrated");
+    }
+    println("fc67 producer diagnostics: PASS");
+    return 0;
+}

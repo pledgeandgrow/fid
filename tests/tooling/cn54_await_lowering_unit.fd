@@ -1,0 +1,132 @@
+// CN54: awaited enums with owned fields transfer ownership into their bindings.
+// Expected output:
+// cn54 awaited ownership lowering: PASS
+use core;
+use file;
+use compiler::lexer;
+use compiler::token;
+use compiler::ast;
+use compiler::parser;
+use compiler::ir;
+use compiler::lower;
+use compiler::codegen_c;
+
+fn parse_program(source: str) -> Program {
+    var lex: Lexer = Lexer::new(source);
+    var tokens: Vec<Token> = lex.tokenize();
+    if lex.errors.len() != 0 {
+        p_panic("CN54 source did not lex");
+    }
+    var p: Parser = Parser_new(tokens);
+    match p.parse() {
+        ParseResultProgram::Ok(program) => {
+            return program;
+        }
+        ParseResultProgram::Err(error) => {
+            p_panic("CN54 source did not parse: " + error);
+        }
+    }
+}
+
+fn lower_program(body: str) -> IrModule {
+    val source: str = "enum Maybe { Some(str), None }\n"
+        + "fn make(s: str) -> Maybe { return Maybe::Some(s + \"!\"); }\n"
+        + "fn main() {\n" + body + "\n}\n";
+    var program: Program = parse_program(source);
+    var lowerer: Lowerer = Lowerer_new();
+    Lowerer_register_runtime(&mut lowerer);
+    return Lowerer_lower_program(&mut lowerer, program);
+}
+
+fn count_calls(f: &IrFunction, prefix: str) -> i64 {
+    var count: i64 = 0;
+    var i: i64 = 0;
+    while i < f.insts.len() {
+        match f.insts.get(i).inst {
+            Inst::Call(name, _, _, _) => {
+                if str_starts_with(name, prefix) {
+                    count = count + 1;
+                }
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    return count;
+}
+
+// The optional C probe lowers only the user module. These three core helpers
+// are sufficient for its string-only spawn and ownership runtime; using them
+// avoids lowering all of core.fd merely to execute this focused regression.
+fn c_core_support() -> str {
+    return "static void p_zero_words(void* env, int64_t p, int64_t n) { (void)env; if (n > 0) memset((void*)(intptr_t)p, 0, (size_t)n * 8); }\n"
+        + "static int64_t p_send_copy(void* env, int64_t e, int64_t tid) {\n"
+        + "  (void)env; if (!e || !tid) return e; if (tid != 1) abort();\n"
+        + "  const char* s = (const char*)(intptr_t)e; int64_t n = p_slen(s);\n"
+        + "  char* r = p_str_alloc_c(n); memcpy(r, s, (size_t)n); return (int64_t)(intptr_t)r;\n"
+        + "}\n"
+        + "static int64_t Str_dup(void* env, int64_t s) {\n"
+        + "  (void)env; if (!s) return s; char* p = (char*)(intptr_t)s;\n"
+        + "  if ((uintptr_t)p & 7) return s; int64_t* h = (int64_t*)(p - 16);\n"
+        + "  if (P_STR_COUNTED_C(h[0]) && (h[0] & 0x3FFFFFFFLL) < 0x3FFFFFFELL) h[0] += 1;\n"
+        + "  return s;\n"
+        + "}\n"
+        + "static void Str_drop(void* env, int64_t s) {\n"
+        + "  (void)env; if (!s) return; char* p = (char*)(intptr_t)s;\n"
+        + "  if ((uintptr_t)p & 7) { p_free(p); return; }\n"
+        + "  int64_t* h = (int64_t*)(p - 16); if (h[0] == P_STR_STATIC_C) return;\n"
+        + "  if (P_STR_COUNTED_C(h[0])) { if ((h[0] & 0x3FFFFFFFLL) > 1) { h[0] -= 1; return; } p_free(p - 16); return; }\n"
+        + "  p_str_free_c(p);\n"
+        + "}\n";
+}
+
+fn save_c(module: IrModule, output_var: str) {
+    match env_var(output_var) {
+        Option::Some(path) => {
+            var generator: CCodeGen = CCodeGen_new();
+            var generated: str = CCodeGen_generate(&mut generator, module);
+            generated = str_replace(generated, "// --- Function prototypes ---", c_core_support() + "// --- Function prototypes ---");
+            if file::file_write(path, generated) != 0 {
+                p_panic("could not save CN54 generated C");
+            }
+        }
+        Option::None => {
+        }
+    }
+}
+
+fn check_program(body: str, expected_dups: i64, expected_drops: i64, output_var: str) {
+    var module: IrModule = lower_program(body);
+    match IrModule_get_function(&module, "main") {
+        OptIrFunction::Some(main_fn) => {
+            // A single await claims the task result's existing owner. Repeated
+            // await duplicates each binding and gives the original task fields
+            // to the hidden __awst_task owner, hence one additional drop.
+            if count_calls(&main_fn, "__own_dup") != expected_dups {
+                p_panic("awaited enum result has the wrong owner duplication count");
+            }
+            if count_calls(&main_fn, "__own_drop") != expected_drops {
+                p_panic("awaited enum result has the wrong owner drop count");
+            }
+        }
+        OptIrFunction::None => {
+            p_panic("lowered CN54 main is missing");
+        }
+    }
+    save_c(module, output_var);
+}
+
+fn main() -> i64 {
+    check_program(
+        "    val task = spawn make(\"a\");\n    val result: Maybe = await task;\n    match result { Maybe::Some(s) => { println(s); } Maybe::None => { println(\"none\"); } }",
+        0, 1, "FID_CN54_SINGLE_C");
+    check_program(
+        "    val task = spawn make(\"a\");\n    val first: Maybe = await task;\n    val second: Maybe = await task;\n    match first { Maybe::Some(s) => { println(s); } Maybe::None => { println(\"none\"); } }\n    match second { Maybe::Some(s) => { println(s); } Maybe::None => { println(\"none\"); } }",
+        2, 3, "FID_CN54_TWICE_C");
+    check_program(
+        "    val task = spawn make(\"a\");\n    for i in 0..2 {\n        val first: Maybe = await task;\n        val second: Maybe = await task;\n        match first { Maybe::Some(s) => { println(s); } Maybe::None => { println(\"none\"); } }\n        match second { Maybe::Some(s) => { println(s); } Maybe::None => { println(\"none\"); } }\n    }",
+        2, 3, "FID_CN54_LOOP_C");
+    println("cn54 awaited ownership lowering: PASS");
+    return 0;
+}

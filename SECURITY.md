@@ -50,3 +50,21 @@ Fid is not certified for medical, avionics, automotive or other
 safety-critical systems. `fid qualify` writes evidence about a program; it
 is not a certification. [safety-rules.md](docs/reference/safety-rules.md)
 lists exactly which rules the compiler enforces.
+
+## Release artifact signing
+
+The Windows installer (`Fid-Setup-*.exe`) can be Authenticode-signed so
+Windows SmartScreen does not warn on every company machine. Signing is
+optional but strongly recommended for any release that reaches users:
+
+- `scripts/installer/build-installer.sh` signs when `FIDES_SIGN_PFX` (a
+  `.pfx` code-signing certificate) and `FIDES_SIGN_PASS` (its password) are
+  set. It uses `signtool` (Windows SDK) or `osslsigncode` (Linux/macOS),
+  whichever is on `PATH`, with a timestamp server
+  (`FIDES_SIGN_TS`, default DigiCert).
+- Never commit the certificate or its password.
+- `release-gate.sh` does not refuse an unsigned installer; signing is a
+  release-team decision, not a build gate. An unsigned installer works but
+  triggers SmartScreen on Windows.
+
+## Supported versions

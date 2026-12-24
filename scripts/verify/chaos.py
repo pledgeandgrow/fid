@@ -139,9 +139,56 @@ def judge(name, res, expect):
     ok, why = expect(rc, out, err)
     if rc == "timeout":
         ok, why = False, "hung (killed at the time limit)"
-    elif crashed and not ok:
-        why = f"crashed (exit {rc if isinstance(rc, str) else hex(rc & 0xFFFFFFFF)})"
+    elif crashed:
+        # A crash is never a clean failure, even when the scenario's ordinary
+        # predicate accepts any nonzero exit (the stack-exhaustion and OOM
+        # exclusions above keep their deliberate panic paths checkable).
+        ok, why = False, f"crashed (exit {rc if isinstance(rc, str) else hex(rc & 0xFFFFFFFF)})"
     return report(name, ok, why, dt)
+
+
+def helper_result(line):
+    """Validate one RESULT line from chaos_linux.py and return report args.
+
+    The helper runs across a WSL/namespace boundary.  A truncated or malformed
+    line is a failed scenario, not a reason for the host driver itself to die.
+    """
+    r = json.loads(line[len("RESULT "):])
+    if not isinstance(r, dict):
+        raise ValueError("RESULT payload is not an object")
+    name, ok, why, secs = r["name"], r["ok"], r["why"], r["secs"]
+    if not isinstance(name, str) or not name:
+        raise ValueError("RESULT name is missing or not a string")
+    if not isinstance(ok, bool):
+        raise ValueError(f"{name}: RESULT ok is not a boolean")
+    if not isinstance(why, str):
+        raise ValueError(f"{name}: RESULT why is not a string")
+    if isinstance(secs, bool) or not isinstance(secs, (int, float)):
+        raise ValueError(f"{name}: RESULT secs is not a number")
+    return name, ok, why, float(secs)
+
+
+def helper_results(part, out, err):
+    """Turn chaos_linux.py output into ordinary scenario results."""
+    results = []
+    seen = 0
+    for ln in out.splitlines():
+        if not ln.startswith("RESULT "):
+            continue
+        seen += 1
+        try:
+            name, ok, why, secs = helper_result(ln)
+        except (ValueError, TypeError, KeyError) as exc:
+            results.append(report(f"{part}: malformed helper result", False, str(exc), 0.0))
+            continue
+        results.append(report(name, ok, why, secs))
+    for ln in err.splitlines():
+        if ln.startswith("partition:"):
+            print("   " + ln)
+    if seen == 0:
+        print(f"{part}: no results: {err[-1200:]}")
+        results.append((False, f"{part}: no results"))
+    return results
 
 
 def host_scenarios(exe, work):
@@ -257,18 +304,7 @@ def linux_helper(a, work, src, parts):
             out, err = p.stdout, p.stderr
         except subprocess.TimeoutExpired:
             out, err = "", "chaos_linux.py ran for more than 30 minutes"
-        seen = 0
-        for ln in out.splitlines():
-            if ln.startswith("RESULT "):
-                r = json.loads(ln[len("RESULT "):])
-                results.append(report(r["name"], r["ok"], r["why"], r["secs"]))
-                seen += 1
-        for ln in err.splitlines():
-            if ln.startswith("partition:"):
-                print("   " + ln)
-        if seen == 0:
-            print(f"{part}: no results: {err[-1200:]}")
-            results.append((False, f"{part}: no results"))
+        results.extend(helper_results(part, out, err))
     return results
 
 

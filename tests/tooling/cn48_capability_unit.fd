@@ -1,0 +1,80 @@
+// CN48b: drive the current self-hosted type checker without rebuilding fid.
+// Function values carry the same capability needs as the effects whose
+// provenance rules they share: named functions, closures, higher-order
+// arguments and forwarded function parameters.
+// Expected output:
+// cn48 function-value capabilities: PASS
+use core;
+use compiler::lexer;
+use compiler::token;
+use compiler::ast;
+use compiler::parser;
+use compiler::typechecker;
+
+fn check_case(source: str, grant: str, expected: str) {
+    var lex: Lexer = Lexer::new("use math with { " + grant + " };\n" + source);
+    var tokens: Vec<Token> = lex.tokenize();
+    var p: Parser = Parser::new(tokens);
+    match p.parse() {
+        ParseResultProgram::Ok(program) => {
+            var tc: TypeChecker = TypeChecker::new();
+            TypeChecker_register_program(&mut tc, program, "main");
+            TypeChecker_collect_capabilities(&mut tc, program);
+            TypeChecker_check_bodies(&mut tc, program);
+            if expected == "" {
+                if tc.errors.len() != 0 {
+                    var i: i64 = 0;
+                    while i < tc.errors.len() {
+                        println(tc.errors.get(i));
+                        i = i + 1;
+                    }
+                    p_panic("a granted function-value call was rejected");
+                }
+                return;
+            }
+            var i: i64 = 0;
+            while i < tc.errors.len() {
+                if str_contains(tc.errors.get(i), expected) {
+                    return;
+                }
+                i = i + 1;
+            }
+            i = 0;
+            while i < tc.errors.len() {
+                println(tc.errors.get(i));
+                i = i + 1;
+            }
+            p_panic("missing capability error: " + expected);
+        }
+        ParseResultProgram::Err(e) => {
+            p_panic("parse error: " + e);
+        }
+    }
+}
+
+fn main() -> i64 {
+    val named: str = "fn println(s: str) { }\nfn main() -> i64 {\n    val f = println;\n    f(\"denied\");\n    return 0;\n}\n";
+    check_case(named, "FS", "'println()' requires 'IO' capability");
+    check_case(named, "IO", "");
+
+    val alias: str = "fn println(s: str) { }\nfn main() -> i64 {\n    val g = println;\n    val f = g;\n    f(\"denied\");\n    return 0;\n}\n";
+    check_case(alias, "FS", "'println()' requires 'IO' capability");
+
+    val pure: str = "fn twice(x: i64) -> i64 { return x * 2; }\nfn main() -> i64 {\n    val f = twice;\n    return f(2);\n}\n";
+    check_case(pure, "FS", "");
+
+    val higher: str = "fn read_file(path: str) -> i64 { return 0; }\nfn apply(f: fn(str) -> i64, x: str) -> i64 { return f(x); }\nfn main() -> i64 { return apply(read_file, \"x\"); }\n";
+    check_case(higher, "IO", "'read_file()' requires 'FS' capability");
+    check_case(higher, "FS", "");
+
+    val closure: str = "fn println(s: str) { }\nfn apply(f: fn(str) -> i64, x: str) -> i64 { return f(x); }\nfn main() -> i64 { return apply(fn(x: str) -> i64 { println(x); return 1; }, \"x\"); }\n";
+    check_case(closure, "FS", "'closure()' requires 'IO' capability");
+    check_case(closure, "IO", "");
+
+    val forwarded: str = "fn read_file(path: str) -> i64 { return 0; }\nfn apply(f: fn(str) -> i64, x: str) -> i64 { return f(x); }\nfn forward(f: fn(str) -> i64, x: str) -> i64 { return apply(f, x); }\nfn main() -> i64 { return forward(read_file, \"x\"); }\n";
+    check_case(forwarded, "IO", "'read_file()' requires 'FS' capability");
+    check_case(forwarded, "FS", "");
+
+    println("cn48 function-value capabilities: PASS");
+    return 0;
+}

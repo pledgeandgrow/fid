@@ -1,0 +1,55 @@
+// BG515: p_file_read_bytes keeps one byte per element and reserves the file's
+// size once, rather than growing a word-per-element vector through doubling.
+// The public element type remains Vec<i64>; its values are still 0..255.
+//
+// Expected output:
+// code 1
+// len 65539
+// capacity 65539
+// roundtrip true
+// missing 0
+// grow 1 3 97 98 99
+
+fn main() -> i64 {
+    val path: str = "tests/test_bg515_read_bytes_compact.tmp";
+    p_file_delete(path);
+    var data: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < 65539 {
+        data.push(i % 251);
+        i = i + 1;
+    }
+    if p_file_write_vec(path, data) != 0 {
+        p_panic("BG515: could not write fixture");
+    }
+    val back: Vec<i64> = p_file_read_bytes(path);
+    println("code " + int_to_str(vec_code(back)));
+    println("len " + int_to_str(back.len()));
+    println("capacity " + int_to_str(Vec_capacity(back)));
+    var same: bool = back.len() == data.len();
+    var k: i64 = 0;
+    while same && k < back.len() {
+        if back.get(k) != data.get(k) {
+            same = false;
+        }
+        k = k + 1;
+    }
+    if same {
+        println("roundtrip true");
+    } else {
+        println("roundtrip false");
+    }
+    p_file_delete(path);
+    println("missing " + int_to_str(p_file_read_bytes(path).len()));
+    // Growth still works if a file expands after its initial size is read.
+    var grown: Vec<i64> = Vec_new_bytes(1);
+    val text: str = "abc";
+    // SAFETY: text holds three readable bytes and grown is a byte Vec.
+    unsafe {
+        Vec_append_bytes(grown, text as i64, 3);
+    }
+    println("grow " + int_to_str(vec_code(grown)) + " " + int_to_str(grown.len()) + " "
+        + int_to_str(grown.get(0)) + " " + int_to_str(grown.get(1)) + " "
+        + int_to_str(grown.get(2)));
+    return 0;
+}

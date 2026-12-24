@@ -18,7 +18,7 @@ unknown flag is an error naming the closest known one.
 | `emit` / `build <file> -o <out>` | Native, no C compiler: pe_ir on Windows; `--nat` and `--target aarch64-linux\|riscv64-linux\|x86_64-linux\|aarch64-macos\|…` the machine layer (OS-first spellings such as `linux-arm64` also work); `--bare`, `--boot`, `--uefi`, `--elf`; `--via-c` goes through C. `-g`, `--profile-use`, `--validate`, `--checked-alloc`, `--leaks` |
 | `wasm <file> [-o <out>] [--wat]` | WebAssembly (WASI) |
 | `gpu <file> --target spirv\|ptx` | GPU code |
-| `build-x86 <file>` | Linux ELF through the old stack-machine backend (untested executable) |
+| `build-x86 <file>` | Compatibility alias for `emit --target x86_64-linux` (machine layer) |
 | `repl` | Read-eval-print loop; expressions built through C |
 | `watch <file> [<command>]` | Run `fid <command> <file>` (default `run`) again each time the file changes |
 | `version` (`-V`, `--version`) | The version; `--version` adds `build: exe:<hash>` |

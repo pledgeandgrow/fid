@@ -1,0 +1,59 @@
+// AI78: the model sugar's generated Module implementation, tested at the
+// transform level so the check does not require a newly built fid executable.
+use compiler::compiler;
+use compiler::ast;
+
+fn model(name: str) -> ModelDef {
+    var children: Vec<LayerInst> = Vec::new();
+    children.push(LayerInst_new("fc1", "Linear", Vec::new()));
+    children.push(LayerInst_new("act", "ReLU", Vec::new()));
+    val forward: Func = Func_new_full("forward", Vec::new(), Type::Void, Vec::new(), true);
+    return ModelDef_new(name, children, forward, true);
+}
+
+fn program(name: str) -> Program {
+    var p: Program = program_new();
+    p.traits.push(TraitDef_new("Module", Vec::new()));
+    p.models.push(model(name));
+    return p;
+}
+
+fn expect(r: &mut i64, name: str, ok: bool) {
+    if ok {
+        print("ok " + name + "\n");
+    } else {
+        print("FAIL " + name + "\n");
+        *r = *r + 1;
+    }
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    var p: Program = program("AutoNet");
+    desugar_layers_models(&mut p);
+    expect(&mut failures, "ordinary sugar retained", p.models.len() == 0 && p.structs.len() == 1 && p.funcs.len() == 1);
+    expect(&mut failures, "Module impl generated", p.trait_impls.len() == 1);
+    if p.trait_impls.len() == 1 {
+        val ti: TraitImpl = p.trait_impls.get(0);
+        expect(&mut failures, "Module impl identity", ti.trait_name == "Module" && ti.type_name == "AutoNet" && ti.methods.len() == 4);
+        if ti.methods.len() == 4 {
+            expect(&mut failures, "visit forwards every child", ti.methods.get(0).name == "visit" && ti.methods.get(0).body.len() == 2);
+            expect(&mut failures, "load forwards every child", ti.methods.get(1).name == "load" && ti.methods.get(1).body.len() == 2);
+            expect(&mut failures, "training forwards every child", ti.methods.get(2).name == "set_training" && ti.methods.get(2).body.len() == 2);
+            expect(&mut failures, "zero_grad forwards every child", ti.methods.get(3).name == "zero_grad" && ti.methods.get(3).body.len() == 2);
+        }
+    }
+    var manual: Program = program("ManualNet");
+    manual.trait_impls.push(TraitImpl_new("Module", "ManualNet"));
+    desugar_layers_models(&mut manual);
+    expect(&mut failures, "manual impl wins", manual.trait_impls.len() == 1 && manual.trait_impls.get(0).methods.len() == 0);
+    var plain: Program = program_new();
+    plain.models.push(model("NoModule"));
+    desugar_layers_models(&mut plain);
+    expect(&mut failures, "no Module import stays unchanged", plain.trait_impls.len() == 0);
+    if failures == 0 {
+        print("PASS layer_model_module 9 cases\n");
+        return 0;
+    }
+    return 1;
+}

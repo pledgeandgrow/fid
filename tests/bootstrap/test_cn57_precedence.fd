@@ -1,0 +1,127 @@
+// CN57: parse the current frontend source in both editions. The ungrouped
+// expression and its explicitly grouped equivalent must have the same
+// semantic AST; the cast case also checks that explicit grouping survives.
+use core;
+use compiler::token;
+use compiler::lexer;
+use compiler::ast;
+use compiler::parser;
+use compiler::ast_hash;
+
+fn parse_program(source: str) -> Program {
+    var lex: Lexer = Lexer::new(source);
+    var tokens: Vec<Token> = lex.tokenize();
+    var parser: Parser = Parser_new(tokens);
+    match parser.parse() {
+        ParseResultProgram::Ok(p) => {
+            return p;
+        }
+        ParseResultProgram::Err(e) => {
+            println(e);
+            return program_new();
+        }
+    }
+}
+
+fn same_bytes(a: Vec<i64>, b: Vec<i64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if a.get(i) != b.get(i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn expression_bytes(edition: i64, expression: str) -> Vec<i64> {
+    var source: str = "fn probe() { val x = " + expression + "; }\n";
+    if edition > 0 {
+        source = "#[edition(" + int_to_str(edition) + ")]\n" + source;
+    }
+    return ast_semantic_bytes(parse_program(source));
+}
+
+fn generated_expression_bytes(edition: i64, expression: str) -> Vec<i64> {
+    var p: Program = program_new();
+    var edition_args: Vec<str> = Vec::new();
+    edition_args.push(int_to_str(edition));
+    p.attributes.push(Attribute_new("edition", edition_args));
+    match parse_expression_source_edition(expression, 1, Vec::new(), Vec::new(), edition) {
+        ParseResultExpr::Ok(e) => {
+            var body: Vec<Stmt> = Vec::new();
+            body.push(Stmt::Let("x", OptType::None, e, false, false, Vec::new(), 1));
+            p.funcs.push(Func_new_full("probe", Vec::new(), Type::Void, body, false));
+        }
+        ParseResultExpr::Err(e) => {
+            p_panic(e);
+        }
+    }
+    return ast_semantic_bytes(p);
+}
+
+fn same(edition: i64, plain: str, grouped: str, label: str) -> bool {
+    if !same_bytes(expression_bytes(edition, plain), expression_bytes(edition, grouped)) {
+        println("wrong precedence: " + label);
+        return false;
+    }
+    return true;
+}
+
+fn main() -> i64 {
+    var ok: bool = true;
+    if !same(2027, "a || b && c", "a || (b && c)", "or / and") { ok = false; }
+    if !same(2027, "a && b | c", "a && (b | c)", "and / bit-or") { ok = false; }
+    if !same(2027, "a | b ^ c", "a | (b ^ c)", "bit-or / bit-xor") { ok = false; }
+    if !same(2027, "a ^ b & c", "a ^ (b & c)", "bit-xor / bit-and") { ok = false; }
+    if !same(2027, "a & b == c", "a & (b == c)", "bit-and / equality") { ok = false; }
+    if !same(2027, "a == b < c", "a == (b < c)", "equality / comparison") { ok = false; }
+    if !same(2027, "a < b << c", "a < (b << c)", "comparison / shift") { ok = false; }
+    if !same(2027, "a << b + c", "a << (b + c)", "shift / addition") { ok = false; }
+    if !same(2027, "a + b * c", "a + (b * c)", "addition / multiplication") { ok = false; }
+    if !same(2027, "-x as i32", "(-x) as i32", "prefix / cast") { ok = false; }
+    if same_bytes(expression_bytes(2027, "-x as i32"), expression_bytes(2027, "-(x as i32)")) {
+        println("explicit cast grouping was lost");
+        ok = false;
+    }
+    // The 2026 table and its postfix-cast rule remain distinguishable.
+    if !same(2026, "a | b || c", "(a | b) || c", "2026 or / bit-or") { ok = false; }
+    if !same(2026, "-x as i32", "-(x as i32)", "2026 prefix / cast") { ok = false; }
+    // The compiler default selects an unattributed file; an explicit file
+    // edition still wins over that default.
+    set_default_edition(2027);
+    lex_set_default_edition(2027);
+    if !same(0, "a && b | c", "a && (b | c)", "default 2027") { ok = false; }
+    if !same(2026, "a | b || c", "(a | b) || c", "file 2026 overrides default") { ok = false; }
+
+    // Generated expressions carry an explicit edition, independently of the
+    // compiler default. Their AST must equal the corresponding source form.
+    set_default_edition(2026);
+    lex_set_default_edition(2026);
+    if !same_bytes(generated_expression_bytes(2027, "-x as i32"), expression_bytes(2027, "(-x) as i32")) {
+        println("generated 2027 prefix/cast grouping was lost");
+        ok = false;
+    }
+    if !same_bytes(generated_expression_bytes(2026, "-x as i32"), expression_bytes(2026, "-(x as i32)")) {
+        println("generated 2026 prefix/cast grouping changed");
+        ok = false;
+    }
+    if !same_bytes(generated_expression_bytes(2027, "move"), expression_bytes(2027, "move")) {
+        println("generated 2027 edition keywords were not selected");
+        ok = false;
+    }
+    // F-string expressions are parsed by another nested parser and follow
+    // the enclosing file attribute, not the process default.
+    set_default_edition(2026);
+    lex_set_default_edition(2026);
+    if !same(2027, "f\"{-x as i32}\"", "f\"{(-x) as i32}\"", "2027 f-string prefix / cast") { ok = false; }
+    if !same(2026, "f\"{-x as i32}\"", "f\"{-(x as i32)}\"", "2026 f-string prefix / cast") { ok = false; }
+    if !ok {
+        return 1;
+    }
+    println("cn57 edition precedence: ok");
+    return 0;
+}

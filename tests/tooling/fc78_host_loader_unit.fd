@@ -1,0 +1,99 @@
+// FC78: typed dynamic symbols use the host loader under the interpreter.
+// Expected output:
+// fc78 host loader calls: PASS
+use core;
+use compiler::ir;
+use compiler::interp;
+
+fn out_int(o: ExecOutcome) -> i64 {
+    match o {
+        ExecOutcome::Value(v) => {
+            match v {
+                Value::Int(n) => { return n; }
+                _ => { return 0; }
+            }
+        }
+        _ => { return 0; }
+    }
+}
+
+fn main() -> i64 {
+    var ip: Interpreter = Interpreter_new(IrModule_new());
+    var info: i64 = Memory_alloc(&mut ip.memory, 64);
+    var info_args: Vec<Value> = Vec::new();
+    info_args.push(Value::Ptr(info));
+    match Interpreter_libc_call(&mut ip, "GetSystemInfo", info_args) {
+        ExecOutcome::Continue => {}
+        _ => { p_panic("GetSystemInfo bridge failed"); }
+    }
+    if Memory_load_i32(&ip.memory, info + 4) != 4096 || Memory_load_i32(&ip.memory, info + 32) < 1 {
+        p_panic("GetSystemInfo did not provide native page/cpu values");
+    }
+    var load_args: Vec<Value> = Vec::new();
+    load_args.push(Value::Str("ucrtbase.dll"));
+    var lib: i64 = out_int(Interpreter_call_runtime2(&mut ip, "p_dl_load", &mut load_args));
+    if lib == 0 {
+        // The assertion below is still meaningful on a C-built POSIX fid.
+        load_args.set(0, Value::Str("libc.so.6"));
+        lib = out_int(Interpreter_call_runtime2(&mut ip, "p_dl_load", &mut load_args));
+    }
+    if lib == 0 {
+        println("fc78 host loader calls: SKIP (no host loader)");
+        return 0;
+    }
+    var find_args: Vec<Value> = Vec::new();
+    find_args.push(Value::Int(lib));
+    find_args.push(Value::Str("llabs"));
+    var llabs_addr: i64 = out_int(Interpreter_call_runtime2(&mut ip, "p_dl_find", &mut find_args));
+    if llabs_addr == 0 {
+        p_panic("host loader did not find llabs");
+    }
+    var call_args: Vec<Value> = Vec::new();
+    call_args.push(Value::Int(0 - 42));
+    if out_int(Interpreter_dl_typed_call(&mut ip, llabs_addr, call_args, IrType::I64)) != 42 {
+        p_panic("llabs did not execute through the host loader");
+    }
+
+    find_args.set(1, Value::Str("sqrt"));
+    var sqrt_addr: i64 = out_int(Interpreter_call_runtime2(&mut ip, "p_dl_find", &mut find_args));
+    if sqrt_addr != 0 {
+        var sqrt_args: Vec<Value> = Vec::new();
+        sqrt_args.push(Value::Float(2.25));
+        match Interpreter_dl_typed_call(&mut ip, sqrt_addr, sqrt_args, IrType::F64) {
+            ExecOutcome::Value(v) => {
+                match v {
+                    Value::Float(f) => {
+                        if f != 1.5 { p_panic("wrong sqrt result"); }
+                    }
+                    _ => { p_panic("sqrt returned a non-float"); }
+                }
+            }
+            _ => { p_panic("sqrt typed call failed"); }
+        }
+    }
+
+    find_args.set(1, Value::Str("pow"));
+    var pow_addr: i64 = out_int(Interpreter_call_runtime2(&mut ip, "p_dl_find", &mut find_args));
+    if pow_addr != 0 {
+        var pow_args: Vec<Value> = Vec::new();
+        pow_args.push(Value::Float(2.0));
+        pow_args.push(Value::Float(10.0));
+        match Interpreter_dl_typed_call(&mut ip, pow_addr, pow_args, IrType::F64) {
+            ExecOutcome::Value(v) => {
+                match v {
+                    Value::Float(f) => {
+                        if f != 1024.0 { p_panic("wrong pow result"); }
+                    }
+                    _ => { p_panic("pow returned a non-float"); }
+                }
+            }
+            _ => { p_panic("pow typed call failed"); }
+        }
+    }
+
+    var unload_args: Vec<Value> = Vec::new();
+    unload_args.push(Value::Int(lib));
+    Interpreter_call_runtime2(&mut ip, "p_dl_unload", &mut unload_args);
+    println("fc78 host loader calls: PASS");
+    return 0;
+}

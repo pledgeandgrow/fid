@@ -20,6 +20,7 @@
 - [Time and benchmarking](#time-and-benchmarking)
 - [Crypto / hashing](#crypto--hashing)
 - [Testing](#testing)
+- [FFI: C and C++ libraries](#ffi-c-and-c-libraries)
 
 ## Program shape
 
@@ -259,3 +260,91 @@ runs each one and prints `ok`/`FAIL` per test. `fn bench_*()` and
 ([fuzzing.md](fuzzing.md)); to fake files, the clock or the network in a
 test, see [testing.md](../reference/testing.md) (Testing without mocks). The
 book's [chapter 7](../book/07-toolchain.md#testing) walks through it.
+
+## FFI: C and C++ libraries
+
+### Call a C library
+
+Bind real C functions with `extern "C" link "lib" { ... }`. Types map
+`char*`→`str`, `T*`→`*T`, deeper pointers→`*i64`, enums→`i32`, `long`→`i32`
+on Windows / `i64` on LP64. Structs by value, `va_list` and `...` are not
+expressible and are skipped (each noted in the bindings).
+
+```fides
+use core;
+
+extern "C" link "m" {
+    fn cos(x: f64) -> f64;
+    fn sqrt(x: f64) -> f64;
+}
+
+fn main() -> i64 {
+    println("cos(0) = " + int_to_str(cos(0.0) as i64));
+    return 0;
+}
+```
+
+Build through C: `fid ccompile program.fd` (needs `zig cc`; link flags come
+from `link "m"`). The interpreter (`fid run`) type-checks the bindings but
+cannot call C.
+
+### Pass a struct to C
+
+Lay it out exactly like C with `@repr(C)` (or `@packed`), then pass a
+pointer:
+
+```fides
+@repr(C)
+struct Point { x: i32, y: i32 }
+
+extern "C" link "SDL2" {
+    fn SDL_PointInRect(p: *Point, r: *Point) -> i32;
+}
+```
+
+A field mismatch is a silent miscompile — keep the Fid struct the exact C
+layout.
+
+### Pass and return a `str`
+
+A `str` is `const char*` to NUL-terminated data going in; coming back the
+Fid side owns it and the C caller frees it with `fides_str_free`. Null-test
+with `(s as i64) == 0` (on a `str`, `s == 0` is a text comparison). See
+[shared-library-abi.md](shared-library-abi.md) and
+[cpp-interop.md](cpp-interop.md).
+
+### Export a Fid library to C
+
+Mark functions `@export`, build a library, and load it from a C host:
+
+```fides
+@export
+fn add(a: i64, b: i64) -> i64 {
+    return a + b;
+}
+
+@export
+fn greet(name: str) -> str {
+    return "hello, " + name;
+}
+```
+
+```bash
+# Linux/Android (machine layer):
+fid build mathlib.fd --shared --target x86_64-linux -o libmathlib.so
+# any target (through C):
+fid ccompile mathlib.fd --lib -o mathlib.dll   # Windows
+```
+
+The generated header exposes `fides_init()`, `fides_call(name, caps, nargs,
+args, result)`, `fides_last_error()` and `fides_str_free()`, plus `FIDES_CAP_*`
+masks. Exported functions take and return words and numbers only (no struct
+result — AGENTS trap 4). A full C host example is
+[tests/projects/embed](../../tests/projects/embed) (`mathlib.fd`, `host.c`,
+`build.sh`): it shows str return/free, capability masks (`FIDES_CAP_FS`,
+`FIDES_CAP_ALL`), panics coming back as return codes, and that a panicking
+call frees what it allocated.
+
+C++: use [cpp-interop.md](cpp-interop.md) — `extern "C"` functions bind
+directly; classes, methods and fields go through generated `extern "C"`
+shims built with a C++ compiler (`CC="zig cc"`).

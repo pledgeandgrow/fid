@@ -1,0 +1,164 @@
+// ME25: uses outside a phi's block need a load at the use, not the phi
+// block's header load. One instruction can read two different foreign phis;
+// both operands must be refreshed. Repeated reads of one phi share one load.
+// This is a direct-IR regression for compiler/ssa.fd ssa_materialize.
+use core;
+use compiler::ast;
+use compiler::ir;
+use compiler::ssa;
+
+fn check(ok: bool, label: str) -> void {
+    if !ok {
+        println("FAIL: " + label);
+        p_panic("SSA materialization regression");
+    }
+}
+
+fn at(f: &mut IrFunction, b: i64) -> void {
+    f.current_block_idx = b;
+}
+
+fn load_ptr(f: &IrFunction, id: i64) -> i64 {
+    match IrFunction_get_inst(f, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::Load(p, _) => {
+                    return p;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return -1;
+}
+
+/// entry branches to two stores of each local; the join's loads feed an add
+/// in a successor. Out of SSA, that add must read two fresh phi-slot loads.
+fn two_distinct_foreign_phis() -> void {
+    var f: IrFunction = IrFunction_new("two_distinct_foreign_phis", IrType::I64);
+    var left: i64 = IrFunction_new_block(&mut f);
+    var right: i64 = IrFunction_new_block(&mut f);
+    var join: i64 = IrFunction_new_block(&mut f);
+    var use_block: i64 = IrFunction_new_block(&mut f);
+
+    var ax: i64 = IrFunction_emit(&mut f, Inst::Alloca(IrType::I64, Region::Stack));
+    var ay: i64 = IrFunction_emit(&mut f, Inst::Alloca(IrType::I64, Region::Stack));
+    var cond: i64 = IrFunction_emit(&mut f, Inst::ConstBool(true));
+    IrFunction_emit(&mut f, Inst::Branch(cond, left, right));
+
+    at(&mut f, left);
+    var a: i64 = IrFunction_emit(&mut f, Inst::ConstInt(10, IrType::I64));
+    var b: i64 = IrFunction_emit(&mut f, Inst::ConstInt(20, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Store(ax, a, OptIrType::Some(IrType::I64)));
+    IrFunction_emit(&mut f, Inst::Store(ay, b, OptIrType::Some(IrType::I64)));
+    IrFunction_emit(&mut f, Inst::Jump(join));
+
+    at(&mut f, right);
+    var c: i64 = IrFunction_emit(&mut f, Inst::ConstInt(30, IrType::I64));
+    var d: i64 = IrFunction_emit(&mut f, Inst::ConstInt(40, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Store(ax, c, OptIrType::Some(IrType::I64)));
+    IrFunction_emit(&mut f, Inst::Store(ay, d, OptIrType::Some(IrType::I64)));
+    IrFunction_emit(&mut f, Inst::Jump(join));
+
+    at(&mut f, join);
+    var x: i64 = IrFunction_emit(&mut f, Inst::Load(ax, IrType::I64));
+    var y: i64 = IrFunction_emit(&mut f, Inst::Load(ay, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Jump(use_block));
+
+    at(&mut f, use_block);
+    var sum: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Add, x, y, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(sum)));
+
+    check(ssa_round_trip(&mut f, false), "two-phi round trip runs");
+    var ids: Vec<i64> = f.blocks.get(use_block).instructions;
+    check(ids.len() == 4, "two fresh loads, then add and return");
+    check(ids.get(2) == sum, "the original add remains after its loads");
+    var lx: i64 = ids.get(0);
+    var ly: i64 = ids.get(1);
+    check(lx != ly, "distinct phis get distinct loads");
+    check(lx != x && lx != y && ly != x && ly != y, "uses do not retain the original loads");
+    var px: i64 = load_ptr(&f, lx);
+    var py: i64 = load_ptr(&f, ly);
+    check(px >= 0 && py >= 0 && px != py, "the loads read distinct phi slots");
+    check(px != ax && px != ay && py != ax && py != ay, "loads read new phi slots, not source locals");
+    match IrFunction_get_inst(&f, sum) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::BinOp(_, left_value, right_value, _) => {
+                    check(left_value == lx && right_value == ly, "both add operands are refreshed");
+                }
+                _ => {
+                    check(false, "the result is still a binop");
+                }
+            }
+        }
+        OptInst::None => {
+            check(false, "the add still exists");
+        }
+    }
+}
+
+/// The same foreign phi twice needs only one fresh load shared by both uses.
+fn repeated_foreign_phi() -> void {
+    var f: IrFunction = IrFunction_new("repeated_foreign_phi", IrType::I64);
+    var left: i64 = IrFunction_new_block(&mut f);
+    var right: i64 = IrFunction_new_block(&mut f);
+    var join: i64 = IrFunction_new_block(&mut f);
+    var use_block: i64 = IrFunction_new_block(&mut f);
+
+    var ax: i64 = IrFunction_emit(&mut f, Inst::Alloca(IrType::I64, Region::Stack));
+    var cond: i64 = IrFunction_emit(&mut f, Inst::ConstBool(true));
+    IrFunction_emit(&mut f, Inst::Branch(cond, left, right));
+
+    at(&mut f, left);
+    var a: i64 = IrFunction_emit(&mut f, Inst::ConstInt(10, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Store(ax, a, OptIrType::Some(IrType::I64)));
+    IrFunction_emit(&mut f, Inst::Jump(join));
+
+    at(&mut f, right);
+    var b: i64 = IrFunction_emit(&mut f, Inst::ConstInt(20, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Store(ax, b, OptIrType::Some(IrType::I64)));
+    IrFunction_emit(&mut f, Inst::Jump(join));
+
+    at(&mut f, join);
+    var x: i64 = IrFunction_emit(&mut f, Inst::Load(ax, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Jump(use_block));
+
+    at(&mut f, use_block);
+    var sum: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Add, x, x, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(sum)));
+
+    check(ssa_round_trip(&mut f, false), "repeated-phi round trip runs");
+    var ids: Vec<i64> = f.blocks.get(use_block).instructions;
+    check(ids.len() == 3, "one fresh load, then add and return");
+    check(ids.get(1) == sum, "the repeated-use add remains after its load");
+    var load: i64 = ids.get(0);
+    check(load != x, "the repeated use gets a fresh load");
+    var ptr: i64 = load_ptr(&f, load);
+    check(ptr >= 0 && ptr != ax, "the shared load reads the new phi slot");
+    match IrFunction_get_inst(&f, sum) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::BinOp(_, left_value, right_value, _) => {
+                    check(left_value == load && right_value == load, "both uses share the fresh load");
+                }
+                _ => {
+                    check(false, "the repeated-use result is still a binop");
+                }
+            }
+        }
+        OptInst::None => {
+            check(false, "the repeated-use add still exists");
+        }
+    }
+}
+
+fn main() -> i64 {
+    two_distinct_foreign_phis();
+    repeated_foreign_phi();
+    println("All tests passed!");
+    return 0;
+}

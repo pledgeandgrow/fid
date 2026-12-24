@@ -1,0 +1,34 @@
+// CN92: the interpreter heap ceiling is configurable per run.
+// Expected output:
+// cn92 configurable interpreter heap: PASS
+use core;
+use compiler::ir;
+use compiler::interp;
+
+fn main() -> i64 {
+    var mem: Memory = Memory_new();
+    if mem.heap_max != 0x07F00000 {
+        p_panic("historical heap default changed");
+    }
+    mem.heap_max = 4096;
+    if Memory_alloc(&mut mem, 128) != 0 || mem.oom_hit == 0 {
+        p_panic("allocation ignored the configured heap ceiling");
+    }
+
+    interp_heap_default(8388608);
+    var ip: Interpreter = Interpreter_new(IrModule_new());
+    if ip.memory.heap_max != 8388608 {
+        p_panic("run default did not reach the new interpreter");
+    }
+    Interpreter_set_heap_limit(&mut ip, 4194304);
+    if ip.memory.heap_max != 4194304 {
+        p_panic("per-interpreter heap setter failed");
+    }
+    interp_heap_default(0);
+    var restored: Interpreter = Interpreter_new(IrModule_new());
+    if restored.memory.heap_max != 0x07F00000 {
+        p_panic("zero did not restore the historical default");
+    }
+    println("cn92 configurable interpreter heap: PASS");
+    return 0;
+}

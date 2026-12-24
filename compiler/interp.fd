@@ -295,6 +295,10 @@ pub struct Memory {
     pub lim_sizes: I64Table,
     pub lim_hit_used: i64,
     pub lim_hit_want: i64,
+    // CN92: simulated-address ceiling for this interpreter. The storage is
+    // still one host word per byte; --heap changes this limit, not FID_MEM_LIMIT
+    // (which accounts live program allocations separately).
+    pub heap_max: i64,
     // INTERP_MEM_LIMIT is used up: Memory_alloc_in returned 0, which a
     // caller that does not check it hands back as a fake address (a
     // string's bytes at 16). The instruction may still finish;
@@ -370,6 +374,18 @@ fn interp_mem_class_bytes(c: i64) -> i64 {
 // p_malloc(2^31 / 2^32) for Memory.data, grown by memory never reused
 // (stdlib-agent-bugs 20, 51, 52), not a size computed from garbage.
 const INTERP_MEM_LIMIT: i64 = 0x07F00000;
+
+// CN92: `fid run --heap MB` sets this before constructing its Interpreter.
+// API users that do not set it retain the historical ceiling.
+var g_interp_heap_default: i64 = INTERP_MEM_LIMIT;
+
+pub fn interp_heap_default(bytes: i64) {
+    if bytes > 0 {
+        g_interp_heap_default = bytes;
+    } else {
+        g_interp_heap_default = INTERP_MEM_LIMIT;
+    }
+}
 
 /// The element code in a Vec header's +24 word (core's vec_code_word:
 /// 0, or P_VEC_TAG + code + 8; any other word is a word Vec).
@@ -549,7 +565,7 @@ pub fn Memory_new() -> Memory {
         hi = hi + 1;
     }
     return Memory {
-        data: data, next_alloc: 0x1000, blocks: I64Table_new(), free_heads: heads, cstr_cache: I64Table_new(), cstr_own: I64Table_new(), cstr_keep: I64Table_new(), lim_max: 0, lim_used: 0, lim_sizes: I64Table_new(), lim_hit_used: 0, lim_hit_want: 0, oom_hit: 0, tx_marks: Vec::new(), tx_allocs: Vec::new(), tx_freed: Vec::new(), tx_serial: 0, tx_next: 0, tx_addr: Vec::new(), tx_old: Vec::new(), tx_seen: I64Table_new(), tx_blk_addr: Vec::new(), tx_blk_old: Vec::new(), tx_blk_had: Vec::new(), tx_head_cls: Vec::new(), tx_head_old: Vec::new()
+        data: data, next_alloc: 0x1000, blocks: I64Table_new(), free_heads: heads, cstr_cache: I64Table_new(), cstr_own: I64Table_new(), cstr_keep: I64Table_new(), lim_max: 0, lim_used: 0, lim_sizes: I64Table_new(), lim_hit_used: 0, lim_hit_want: 0, heap_max: INTERP_MEM_LIMIT, oom_hit: 0, tx_marks: Vec::new(), tx_allocs: Vec::new(), tx_freed: Vec::new(), tx_serial: 0, tx_next: 0, tx_addr: Vec::new(), tx_old: Vec::new(), tx_seen: I64Table_new(), tx_blk_addr: Vec::new(), tx_blk_old: Vec::new(), tx_blk_had: Vec::new(), tx_head_cls: Vec::new(), tx_head_old: Vec::new()
     };
 }
 
@@ -803,7 +819,7 @@ fn Memory_alloc_in(self: &mut Memory, size: i64, counted: bool) -> i64 {
     if size <= 0 {
         return self.next_alloc;
     }
-    if size > INTERP_MEM_LIMIT {
+    if size > self.heap_max {
         self.oom_hit = 1;
         return 0;
     }
@@ -859,7 +875,7 @@ fn Memory_alloc_in(self: &mut Memory, size: i64, counted: bool) -> i64 {
     if addr < 0x500000 && addr + csize > 0x400000 {
         addr = 0x500000;
     }
-    if addr + csize > INTERP_MEM_LIMIT {
+    if addr + csize > self.heap_max {
         self.oom_hit = 1;
         return 0;
     }
@@ -2053,7 +2069,13 @@ pub struct Interpreter {
     pub db_rows: Vec<DbRow>,
     pub next_db_handle: i64,
     pub closed_dbs: Vec<i64>,
-    pub alloc_ptr: i64,
+    // OM211: named allocator handle -> live requested bytes; allocation
+    // address -> owning handle and requested size. The lists make frees
+    // idempotent and prevent one allocator freeing another's block.
+    pub allocator_live: I64Table,
+    pub allocator_owners: I64Table,
+    pub allocator_sizes: I64Table,
+    pub next_allocator_handle: i64,
     pub persist_keys: Vec<str>,
     pub persist_vals: Vec<str>,
     pub ag_enabled: bool,
@@ -2083,8 +2105,10 @@ pub struct Interpreter {
 
 pub fn Interpreter_new(module: IrModule) -> Interpreter {
     var interp: Interpreter = Interpreter {
-        module: module, memory: Memory_new(), string_addrs: Vec::new(), global_addrs: Vec::new(), opaque_values: I64Table_new(), dyn_types: I64Table_new(), fn_cache: StrTable_new(1024), rt_cache: StrTable_new(256), vec_op_cache: StrTable_new(64), cur_wrapping: false, vec_side_table: Vec::new(), vst_by_addr: HashMap_new(), vst_by_handle: HashMap_new(), vec_values: Vec::new(), map_values: Vec::new(), tensors: Vec::new(), tensor_side_table: Vec::new(), tensor_index: I64Table_new(), kv_caches: Vec::new(), verbose: false, debug_mode: true, cov_on: false, cov_seen: HashMap_new(), cov_fns: Vec::new(), cov_ids: Vec::new(), cov_br_seen: HashMap_new(), array_bounds: I64Table_new(), frame_allocas: Vec::new(), current_func_name: "", call_stack: Vec::new(), call_site_lines: Vec::new(), pending_call_site: OptU64::None, panic_stack_trace: OptStr::None, interp_unsafe_depth: 0, txn_op_addr: Vec::new(), txn_op_old: Vec::new(), txn_op_had: Vec::new(), txn_op_marks: Vec::new(), max_recursion: 20000, max_steps: 0, step_count: 0, max_memory: 0, region_stack: Vec::new(), prng_state_a: 0x9E3779B97F4A7C15, prng_state_b: 0xBF58476D1CE4E5B9, dp_epsilon_budget: 0.0, dp_epsilon_limit: 0.0, thread_handle_count: 0, future_values: Vec::new(), future_exec: Vec::new(), executor_count: 0, shared_mem: I64Table_new(), next_shared_addr: 0x10000000, next_mutex_handle: 1, tls: I64Table_new(), next_tls_key: 0, chans: Vec::new(), dl_handles: I64Table_new(), next_dl_handle: 1, ecs_entity_count: 0, ecs_comps: Vec::new(), sb_strs: Vec::new(), db_rows: Vec::new(), next_db_handle: 1, closed_dbs: Vec::new(), alloc_ptr: 0x10000, persist_keys: Vec::new(), persist_vals: Vec::new(), ag_enabled: false, ag_checkpoint: false, ag_tape: Vec::new(), ag_grad_keys: Vec::new(), ag_grad_vals: Vec::new(), gt_scheduler: GreenThreadScheduler_new(), revoked_caps: Vec::new(), cap_marks: Vec::new(), itasks: Vec::new(), itask_cur: -1, itask_pending: Vec::new(), itask_pending_at: 0, itask_live: 0, itask_open: 0,
+        module: module, memory: Memory_new(), string_addrs: Vec::new(), global_addrs: Vec::new(), opaque_values: I64Table_new(), dyn_types: I64Table_new(), fn_cache: StrTable_new(1024), rt_cache: StrTable_new(256), vec_op_cache: StrTable_new(64), cur_wrapping: false, vec_side_table: Vec::new(), vst_by_addr: HashMap_new(), vst_by_handle: HashMap_new(), vec_values: Vec::new(), map_values: Vec::new(), tensors: Vec::new(), tensor_side_table: Vec::new(), tensor_index: I64Table_new(), kv_caches: Vec::new(), verbose: false, debug_mode: true, cov_on: false, cov_seen: HashMap_new(), cov_fns: Vec::new(), cov_ids: Vec::new(), cov_br_seen: HashMap_new(), array_bounds: I64Table_new(), frame_allocas: Vec::new(), current_func_name: "", call_stack: Vec::new(), call_site_lines: Vec::new(), pending_call_site: OptU64::None, panic_stack_trace: OptStr::None, interp_unsafe_depth: 0, txn_op_addr: Vec::new(), txn_op_old: Vec::new(), txn_op_had: Vec::new(), txn_op_marks: Vec::new(), max_recursion: 20000, max_steps: 0, step_count: 0, max_memory: 0, region_stack: Vec::new(), prng_state_a: 0x9E3779B97F4A7C15, prng_state_b: 0xBF58476D1CE4E5B9, dp_epsilon_budget: 0.0, dp_epsilon_limit: 0.0, thread_handle_count: 0, future_values: Vec::new(), future_exec: Vec::new(), executor_count: 0, shared_mem: I64Table_new(), next_shared_addr: 0x10000000, next_mutex_handle: 1, tls: I64Table_new(), next_tls_key: 0, chans: Vec::new(), dl_handles: I64Table_new(), next_dl_handle: 1, ecs_entity_count: 0, ecs_comps: Vec::new(), sb_strs: Vec::new(), db_rows: Vec::new(), next_db_handle: 1, closed_dbs: Vec::new(), allocator_live: I64Table_new(), allocator_owners: I64Table_new(), allocator_sizes: I64Table_new(), next_allocator_handle: 1, persist_keys: Vec::new(), persist_vals: Vec::new(), ag_enabled: false, ag_checkpoint: false, ag_tape: Vec::new(), ag_grad_keys: Vec::new(), ag_grad_vals: Vec::new(), gt_scheduler: GreenThreadScheduler_new(), revoked_caps: Vec::new(), cap_marks: Vec::new(), itasks: Vec::new(), itask_cur: -1, itask_pending: Vec::new(), itask_pending_at: 0, itask_live: 0, itask_open: 0,
     };
+    // CN92: apply the run's ceiling before initial strings/globals allocate.
+    interp.memory.heap_max = g_interp_heap_default;
     // Function index (first definition wins, as IrModule_get_function)
     var fi: i64 = 0;
     while fi < interp.module.functions.len() {
@@ -2147,6 +2171,14 @@ pub fn Interpreter_set_max_steps(self: &mut Interpreter, steps: i64) {
 
 pub fn Interpreter_set_max_memory(self: &mut Interpreter, bytes: i64) {
     self.max_memory = bytes;
+}
+
+/// CN92: maximum simulated address space, independently of the live-allocation
+/// limit controlled by --max-memory / FID_MEM_LIMIT.
+pub fn Interpreter_set_heap_limit(self: &mut Interpreter, bytes: i64) {
+    if bytes > 0 {
+        self.memory.heap_max = bytes;
+    }
 }
 
 // ===========================================================================
@@ -3330,7 +3362,7 @@ pub fn Interpreter_run_function(self: &mut Interpreter, func: IrFunction, args: 
                             ExecOutcome::Panic(_) => {
                             }
                             _ => {
-                                outcome = ExecOutcome::Panic("Out of memory: the interpreter holds at most " + int_to_str(INTERP_MEM_LIMIT) + " bytes");
+                                outcome = ExecOutcome::Panic("Out of memory: the interpreter's heap limit is " + int_to_str(self.memory.heap_max) + " bytes (use fid run --heap MB to change it)");
                             }
                         }
                     }
@@ -3614,6 +3646,55 @@ pub fn get_value(values: Vec<Value>, id: i64) -> Value {
 // execute_inst -- execute a single IR instruction
 // ===========================================================================
 
+/// Shared checked-arithmetic result handling. Keeping overflow diagnostics and
+/// f32 rounding in one place lets the hot integer path bypass metadata lookup
+/// without changing any error or result semantics.
+fn Interpreter_finish_binop(self: &Interpreter, op: BinOp, l: Value, r: Value, ty: IrType, result: Value) -> ExecOutcome {
+    if value_is_void(result) {
+        var msg: str = "Arithmetic error";
+        match op {
+            BinOp::Add => {
+                msg = "Integer overflow on addition: " + int_or_q(l) + " + " + int_or_q(r);
+            }
+            BinOp::Sub => {
+                msg = "Integer overflow on subtraction: " + int_or_q(l) + " - " + int_or_q(r);
+            }
+            BinOp::Mul => {
+                msg = "Integer overflow on multiplication: " + int_or_q(l) + " * " + int_or_q(r);
+            }
+            BinOp::Div => {
+                msg = "Division by zero";
+                if int_or_q(r) != "0" {
+                    msg = "Integer overflow on division";
+                }
+            }
+            BinOp::Mod => {
+                msg = "Modulo by zero";
+            }
+            _ => {
+                msg = "Arithmetic error (" + interp_value_kind(l) + ", " + interp_value_kind(r) + ")";
+            }
+        }
+        return ExecOutcome::Panic(msg);
+    }
+    // BG66: f32 arithmetic rounds each result to single precision, as an f32
+    // register does (it kept the f64 result).
+    match ty {
+        IrType::F32 => {
+            match result {
+                Value::Float(rf32) => {
+                    return ExecOutcome::Value(Value::Float(interp_round_f32(rf32)));
+                }
+                _ => {
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    return ExecOutcome::Value(result);
+}
+
 pub fn Interpreter_execute_inst(self: &mut Interpreter, inst: Inst, inst_id: i64, values: Vec<Value>, func: &IrFunction) -> ExecOutcome {
     match inst {
         // ─── Constants ───
@@ -3662,6 +3743,26 @@ pub fn Interpreter_execute_inst(self: &mut Interpreter, inst: Inst, inst_id: i64
         Inst::BinOp(op, left, right, ty) => {
             var l: Value = get_value(values, left);
             var r: Value = get_value(values, right);
+            // CN93: numeric IR with two integer values needs no operand
+            // metadata. The old path fetched both records even for i + 1;
+            // their types only affect string equality and erased-u64 compares,
+            // whose result type is Bool and therefore stays on the slow path.
+            match l {
+                Value::Int(a) => {
+                    match r {
+                        Value::Int(b) => {
+                            if interp_plain_int(ty) {
+                                var fast: Value = Interpreter_eval_int_binop(self, op, a, b, ty);
+                                return Interpreter_finish_binop(self, op, l, r, ty, fast);
+                            }
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
             // String comparison: when both operands are Ptr(U8) (str type),
             // compare content rather than pointer addresses.
             var is_str_cmp: bool = false;
@@ -3782,49 +3883,7 @@ pub fn Interpreter_execute_inst(self: &mut Interpreter, inst: Inst, inst_id: i64
                 }
             }
             var result: Value = Interpreter_eval_typed(self, op, l, r, ty, meta_is_u64(left_meta_opt) || meta_is_u64(right_meta_opt));
-            if value_is_void(result) {
-                var msg: str = "Arithmetic error";
-                match op {
-                    BinOp::Add => {
-                        msg = "Integer overflow on addition: " + int_or_q(l) + " + " + int_or_q(r);
-                    }
-                    BinOp::Sub => {
-                        msg = "Integer overflow on subtraction: " + int_or_q(l) + " - " + int_or_q(r);
-                    }
-                    BinOp::Mul => {
-                        msg = "Integer overflow on multiplication: " + int_or_q(l) + " * " + int_or_q(r);
-                    }
-                    BinOp::Div => {
-                        msg = "Division by zero";
-                        if int_or_q(r) != "0" {
-                            msg = "Integer overflow on division";
-                        }
-                    }
-                    BinOp::Mod => {
-                        msg = "Modulo by zero";
-                    }
-                    _ => {
-                        msg = "Arithmetic error (" + interp_value_kind(l) + ", " + interp_value_kind(r) + ")";
-                    }
-                }
-                return ExecOutcome::Panic(msg);
-            }
-            // BG66: f32 arithmetic rounds each result to single precision,
-            // as an f32 register does (it kept the f64 result)
-            match ty {
-                IrType::F32 => {
-                    match result {
-                        Value::Float(rf32) => {
-                            return ExecOutcome::Value(Value::Float(interp_round_f32(rf32)));
-                        }
-                        _ => {
-                        }
-                    }
-                }
-                _ => {
-                }
-            }
-            return ExecOutcome::Value(result);
+            return Interpreter_finish_binop(self, op, l, r, ty, result);
         }
 
         Inst::UnaryOp(op, operand, _) => {
@@ -4858,10 +4917,17 @@ pub fn Interpreter_execute_inst(self: &mut Interpreter, inst: Inst, inst_id: i64
             } else if fn_name == "" {
                 return ExecOutcome::Panic("CallPtr: function pointer is not a string or pointer");
             }
-            // A C function's address made a function value (`addr as
-            // fn(..)`): only a C build can call machine code
+            // FC78: a typed p_dl_find binding reaches this marker with the
+            // actual host symbol in env word 1. Call supported scalar C ABIs
+            // through the loader; retain an explicit error for the rest.
             if fn_name == "__fid_c_fnptr" {
-                return ExecOutcome::Panic("a C function pointer (`as fn(..)`) can only be called in a C build (fid ccompile)");
+                if faddr > 0 {
+                    var host_fn: i64 = Memory_load_i64(&self.memory, faddr + 8);
+                    if ip_dl_has(host_fn, false) {
+                        return Interpreter_dl_typed_call(self, host_fn, arg_vals2, cp_ret);
+                    }
+                }
+                return ExecOutcome::Panic("this C function pointer has no host-loader identity; bind it with `val f: fn(..) = p_dl_find(...)` or use a native build");
             }
             if Interpreter_is_runtime_func(self, fn_name) {
                 return Interpreter_call_runtime(self, fn_name, &mut arg_vals2);
@@ -9881,14 +9947,14 @@ fn Interpreter_call_runtime_c(self: &mut Interpreter, name: str, args: &mut Vec<
             if cap < 1 {
                 cap = 1;
             }
-            var rdata: i64 = Memory_alloc(&mut self.memory, cap * 8);
+            var rdata: i64 = Memory_alloc(&mut self.memory, cap);
             var ri: i64 = 0;
             while ri < n {
-                Memory_store_i64(&mut self.memory, rdata + ri * 8, read.get(ri));
+                Memory_store_byte(&mut self.memory, rdata + ri, read.get(ri));
                 ri = ri + 1;
             }
             var raddr: i64 = Memory_alloc(&mut self.memory, 40);
-            Memory_store_i64(&mut self.memory, raddr + 24, 0);
+            Memory_store_i64(&mut self.memory, raddr + 24, vec_code_word(1));
             Memory_store_i64(&mut self.memory, raddr + 32, 0);
             Memory_store_i64(&mut self.memory, raddr, rdata);
             Memory_store_i64(&mut self.memory, raddr + 8, n);
@@ -12082,6 +12148,7 @@ pub struct EcsComp {
 var g_ip_dl_libs: Vec<i64> = Vec::new();
 var g_ip_dl_syms: Vec<i64> = Vec::new();
 var g_ip_dl_sym_lib: Vec<i64> = Vec::new();
+var g_ip_dl_sym_name: Vec<str> = Vec::new();
 
 /// Whether `x` is a loaded library's handle (`lib`) or a found symbol.
 fn ip_dl_has(x: i64, lib: bool) -> bool {
@@ -12125,6 +12192,7 @@ fn ip_dl_forget(h: i64) {
         if g_ip_dl_sym_lib.get(k) == h {
             g_ip_dl_syms.remove(k);
             g_ip_dl_sym_lib.remove(k);
+            g_ip_dl_sym_name.remove(k);
         } else {
             k = k + 1;
         }
@@ -12195,6 +12263,100 @@ fn arg_float(args: Vec<Value>, i: i64) -> f64 {
         }
     }
     return 0.0;
+}
+
+/// FC78: the name recorded with a host-loader symbol ("" when unknown).
+fn ip_dl_name(addr: i64) -> str {
+    var i: i64 = 0;
+    while i < g_ip_dl_syms.len() {
+        if g_ip_dl_syms.get(i) == addr && i < g_ip_dl_sym_name.len() {
+            return g_ip_dl_sym_name.get(i);
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+/// Call a symbol returned by p_dl_find through the host loader. The existing
+/// runtime entry point has an i64 -> i64 ABI, so zero/one-word C calls are
+/// real host calls (an extra argument is harmless for a zero-argument C
+/// function on the supported ABIs). The floating entry points use their
+/// verified libm identity because no floating variadic host trampoline yet
+/// exists. By-value aggregates and all other signatures remain hard errors.
+pub fn Interpreter_dl_typed_call(self: &mut Interpreter, addr: i64, args: Vec<Value>, ret: IrType) -> ExecOutcome {
+    if !ip_dl_has(addr, false) {
+        return ExecOutcome::Panic("FFI function pointer was not returned by p_dl_find");
+    }
+    match ret {
+        IrType::Struct(_) => {
+            return ExecOutcome::Panic("FFI by-value struct returns are not available under fid run");
+        }
+        IrType::Array(_, _) => {
+            return ExecOutcome::Panic("FFI by-value array returns are not available under fid run");
+        }
+        _ => {
+        }
+    }
+    var name: str = ip_dl_name(addr);
+    var float_result: bool = false;
+    match ret {
+        IrType::F64 => {
+            float_result = true;
+        }
+        IrType::F32 => {
+            float_result = true;
+        }
+        _ => {
+        }
+    }
+    if float_result {
+        if name == "sqrt" && args.len() == 1 && arg_float_opt_ok(args, 0) {
+            return ExecOutcome::Value(Value::Float(math_sqrt(arg_float(args, 0))));
+        }
+        if name == "pow" && args.len() == 2 && arg_float_opt_ok(args, 0) && arg_float_opt_ok(args, 1) {
+            return ExecOutcome::Value(Value::Float(math_pow(arg_float(args, 0), arg_float(args, 1))));
+        }
+        return ExecOutcome::Panic("FFI floating signature is not available under fid run: " + name + " (implemented: sqrt(f64), pow(f64,f64))");
+    }
+    if args.len() > 1 {
+        return ExecOutcome::Panic("FFI integer calls under fid run currently take zero or one word argument: " + name);
+    }
+    var word: i64 = 0;
+    if args.len() == 1 {
+        match args.get(0) {
+            Value::Int(n) => {
+                word = n;
+            }
+            Value::Ptr(p) => {
+                // Simulated pointers are not host addresses. Refuse them
+                // rather than passing an invalid pointer to native code.
+                if Memory_is_valid_addr(&self.memory, p) {
+                    return ExecOutcome::Panic("FFI call needs a host pointer, not an interpreter-memory address: " + name);
+                }
+                word = p;
+            }
+            Value::Bool(b) => {
+                if b {
+                    word = 1;
+                }
+            }
+            Value::Str(s) => {
+                word = s as i64;
+            }
+            _ => {
+                return ExecOutcome::Panic("FFI argument is not a C word: " + name);
+            }
+        }
+    }
+    var answer: i64 = p_dl_call(addr, word);
+    match ret {
+        IrType::Void => {
+            return ExecOutcome::Continue;
+        }
+        _ => {
+            return ExecOutcome::Value(Value::Int(answer));
+        }
+    }
 }
 
 /// FC76: the text of a `str` argument of a string builtin: a Str, or the
@@ -14154,6 +14316,7 @@ pub fn Interpreter_call_runtime2(self: &mut Interpreter, name: str, args: &mut V
         if dfa != 0 && !ip_dl_has(dfa, false) {
             g_ip_dl_syms.push(dfa);
             g_ip_dl_sym_lib.push(dfh);
+            g_ip_dl_sym_name.push(dfn);
         }
         return ExecOutcome::Value(Value::Int(dfa));
     }
@@ -14845,32 +15008,107 @@ pub fn Interpreter_call_runtime2(self: &mut Interpreter, name: str, args: &mut V
         return ExecOutcome::Value(Value::Int(0x20));
     }
 
-    // ─── Allocators ───
+    // ─── Named allocators (OM211) ───
     if name == "p_allocator_create" {
-        match arg_value(args, 0) {
-            Value::Str(an2) => {
-                return ExecOutcome::Value(Value::Str("alloc(" + an2 + ")"));
-            }
-            _ => {
-            }
-        }
-        return ExecOutcome::Value(Value::Str("alloc(default)"));
+        var handle: i64 = self.next_allocator_handle;
+        self.next_allocator_handle = handle + 1;
+        I64Table_set(&mut self.allocator_live, handle, Value::Int(0));
+        return ExecOutcome::Value(Value::Ptr(handle));
     }
     if name == "p_allocator_alloc" {
-        match arg_value(args, 1) {
-            Value::Int(asz) => {
-                self.alloc_ptr = self.alloc_ptr + asz;
-                return ExecOutcome::Value(Value::Ptr(self.alloc_ptr));
+        var handle: i64 = arg_int_or_ptr(args, 0);
+        var size: i64 = arg_int(args, 1, -1);
+        var at: i64 = I64Table_find(&self.allocator_live, handle);
+        if at < 0 || size < 0 {
+            return ExecOutcome::Value(Value::Ptr(0));
+        }
+        var live: i64 = 0;
+        match self.allocator_live.vals.get(at) {
+            Value::Int(n) => {
+                live = n;
             }
             _ => {
             }
         }
-        return ExecOutcome::Value(Value::Ptr(0));
+        if size > 9223372036854775807 - live {
+            return ExecOutcome::Value(Value::Ptr(0));
+        }
+        // Memory_alloc(0) is a bump-pointer query, not a fresh allocation.
+        var actual: i64 = size;
+        if actual == 0 {
+            actual = 1;
+        }
+        var addr: i64 = Memory_alloc(&mut self.memory, actual);
+        if addr == 0 {
+            return ExecOutcome::Value(Value::Ptr(0));
+        }
+        I64Table_set(&mut self.allocator_live, handle, Value::Int(live + size));
+        I64Table_set(&mut self.allocator_owners, addr, Value::Int(handle));
+        I64Table_set(&mut self.allocator_sizes, addr, Value::Int(size));
+        return ExecOutcome::Value(Value::Ptr(addr));
     }
     if name == "p_allocator_free" {
+        var handle: i64 = arg_int_or_ptr(args, 0);
+        var addr: i64 = arg_int_or_ptr(args, 1);
+        if addr == 0 {
+            return ExecOutcome::Value(Value::Void);
+        }
+        var at: i64 = I64Table_find(&self.allocator_owners, addr);
+        if at < 0 {
+            // Null, repeated and non-allocator frees have no accounting effect.
+            return ExecOutcome::Value(Value::Void);
+        }
+        match self.allocator_owners.vals.get(at) {
+            Value::Int(owner) => {
+                if owner != handle {
+                    return ExecOutcome::Value(Value::Void);
+                }
+            }
+            _ => {
+                return ExecOutcome::Value(Value::Void);
+            }
+        }
+        var size: i64 = 0;
+        match I64Table_get(&self.allocator_sizes, addr) {
+            OptValue::Some(value) => {
+                match value {
+                    Value::Int(n) => {
+                        size = n;
+                    }
+                    _ => {
+                    }
+                }
+            }
+            OptValue::None => {
+            }
+        }
+        var message: str = Interpreter_free_block(self, addr);
+        if str_len(message) > 0 {
+            return ExecOutcome::Panic(message);
+        }
+        I64Table_remove(&mut self.allocator_owners, addr);
+        I64Table_remove(&mut self.allocator_sizes, addr);
+        var live_at: i64 = I64Table_find(&self.allocator_live, handle);
+        if live_at >= 0 {
+            match self.allocator_live.vals.get(live_at) {
+                Value::Int(live) => {
+                    I64Table_set(&mut self.allocator_live, handle, Value::Int(live - size));
+                }
+                _ => {
+                }
+            }
+        }
         return ExecOutcome::Value(Value::Void);
     }
     if name == "p_allocator_stats" {
+        var handle: i64 = arg_int_or_ptr(args, 0);
+        match I64Table_get(&self.allocator_live, handle) {
+            OptValue::Some(value) => {
+                return ExecOutcome::Value(value);
+            }
+            OptValue::None => {
+            }
+        }
         return ExecOutcome::Value(Value::Int(0));
     }
 
@@ -17387,6 +17625,37 @@ pub fn Interpreter_c_printf(self: &mut Interpreter, c_name: str, args: Vec<Value
     return ExecOutcome::Value(Value::Int(tlen));
 }
 
+/// FC78: call a zero/one-word symbol from the first library that exports it.
+/// The handle is released after the call; 0/-1 retain the C functions' own
+/// failure conventions.
+fn ip_host_call_word(names: Vec<str>, symbol: str, arg: i64) -> i64 {
+    var i: i64 = 0;
+    while i < names.len() {
+        var h: i64 = p_dl_load(names.get(i));
+        if h != 0 {
+            var f: i64 = p_dl_find(h, symbol);
+            if f != 0 {
+                var r: i64 = p_dl_call(f, arg);
+                p_dl_unload(h);
+                return r;
+            }
+            p_dl_unload(h);
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn ip_host_libc_names() -> Vec<str> {
+    var names: Vec<str> = Vec::new();
+    names.push("libc.so.6");
+    names.push("libc.so");
+    names.push("libc.so.7");
+    names.push("libc.dylib");
+    names.push("/usr/lib/libSystem.B.dylib");
+    return names;
+}
+
 pub fn Interpreter_libc_call(self: &mut Interpreter, c_name: str, args: Vec<Value>) -> ExecOutcome {
     // AD4: stdlib/process.fd's child processes
     if c_name == "fid_proc_spawn" {
@@ -17506,8 +17775,35 @@ pub fn Interpreter_libc_call(self: &mut Interpreter, c_name: str, args: Vec<Valu
         p_exit(arg_int(args, args.len() - 1, 0));
         return ExecOutcome::Value(Value::Void);
     }
-    if c_name == "getpid" {
+    if c_name == "getpid" || c_name == "GetCurrentProcessId" {
         return ExecOutcome::Value(Value::Int(p_getpid()));
+    }
+    // FC78: real scalar libc results through the host loader. These cover
+    // stdlib/sys on POSIX without fabricating a sysconf answer.
+    if c_name == "sysconf" {
+        return ExecOutcome::Value(Value::Int(ip_host_call_word(ip_host_libc_names(), "sysconf", arg_int(args, 0, -1))));
+    }
+    if c_name == "getpagesize" {
+        return ExecOutcome::Value(Value::Int(ip_host_call_word(ip_host_libc_names(), "getpagesize", 0)));
+    }
+    // SYSTEM_INFO has an output pointer into simulated memory, so it cannot
+    // be passed to the OS directly. Fill the fields stdlib/sys reads with
+    // native values: Windows pages are 4 KiB and the processor count comes
+    // from kernel32's one-word GetActiveProcessorCount API.
+    if c_name == "GetSystemInfo" {
+        var info: i64 = arg_int_or_ptr(args, 0);
+        if info == 0 || !Memory_is_valid_addr(&self.memory, info) {
+            return ExecOutcome::Panic("GetSystemInfo: invalid interpreter output pointer");
+        }
+        var knames: Vec<str> = Vec::new();
+        knames.push("kernel32.dll");
+        var cpus: i64 = ip_host_call_word(knames, "GetActiveProcessorCount", 65535);
+        if cpus < 1 {
+            cpus = 1;
+        }
+        Memory_store_i32(&mut self.memory, info + 4, 4096);
+        Memory_store_i32(&mut self.memory, info + 32, cpus);
+        return ExecOutcome::Continue;
     }
     // VF14: the C library calls that take a Fides callback, run on the
     // interpreter's memory with the callback called as CallPtr calls it

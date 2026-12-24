@@ -1,0 +1,64 @@
+// BG516: preserve an inlined one-line function whose only row above a cold
+// panic PC is its start row. The generated C probe uses the current CCodeGen.
+// Expected output:
+// bg516 cold inline rows: PASS
+use core;
+use file;
+use compiler::ir;
+use compiler::codegen_c;
+
+fn leaf() -> IrFunction {
+    var f: IrFunction = IrFunction_new("inner", IrType::I64);
+    var zero: i64 = IrFunction_emit_line(&mut f, Inst::ConstInt(0, IrType::I64), OptU64::Some(4));
+    var args: Vec<i64> = Vec::new();
+    // Deliberately no call-site row: the sole source-line evidence in inner is
+    // its one-line span, as in the inlined Vec expression from om8/nested.fd.
+    IrFunction_emit(&mut f, Inst::Call("bg516_panic", args, IrType::Void, EffectSet_new()));
+    IrFunction_emit_line(&mut f, Inst::Return(OptValueId::Some(zero)), OptU64::Some(4));
+    return f;
+}
+
+fn caller(name: str, callee: str, line: u64) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    var args: Vec<i64> = Vec::new();
+    var result: i64 = IrFunction_emit_line(&mut f,
+        Inst::Call(callee, args, IrType::I64, EffectSet_new()), OptU64::Some(line));
+    IrFunction_emit_line(&mut f, Inst::Return(OptValueId::Some(result)), OptU64::Some(line));
+    return f;
+}
+
+fn main() -> i64 {
+    var m: IrModule = IrModule_new();
+    IrModule_add_function(&mut m, leaf());
+    IrModule_add_function(&mut m, caller("middle", "inner", 8));
+    IrModule_add_function(&mut m, caller("outer", "middle", 12));
+    var entry: IrFunction = caller("main", "outer", 20);
+    IrModule_add_function(&mut m, entry);
+    ir_note_fn_file("inner", "tests/tooling/om8/nested.fd");
+    ir_note_fn_file("middle", "tests/tooling/om8/nested.fd");
+    ir_note_fn_file("outer", "tests/tooling/om8/nested.fd");
+    ir_note_fn_file("main", "tests/tooling/om8/nested.fd");
+    var generator: CCodeGen = CCodeGen_new();
+    var generated: str = CCodeGen_generate(&mut generator, m);
+    if !str_contains(generated, "BG516") && !str_contains(generated, "rows[k + 1]->fn != e->fn") {
+        p_panic("BG516 start-row recovery was not emitted");
+    }
+    generated = str_replace(generated, "// --- Function prototypes ---",
+        "static void bg516_panic(void) { p_panic(\"bg516 cold inline\"); }\n// --- Function prototypes ---");
+    // Make the focused probe deterministic across GCC's inlining heuristics;
+    // production functions remain ordinarily inlineable, with no blanket
+    // noinline or always-inline attribute added by the BG516 fix.
+    generated = str_replace(generated, "static int64_t inner(", "static __attribute__((always_inline)) inline int64_t inner(");
+    generated = str_replace(generated, "static int64_t middle(", "static __attribute__((always_inline)) inline int64_t middle(");
+    generated = str_replace(generated, "static int64_t outer(", "static __attribute__((always_inline)) inline int64_t outer(");
+    match env_var("FID_BG516_C") {
+        Option::Some(path) => {
+            if file::file_write(path, generated) != 0 {
+                p_panic("could not save BG516 generated C");
+            }
+        }
+        Option::None => {}
+    }
+    println("bg516 cold inline rows: PASS");
+    return 0;
+}

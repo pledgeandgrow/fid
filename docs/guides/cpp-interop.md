@@ -85,3 +85,80 @@ use `ccompile`.
 
 Tests: tests/bootstrap/at_import/test_at_import_cpp*.fd (`cppshim.hpp`,
 `cppshim.cpp`, `cppdemo.hpp`, `cppdemo.cpp`).
+
+## Worked examples
+
+### 1. Call a C function that takes a struct by pointer
+
+Declare the struct with `@repr(C)` so its field offsets match C (AGENTS
+trap 24: field addresses come from a pointer typed as the struct; offsets
+come from the layout's `offset`), then bind it with `extern "C" link`:
+
+```fides
+use core;
+
+@repr(C)
+struct SDL_Point {
+    x: i32,
+    y: i32,
+}
+
+extern "C" link "SDL2" {
+    fn SDL_PointInRect(p: *SDL_Point, r: *SDL_Point) -> i32;
+}
+
+fn inside(p: *SDL_Point) -> i64 {
+    var r: SDL_Point = SDL_Point { x: 0, y: 0 };
+    return SDL_PointInRect(p, &r) as i64;
+}
+```
+
+`w`/`h` aren't in the Fid struct here — add them if the real C struct has
+them; a field mismatch is a silent miscompile, so keep the Fid struct
+exactly the C layout (`@packed` when C uses `__attribute__((packed))`).
+
+### 2. Pass a `str` to C and receive one back
+
+A `str` crosses the boundary as `const char*` to NUL-terminated data. On
+the way in the Fid side keeps ownership; on the way out the Fid side owns
+the result and the C caller frees it with `fides_str_free` (the header a
+`--lib` build emits declares it — see [shared-library-abi.md](shared-library-abi.md)).
+
+```fides
+use core;
+
+extern "C" link "m" {
+    // C: const char* c_strdup(const char* s);
+    fn c_strdup(s: *i64) -> *i64;
+}
+
+@unsafe
+fn dup(s: str) -> str {
+    // a str is a pointer to its NUL data; pass the raw word to C
+    val p: i64 = cast(s);
+    val q: i64 = c_strdup(p);
+    return cast(q);   // Fid takes ownership; caller frees with fides_str_free
+}
+```
+
+Test that the C side sees the bytes you expect (`str_len`/`str_byte_at`),
+and null-test with `(s as i64) == 0` (AGENTS trap 18: on a `str`, `s == 0`
+is a text comparison).
+
+### 3. C callbacks (function pointers)
+
+`cparser` does not bind C function pointers (`void (*)(...)` — listed
+under "Not bound"), so a Fid program cannot hand C a bare `fn` value.
+The portable pattern is an `i64` context pointer plus a C trampoline you
+write:
+
+- Fid passes an opaque `i64` context (a boxed value or a static pointer)
+  to C;
+- C stores it and later calls a C trampoline that casts the context back
+  and calls the real C function;
+- if Fid itself must be called back, expose a Fid `@export` function from
+  a `--lib` build and pass *its* address through the same context.
+
+Do not invent a `fn`-typed FFI parameter; it is not expressible.
+
+## Not bound (each noted in the bindings)
