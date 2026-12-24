@@ -34,6 +34,10 @@ use vec;
 use string;
 use compiler::ast;
 use compiler::escape;
+use compiler::abilities;
+use compiler::diagnostic;
+use compiler::ast_ser;
+use process;
 // --- Box unbox helpers ---------------------------------------------------
 // box_type_unbox / box_expr_unbox / stmt_line are provided by compiler::ast
 // (pub). They used to be duplicated here; the duplicates were removed so that
@@ -840,6 +844,11 @@ pub struct TypeChecker {
     // each name's last position + 1: every entry of a name in order
     ename_next: Vec<i64>,
     ename_tail: i64,
+    // FC49: unqualified variant lookup, built on first use. The owner is an
+    // enum position + 1; a variant seen in two enum entries is ambiguous.
+    variant_enum_at: i64,
+    variant_ambiguous: i64,
+    variant_indexed: i64,
     // Generic functions (proposal 0002): name, type parameters, bounds
     func_generic_names: Vec<str>,
     func_generic_tps: Vec<Vec<str>>,
@@ -870,6 +879,9 @@ pub struct TypeChecker {
 
     // State
     pub current_module: str,
+    // EV25: check_bodies may be called again for imported bodies; run the
+    // whole-program declared-ability pass once per checker.
+    abilities_checked: bool,
     pub errors: Vec<str>,
     pub warnings: Vec<str>,
     granted_caps: Vec<str>,
@@ -1108,6 +1120,11 @@ pub fn TypeChecker_free_maps(self: &mut TypeChecker) {
     HashMap_drop(self.ename_tail);
     self.ename_tail = HashMap_new();
     self.ename_next = Vec::new();
+    HashMap_drop(self.variant_enum_at);
+    self.variant_enum_at = HashMap_new();
+    HashMap_drop(self.variant_ambiguous);
+    self.variant_ambiguous = HashMap_new();
+    self.variant_indexed = 0;
     HashMap_drop(self.func_effects_index);
     self.func_effects_index = HashMap_new();
     HashMap_drop(self.heap_alloc_index);
@@ -1237,7 +1254,7 @@ impl TypeChecker {
         // FC47: nothing of an earlier check
         tc_globals_reset();
         var tc: TypeChecker = TypeChecker {
-            scopes: Vec::new(), funcs: Vec::new(), structs: Vec::new(), enums: Vec::new(), enum_variants: Vec::new(), enum_type_params: Vec::new(), enum_tp_set: HashMap_new(), consts: Vec::new(), globals: Vec::new(), type_aliases: Vec::new(), methods: Vec::new(), current_type_params: Vec::new(), current_type_param_bounds: Vec::new(), skip_bodies: 0, scoped_structs: Vec::new(), methods_index: HashMap_new(), methods_indexed: 0, methods_hm: Vec::new(), sname_index: HashMap_new(), sname_indexed: 0, ename_index: HashMap_new(), ename_indexed: 0, ename_next: Vec::new(), ename_tail: HashMap_new(), func_generic_names: Vec::new(), func_generic_tps: Vec::new(), func_generic_bounds: Vec::new(), impl_pairs: Vec::new(), impl_tp_names: Vec::new(), impl_tp_lists: Vec::new(), value_param_names: Vec::new(), value_param_types: Vec::new(), traits: Vec::new(), trait_assoc_types: Vec::new(), trait_impl_assoc_bindings: Vec::new(), item_modules: Vec::new(), item_visibility: Vec::new(), field_visibility: Vec::new(), struct_modules: Vec::new(), current_module: "", errors: Vec::new(), warnings: Vec::new(), granted_caps: Vec::new(), strict_caps: false, func_effects: Vec::new(), ho_param_effects: Vec::new(), region_stack: Vec::new(), cap_verified: Vec::new(), current_func_name: OptString::None, reported_undefined: Vec::new(), ca6_scope_depth: 0, ca6_names: Vec::new(), ca6_lines: Vec::new(), func_effects_index: HashMap_new(), heap_alloc_index: HashMap_new(), ffi_reach_index: HashMap_new(), cap_bits_at: HashMap_new(), cap_pos_at: HashMap_new(), cap_names: Vec::new(), cap_calls: Vec::new(), ho_param_effects_index: HashMap_new(), cur_ho_params: Vec::new(), ho_fn_index: HashMap_new(), ho_fn_idx: Vec::new(), ho_fn_pnames: Vec::new(), item_modules_index: HashMap_new(), item_visibility_index: HashMap_new(), struct_modules_index: HashMap_new(), method_call_callers: Vec::new(), method_call_owners: Vec::new(), method_call_names: Vec::new(), current_return_types: Vec::new(), current_ret_ty: OptType::None, extern_fns: Vec::new(), current_self_type: OptString::None, sandbox_depth: 0, in_conserve: false, in_no_alloc: false, txn_depth: 0, struct_tp_names: Vec::new(), struct_tp_lists: Vec::new(), gpu_region_depth: 0, region_budgets: Vec::new(), region_lines: Vec::new(), var_alloc_lines: Vec::new(), linear_structs: Vec::new(), send_structs: Vec::new(), sync_structs: Vec::new(), closure_var_names: Vec::new(), closure_var_exprs: Vec::new(), consumed_vars: Vec::new(), scope_linear_vars: Vec::new(), loop_depth: 0, loop_kinds: Vec::new(), unsafe_depth: 0, checking_fn: "", thread_entries: Vec::new(), write_funcs: Vec::new(), write_globals: Vec::new(), write_lines: Vec::new(), read_funcs: Vec::new(), read_globals: Vec::new(), read_lines: Vec::new(), uninit_vars: Vec::new(), current_line: 0, val_vars_per_scope: Vec::new(), check_depth: 0, func_cache: HashMap_new(), private_fields: HashMap_new(), private_field_modules: Vec::new(), struct_cache: HashMap_new(), enum_cache: HashMap_new(), const_cache: HashMap_new(), global_cache: HashMap_new(), alias_cache: HashMap_new(), caches_built: false, field_default_at: HashMap_new(), field_default_exprs: Vec::new(), fn_pnames_at: HashMap_new(), fn_pnames: Vec::new(), fn_pdefaults: Vec::new(), deprecated_at: HashMap_new(), deprecated_msgs: Vec::new(), last_fn_names: HashMap_new(),
+            scopes: Vec::new(), funcs: Vec::new(), structs: Vec::new(), enums: Vec::new(), enum_variants: Vec::new(), enum_type_params: Vec::new(), enum_tp_set: HashMap_new(), consts: Vec::new(), globals: Vec::new(), type_aliases: Vec::new(), methods: Vec::new(), current_type_params: Vec::new(), current_type_param_bounds: Vec::new(), skip_bodies: 0, scoped_structs: Vec::new(), methods_index: HashMap_new(), methods_indexed: 0, methods_hm: Vec::new(), sname_index: HashMap_new(), sname_indexed: 0, ename_index: HashMap_new(), ename_indexed: 0, ename_next: Vec::new(), ename_tail: HashMap_new(), variant_enum_at: HashMap_new(), variant_ambiguous: HashMap_new(), variant_indexed: 0, func_generic_names: Vec::new(), func_generic_tps: Vec::new(), func_generic_bounds: Vec::new(), impl_pairs: Vec::new(), impl_tp_names: Vec::new(), impl_tp_lists: Vec::new(), value_param_names: Vec::new(), value_param_types: Vec::new(), traits: Vec::new(), trait_assoc_types: Vec::new(), trait_impl_assoc_bindings: Vec::new(), item_modules: Vec::new(), item_visibility: Vec::new(), field_visibility: Vec::new(), struct_modules: Vec::new(), current_module: "", abilities_checked: false, errors: Vec::new(), warnings: Vec::new(), granted_caps: Vec::new(), strict_caps: false, func_effects: Vec::new(), ho_param_effects: Vec::new(), region_stack: Vec::new(), cap_verified: Vec::new(), current_func_name: OptString::None, reported_undefined: Vec::new(), ca6_scope_depth: 0, ca6_names: Vec::new(), ca6_lines: Vec::new(), func_effects_index: HashMap_new(), heap_alloc_index: HashMap_new(), ffi_reach_index: HashMap_new(), cap_bits_at: HashMap_new(), cap_pos_at: HashMap_new(), cap_names: Vec::new(), cap_calls: Vec::new(), ho_param_effects_index: HashMap_new(), cur_ho_params: Vec::new(), ho_fn_index: HashMap_new(), ho_fn_idx: Vec::new(), ho_fn_pnames: Vec::new(), item_modules_index: HashMap_new(), item_visibility_index: HashMap_new(), struct_modules_index: HashMap_new(), method_call_callers: Vec::new(), method_call_owners: Vec::new(), method_call_names: Vec::new(), current_return_types: Vec::new(), current_ret_ty: OptType::None, extern_fns: Vec::new(), current_self_type: OptString::None, sandbox_depth: 0, in_conserve: false, in_no_alloc: false, txn_depth: 0, struct_tp_names: Vec::new(), struct_tp_lists: Vec::new(), gpu_region_depth: 0, region_budgets: Vec::new(), region_lines: Vec::new(), var_alloc_lines: Vec::new(), linear_structs: Vec::new(), send_structs: Vec::new(), sync_structs: Vec::new(), closure_var_names: Vec::new(), closure_var_exprs: Vec::new(), consumed_vars: Vec::new(), scope_linear_vars: Vec::new(), loop_depth: 0, loop_kinds: Vec::new(), unsafe_depth: 0, checking_fn: "", thread_entries: Vec::new(), write_funcs: Vec::new(), write_globals: Vec::new(), write_lines: Vec::new(), read_funcs: Vec::new(), read_globals: Vec::new(), read_lines: Vec::new(), uninit_vars: Vec::new(), current_line: 0, val_vars_per_scope: Vec::new(), check_depth: 0, func_cache: HashMap_new(), private_fields: HashMap_new(), private_field_modules: Vec::new(), struct_cache: HashMap_new(), enum_cache: HashMap_new(), const_cache: HashMap_new(), global_cache: HashMap_new(), alias_cache: HashMap_new(), caches_built: false, field_default_at: HashMap_new(), field_default_exprs: Vec::new(), fn_pnames_at: HashMap_new(), fn_pnames: Vec::new(), fn_pdefaults: Vec::new(), deprecated_at: HashMap_new(), deprecated_msgs: Vec::new(), last_fn_names: HashMap_new(),
         };
         // Push initial scope
         tc.scopes.push(Vec::new());
@@ -1741,12 +1758,17 @@ fn tc_unsafe_compiler_on() -> bool {
 // trusted base (core or a runtime: tc_note_program_file), which stays
 // exempt; since M10 any other stdlib file compiled as a program is checked.
 var g_tc_program_in_std: bool = false;
+// SP9/CS5: a direct file build may give isolated body workers the same
+// command line. In-memory checks (serve, LSP, REPL) leave this empty and stay
+// sequential; they must never re-run their driver's command as a child.
+var g_tc_parallel_source: str = "";
 
 /// Record the file of the program being compiled (release M2): a program
 /// that is core or a runtime file keeps the trusted base's exemption from
 /// the `unsafe` rule (M10: any other stdlib file does not).
 pub fn tc_note_program_file(path: str, std_dir: str) {
     g_tc_program_in_std = str_len(path) > 0 && tc_path_in_stdlib(path, std_dir) && tc_path_is_trusted_base(path);
+    g_tc_parallel_source = path;
 }
 
 /// Whether code of `module` needs `unsafe` for raw memory (release M2): the
@@ -4157,6 +4179,1089 @@ pub fn TypeChecker_check_annotation_validity(self: &mut TypeChecker, program: Pr
     }
 }
 
+// --- SP9/CS5: isolated parallel body checking ------------------------------
+//
+// Body checking is not a read-only reporting pass: it records generic calls,
+// inferred return types, RT6 collection types, method edges, task entries,
+// global accesses, dyn calls and thread-local uses. Owner counts are not
+// atomic, so sharing the AST and these tables between threads would be
+// unsound. FID_PAR=N therefore starts isolated copies of this executable.
+// Each copy repeats registration, checks one contiguous source-order chunk,
+// and writes a bounded binary report. The parent alone runs declaration and
+// whole-program verification, then merges reports in chunk order.
+//
+// `_` return types are a cross-body dependency. Each worker receives the
+// previous round's signatures of its source-order predecessor chunks, never
+// values inferred by later bodies. All chunks repeat until their local
+// signatures reach a fixpoint; only that final round's diagnostics and derived
+// state are used. Prefix seeds reproduce the sequential loop's direction of
+// information flow even when every body is in a chunk of its own.
+// Any spawn, report or convergence failure falls back to the original
+// sequential loops without merging partial output.
+
+const TC_PAR_REPORT_MAGIC: i64 = 0x54435231;
+const TC_PAR_REPORT_VERSION: i64 = 1;
+const TC_PAR_SEED_MAGIC: i64 = 0x54435331;
+
+pub struct TcBodyUnit {
+    pub kind: i64,  // 0 free fn, 1 impl method, 2 trait impl method
+    pub owner: i64,
+    pub method: i64,
+}
+
+pub struct TcParReport {
+    pub start: i64,
+    pub end: i64,
+    pub total: i64,
+    pub unit_errors: Vec<Vec<str>>,
+    pub unit_warnings: Vec<Vec<str>>,
+    pub infer_names: Vec<str>,
+    pub infer_types: Vec<Type>,
+    pub rt6_fns: Vec<str>,
+    pub rt6_names: Vec<str>,
+    pub rt6_lines: Vec<i64>,
+    pub rt6_depths: Vec<i64>,
+    pub rt6_states: Vec<i64>,
+    pub rt6_types: Vec<Type>,
+    pub rt6_closed: Vec<bool>,
+    pub rt6_maps: Vec<bool>,
+    pub method_callers: Vec<str>,
+    pub method_owners: Vec<str>,
+    pub method_names: Vec<str>,
+    pub thread_entries: Vec<str>,
+    pub write_funcs: Vec<str>,
+    pub write_globals: Vec<str>,
+    pub write_lines: Vec<i64>,
+    pub read_funcs: Vec<str>,
+    pub read_globals: Vec<str>,
+    pub read_lines: Vec<i64>,
+    pub task_entries: Vec<str>,
+    pub dyn_callers: Vec<str>,
+    pub dyn_targets: Vec<str>,
+    pub tl_fns: Vec<str>,
+    pub tl_vars: Vec<str>,
+    pub tl_lines: Vec<i64>,
+    pub req_fns: Vec<str>,
+    pub req_tps: Vec<str>,
+    pub req_fields: Vec<str>,
+    pub req_how: Vec<str>,
+    pub gc_callees: Vec<str>,
+    pub gc_callers: Vec<str>,
+    pub gc_caller_tps: Vec<Vec<str>>,
+    pub gc_names: Vec<Vec<str>>,
+    pub gc_types: Vec<Vec<Type>>,
+    pub gc_lines: Vec<i64>,
+    pub gc_where: Vec<str>,
+    pub gc_mods: Vec<str>,
+    pub par_names: Vec<str>,
+    pub par_fns: Vec<str>,
+    pub par_calls: Vec<Vec<str>>,
+}
+
+pub struct TcInferState {
+    pub names: Vec<str>,
+    pub types: Vec<Type>,
+}
+
+fn tc_par_env(name: str) -> str {
+    match env_var(name) {
+        Option::Some(s) => {
+            return s;
+        }
+        Option::None => {
+        }
+    }
+    return "";
+}
+
+fn tc_par_positive(s: str, fallback: i64) -> i64 {
+    if str_len(s) == 0 {
+        return fallback;
+    }
+    var n: i64 = 0;
+    var i: i64 = 0;
+    while i < str_len(s) {
+        var c: i64 = str_byte_at(s, i);
+        if c < 48 || c > 57 {
+            return fallback;
+        }
+        n = n * 10 + c - 48;
+        i = i + 1;
+    }
+    return n;
+}
+
+fn tc_par_workers() -> i64 {
+    var n: i64 = tc_par_positive(tc_par_env("FID_PAR"), 1);
+    if n < 1 {
+        return 1;
+    }
+    if n > 16 {
+        return 16;
+    }
+    return n;
+}
+
+pub fn tc_parallel_worker_active() -> bool {
+    return tc_par_env("FID_TC_BODY_WORKER") == "1";
+}
+
+var g_tc_parallel_worker_done: bool = false;
+
+/// The compiler driver uses this to stop a worker before borrow checking or
+/// code generation. Its report, not its process exit status, is the result.
+pub fn tc_parallel_worker_done() -> bool {
+    return g_tc_parallel_worker_done;
+}
+
+fn tc_par_command_allowed() -> bool {
+    if tc_par_env("FID_TC_PAR_FORCE") == "1" {
+        return true;
+    }
+    match arg_at(1) {
+        Option::Some(c) => {
+            return c == "check" || c == "build" || c == "emit" || c == "ccompile" || c == "dump-c" || c == "run";
+        }
+        Option::None => {
+        }
+    }
+    return false;
+}
+
+fn tc_body_units(program: Program) -> Vec<TcBodyUnit> {
+    var out: Vec<TcBodyUnit> = Vec::new();
+    var i: i64 = 0;
+    while i < program.funcs.len() {
+        out.push(TcBodyUnit { kind: 0, owner: i, method: 0 });
+        i = i + 1;
+    }
+    i = 0;
+    while i < program.impls.len() {
+        var j: i64 = 0;
+        while j < program.impls.get(i).methods.len() {
+            out.push(TcBodyUnit { kind: 1, owner: i, method: j });
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < program.trait_impls.len() {
+        var j2: i64 = 0;
+        while j2 < program.trait_impls.get(i).methods.len() {
+            out.push(TcBodyUnit { kind: 2, owner: i, method: j2 });
+            j2 = j2 + 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn tc_body_skips(self: &TypeChecker, program: Program, u: TcBodyUnit) -> bool {
+    if u.kind == 0 {
+        return tc_skips(self, "fn:" + program.funcs.get(u.owner).name);
+    }
+    if u.kind == 1 {
+        var imp: ImplDef = program.impls.get(u.owner);
+        return tc_skips(self, "impl:" + imp.struct_name + ":" + imp.methods.get(u.method).name);
+    }
+    var ti: TraitImpl = program.trait_impls.get(u.owner);
+    return tc_skips(self, "trait:" + ti.type_name + ":" + ti.methods.get(u.method).name);
+}
+
+/// Exactly the original free/impl/trait loop body, with the impl context
+/// restored per unit so a worker never depends on a preceding unit.
+fn tc_check_body_unit(self: &mut TypeChecker, program: Program, u: TcBodyUnit) {
+    if tc_body_skips(self, program, u) {
+        return;
+    }
+    if u.kind == 0 {
+        TypeChecker_check_func(self, program.funcs.get(u.owner));
+        return;
+    }
+    if u.kind == 1 {
+        var imp: ImplDef = program.impls.get(u.owner);
+        var saved_tp: Vec<str> = self.current_type_params;
+        var saved_self: OptString = self.current_self_type;
+        if imp.type_params.len() > 0 {
+            self.current_type_params = imp.type_params;
+        }
+        self.current_self_type = OptString::Some(imp.struct_name);
+        var f: Func = imp.methods.get(u.method);
+        TypeChecker_check_self_param(self, imp.struct_name, f);
+        TypeChecker_check_func(self, f);
+        self.current_type_params = saved_tp;
+        self.current_self_type = saved_self;
+        return;
+    }
+    var ti: TraitImpl = program.trait_impls.get(u.owner);
+    var saved_ttp: Vec<str> = self.current_type_params;
+    var saved_tself: OptString = self.current_self_type;
+    if ti.type_params.len() > 0 {
+        self.current_type_params = ti.type_params;
+    }
+    self.current_self_type = OptString::Some(ti.type_name);
+    var tf: Func = ti.methods.get(u.method);
+    TypeChecker_check_self_param(self, ti.type_name, tf);
+    TypeChecker_check_func(self, tf);
+    self.current_type_params = saved_ttp;
+    self.current_self_type = saved_tself;
+}
+
+fn tc_strs_from(v: Vec<str>, from: i64) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var i: i64 = from;
+    while i < v.len() {
+        out.push(v.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn tc_aw_i64s(b: &mut AwBuf, v: Vec<i64>) {
+    aw_i64(b, v.len());
+    var i: i64 = 0;
+    while i < v.len() {
+        aw_i64(b, v.get(i));
+        i = i + 1;
+    }
+}
+
+fn tc_ar_i64s(r: &mut ArBuf) -> Vec<i64> {
+    var n: i64 = ar_i64(r);
+    var out: Vec<i64> = Vec::new();
+    if !r.ok || n < 0 || n > r.end - r.pos {
+        r.ok = false;
+        return out;
+    }
+    var i: i64 = 0;
+    while i < n && r.ok {
+        out.push(ar_i64(r));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn tc_aw_bools(b: &mut AwBuf, v: Vec<bool>) {
+    aw_i64(b, v.len());
+    var i: i64 = 0;
+    while i < v.len() {
+        aw_bool(b, v.get(i));
+        i = i + 1;
+    }
+}
+
+fn tc_ar_bools(r: &mut ArBuf) -> Vec<bool> {
+    var n: i64 = ar_i64(r);
+    var out: Vec<bool> = Vec::new();
+    if !r.ok || n < 0 || n > r.end - r.pos {
+        r.ok = false;
+        return out;
+    }
+    var i: i64 = 0;
+    while i < n && r.ok {
+        out.push(ar_bool(r));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn tc_aw_types(b: &mut AwBuf, v: Vec<Type>) {
+    aw_i64(b, v.len());
+    var i: i64 = 0;
+    while i < v.len() {
+        aw_type(b, v.get(i));
+        i = i + 1;
+    }
+}
+
+fn tc_ar_types(r: &mut ArBuf) -> Vec<Type> {
+    var n: i64 = ar_i64(r);
+    var out: Vec<Type> = Vec::new();
+    if !r.ok || n < 0 || n > r.end - r.pos {
+        r.ok = false;
+        return out;
+    }
+    var i: i64 = 0;
+    while i < n && r.ok {
+        out.push(ar_type(r));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn tc_aw_strss(b: &mut AwBuf, v: Vec<Vec<str>>) {
+    aw_i64(b, v.len());
+    var i: i64 = 0;
+    while i < v.len() {
+        aw_strs(b, v.get(i));
+        i = i + 1;
+    }
+}
+
+fn tc_ar_strss(r: &mut ArBuf) -> Vec<Vec<str>> {
+    var n: i64 = ar_i64(r);
+    var out: Vec<Vec<str>> = Vec::new();
+    if !r.ok || n < 0 || n > r.end - r.pos {
+        r.ok = false;
+        return out;
+    }
+    var i: i64 = 0;
+    while i < n && r.ok {
+        out.push(ar_strs(r));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn tc_aw_typess(b: &mut AwBuf, v: Vec<Vec<Type>>) {
+    aw_i64(b, v.len());
+    var i: i64 = 0;
+    while i < v.len() {
+        tc_aw_types(b, v.get(i));
+        i = i + 1;
+    }
+}
+
+fn tc_ar_typess(r: &mut ArBuf) -> Vec<Vec<Type>> {
+    var n: i64 = ar_i64(r);
+    var out: Vec<Vec<Type>> = Vec::new();
+    if !r.ok || n < 0 || n > r.end - r.pos {
+        r.ok = false;
+        return out;
+    }
+    var i: i64 = 0;
+    while i < n && r.ok {
+        out.push(tc_ar_types(r));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn tc_par_blank_report() -> TcParReport {
+    return TcParReport {
+        start: 0, end: 0, total: 0,
+        unit_errors: Vec::new(), unit_warnings: Vec::new(),
+        infer_names: Vec::new(), infer_types: Vec::new(),
+        rt6_fns: Vec::new(), rt6_names: Vec::new(), rt6_lines: Vec::new(),
+        rt6_depths: Vec::new(), rt6_states: Vec::new(), rt6_types: Vec::new(),
+        rt6_closed: Vec::new(), rt6_maps: Vec::new(),
+        method_callers: Vec::new(), method_owners: Vec::new(), method_names: Vec::new(),
+        thread_entries: Vec::new(),
+        write_funcs: Vec::new(), write_globals: Vec::new(), write_lines: Vec::new(),
+        read_funcs: Vec::new(), read_globals: Vec::new(), read_lines: Vec::new(),
+        task_entries: Vec::new(), dyn_callers: Vec::new(), dyn_targets: Vec::new(),
+        tl_fns: Vec::new(), tl_vars: Vec::new(), tl_lines: Vec::new(),
+        req_fns: Vec::new(), req_tps: Vec::new(), req_fields: Vec::new(), req_how: Vec::new(),
+        gc_callees: Vec::new(), gc_callers: Vec::new(), gc_caller_tps: Vec::new(),
+        gc_names: Vec::new(), gc_types: Vec::new(), gc_lines: Vec::new(),
+        gc_where: Vec::new(), gc_mods: Vec::new(),
+        par_names: Vec::new(), par_fns: Vec::new(), par_calls: Vec::new()
+    };
+}
+
+fn tc_par_local_infer(self: &TypeChecker, program: Program, units: Vec<TcBodyUnit>, start: i64, end: i64) -> TcInferState {
+    var out: TcInferState = TcInferState { names: Vec::new(), types: Vec::new() };
+    var i: i64 = start;
+    while i < end {
+        var u: TcBodyUnit = units.get(i);
+        var name: str = "";
+        var ret: Type = Type::Void;
+        if u.kind == 0 {
+            name = program.funcs.get(u.owner).name;
+            ret = program.funcs.get(u.owner).ret_ty;
+        } else if u.kind == 1 {
+            name = program.impls.get(u.owner).methods.get(u.method).name;
+            ret = program.impls.get(u.owner).methods.get(u.method).ret_ty;
+        } else {
+            name = program.trait_impls.get(u.owner).methods.get(u.method).name;
+            ret = program.trait_impls.get(u.owner).methods.get(u.method).ret_ty;
+        }
+        if type_eq(ret, Type::Infer) && !tc_body_skips(self, program, u) {
+            match infer_ret_of(name) {
+                OptType::Some(t) => {
+                    tc_par_infer_note(&mut out, name, t);
+                }
+                OptType::None => {
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn tc_par_capture(self: &TypeChecker, start: i64, end: i64, total: i64, unit_errors: Vec<Vec<str>>, unit_warnings: Vec<Vec<str>>, infer: TcInferState) -> TcParReport {
+    var out: TcParReport = tc_par_blank_report();
+    out.start = start;
+    out.end = end;
+    out.total = total;
+    out.unit_errors = unit_errors;
+    out.unit_warnings = unit_warnings;
+    // Only signatures produced by this chunk belong in its report. Replaying
+    // the incoming prefix seed would let a later chunk's stale value overwrite
+    // a newly inferred signature when reports are merged in source order.
+    out.infer_names = infer.names;
+    out.infer_types = infer.types;
+    var i: i64 = 0;
+    while i < rt6_count() {
+        out.rt6_fns.push(rt6_fn_at(i));
+        out.rt6_names.push(rt6_name_at(i));
+        out.rt6_lines.push(rt6_line_at(i));
+        out.rt6_depths.push(rt6_depth_at(i));
+        out.rt6_states.push(rt6_state(i));
+        out.rt6_types.push(rt6_type_at(i));
+        out.rt6_closed.push(rt6_closed_at(i));
+        out.rt6_maps.push(rt6_is_map(i));
+        i = i + 1;
+    }
+    out.method_callers = self.method_call_callers;
+    out.method_owners = self.method_call_owners;
+    out.method_names = self.method_call_names;
+    out.thread_entries = self.thread_entries;
+    out.write_funcs = self.write_funcs;
+    out.write_globals = self.write_globals;
+    out.write_lines = self.write_lines;
+    out.read_funcs = self.read_funcs;
+    out.read_globals = self.read_globals;
+    out.read_lines = self.read_lines;
+    out.task_entries = g_tc_task_entries;
+    out.dyn_callers = g_tc_dyn_callers;
+    out.dyn_targets = g_tc_dyn_targets;
+    out.tl_fns = g_tc_tl_fns;
+    out.tl_vars = g_tc_tl_vars;
+    out.tl_lines = g_tc_tl_lines;
+    out.req_fns = g_tc_req_fns;
+    out.req_tps = g_tc_req_tps;
+    out.req_fields = g_tc_req_fields;
+    out.req_how = g_tc_req_how;
+    out.gc_callees = g_tc_gc_callees;
+    out.gc_callers = g_tc_gc_callers;
+    out.gc_caller_tps = g_tc_gc_caller_tps;
+    out.gc_names = g_tc_gc_names;
+    out.gc_types = g_tc_gc_types;
+    out.gc_lines = g_tc_gc_lines;
+    out.gc_where = g_tc_gc_where;
+    out.gc_mods = g_tc_gc_mods;
+    out.par_names = g_tc_par_names;
+    out.par_fns = g_tc_par_fns;
+    out.par_calls = g_tc_par_calls;
+    return out;
+}
+
+fn tc_aw_report(b: &mut AwBuf, x: TcParReport) {
+    aw_i64(b, TC_PAR_REPORT_MAGIC);
+    aw_i64(b, TC_PAR_REPORT_VERSION);
+    aw_i64(b, x.start);
+    aw_i64(b, x.end);
+    aw_i64(b, x.total);
+    tc_aw_strss(b, x.unit_errors);
+    tc_aw_strss(b, x.unit_warnings);
+    aw_strs(b, x.infer_names);
+    tc_aw_types(b, x.infer_types);
+    aw_strs(b, x.rt6_fns);
+    aw_strs(b, x.rt6_names);
+    tc_aw_i64s(b, x.rt6_lines);
+    tc_aw_i64s(b, x.rt6_depths);
+    tc_aw_i64s(b, x.rt6_states);
+    tc_aw_types(b, x.rt6_types);
+    tc_aw_bools(b, x.rt6_closed);
+    tc_aw_bools(b, x.rt6_maps);
+    aw_strs(b, x.method_callers);
+    aw_strs(b, x.method_owners);
+    aw_strs(b, x.method_names);
+    aw_strs(b, x.thread_entries);
+    aw_strs(b, x.write_funcs);
+    aw_strs(b, x.write_globals);
+    tc_aw_i64s(b, x.write_lines);
+    aw_strs(b, x.read_funcs);
+    aw_strs(b, x.read_globals);
+    tc_aw_i64s(b, x.read_lines);
+    aw_strs(b, x.task_entries);
+    aw_strs(b, x.dyn_callers);
+    aw_strs(b, x.dyn_targets);
+    aw_strs(b, x.tl_fns);
+    aw_strs(b, x.tl_vars);
+    tc_aw_i64s(b, x.tl_lines);
+    aw_strs(b, x.req_fns);
+    aw_strs(b, x.req_tps);
+    aw_strs(b, x.req_fields);
+    aw_strs(b, x.req_how);
+    aw_strs(b, x.gc_callees);
+    aw_strs(b, x.gc_callers);
+    tc_aw_strss(b, x.gc_caller_tps);
+    tc_aw_strss(b, x.gc_names);
+    tc_aw_typess(b, x.gc_types);
+    tc_aw_i64s(b, x.gc_lines);
+    aw_strs(b, x.gc_where);
+    aw_strs(b, x.gc_mods);
+    aw_strs(b, x.par_names);
+    aw_strs(b, x.par_fns);
+    tc_aw_strss(b, x.par_calls);
+}
+
+fn tc_ar_report(r: &mut ArBuf) -> TcParReport {
+    var out: TcParReport = tc_par_blank_report();
+    if ar_i64(r) != TC_PAR_REPORT_MAGIC || ar_i64(r) != TC_PAR_REPORT_VERSION {
+        r.ok = false;
+        return out;
+    }
+    out.start = ar_i64(r);
+    out.end = ar_i64(r);
+    out.total = ar_i64(r);
+    out.unit_errors = tc_ar_strss(r);
+    out.unit_warnings = tc_ar_strss(r);
+    out.infer_names = ar_strs(r);
+    out.infer_types = tc_ar_types(r);
+    out.rt6_fns = ar_strs(r);
+    out.rt6_names = ar_strs(r);
+    out.rt6_lines = tc_ar_i64s(r);
+    out.rt6_depths = tc_ar_i64s(r);
+    out.rt6_states = tc_ar_i64s(r);
+    out.rt6_types = tc_ar_types(r);
+    out.rt6_closed = tc_ar_bools(r);
+    out.rt6_maps = tc_ar_bools(r);
+    out.method_callers = ar_strs(r);
+    out.method_owners = ar_strs(r);
+    out.method_names = ar_strs(r);
+    out.thread_entries = ar_strs(r);
+    out.write_funcs = ar_strs(r);
+    out.write_globals = ar_strs(r);
+    out.write_lines = tc_ar_i64s(r);
+    out.read_funcs = ar_strs(r);
+    out.read_globals = ar_strs(r);
+    out.read_lines = tc_ar_i64s(r);
+    out.task_entries = ar_strs(r);
+    out.dyn_callers = ar_strs(r);
+    out.dyn_targets = ar_strs(r);
+    out.tl_fns = ar_strs(r);
+    out.tl_vars = ar_strs(r);
+    out.tl_lines = tc_ar_i64s(r);
+    out.req_fns = ar_strs(r);
+    out.req_tps = ar_strs(r);
+    out.req_fields = ar_strs(r);
+    out.req_how = ar_strs(r);
+    out.gc_callees = ar_strs(r);
+    out.gc_callers = ar_strs(r);
+    out.gc_caller_tps = tc_ar_strss(r);
+    out.gc_names = tc_ar_strss(r);
+    out.gc_types = tc_ar_typess(r);
+    out.gc_lines = tc_ar_i64s(r);
+    out.gc_where = ar_strs(r);
+    out.gc_mods = ar_strs(r);
+    out.par_names = ar_strs(r);
+    out.par_fns = ar_strs(r);
+    out.par_calls = tc_ar_strss(r);
+    return out;
+}
+
+fn tc_par_report_ok(x: TcParReport, start: i64, end: i64, total: i64, complete: bool) -> bool {
+    if x.start != start || x.end != end || x.total != total || start < 0 || end < start || end > total {
+        return false;
+    }
+    if x.unit_errors.len() != end - start || x.unit_warnings.len() != end - start {
+        return false;
+    }
+    if x.infer_names.len() != x.infer_types.len() {
+        return false;
+    }
+    var n: i64 = x.rt6_fns.len();
+    if x.rt6_names.len() != n || x.rt6_lines.len() != n || x.rt6_depths.len() != n || x.rt6_states.len() != n || x.rt6_types.len() != n || x.rt6_closed.len() != n || x.rt6_maps.len() != n {
+        return false;
+    }
+    n = x.method_callers.len();
+    if x.method_owners.len() != n || x.method_names.len() != n {
+        return false;
+    }
+    n = x.write_funcs.len();
+    if x.write_globals.len() != n || x.write_lines.len() != n {
+        return false;
+    }
+    n = x.read_funcs.len();
+    if x.read_globals.len() != n || x.read_lines.len() != n {
+        return false;
+    }
+    if x.dyn_callers.len() != x.dyn_targets.len() {
+        return false;
+    }
+    n = x.tl_fns.len();
+    if x.tl_vars.len() != n || x.tl_lines.len() != n {
+        return false;
+    }
+    n = x.req_fns.len();
+    if x.req_tps.len() != n || x.req_fields.len() != n || x.req_how.len() != n {
+        return false;
+    }
+    n = x.gc_callees.len();
+    if x.gc_callers.len() != n || x.gc_caller_tps.len() != n || x.gc_names.len() != n || x.gc_types.len() != n || x.gc_lines.len() != n || x.gc_where.len() != n || x.gc_mods.len() != n {
+        return false;
+    }
+    n = x.par_names.len();
+    if x.par_fns.len() != n || x.par_calls.len() != n {
+        return false;
+    }
+    return !complete || x.start <= x.end;
+}
+
+fn tc_par_write_report(path: str, x: TcParReport) -> bool {
+    var b: AwBuf = awbuf_new();
+    tc_aw_report(&mut b, x);
+    // Focused harness only: make every worker publish a truncated report.
+    // The parent must reject the complete round and use sequential checking.
+    if tc_parallel_worker_active() && tc_par_env("FID_TC_PAR_TEST_CORRUPT") == "1" {
+        return p_file_write_vec(path, Vec::new()) == 0;
+    }
+    return p_file_write_vec(path, b.bytes) == 0;
+}
+
+fn tc_par_read_report(path: str, start: i64, end: i64, total: i64) -> Option<TcParReport> {
+    var bytes: Vec<i64> = p_file_read_bytes(path);
+    if bytes.len() < 40 {
+        return Option::None;
+    }
+    var r: ArBuf = arbuf_new(bytes);
+    var out: TcParReport = tc_ar_report(&mut r);
+    if !r.ok || r.pos != r.end || !tc_par_report_ok(out, start, end, total, true) {
+        return Option::None;
+    }
+    return Option::Some(out);
+}
+
+fn tc_par_write_seed(path: str, state: TcInferState) -> bool {
+    var b: AwBuf = awbuf_new();
+    aw_i64(&mut b, TC_PAR_SEED_MAGIC);
+    aw_i64(&mut b, TC_PAR_REPORT_VERSION);
+    aw_strs(&mut b, state.names);
+    tc_aw_types(&mut b, state.types);
+    return p_file_write_vec(path, b.bytes) == 0;
+}
+
+fn tc_par_read_seed(path: str) -> Option<TcInferState> {
+    var out: TcInferState = TcInferState { names: Vec::new(), types: Vec::new() };
+    if str_len(path) == 0 {
+        return Option::Some(out);
+    }
+    var bytes: Vec<i64> = p_file_read_bytes(path);
+    if bytes.len() < 32 {
+        return Option::None;
+    }
+    var r: ArBuf = arbuf_new(bytes);
+    if ar_i64(&mut r) != TC_PAR_SEED_MAGIC || ar_i64(&mut r) != TC_PAR_REPORT_VERSION {
+        return Option::None;
+    }
+    out.names = ar_strs(&mut r);
+    out.types = tc_ar_types(&mut r);
+    if !r.ok || r.pos != r.end || out.names.len() != out.types.len() {
+        return Option::None;
+    }
+    return Option::Some(out);
+}
+
+fn tc_par_apply_infer(self: &mut TypeChecker, state: TcInferState) {
+    var i: i64 = 0;
+    while i < state.names.len() {
+        var name: str = state.names.get(i);
+        var typ: Type = state.types.get(i);
+        infer_ret_note(name, typ);
+        var j: i64 = 0;
+        while j < self.funcs.len() {
+            if self.funcs.get(j).key == name {
+                var entry: StringFuncSig = self.funcs.get(j);
+                entry.val.ret_ty = typ;
+                self.funcs.set(j, entry);
+                break;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+}
+
+fn tc_par_infer_note(state: &mut TcInferState, name: str, typ: Type) {
+    var i: i64 = 0;
+    while i < state.names.len() {
+        if state.names.get(i) == name {
+            state.types.set(i, typ);
+            return;
+        }
+        i = i + 1;
+    }
+    state.names.push(name);
+    state.types.push(typ);
+}
+
+fn tc_par_infer_prefix(reports: Vec<TcParReport>, end: i64) -> TcInferState {
+    var out: TcInferState = TcInferState { names: Vec::new(), types: Vec::new() };
+    var ri: i64 = 0;
+    while ri < end {
+        var r: TcParReport = reports.get(ri);
+        var i: i64 = 0;
+        while i < r.infer_names.len() {
+            tc_par_infer_note(&mut out, r.infer_names.get(i), r.infer_types.get(i));
+            i = i + 1;
+        }
+        ri = ri + 1;
+    }
+    return out;
+}
+
+fn tc_par_infer_same(a: TcInferState, b: TcInferState) -> bool {
+    if a.names.len() != b.names.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.names.len() {
+        var j: i64 = 0;
+        while j < b.names.len() && b.names.get(j) != a.names.get(i) {
+            j = j + 1;
+        }
+        if j == b.names.len() || type_to_str(a.types.get(i)) != type_to_str(b.types.get(j)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn tc_par_temp_dir() -> str {
+    var out: str = tc_par_env("TEMP");
+    if str_len(out) == 0 {
+        out = tc_par_env("TMP");
+    }
+    if str_len(out) == 0 {
+        out = ".";
+    }
+    if !str_ends_with(out, "/") && !str_ends_with(out, "\\") {
+        out = out + "/";
+    }
+    return out;
+}
+
+fn tc_par_argv() -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < p_argc() {
+        match arg_at(i) {
+            Option::Some(a) => {
+                out.push(a);
+            }
+            Option::None => {
+            }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn tc_par_bounds(total: i64, nw: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var target: i64 = (total + nw - 1) / nw;
+    var s: i64 = 0;
+    while s < total {
+        var e: i64 = s + target;
+        if e > total {
+            e = total;
+        }
+        out.push(s);
+        out.push(e);
+        s = e;
+    }
+    return out;
+}
+
+/// Spawn one complete round. Reports are read and validated in chunk order;
+/// child logs and per-chunk seed/report files are removed on every path.
+fn tc_par_round(total: i64, nw: i64, round: i64, seeds: Vec<TcInferState>) -> Option<Vec<TcParReport>> {
+    var bounds: Vec<i64> = tc_par_bounds(total, nw);
+    var count: i64 = bounds.len() / 2;
+    var argv: Vec<str> = tc_par_argv();
+    if argv.len() == 0 || seeds.len() != count {
+        return Option::None;
+    }
+    var base: str = tc_par_temp_dir() + "fid-tc-par-" + int_to_str(p_getpid()) + "-" + int_to_str(p_clock_now_us()) + "-" + int_to_str(round);
+    var handles: Vec<i64> = Vec::new();
+    var paths: Vec<str> = Vec::new();
+    var logs: Vec<str> = Vec::new();
+    var seed_paths: Vec<str> = Vec::new();
+    var ok: bool = true;
+    var wi: i64 = 0;
+    while wi < count {
+        var path: str = base + "-" + int_to_str(wi) + ".report";
+        var log: str = base + "-" + int_to_str(wi) + ".log";
+        var seed_path: str = base + "-" + int_to_str(wi) + ".seed";
+        var env: Vec<str> = Vec::new();
+        env.push("FID_TC_BODY_WORKER=1");
+        env.push("FID_TC_BODY_START=" + int_to_str(bounds.get(2 * wi)));
+        env.push("FID_TC_BODY_END=" + int_to_str(bounds.get(2 * wi + 1)));
+        env.push("FID_TC_BODY_TOTAL=" + int_to_str(total));
+        env.push("FID_TC_BODY_REPORT=" + path);
+        env.push("FID_TC_BODY_SEED=" + seed_path);
+        env.push("FID_IMPCACHE=off");
+        env.push("FID_SERVE=0");
+        var h: i64 = 0;
+        if tc_par_write_seed(seed_path, seeds.get(wi)) {
+            h = process_spawn_to(argv, env, "", log);
+        }
+        if h == 0 {
+            ok = false;
+        }
+        handles.push(h);
+        paths.push(path);
+        logs.push(log);
+        seed_paths.push(seed_path);
+        wi = wi + 1;
+    }
+    var out: Vec<TcParReport> = Vec::new();
+    wi = 0;
+    while wi < count {
+        var h2: i64 = handles.get(wi);
+        if h2 != 0 {
+            var _wait: Option<i64> = process_wait(h2, -1);
+            process_release(h2);
+            match tc_par_read_report(paths.get(wi), bounds.get(2 * wi), bounds.get(2 * wi + 1), total) {
+                Option::Some(r) => {
+                    out.push(r);
+                }
+                Option::None => {
+                    ok = false;
+                }
+            }
+        }
+        p_file_delete(paths.get(wi));
+        p_file_delete(logs.get(wi));
+        p_file_delete(seed_paths.get(wi));
+        wi = wi + 1;
+    }
+    if !ok || out.len() != count {
+        return Option::None;
+    }
+    return Option::Some(out);
+}
+
+fn tc_par_run(total: i64, nw: i64) -> Option<Vec<TcParReport>> {
+    var count: i64 = tc_par_bounds(total, nw).len() / 2;
+    var seeds: Vec<TcInferState> = Vec::new();
+    var previous: Vec<TcInferState> = Vec::new();
+    var i: i64 = 0;
+    while i < count {
+        seeds.push(TcInferState { names: Vec::new(), types: Vec::new() });
+        previous.push(TcInferState { names: Vec::new(), types: Vec::new() });
+        i = i + 1;
+    }
+    var round: i64 = 0;
+    // A chunk sees only the final signatures of its source-order predecessors,
+    // exactly as the sequential loop does. Prefixes stabilize from left to
+    // right; the extra round verifies that every chunk's local state is stable.
+    while round <= total {
+        match tc_par_round(total, nw, round, seeds) {
+            Option::Some(reports) => {
+                var stable: bool = true;
+                var ri: i64 = 0;
+                while ri < count {
+                    var local: TcInferState = TcInferState { names: reports.get(ri).infer_names, types: reports.get(ri).infer_types };
+                    if !tc_par_infer_same(previous.get(ri), local) {
+                        stable = false;
+                    }
+                    ri = ri + 1;
+                }
+                if stable {
+                    return Option::Some(reports);
+                }
+                previous = Vec::new();
+                seeds = Vec::new();
+                ri = 0;
+                while ri < count {
+                    previous.push(TcInferState { names: reports.get(ri).infer_names, types: reports.get(ri).infer_types });
+                    // This is the next round's seed for chunk ri: no value
+                    // inferred by a later source chunk may flow backwards.
+                    seeds.push(tc_par_infer_prefix(reports, ri));
+                    ri = ri + 1;
+                }
+            }
+            Option::None => {
+                return Option::None;
+            }
+        }
+        round = round + 1;
+    }
+    return Option::None;
+}
+
+fn tc_par_worker(self: &mut TypeChecker, program: Program, units: Vec<TcBodyUnit>) {
+    // A worker always stops its driver after this routine, including a bad
+    // request: without a valid report the parent will use sequential checking.
+    g_tc_parallel_worker_done = true;
+    var start: i64 = tc_par_positive(tc_par_env("FID_TC_BODY_START"), -1);
+    var end: i64 = tc_par_positive(tc_par_env("FID_TC_BODY_END"), -1);
+    var total: i64 = tc_par_positive(tc_par_env("FID_TC_BODY_TOTAL"), -1);
+    var path: str = tc_par_env("FID_TC_BODY_REPORT");
+    if start < 0 || end < start || end > total || total != units.len() || str_len(path) == 0 {
+        return;
+    }
+    match tc_par_read_seed(tc_par_env("FID_TC_BODY_SEED")) {
+        Option::Some(seed) => {
+            tc_par_apply_infer(self, seed);
+        }
+        Option::None => {
+            return;
+        }
+    }
+    var unit_errors: Vec<Vec<str>> = Vec::new();
+    var unit_warnings: Vec<Vec<str>> = Vec::new();
+    var i: i64 = start;
+    while i < end {
+        var ne: i64 = self.errors.len();
+        var nw: i64 = self.warnings.len();
+        tc_check_body_unit(self, program, units.get(i));
+        unit_errors.push(tc_strs_from(self.errors, ne));
+        unit_warnings.push(tc_strs_from(self.warnings, nw));
+        i = i + 1;
+    }
+    var infer: TcInferState = tc_par_local_infer(self, program, units, start, end);
+    var report: TcParReport = tc_par_capture(self, start, end, total, unit_errors, unit_warnings, infer);
+    var _written: bool = tc_par_write_report(path, report);
+}
+
+fn tc_par_append_strs(dst: &mut Vec<str>, src: Vec<str>) {
+    var i: i64 = 0;
+    while i < src.len() {
+        dst.push(src.get(i));
+        i = i + 1;
+    }
+}
+
+fn tc_par_append_i64s(dst: &mut Vec<i64>, src: Vec<i64>) {
+    var i: i64 = 0;
+    while i < src.len() {
+        dst.push(src.get(i));
+        i = i + 1;
+    }
+}
+
+fn tc_par_last_marker(s: str) -> i64 {
+    var found: i64 = -1;
+    var i: i64 = 0;
+    while i + 9 <= str_len(s) {
+        if str_slice(s, i, i + 9) == "#parallel" {
+            found = i;
+        }
+        i = i + 1;
+    }
+    return found;
+}
+
+fn tc_par_mapped(s: str, old_names: Vec<str>, new_names: Vec<str>) -> str {
+    var i: i64 = 0;
+    while i < old_names.len() {
+        if old_names.get(i) == s {
+            return new_names.get(i);
+        }
+        i = i + 1;
+    }
+    return s;
+}
+
+fn tc_par_merge_mapped(dst: &mut Vec<str>, src: Vec<str>, old_names: Vec<str>, new_names: Vec<str>) {
+    var i: i64 = 0;
+    while i < src.len() {
+        dst.push(tc_par_mapped(src.get(i), old_names, new_names));
+        i = i + 1;
+    }
+}
+
+/// Rebuild sequential branch names before replaying any table that can hold
+/// one. Nested branches use the already-remapped outer name.
+fn tc_par_merge_branches(self: &mut TypeChecker, r: TcParReport) {
+    var old_names: Vec<str> = Vec::new();
+    var new_names: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < r.par_names.len() {
+        var old: str = r.par_names.get(i);
+        var at: i64 = tc_par_last_marker(old);
+        var outer: str = "";
+        if at >= 0 {
+            outer = str_slice(old, 0, at);
+        }
+        outer = tc_par_mapped(outer, old_names, new_names);
+        g_tc_par_count = g_tc_par_count + 1;
+        var renamed: str = outer + "#parallel" + int_to_str(g_tc_par_count);
+        old_names.push(old);
+        new_names.push(renamed);
+        g_tc_par_names.push(renamed);
+        g_tc_par_fns.push(r.par_fns.get(i));
+        g_tc_par_calls.push(r.par_calls.get(i));
+        i = i + 1;
+    }
+    tc_par_merge_mapped(&mut self.thread_entries, r.thread_entries, old_names, new_names);
+    tc_par_merge_mapped(&mut self.write_funcs, r.write_funcs, old_names, new_names);
+    tc_par_merge_mapped(&mut self.read_funcs, r.read_funcs, old_names, new_names);
+    tc_par_merge_mapped(&mut self.method_call_callers, r.method_callers, old_names, new_names);
+    tc_par_merge_mapped(&mut g_tc_tl_fns, r.tl_fns, old_names, new_names);
+}
+
+fn tc_par_merge_state(self: &mut TypeChecker, reports: Vec<TcParReport>) {
+    var ri: i64 = 0;
+    while ri < reports.len() {
+        var r: TcParReport = reports.get(ri);
+        var inf: TcInferState = TcInferState { names: r.infer_names, types: r.infer_types };
+        tc_par_apply_infer(self, inf);
+        var i: i64 = 0;
+        while i < r.rt6_fns.len() {
+            rt6_replay(r.rt6_fns.get(i), r.rt6_names.get(i), r.rt6_lines.get(i), r.rt6_depths.get(i), r.rt6_states.get(i), r.rt6_types.get(i), r.rt6_closed.get(i), r.rt6_maps.get(i));
+            i = i + 1;
+        }
+        // Branch-aware lists are replayed after the rename map is built.
+        tc_par_merge_branches(self, r);
+        tc_par_append_strs(&mut self.method_call_owners, r.method_owners);
+        tc_par_append_strs(&mut self.method_call_names, r.method_names);
+        tc_par_append_strs(&mut self.write_globals, r.write_globals);
+        tc_par_append_i64s(&mut self.write_lines, r.write_lines);
+        tc_par_append_strs(&mut self.read_globals, r.read_globals);
+        tc_par_append_i64s(&mut self.read_lines, r.read_lines);
+        tc_par_append_strs(&mut g_tc_task_entries, r.task_entries);
+        tc_par_append_strs(&mut g_tc_dyn_callers, r.dyn_callers);
+        tc_par_append_strs(&mut g_tc_dyn_targets, r.dyn_targets);
+        tc_par_append_strs(&mut g_tc_tl_vars, r.tl_vars);
+        tc_par_append_i64s(&mut g_tc_tl_lines, r.tl_lines);
+        i = 0;
+        while i < r.req_fns.len() {
+            var _added: bool = tc_ce9_add_req(r.req_fns.get(i), r.req_tps.get(i), r.req_fields.get(i), r.req_how.get(i));
+            i = i + 1;
+        }
+        tc_par_append_strs(&mut g_tc_gc_callees, r.gc_callees);
+        tc_par_append_strs(&mut g_tc_gc_callers, r.gc_callers);
+        i = 0;
+        while i < r.gc_caller_tps.len() {
+            g_tc_gc_caller_tps.push(r.gc_caller_tps.get(i));
+            g_tc_gc_names.push(r.gc_names.get(i));
+            g_tc_gc_types.push(r.gc_types.get(i));
+            i = i + 1;
+        }
+        tc_par_append_i64s(&mut g_tc_gc_lines, r.gc_lines);
+        tc_par_append_strs(&mut g_tc_gc_where, r.gc_where);
+        tc_par_append_strs(&mut g_tc_gc_mods, r.gc_mods);
+        ri = ri + 1;
+    }
+}
+
+/// Body diagnostics retain the original free functions -> declaration
+/// initializers -> impls -> trait impls order, independently of completion.
+fn tc_par_merge_messages(self: &mut TypeChecker, reports: Vec<TcParReport>, units: Vec<TcBodyUnit>, free: bool) {
+    var ri: i64 = 0;
+    while ri < reports.len() {
+        var r: TcParReport = reports.get(ri);
+        var j: i64 = 0;
+        while j < r.unit_errors.len() {
+            var u: TcBodyUnit = units.get(r.start + j);
+            if (u.kind == 0) == free {
+                tc_par_append_strs(&mut self.errors, r.unit_errors.get(j));
+                tc_par_append_strs(&mut self.warnings, r.unit_warnings.get(j));
+            }
+            j = j + 1;
+        }
+        ri = ri + 1;
+    }
+}
+
 pub fn TypeChecker_check_bodies(self: &mut TypeChecker, program: Program) {
     // TL2: the errors of this check (placed at their function at the end)
     val tl2_from: i64 = self.errors.len();
@@ -4227,64 +5332,48 @@ pub fn TypeChecker_check_bodies(self: &mut TypeChecker, program: Program) {
         }
         impi = impi + 1;
     }
-    // Check function bodies
-    var fi2: i64 = 0;
-    while fi2 < program.funcs.len() {
-        if !tc_skips(self, "fn:" + program.funcs.get(fi2).name) {
-            TypeChecker_check_func(self, program.funcs.get(fi2));
-        }
-        fi2 = fi2 + 1;
+    // Check function bodies. Declaration initializers stay in the parent and
+    // retain their original position between free functions and methods.
+    var body_units: Vec<TcBodyUnit> = tc_body_units(program);
+    if tc_parallel_worker_active() {
+        tc_par_worker(self, program, body_units);
+        return;
     }
-    // BG117: a const's literal must fit its declared type — the initializer
-    // is folded at use sites and no earlier pass type-checked it.
-    // BG261/BG262: the initializer of a const and of a global has the
-    // declared type, and a literal fits it (TypeChecker_check_decl_init)
-    TypeChecker_check_decl_inits(self, program);
-    // Check impl method bodies
-    var impi2: i64 = 0;
-    while impi2 < program.impls.len() {
-        var imp: ImplDef = program.impls.get(impi2);
-        var saved_tp: Vec<str> = self.current_type_params;
-        var saved_self: OptString = self.current_self_type;
-        if imp.type_params.len() > 0 {
-            self.current_type_params = imp.type_params;
-        }
-        self.current_self_type = OptString::Some(imp.struct_name);
-        var mi: i64 = 0;
-        while mi < imp.methods.len() {
-            if !tc_skips(self, "impl:" + imp.struct_name + ":" + imp.methods.get(mi).name) {
-                // BG368: `self` is the impl's own type
-                TypeChecker_check_self_param(self, imp.struct_name, imp.methods.get(mi));
-                TypeChecker_check_func(self, imp.methods.get(mi));
+    var par_done: bool = false;
+    var par_nw: i64 = tc_par_workers();
+    if par_nw > 1 && body_units.len() > 1 && str_len(g_tc_parallel_source) > 0 && tc_par_command_allowed() {
+        match tc_par_run(body_units.len(), par_nw) {
+            Option::Some(reports) => {
+                // Focused harness only: distinguish a real parallel merge
+                // from a byte-identical sequential fallback.
+                var merge_mark: str = tc_par_env("FID_TC_PAR_TEST_MERGE_MARK");
+                if str_len(merge_mark) > 0 {
+                    var _merge_mark: i64 = p_file_write_vec(merge_mark, Vec::new());
+                }
+                tc_par_merge_state(self, reports);
+                tc_par_merge_messages(self, reports, body_units, true);
+                TypeChecker_check_decl_inits(self, program);
+                tc_par_merge_messages(self, reports, body_units, false);
+                par_done = true;
             }
-            mi = mi + 1;
+            Option::None => {
+            }
         }
-        self.current_type_params = saved_tp;
-        self.current_self_type = saved_self;
-        impi2 = impi2 + 1;
     }
-    // Check trait impl method bodies
-    var tii: i64 = 0;
-    while tii < program.trait_impls.len() {
-        var ti: TraitImpl = program.trait_impls.get(tii);
-        var saved_tp: Vec<str> = self.current_type_params;
-        var saved_self: OptString = self.current_self_type;
-        if ti.type_params.len() > 0 {
-            self.current_type_params = ti.type_params;
-        }
-        self.current_self_type = OptString::Some(ti.type_name);
-        var mi: i64 = 0;
-        while mi < ti.methods.len() {
-            if !tc_skips(self, "trait:" + ti.type_name + ":" + ti.methods.get(mi).name) {
-                // BG368: `self` is the implementing type
-                TypeChecker_check_self_param(self, ti.type_name, ti.methods.get(mi));
-                TypeChecker_check_func(self, ti.methods.get(mi));
+    if !par_done {
+        var bi: i64 = 0;
+        while bi < body_units.len() {
+            if body_units.get(bi).kind != 0 && (bi == 0 || body_units.get(bi - 1).kind == 0) {
+                // BG117/BG261/BG262: const and global initializers, and the
+                // thread-local declaration checks, follow free fn bodies.
+                TypeChecker_check_decl_inits(self, program);
             }
-            mi = mi + 1;
+            tc_check_body_unit(self, program, body_units.get(bi));
+            bi = bi + 1;
         }
-        self.current_type_params = saved_tp;
-        self.current_self_type = saved_self;
-        tii = tii + 1;
+        if body_units.len() == 0 || body_units.get(body_units.len() - 1).kind == 0 {
+            TypeChecker_check_decl_inits(self, program);
+        }
     }
     TypeChecker_ce9_check_calls(self);
     TypeChecker_verify_method_calls(self, program);
@@ -4304,6 +5393,17 @@ pub fn TypeChecker_check_bodies(self: &mut TypeChecker, program: Program) {
     TypeChecker_verify_no_races(self, program);
     // CN79: no thread-local in code a green task runs
     TypeChecker_verify_tl_tasks(self, program);
+    // EV25: declared abilities are checked in the ordinary whole-program
+    // pipeline, after direct and method body effects have been collected.
+    if !self.abilities_checked {
+        self.abilities_checked = true;
+        val ability_errors: Vec<str> = ability_check_program(program);
+        var ai: i64 = 0;
+        while ai < ability_errors.len() {
+            self.errors.push(ability_errors.get(ai));
+            ai = ai + 1;
+        }
+    }
     tc_place_fn_errors(self, tl2_from, program);
 }
 
@@ -4527,23 +5627,24 @@ fn TypeChecker_enum_pos(self: &mut TypeChecker, name: str) -> i64 {
 }
 
 /// FC49: the position after `after` (-1: from the start) of an enum named
-/// `name` in self.enum_variants, or -1: every entry of a name in order, as
-/// the scan `while ei < len { if key == name {..} ei = ei + 1 }` visits them.
-/// Through the chain when the index covers every enum, else that scan.
-/// `after` must be -1 or a position holding `name`.
+/// `name` in self.enum_variants, or -1: every entry of a name in order.
+/// Indexed entries use the same-name chain; only an unindexed suffix is
+/// scanned. In particular a miss never revisits the indexed prefix.
 fn tc_enum_next_ro(self: &TypeChecker, after: i64, name: str) -> i64 {
-    if self.ename_indexed == self.enums.len() && self.ename_next.len() == self.enums.len() {
-        if after < 0 {
-            return HashMap_get(self.ename_index, name) - 1;
-        }
-        // a caller that ends its walk by setting `after` past the last
-        // enum (TypeChecker_enum_is_send) asks for the next one: none
-        if after >= self.ename_next.len() {
-            return -1;
-        }
-        return self.ename_next.get(after);
-    }
     var ei: i64 = after + 1;
+    if after < 0 {
+        val first: i64 = HashMap_get(self.ename_index, name) - 1;
+        if first >= 0 {
+            return first;
+        }
+        ei = self.ename_indexed;
+    } else if after < self.ename_indexed && after < self.ename_next.len() {
+        val next: i64 = self.ename_next.get(after);
+        if next >= 0 {
+            return next;
+        }
+        ei = self.ename_indexed;
+    }
     while ei < self.enum_variants.len() {
         if self.enum_variants.get(ei).key == name {
             return ei;
@@ -4554,15 +5655,15 @@ fn tc_enum_next_ro(self: &TypeChecker, after: i64, name: str) -> i64 {
 }
 
 /// FC49: TypeChecker_enum_pos for a caller that holds the checker read-only
-/// (it cannot bring the index up to date): the index when it covers every
-/// enum, else the scan it replaces. self.enum_variants is in the order of
-/// self.enums (TypeChecker_register_enum pushes both), so a position in one
-/// is the position in the other.
+/// (it cannot bring the index up to date). Indexed entries answer directly;
+/// only registrations since the last fill are scanned. self.enum_variants is
+/// in the order of self.enums, so a position in one is the position in the
+/// other.
 fn tc_enum_pos_ro(self: &TypeChecker, name: str) -> i64 {
-    if self.ename_indexed == self.enums.len() {
+    if HashMap_contains(self.ename_index, name) {
         return HashMap_get(self.ename_index, name) - 1;
     }
-    var ei: i64 = 0;
+    var ei: i64 = self.ename_indexed;
     while ei < self.enum_variants.len() {
         if self.enum_variants.get(ei).key == name {
             return ei;
@@ -4570,6 +5671,40 @@ fn tc_enum_pos_ro(self: &TypeChecker, name: str) -> i64 {
         ei = ei + 1;
     }
     return -1;
+}
+
+/// FC49: resolve a variant written without an enum name. Build the index on
+/// demand, preserving the old scan's rule that a second enum entry carrying
+/// the name makes it ambiguous (repeated variants within one entry do not:
+/// that scan stopped at the first match in each entry).
+fn TypeChecker_unique_variant_enum(self: &mut TypeChecker, variant: str) -> OptString {
+    while self.variant_indexed < self.enum_variants.len() {
+        val ei: i64 = self.variant_indexed;
+        var seen: Vec<str> = Vec::new();
+        val variants: Vec<EnumVariantEntry> = self.enum_variants.get(ei).val;
+        var vi: i64 = 0;
+        while vi < variants.len() {
+            val name: str = variants.get(vi).name;
+            if !tc_str_vec_contains(seen, name) {
+                seen.push(name);
+                if HashMap_contains(self.variant_enum_at, name) {
+                    HashMap_insert(self.variant_ambiguous, name, 1);
+                } else {
+                    HashMap_insert(self.variant_enum_at, name, ei + 1);
+                }
+            }
+            vi = vi + 1;
+        }
+        self.variant_indexed = self.variant_indexed + 1;
+    }
+    if HashMap_contains(self.variant_ambiguous, variant) {
+        return OptString::None;
+    }
+    val at: i64 = HashMap_get(self.variant_enum_at, variant) - 1;
+    if at < 0 || at >= self.enum_variants.len() {
+        return OptString::None;
+    }
+    return OptString::Some(self.enum_variants.get(at).key);
 }
 
 /// FC49: the first entry matching either spelling of an enum name. Looking
@@ -12421,6 +13556,12 @@ pub fn TypeChecker_verify_dp(self: &mut TypeChecker, program: Program) {
         var func: Func = tc_fc43_func_at(program, fc43_ms, fi);
         var is_dp: bool = false;
         var epsilon: f64 = 0.0;
+        var dp_sigma: f64 = 0.0;
+        var dp_rate: f64 = 0.0;
+        var dp_delta: f64 = 0.00001;
+        var dp_sigma_seen: bool = false;
+        var dp_rate_seen: bool = false;
+        var dp_delta_seen: bool = false;
         var ai: i64 = 0;
         while ai < func.annotations.len() {
             var ann: Annotation = func.annotations.get(ai);
@@ -12433,6 +13574,15 @@ pub fn TypeChecker_verify_dp(self: &mut TypeChecker, program: Program) {
                     if str_starts_with(arg, "epsilon=") {
                         var val_str: str = str_slice(arg, 8, str_len(arg));
                         epsilon = dp_parse_float(val_str);
+                    } else if str_starts_with(arg, "sigma=") {
+                        dp_sigma = dp_parse_float(str_slice(arg, 6, str_len(arg)));
+                        dp_sigma_seen = true;
+                    } else if str_starts_with(arg, "sample_rate=") {
+                        dp_rate = dp_parse_float(str_slice(arg, 12, str_len(arg)));
+                        dp_rate_seen = true;
+                    } else if str_starts_with(arg, "delta=") {
+                        dp_delta = dp_parse_float(str_slice(arg, 6, str_len(arg)));
+                        dp_delta_seen = true;
                     }
                     argi = argi + 1;
                 }
@@ -12443,6 +13593,20 @@ pub fn TypeChecker_verify_dp(self: &mut TypeChecker, program: Program) {
             // Validate epsilon is positive
             if epsilon <= 0.0 {
                 self.errors.push("Differential privacy error: function '" + func.name + "' has @dp(epsilon=" + float_to_str(epsilon) + ") — epsilon must be positive\n    Fix: give a positive budget, e.g. `@dp(epsilon=1.0)`.");
+            }
+            if dp_sigma_seen || dp_rate_seen || dp_delta_seen {
+                if !dp_sigma_seen || !dp_rate_seen {
+                    self.errors.push("Differential privacy error: function '" + func.name + "' has an incomplete @dp accountant annotation.\n    Fix: write @dp(epsilon=E, sigma=S, sample_rate=Q, delta=D), with the subsampled Gaussian mechanism's noise multiplier and sampling rate.");
+                }
+                if dp_sigma <= 0.0 {
+                    self.errors.push("Differential privacy error: function '" + func.name + "' has @dp sigma " + float_to_str(dp_sigma) + "; sigma must be positive.\n    Fix: use a positive Gaussian noise multiplier, for example sigma=1.0.");
+                }
+                if dp_rate <= 0.0 || dp_rate > 1.0 {
+                    self.errors.push("Differential privacy error: function '" + func.name + "' has @dp sample_rate " + float_to_str(dp_rate) + "; the rate must be in (0, 1].\n    Fix: choose a sampling rate greater than 0 and no greater than 1.");
+                }
+                if dp_delta <= 0.0 || dp_delta >= 1.0 {
+                    self.errors.push("Differential privacy error: function '" + func.name + "' has @dp delta " + float_to_str(dp_delta) + "; delta must be in (0, 1).\n    Fix: choose a failure probability greater than 0 and less than 1, such as delta=0.00001.");
+                }
             }
             dp_names.push(func.name);
             dp_epsilons.push(epsilon);
@@ -12494,7 +13658,7 @@ pub fn TypeChecker_verify_dp(self: &mut TypeChecker, program: Program) {
 }
 
 // Simple float parser for DP epsilon values (handles N.M format).
-fn dp_parse_float(s: str) -> f64 {
+pub fn dp_parse_float(s: str) -> f64 {
     var result: f64 = 0.0;
     var i: i64 = 0;
     var negative: bool = false;
@@ -14321,6 +15485,20 @@ fn lo_dfs(n: i64, efrom: Vec<i64>, eto: Vec<i64>, color: &mut Vec<i64>, stack: &
 }
 
 pub fn TypeChecker_verify_lock_order(self: &mut TypeChecker, program: Program) {
+    // FC48: this is the one active lock-order analysis. The old IR pass ran
+    // again after lowering and named fields and closure captures differently.
+    // Honour the same switch that used to disable only that second pass.
+    var disabled: bool = false;
+    match env_var("FID_LOCKCHECK") {
+        Option::Some(value) => {
+            disabled = value == "off";
+        }
+        Option::None => {
+        }
+    }
+    if disabled {
+        return;
+    }
     var index: i64 = HashMap_new();
     var i: i64 = 0;
     while i < program.funcs.len() {
@@ -16653,6 +17831,13 @@ var g_tc_in_realtime: bool = false;
 
 fn TypeChecker_check_func_body(self: &mut TypeChecker, func: Func) {
     self.current_func_name = OptString::Some(func.name);
+    // CN48b: local function-value provenance for capability checks. Keep
+    // this separate from the effect scanner's per-scan globals.
+    var saved_cap_fvars: Vec<str> = g_tc_cap_fvars;
+    var saved_cap_finits: Vec<Expr> = g_tc_cap_finits;
+    g_tc_cap_fvars = Vec::new();
+    g_tc_cap_finits = Vec::new();
+    tc_collect_lets(func.body, &mut g_tc_cap_fvars, &mut g_tc_cap_finits);
     // CD8: a `comptime fn` body is comptime code: no I/O
     var saved_ct_depth: i64 = g_tc_comptime_depth;
     if func.is_comptime {
@@ -16983,6 +18168,8 @@ fn TypeChecker_check_func_body(self: &mut TypeChecker, func: Func) {
     self.current_module = saved_module;
     self.current_ret_ty = saved_ret_ty;
     self.current_func_name = OptString::None;
+    g_tc_cap_fvars = saved_cap_fvars;
+    g_tc_cap_finits = saved_cap_finits;
     g_tc_comptime_depth = saved_ct_depth;
     g_tc_linear_base = saved_linear_base;
 }
@@ -17935,7 +19122,7 @@ fn TypeChecker_check_runtime_builtin(self: &mut TypeChecker, callee: str) {
         return;
     }
     if TypeChecker_first_report(self, callee + "()") {
-        self.errors.push("Type error (line " + int_to_str(self.current_line) + "): undefined function '" + callee + "': no runtime has a builtin of that name\n    Fix: check the name, or call the library function that wraps the builtin (`read_file`, `env_var`, ...); a C function is declared with `extern fn`.");
+        self.errors.push(diagnostic_producer("E041", self.current_line, 1, "Type error (line " + int_to_str(self.current_line) + "): undefined function '" + callee + "': no runtime has a builtin of that name\n    Fix: check the name, or call the library function that wraps the builtin (`read_file`, `env_var`, ...); a C function is declared with `extern fn`."));
     }
 }
 
@@ -22943,22 +24130,7 @@ fn TypeChecker_check_cap_bit(self: &mut TypeChecker, key: str, bits: i64, bit: i
     TypeChecker_cap_unverify(self);
 }
 
-/// CN48: a call in strict capability mode needs the capabilities of what
-/// the callee reaches at any depth, not only of the callee's own name.
-/// `key` is the callee as cap_bits_at names it (a bare function name, or
-/// `Type.method` for a method whose receiver type is known).
-fn TypeChecker_check_cap_transitive(self: &mut TypeChecker, key: str) {
-    if !self.strict_caps || self.sandbox_depth > 0 || self.current_module == "core" {
-        return;
-    }
-    if !tc_cap_transitive_on() {
-        return;
-    }
-    if tc_cap_direct_covered(key) {
-        // The hardcoded direct name checks cover these already.
-        return;
-    }
-    var bits: i64 = HashMap_get(self.cap_bits_at, key) | tc_cap_prim_bits(key);
+fn TypeChecker_check_cap_bits(self: &mut TypeChecker, key: str, bits: i64) {
     if bits == 0 {
         return;
     }
@@ -22978,6 +24150,184 @@ fn TypeChecker_check_cap_transitive(self: &mut TypeChecker, key: str) {
     }
     if !direct_crypto {
         TypeChecker_check_cap_bit(self, key, bits, 16);
+    }
+}
+
+/// CN48: a call in strict capability mode needs the capabilities of what
+/// the callee reaches at any depth, not only of its callee's own name.
+/// `key` is the callee as cap_bits_at names it (a bare function name, or
+/// `Type.method` for a method whose receiver type is known).
+fn TypeChecker_check_cap_transitive(self: &mut TypeChecker, key: str) {
+    if !self.strict_caps || self.sandbox_depth > 0 || self.current_module == "core" {
+        return;
+    }
+    if !tc_cap_transitive_on() {
+        return;
+    }
+    if tc_cap_direct_covered(key) {
+        // The hardcoded direct name checks cover these already.
+        return;
+    }
+    var bits: i64 = HashMap_get(self.cap_bits_at, key) | tc_cap_prim_bits(key);
+    TypeChecker_check_cap_bits(self, key, bits);
+}
+
+/// CN48b: the function-typed parameters of the body being checked. As for
+/// effects, calling one adds nothing here; each call of the higher-order
+/// function checks the function value actually passed to it.
+fn TypeChecker_cap_current_ho_param(self: &TypeChecker, name: str) -> bool {
+    match self.current_func_name {
+        OptString::Some(fname) => {
+            return tc_str_vec_contains(TypeChecker_ho_pnames(self, fname), name);
+        }
+        OptString::None => {
+        }
+    }
+    return false;
+}
+
+/// Resolve a local function value through named aliases. The empty string is
+/// the caller's own function parameter (its call sites carry the needs);
+/// None is a closure or a value whose target is not known.
+fn TypeChecker_cap_value_name(self: &TypeChecker, value: Expr, depth: i64) -> OptString {
+    if depth >= 8 {
+        return OptString::None;
+    }
+    match value {
+        Expr::Ident(name) => {
+            if TypeChecker_cap_current_ho_param(self, name) {
+                return OptString::Some("");
+            }
+            var at: i64 = tc_last_index_of(g_tc_cap_fvars, name);
+            if at >= 0 {
+                return TypeChecker_cap_value_name(self, g_tc_cap_finits.get(at), depth + 1);
+            }
+            return OptString::Some(name);
+        }
+        _ => {
+        }
+    }
+    return OptString::None;
+}
+
+/// A named function used as a value needs its direct and transitive bits.
+/// Unlike TypeChecker_check_cap_transitive this cannot leave the direct
+/// builtins to check_expr: the syntactic callee there is the local's name.
+fn TypeChecker_check_cap_named_value(self: &mut TypeChecker, key: str) {
+    var bits: i64 = HashMap_get(self.cap_bits_at, key) | tc_cap_prim_bits(key);
+    if key == "p_os_random_u64" {
+        bits = bits | 16;
+    }
+    TypeChecker_check_cap_bits(self, key, bits);
+    if tc_alloc_cap_builtin(key) {
+        TypeChecker_check_capability(self, "Alloc", key + "()");
+    }
+}
+
+/// The calls a closure body makes, as capability bits. This is the same
+/// over-approximation as the cap graph: an unresolved method name unions
+/// every implementation of that name.
+fn TypeChecker_cap_closure_bits(self: &TypeChecker, body: Vec<Stmt>) -> i64 {
+    var calls: Vec<str> = Vec::new();
+    var saved_dot: bool = g_scan_dot_methods;
+    g_scan_dot_methods = true;
+    scan_stmts_for_calls(body, &mut calls);
+    g_scan_dot_methods = saved_dot;
+    var bits: i64 = 0;
+    var i: i64 = 0;
+    while i < calls.len() {
+        bits = bits | HashMap_get(self.cap_bits_at, calls.get(i)) | tc_cap_prim_bits(calls.get(i));
+        i = i + 1;
+    }
+    return bits;
+}
+
+/// CN48b: the needs of a function value, following the effect rules of
+/// TypeChecker_passed_fn_effects. A named function carries its own bits, a
+/// closure its body's, a forwarded function parameter nothing at this site,
+/// and any other value conservatively needs every transitive capability.
+fn TypeChecker_check_cap_passed(self: &mut TypeChecker, value: Expr, depth: i64) {
+    match TypeChecker_cap_value_name(self, value, depth) {
+        OptString::Some(name) => {
+            if name != "" {
+                TypeChecker_check_cap_named_value(self, name);
+            }
+            return;
+        }
+        OptString::None => {
+        }
+    }
+    match value {
+        Expr::Closure(_, body, _) => {
+            TypeChecker_check_cap_bits(self, "closure", TypeChecker_cap_closure_bits(self, body));
+        }
+        _ => {
+            TypeChecker_check_cap_bits(self, "function value", 31);
+        }
+    }
+}
+
+/// Check the function arguments a higher-order callee invokes. The index
+/// table is the one TypeChecker_register_ho built for effect polymorphism.
+fn TypeChecker_check_cap_fn_args(self: &mut TypeChecker, callee: str, args: Vec<Expr>) {
+    if !self.strict_caps || self.sandbox_depth > 0 || self.current_module == "core" || !tc_cap_transitive_on() {
+        return;
+    }
+    var ho_at: i64 = HashMap_get(self.ho_fn_index, callee);
+    if ho_at == 0 {
+        return;
+    }
+    var hidx: Vec<i64> = self.ho_fn_idx.get(ho_at - 1);
+    var i: i64 = 0;
+    while i < hidx.len() {
+        if hidx.get(i) < args.len() {
+            TypeChecker_check_cap_passed(self, args.get(hidx.get(i)), 0);
+        }
+        i = i + 1;
+    }
+}
+
+/// A call through a local function value. Named aliases retain the target
+/// for both its own needs and its higher-order arguments; closures and
+/// unknown values use TypeChecker_check_cap_passed's conservative rules.
+fn TypeChecker_check_cap_indirect(self: &mut TypeChecker, callee: str, args: Vec<Expr>) {
+    if !self.strict_caps || self.sandbox_depth > 0 || self.current_module == "core" || !tc_cap_transitive_on() {
+        return;
+    }
+    match TypeChecker_lookup(self, callee) {
+        OptType::Some(t) => {
+            match t {
+                Type::Func(_, _) => {
+                }
+                _ => {
+                    return;
+                }
+            }
+        }
+        OptType::None => {
+            return;
+        }
+    }
+    if TypeChecker_cap_current_ho_param(self, callee) {
+        return;
+    }
+    var at: i64 = tc_last_index_of(g_tc_cap_fvars, callee);
+    if at < 0 {
+        TypeChecker_check_cap_bits(self, callee, 31);
+        return;
+    }
+    var init: Expr = g_tc_cap_finits.get(at);
+    match TypeChecker_cap_value_name(self, init, 0) {
+        OptString::Some(name) => {
+            if name == "" {
+                return;
+            }
+            TypeChecker_check_cap_named_value(self, name);
+            TypeChecker_check_cap_fn_args(self, name, args);
+        }
+        OptString::None => {
+            TypeChecker_check_cap_passed(self, init, 0);
+        }
     }
 }
 
@@ -26445,7 +27795,7 @@ fn TypeChecker_check_stmt_inner(self: &mut TypeChecker, stmt: Stmt) {
                         self.errors.push("Type error (line " + int_to_str(line) + "): cannot assign to constant '" + target + "'\n    Fix: declare it with `var` (not `const`/`val`) to assign it, or assign a new local instead.");
                     }
                     if !map_str_type_contains(self.consts, target) && !map_str_type_contains(self.globals, target) {
-                        self.errors.push("Type error: cannot assign to undefined variable '" + target + "'\n    Fix: declare it first: `var " + target + " = ...;`.");
+                        self.errors.push(diagnostic_producer("E040", line, 1, "Type error: cannot assign to undefined variable '" + target + "'\n    Fix: declare it first: `var " + target + " = ...;`."));
                     }
                 }
             }
@@ -26483,7 +27833,7 @@ fn TypeChecker_check_stmt_inner(self: &mut TypeChecker, stmt: Stmt) {
                             }
                         }
                         OptType::None => {
-                            self.errors.push("Type error: cannot index undefined variable '" + array + "'\n    Fix: declare it first: `var " + array + ": Vec<T> = Vec::new();`.");
+                            self.errors.push(diagnostic_producer("E040", ia_line, 1, "Type error: cannot index undefined variable '" + array + "'\n    Fix: declare it first: `var " + array + ": Vec<T> = Vec::new();`."));
                         }
                     }
                 }
@@ -27674,7 +29024,7 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
                 }
             }
             if TypeChecker_first_report(self, name) {
-                self.errors.push("Type error (line " + int_to_str(self.current_line) + "): undefined variable '" + name + "'\n    Hint: declare it before it is used (`val " + name + " = ...;`), or check the spelling.");
+                self.errors.push(diagnostic_producer("E040", self.current_line, 1, "Type error (line " + int_to_str(self.current_line) + "): undefined variable '" + name + "'\n    Hint: declare it before it is used (`val " + name + " = ...;`), or check the spelling."));
             }
             return Type::Never;
         }
@@ -28067,6 +29417,27 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
             if callee == "__timeout_expired" {
                 return Type::Bool;
             }
+            // EV30: inserted by independent_mark after the source verifier;
+            // parser.parse_call_expr rejects the same name written in source.
+            if callee == "__independent_loop_verified_v1" {
+                if args.len() != 2 {
+                    self.errors.push("Type error (line " + int_to_str(self.current_line) + ": the independent-loop proof marker is malformed\n    Fix: write `independent for`; its proof marker is compiler-internal.");
+                    return Type::Never;
+                }
+                match args.get(0) {
+                    Expr::IntLit(version) => {
+                        if version != 1 {
+                            self.errors.push("Type error (line " + int_to_str(self.current_line) + "): unsupported independent-loop proof version\n    Fix: use the current compiler's `independent for` syntax.");
+                            return Type::Never;
+                        }
+                    }
+                    _ => {
+                        self.errors.push("Type error (line " + int_to_str(self.current_line) + "): the independent-loop proof marker is malformed\n    Fix: write `independent for`; its proof marker is compiler-internal.");
+                        return Type::Never;
+                    }
+                }
+                return Type::Void;
+            }
             // BG229: the parser's marker of a txn whose body can abort
             if callee == "__txn_saves" {
                 return Type::Void;
@@ -28174,6 +29545,8 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
             // CN48: the capabilities of what the callee reaches at any
             // depth, not only of its own name
             TypeChecker_check_cap_transitive(self, callee);
+            TypeChecker_check_cap_indirect(self, callee, args);
+            TypeChecker_check_cap_fn_args(self, callee, args);
             // Inside sandbox, what the callee does counts too: an IO builtin
             // (p_file_read, ...) or a function whose inferred effects
             // include IO/Net/Spawn
@@ -28629,7 +30002,7 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
                     }
                     self.errors.push("Type error (line " + int_to_str(self.current_line) + "): function '" + callee + "' is ambiguous: it is defined by more than one imported module (" + mods + ").\n    Fix: say which one: " + fixes + ".");
                 } else {
-                    self.errors.push("Type error (line " + int_to_str(self.current_line) + "): undefined function '" + callee + "'\n    Hint: define it (`fn " + callee + "(...) { ... }`), import the module that has it, or check the spelling.");
+                    self.errors.push(diagnostic_producer("E041", self.current_line, 1, "Type error (line " + int_to_str(self.current_line) + "): undefined function '" + callee + "'\n    Hint: define it (`fn " + callee + "(...) { ... }`), import the module that has it, or check the spelling."));
                 }
             }
             return Type::Never;
@@ -31151,7 +32524,7 @@ pub fn TypeChecker_bare_pattern_is_unit_variant(self: &TypeChecker, match_ty: Ty
 
 // --- resolve_pattern_enum -------------------------------------------------
 
-pub fn TypeChecker_resolve_pattern_enum(self: &TypeChecker, match_ty: Type, enum_name: str, variant: str) -> OptString {
+pub fn TypeChecker_resolve_pattern_enum(self: &mut TypeChecker, match_ty: Type, enum_name: str, variant: str) -> OptString {
     // If enum_name is non-empty, try resolving it directly
     if enum_name != "" {
         var resolved: str = TypeChecker_resolve_struct_name(self, enum_name);
@@ -31187,31 +32560,9 @@ pub fn TypeChecker_resolve_pattern_enum(self: &TypeChecker, match_ty: Type, enum
         OptString::None => {
         }
     }
-    // Last resort: a variant name unique across all enums. This cold path
-    // stays a scan: indexing every variant at registration costs more on the
-    // compiler itself than the rare unqualified lookup saves.
-    var found: OptString = OptString::None;
-    var ei: i64 = 0;
-    while ei < self.enum_variants.len() {
-        var variants: Vec<EnumVariantEntry> = self.enum_variants.get(ei).val;
-        var vi: i64 = 0;
-        while vi < variants.len() {
-            if variants.get(vi).name == variant {
-                match found {
-                    OptString::Some(_) => {
-                        return OptString::None;
-                    }
-                    OptString::None => {
-                        found = OptString::Some(self.enum_variants.get(ei).key);
-                    }
-                }
-                vi = variants.len();
-            }
-            vi = vi + 1;
-        }
-        ei = ei + 1;
-    }
-    return found;
+    // Last resort: a variant name unique across all enums (FC49: indexed on
+    // first use, including when the map was released and must be rebuilt).
+    return TypeChecker_unique_variant_enum(self, variant);
 }
 
 // --- soundness helpers (mirror src/typechecker.rs) -------------------------
@@ -32801,7 +34152,7 @@ fn TypeChecker_check_literal_pattern(self: &mut TypeChecker, match_ty: Type, pat
 
 // --- pattern_binding_types -----------------------------------------------
 
-pub fn TypeChecker_pattern_binding_types(self: &TypeChecker, match_ty: Type, enum_name: str, variant: str, bindings: Vec<Binding>) -> Vec<Type> {
+pub fn TypeChecker_pattern_binding_types(self: &mut TypeChecker, match_ty: Type, enum_name: str, variant: str, bindings: Vec<Binding>) -> Vec<Type> {
     var result: Vec<Type> = Vec::new();
     // A bare `Some(v)` carries enum_name "": resolve it from the scrutinee
     // (or a unique variant) exactly as check_enum_pattern does, else the
@@ -32952,6 +34303,10 @@ fn TypeChecker_tc_is_fn_name(self: &TypeChecker, n: str) -> bool {
 // bound to (tc_let_is_fn_value), for a call through one
 var g_tc_eff_fvars: Vec<str> = Vec::new();
 var g_tc_eff_finits: Vec<Expr> = Vec::new();
+// CN48b: the same provenance while bodies are checked. The effect globals
+// above are reset by every effect scan and cannot carry this information.
+var g_tc_cap_fvars: Vec<str> = Vec::new();
+var g_tc_cap_finits: Vec<Expr> = Vec::new();
 
 fn tc_eff_add(effects: &mut Vec<str>, eff: str) {
     if !str_vec_contains_ref(effects, eff) {

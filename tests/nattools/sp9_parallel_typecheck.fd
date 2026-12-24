@@ -1,0 +1,124 @@
+// SP9/CS5 focused driver. The same executable is re-run by the typechecker's
+// isolated body workers. Run it with FID_TC_PAR_FORCE=1 and FID_PAR=1/2/4;
+// diagnostics and the derived-state queries must be byte-identical.
+module tests::nattools::sp9_parallel_typecheck;
+use core;
+use string;
+use compiler::ast;
+use compiler::token;
+use compiler::lexer;
+use compiler::parser;
+use compiler::typechecker;
+
+fn sp9_print_infer(name: str) {
+    match infer_ret_of(name) {
+        OptType::Some(t) => {
+            print("infer " + name + "=" + type_to_str(t) + "\n");
+        }
+        OptType::None => {
+            print("infer " + name + "=<none>\n");
+        }
+    }
+}
+
+fn sp9_line_of(source: str, needle: str) -> i64 {
+    var at: i64 = str_find(source, needle);
+    if at < 0 {
+        return -1;
+    }
+    var line: i64 = 1;
+    var i: i64 = 0;
+    while i < at {
+        if str_byte_at(source, i) == 10 {
+            line = line + 1;
+        }
+        i = i + 1;
+    }
+    return line;
+}
+
+fn sp9_print_rt6(source: str, fname: str, name: str, needle: str, is_map: bool) {
+    var line: i64 = sp9_line_of(source, needle);
+    if is_map {
+        match rt6_map_at(fname, name, line) {
+            OptType::Some(t) => {
+                print("rt6 " + fname + "." + name + "=" + type_to_str(t) + "\n");
+            }
+            OptType::None => {
+                print("rt6 " + fname + "." + name + "=<none> line=" + int_to_str(line) + "\n");
+            }
+        }
+    } else {
+        match rt6_elem_at(fname, name, line) {
+            OptType::Some(t2) => {
+                print("rt6 " + fname + "." + name + "=" + type_to_str(t2) + "\n");
+            }
+            OptType::None => {
+                print("rt6 " + fname + "." + name + "=<none> line=" + int_to_str(line) + "\n");
+            }
+        }
+    }
+}
+
+fn main() -> i64 {
+    match arg_at(1) {
+        Option::Some(input) => {
+            match read_file(input) {
+                Option::Some(source) => {
+                    var lex: Lexer = Lexer::new(source);
+                    var p: Parser = Parser_new(lex.tokenize());
+                    match p.parse() {
+                        ParseResultProgram::Ok(program) => {
+                            var tc: TypeChecker = TypeChecker::new();
+                            tc_note_program_file(input, "stdlib");
+                            TypeChecker_register_program(&mut tc, program, "main");
+                            TypeChecker_register_trait_impls(&mut tc, program);
+                            TypeChecker_register_generated_decls(&mut tc, program);
+                            TypeChecker_verify_trait_impls(&mut tc, program);
+                            TypeChecker_collect_capabilities(&mut tc, program);
+                            TypeChecker_check_bodies(&mut tc, program);
+                            if tc_parallel_worker_done() {
+                                match env_var("FID_TC_PAR_TEST_WORKER_MARK") {
+                                    Option::Some(mark) => {
+                                        var _mark: i64 = p_file_write_vec(mark + "-" + int_to_str(p_getpid()), Vec::new());
+                                    }
+                                    Option::None => {
+                                    }
+                                }
+                                return 0;
+                            }
+                            var i: i64 = 0;
+                            while i < tc.errors.len() {
+                                print(tc.errors.get(i) + "\n");
+                                i = i + 1;
+                            }
+                            if tc.errors.len() > 0 {
+                                return 1;
+                            }
+                            print("OK\n");
+                            sp9_print_infer("infer_a");
+                            sp9_print_infer("infer_b");
+                            sp9_print_infer("infer_c");
+                            sp9_print_rt6(source, "make_vec", "items", "var items = Vec::new()", false);
+                            sp9_print_rt6(source, "make_map", "table", "var table = HashMap::new()", true);
+                            sp9_print_rt6(source, "Holder_fill", "values", "var values = Vec::new()", false);
+                            return 0;
+                        }
+                        ParseResultProgram::Err(e) => {
+                            print("parse error\n");
+                            return 2;
+                        }
+                    }
+                }
+                Option::None => {
+                    print("could not read " + input + "\n");
+                    return 2;
+                }
+            }
+        }
+        Option::None => {
+        }
+    }
+    print("usage: sp9_parallel_typecheck <file.fd>\n");
+    return 2;
+}
