@@ -49,6 +49,58 @@ pub fn ndim(t: Tensor) -> i64 {
     p_tensor_ndim(t)
 }
 
+// AI60: compiler-inserted checks at a dynamic/shaped boundary. The compiler
+// emits a const-generic array only inside __tensor_shape_dims; the check itself
+// takes an ordinary Vec, so it also works in statement position.
+pub fn __tensor_shape_dims<const N: usize>(expected: [i64; N]) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < N as i64 {
+        out.push(expected[i]);
+        i = i + 1;
+    }
+    return out;
+}
+pub fn __tensor_shape_dim(t: Tensor, axis: i64) -> i64 {
+    val actual: Vec<i64> = shape(t);
+    if axis < 0 || axis >= actual.len() {
+        panic("tensor shape mismatch: dimension " + int_to_str(axis) + " does not exist in a tensor of rank " + int_to_str(actual.len()));
+    }
+    return actual.get(axis);
+}
+
+fn __tensor_shape_text(dims: Vec<i64>) -> str {
+    var out: str = "[";
+    var i: i64 = 0;
+    while i < dims.len() {
+        if i > 0 {
+            out = out + ", ";
+        }
+        out = out + int_to_str(dims.get(i));
+        i = i + 1;
+    }
+    return out + "]";
+}
+
+pub fn __tensor_shape_check(t: Tensor, expected: Vec<i64>, context: str) -> void {
+    val actual: Vec<i64> = shape(t);
+    if actual.len() != expected.len() {
+        panic("tensor shape mismatch at " + context + ": expected " + __tensor_shape_text(expected) + ", got " + __tensor_shape_text(actual) + " (rank differs)");
+    }
+    var i: i64 = 0;
+    while i < expected.len() {
+        if actual.get(i) != expected.get(i) {
+            panic("tensor shape mismatch at " + context + ": expected " + __tensor_shape_text(expected) + ", got " + __tensor_shape_text(actual) + " (dimension " + int_to_str(i) + " differs)");
+        }
+        i = i + 1;
+    }
+}
+
+pub fn __tensor_shape_checked(t: Tensor, expected: Vec<i64>, context: str) -> Tensor {
+    __tensor_shape_check(t, expected, context);
+    return t;
+}
+
 /// Get the total number of elements.
 pub fn size(t: Tensor) -> i64 {
     p_tensor_size(t)

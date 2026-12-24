@@ -1,0 +1,69 @@
+// AI48: a refused request gets a named 429, reservations are released after
+// plain responses, streams and timeouts, and the same server keeps serving.
+use openai_server;
+use tcp_local;
+use http;
+use task;
+
+fn post(c: i64, body: str) -> HttpRequest {
+    http_conn_write(c, "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: " + int_to_str(str_len(body)) + "\r\n\r\n" + body);
+    return http_read_message(c, 10000, false);
+}
+
+fn req(tokens: i64, n: i64, stream: bool) -> str {
+    var s: str = "false";
+    if stream {
+        s = "true";
+    }
+    return "{\"model\":\"fides-stub-chat\",\"messages\":[{\"role\":\"user\",\"content\":\"memory admission\"}],\"max_tokens\":" + int_to_str(tokens) + ",\"n\":" + int_to_str(n) + ",\"stream\":" + s + "}";
+}
+
+fn check(r: &mut i64, name: str, ok: bool) {
+    print(name + "\n");
+    if !ok {
+        *r = *r + 1;
+    }
+}
+
+async fn client(port: i64) -> Future<i64> {
+    var bad: i64 = 0;
+    val c: i64 = http_conn_new(p_co_connect("127.0.0.1", port), 0);
+    val refused: HttpRequest = post(c, req(16, 8, false));
+    check(&mut bad, "refused status", refused.target == "429");
+    check(&mut bad, "refusal named", str_contains(refused.body, "memory_budget_exceeded") && str_contains(refused.body, "bytes remain"));
+    check(&mut bad, "refusal reserved nothing", oai_memory_reserved() == 0);
+    val ok1: HttpRequest = post(c, req(1, 1, false));
+    check(&mut bad, "small request served", ok1.target == "200");
+    check(&mut bad, "plain release", oai_memory_reserved() == 0);
+    val stream: HttpRequest = post(c, req(1, 1, true));
+    check(&mut bad, "stream served", stream.target == "200" && str_contains(stream.body, "[DONE]"));
+    check(&mut bad, "stream release", oai_memory_reserved() == 0);
+    val timeout: HttpRequest = post(c, req(4, 1, false));
+    check(&mut bad, "timeout response", timeout.target == "504" && str_contains(timeout.body, "request_timeout"));
+    check(&mut bad, "timeout release", oai_memory_reserved() == 0);
+    val ok2: HttpRequest = post(c, req(1, 1, false));
+    check(&mut bad, "server still serving", ok2.target == "200" && oai_memory_reserved() == 0);
+    http_conn_close(c);
+    oai_shutdown();
+    return bad;
+}
+
+fn main() -> i64 {
+    var cfg: OaiConfig = oai_config_default();
+    cfg.memory_budget = 4096;
+    cfg.request_timeout_ms = 30;
+    cfg.token_ms = 20;
+    cfg.idle_ms = 2000;
+    val fd: i64 = tcp_listen_local(0);
+    if fd < 0 {
+        return 2;
+    }
+    val server: i64 = oai_serve_tasks(fd, cfg);
+    val bad: i64 = await client(tcp_local_port(fd));
+    task_join_timeout(server, 10000);
+    if bad == 0 {
+        print("PASS openai_memory_server 10 cases\n");
+        return 0;
+    }
+    return 1;
+}

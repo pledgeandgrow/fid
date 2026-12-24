@@ -1,0 +1,105 @@
+// AI61: source-to-source wiring from an annotated DP-SGD step to the RDP
+// accountant in stdlib/dp_sgd.fd. The annotation supplies the mechanism's
+// noise multiplier and sampling rate; each invocation is one accounting step.
+// Legacy @dp(epsilon=E) remains the original effect/composition annotation.
+module compiler::dp_accounting;
+use core;
+use vec;
+use string;
+use compiler::ast;
+use compiler::typechecker;
+
+struct DpAccountingAnn {
+    enabled: bool,
+    sigma: f64,
+    sample_rate: f64,
+    epsilon: f64,
+    delta: f64,
+}
+
+fn dpac_annotation(f: Func) -> DpAccountingAnn {
+    var out: DpAccountingAnn = DpAccountingAnn {
+        enabled: false, sigma: 0.0, sample_rate: 0.0, epsilon: 0.0, delta: 0.00001
+    };
+    var ai: i64 = 0;
+    while ai < f.annotations.len() {
+        val ann: Annotation = f.annotations.get(ai);
+        if ann.name == "dp" {
+            var sigma_seen: bool = false;
+            var rate_seen: bool = false;
+            var i: i64 = 0;
+            while i < ann.args.len() {
+                val arg: str = ann.args.get(i);
+                if str_starts_with(arg, "epsilon=") {
+                    out.epsilon = dp_parse_float(str_slice(arg, 8, str_len(arg)));
+                } else if str_starts_with(arg, "sigma=") {
+                    out.sigma = dp_parse_float(str_slice(arg, 6, str_len(arg)));
+                    sigma_seen = true;
+                } else if str_starts_with(arg, "sample_rate=") {
+                    out.sample_rate = dp_parse_float(str_slice(arg, 12, str_len(arg)));
+                    rate_seen = true;
+                } else if str_starts_with(arg, "delta=") {
+                    out.delta = dp_parse_float(str_slice(arg, 6, str_len(arg)));
+                }
+                i = i + 1;
+            }
+            out.enabled = sigma_seen && rate_seen && out.sigma > 0.0 && out.sample_rate > 0.0 && out.sample_rate <= 1.0 && out.epsilon > 0.0 && out.delta > 0.0 && out.delta < 1.0;
+        }
+        ai = ai + 1;
+    }
+    return out;
+}
+
+fn dpac_func(f: Func) -> Func {
+    var f: Func = f;
+    val ann: DpAccountingAnn = dpac_annotation(f);
+    if !ann.enabled {
+        return f;
+    }
+    var args: Vec<Expr> = Vec::new();
+    args.push(Expr::FloatLit(ann.sigma));
+    args.push(Expr::FloatLit(ann.sample_rate));
+    args.push(Expr::FloatLit(ann.epsilon));
+    args.push(Expr::FloatLit(ann.delta));
+    var body: Vec<Stmt> = Vec::new();
+    body.push(Stmt::Expr(Expr::Call("dp_compiler_step", args), f.line));
+    var i: i64 = 0;
+    while i < f.body.len() {
+        body.push(f.body.get(i));
+        i = i + 1;
+    }
+    f.body = body;
+    return f;
+}
+
+pub fn dp_accounting_transform(program: Program) -> Program {
+    var program: Program = program;
+    var i: i64 = 0;
+    while i < program.funcs.len() {
+        program.funcs.set(i, dpac_func(program.funcs.get(i)));
+        i = i + 1;
+    }
+    i = 0;
+    while i < program.impls.len() {
+        var imp: ImplDef = program.impls.get(i);
+        var j: i64 = 0;
+        while j < imp.methods.len() {
+            imp.methods.set(j, dpac_func(imp.methods.get(j)));
+            j = j + 1;
+        }
+        program.impls.set(i, imp);
+        i = i + 1;
+    }
+    i = 0;
+    while i < program.trait_impls.len() {
+        var timp: TraitImpl = program.trait_impls.get(i);
+        var j2: i64 = 0;
+        while j2 < timp.methods.len() {
+            timp.methods.set(j2, dpac_func(timp.methods.get(j2)));
+            j2 = j2 + 1;
+        }
+        program.trait_impls.set(i, timp);
+        i = i + 1;
+    }
+    return program;
+}

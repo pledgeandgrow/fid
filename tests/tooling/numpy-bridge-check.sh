@@ -86,14 +86,18 @@ if ! "$PY" -c "import numpy" >/dev/null 2>&1; then
     bad "$PY has no numpy (pip install numpy)"
 fi
 
-BACKENDS="ccompile"
-[ $WIN = 1 ] && BACKENDS="ccompile emit"
+if [ -z "${BACKENDS+x}" ]; then
+    BACKENDS="ccompile"
+    [ $WIN = 1 ] && BACKENDS="ccompile emit"
+fi
+TARGET_ARGS=()
+[ $WIN = 1 ] && TARGET_ARGS=(--target x86_64-windows)
 for be in $BACKENDS; do
     exe="$OUT/test_numpy_bridge_$be$EXE"
     if [ $be = emit ]; then
-        "$FID" emit tests/ml/test_numpy_bridge.fd -o "$exe" > "$exe.log" 2>&1
+        "$FID" emit tests/ml/test_numpy_bridge.fd "${TARGET_ARGS[@]}" -o "$exe" > "$exe.log" 2>&1
     else
-        "$FID" ccompile tests/ml/test_numpy_bridge.fd -o "$exe" > "$exe.log" 2>&1
+        "$FID" ccompile tests/ml/test_numpy_bridge.fd "${TARGET_ARGS[@]}" -o "$exe" > "$exe.log" 2>&1
     fi
     if [ $? -ne 0 ] || [ ! -f "$exe" ]; then bad "$be: build failed ($(tail -2 "$exe.log"))"; continue; fi
     if [ $WIN = 1 ]; then

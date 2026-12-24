@@ -370,6 +370,191 @@ pub fn det_math_log(x: f64) -> f64 {
     return math_log(x);
 }
 
+// ─── pow, sin and cos in basic arithmetic ────────────────────────────────
+//
+// The trigonometric kernels are fdlibm's __kernel_sin/__kernel_cos. Range
+// reduction uses a two-word pi/2 and integer quadrant selection, not the C
+// library. This covers the positions and frequencies used by RoPE and
+// sinusoidal embeddings with the same operation order on every backend.
+// Arguments whose quotient by pi/2 does not fit i64 return NaN rather than
+// overflowing a float-to-integer cast.
+
+fn det_nan() -> f64 {
+    return p_f64_from_bits(0x7FF8000000000000);
+}
+
+fn det_sin_kernel(x: f64) -> f64 {
+    val z: f64 = x * x;
+    val v: f64 = z * x;
+    val r: f64 = 8.33333333332248946124e-03 + z * (-1.98412698298579493134e-04 + z * (2.75573137070700676789e-06 + z * (-2.50507602534068634195e-08 + z * 1.58969099521155010221e-10)));
+    return x + v * (-1.66666666666666324348e-01 + z * r);
+}
+
+fn det_cos_kernel(x: f64) -> f64 {
+    val z: f64 = x * x;
+    val r: f64 = 4.16666666666666019037e-02 + z * (-1.38888888888741095749e-03 + z * (2.48015872894767294178e-05 + z * (-2.75573143513906633035e-07 + z * (2.08757232129817482790e-09 + z * -1.13596475577881948265e-11))));
+    return 1.0 - 0.5 * z + z * z * r;
+}
+
+struct DetTrig {
+    q: i64,
+    r: f64,
+}
+
+fn det_trig_reduce(x: f64) -> DetTrig {
+    if x != x || x > 1.0e18 || x < -1.0e18 {
+        return DetTrig { q: 0, r: 0.0 };
+    }
+    var k: i64 = 0;
+    if x >= 0.0 {
+        k = (x * 0.6366197723675814 + 0.5) as i64;
+    } else {
+        k = (x * 0.6366197723675814 - 0.5) as i64;
+    }
+    val kf: f64 = k as f64;
+    // pi/2 = PIO2_HI + PIO2_LO to about 107 bits.
+    val r: f64 = (x - kf * 1.5707963267948966) - kf * 6.123233995736766e-17;
+    var q: i64 = k % 4;
+    if q < 0 {
+        q = q + 4;
+    }
+    return DetTrig { q: q, r: r };
+}
+
+/// sin x without a libm call (NaN outside the supported reduction range).
+pub fn det_sin(x: f64) -> f64 {
+    if x > 1.0e18 || x < -1.0e18 || x != x {
+        return det_nan();
+    }
+    val qr: DetTrig = det_trig_reduce(x);
+    val q: i64 = qr.q;
+    val r: f64 = qr.r;
+    if q == 0 {
+        return det_sin_kernel(r);
+    }
+    if q == 1 {
+        return det_cos_kernel(r);
+    }
+    if q == 2 {
+        return 0.0 - det_sin_kernel(r);
+    }
+    return 0.0 - det_cos_kernel(r);
+}
+
+/// cos x without a libm call (NaN outside the supported reduction range).
+pub fn det_cos(x: f64) -> f64 {
+    if x > 1.0e18 || x < -1.0e18 || x != x {
+        return det_nan();
+    }
+    val qr: DetTrig = det_trig_reduce(x);
+    val q: i64 = qr.q;
+    val r: f64 = qr.r;
+    if q == 0 {
+        return det_cos_kernel(r);
+    }
+    if q == 1 {
+        return 0.0 - det_sin_kernel(r);
+    }
+    if q == 2 {
+        return 0.0 - det_cos_kernel(r);
+    }
+    return det_sin_kernel(r);
+}
+
+fn det_integer_exponent(y: f64) -> i64 {
+    if y > 64.0 || y < -64.0 {
+        return 65;
+    }
+    val i: i64 = y as i64;
+    if i as f64 == y {
+        return i;
+    }
+    return 65;
+}
+
+fn det_is_integral(y: f64) -> bool {
+    val exponent: i64 = (p_f64_to_bits(y) >> 52) & 0x7FF;
+    if exponent == 0x7FF {
+        return false;
+    }
+    // Every finite f64 at or above 2^53 is integral.
+    if y >= 9007199254740992.0 || y <= -9007199254740992.0 {
+        return true;
+    }
+    return (y as i64) as f64 == y;
+}
+
+fn det_pow_integer(x: f64, n0: i64) -> f64 {
+    var n: i64 = n0;
+    var base: f64 = x;
+    if n < 0 {
+        base = 1.0 / x;
+        n = 0 - n;
+    }
+    var acc: f64 = 1.0;
+    while n > 0 {
+        if n % 2 == 1 {
+            acc = acc * base;
+        }
+        base = base * base;
+        n = n / 2;
+    }
+    return acc;
+}
+
+/// x^y without a libm call. Small integral exponents use exponentiation by
+/// squaring (including negative bases); other positive-base exponents use
+/// det_exp(y * det_ln(x)). A negative base with a non-integral exponent is
+/// NaN. This includes the theta^(-2i/d) form used by RoPE.
+pub fn det_pow(x: f64, y: f64) -> f64 {
+    if y == 0.0 || x == 1.0 {
+        return 1.0;
+    }
+    val n: i64 = det_integer_exponent(y);
+    if n != 65 {
+        return det_pow_integer(x, n);
+    }
+    if x < 0.0 {
+        if !det_is_integral(y) {
+            return det_nan();
+        }
+        var sign: f64 = 1.0;
+        // At or above 2^53 every representable integer is even.
+        if y < 9007199254740992.0 && y > -9007199254740992.0 && (y as i64) % 2 != 0 {
+            sign = -1.0;
+        }
+        return sign * det_exp(y * det_ln(0.0 - x));
+    }
+    if x == 0.0 {
+        if y < 0.0 {
+            return p_f64_from_bits(0x7FF0000000000000);
+        }
+        return 0.0;
+    }
+    return det_exp(y * det_ln(x));
+}
+
+pub fn det_math_pow(x: f64, y: f64) -> f64 {
+    if det_on() {
+        return det_pow(x, y);
+    }
+    return math_pow(x, y);
+}
+
+pub fn det_math_sin(x: f64) -> f64 {
+    if det_on() {
+        return det_sin(x);
+    }
+    return math_sin(x);
+}
+
+pub fn det_math_cos(x: f64) -> f64 {
+    if det_on() {
+        return det_cos(x);
+    }
+    return math_cos(x);
+}
+
 // ─── Hashes of outputs ──────────────────────────────────────────────────
 
 /// The bytes of the words of v, each little-endian (8 bytes a word).

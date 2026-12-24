@@ -51,8 +51,11 @@ def build_kernel(fid, tmp):
     if os.environ.get("KERNEL"):
         return os.path.abspath(os.environ["KERNEL"])
     exe = os.path.join(tmp, "fid-jupyter-kernel" + (".exe" if os.name == "nt" else ""))
-    r = subprocess.run([fid, "ccompile", os.path.join(ROOT, "tools", "jupyter_kernel.fd"), "-o", exe],
-                       cwd=ROOT, capture_output=True, text=True, timeout=1800)
+    mode = os.environ.get("BUILD", "ccompile")
+    cmd = [fid, mode, os.path.join(ROOT, "tools", "jupyter_kernel.fd"), "-o", exe]
+    if mode == "emit" and os.name == "nt":
+        cmd += ["--target", "x86_64-windows"]
+    r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=1800)
     if r.returncode != 0 or not os.path.exists(exe):
         print(r.stdout[-3000:])
         print(r.stderr[-3000:])
@@ -191,6 +194,53 @@ def run_raw(conn):
         elif h["msg_type"] == "status" and c.get("execution_state") == "idle":
             break
     check(out.strip() == "42", "output is 42 (got %r)" % out)
+
+    # AI54/AI55: a plot.fd stdout record becomes a real rich display message.
+    rich_code = 'use plot;\nplot_display_svg(plot_debug_combined("kernel", "x", "y"));'
+    mid, frames = sess.msg("execute_request", {"code": rich_code, "silent": False, "store_history": True,
+                                               "user_expressions": {}, "allow_stdin": False})
+    shell.send(frames)
+    header, parent, content = sess.parse(shell.recv())
+    check(header["msg_type"] == "execute_reply" and content.get("status") == "ok", "rich display execute_reply ok")
+    rich = ""
+    while True:
+        h, p, c = sess.parse(iopub.recv())
+        if p.get("msg_id") != mid:
+            continue
+        if h["msg_type"] == "display_data":
+            rich = c["data"].get("image/svg+xml", "")
+        elif h["msg_type"] == "error":
+            print("\n".join(c.get("traceback", [])))
+        elif h["msg_type"] == "status" and c.get("execution_state") == "idle":
+            break
+    check(rich.startswith("<svg") and "kernel" in rich, "plot.fd renders as image/svg+xml display_data")
+
+    # Function definitions persist without replaying earlier cell bodies.
+    mid, frames = sess.msg("execute_request", {"code": "fn kept_answer() -> i64 { 40 + 2; }\nkept_answer()",
+                                               "silent": False, "store_history": True,
+                                               "user_expressions": {}, "allow_stdin": False})
+    shell.send(frames)
+    header, parent, content = sess.parse(shell.recv())
+    check(content.get("status") == "ok", "definition cell execute_reply ok")
+    while True:
+        h, p, c = sess.parse(iopub.recv())
+        if p.get("msg_id") == mid and h["msg_type"] == "status" and c.get("execution_state") == "idle":
+            break
+    mid, frames = sess.msg("execute_request", {"code": "kept_answer()", "silent": False, "store_history": True,
+                                               "user_expressions": {}, "allow_stdin": False})
+    shell.send(frames)
+    header, parent, content = sess.parse(shell.recv())
+    check(content.get("status") == "ok", "kept definition execute_reply ok")
+    kept = ""
+    while True:
+        h, p, c = sess.parse(iopub.recv())
+        if p.get("msg_id") != mid:
+            continue
+        if h["msg_type"] == "execute_result":
+            kept += c["data"].get("text/plain", "")
+        elif h["msg_type"] == "status" and c.get("execution_state") == "idle":
+            break
+    check(kept.strip() == "42", "definition persists across cells")
 
     mid, frames = sess.msg("shutdown_request", {"restart": False})
     control.send(frames)

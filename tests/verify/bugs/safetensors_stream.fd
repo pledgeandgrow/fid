@@ -1,0 +1,119 @@
+// Streaming safetensors writes the same canonical bytes as StWriter without
+// retaining the model's tensors. The largest tensor crosses several write
+// chunks, and a zero-element tensor and metadata are included.
+// Expected: PASS
+//@ backends: run,ccompile,emit,nat
+
+use fs;
+use safetensors;
+
+fn shape(n: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    out.push(n);
+    return out;
+}
+
+fn values(n: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        out.push(((i % 101) - 50) as f64 * 0.25);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn put_named(w: &mut StWriter, name: str) -> bool {
+    if name == "z" {
+        return st_put_f64(w, name, shape(9000), values(9000));
+    }
+    if name == "a" {
+        return st_put_f64(w, name, shape(3), values(3));
+    }
+    return st_put_f64(w, name, shape(0), values(0));
+}
+
+fn announce_named(w: &mut StWriter, name: str) -> bool {
+    if name == "z" {
+        return st_announce(w, name, "F64", shape(9000));
+    }
+    if name == "a" {
+        return st_announce(w, name, "F64", shape(3));
+    }
+    return st_announce(w, name, "F64", shape(0));
+}
+
+fn stream_named(w: &mut StWriter, path: str, name: str) -> bool {
+    if name == "z" {
+        return st_stream_put_f64(w, path, name, values(9000));
+    }
+    if name == "a" {
+        return st_stream_put_f64(w, path, name, values(3));
+    }
+    return st_stream_put_f64(w, path, name, values(0));
+}
+
+fn same(a: &Vec<i64>, b: &Vec<i64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if a.get(i) != b.get(i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn main() -> i64 {
+    var buffered: StWriter = st_writer();
+    var streamed: StWriter = st_writer();
+    var names: Vec<str> = Vec::new();
+    names.push("z");
+    names.push("a");
+    names.push("m");
+    var i: i64 = 0;
+    while i < names.len() {
+        if !put_named(&mut buffered, names.get(i)) || !announce_named(&mut streamed, names.get(i)) {
+            println("FAIL announce");
+            return 1;
+        }
+        i = i + 1;
+    }
+    st_put_meta(&mut buffered, "purpose", "stream equivalence");
+    st_put_meta(&mut streamed, "purpose", "stream equivalence");
+    val path: str = "build/test_safetensors_stream.tmp";
+    if !st_stream_begin(&mut streamed, path) {
+        println("FAIL begin " + streamed.err);
+        return 1;
+    }
+    while !st_stream_done(&streamed) {
+        val name: str = st_stream_next_name(&streamed);
+        if !stream_named(&mut streamed, path, name) {
+            println("FAIL write " + name + " " + streamed.err);
+            fs_delete(path);
+            return 1;
+        }
+    }
+    if !st_stream_finish(&mut streamed) {
+        println("FAIL finish " + streamed.err);
+        fs_delete(path);
+        return 1;
+    }
+    val expected: Vec<i64> = st_bytes(&buffered);
+    val actual: Vec<i64> = fs_read_bytes(path);
+    fs_delete(path);
+    if expected.len() == 0 || !same(&actual, &expected) {
+        println("FAIL bytes " + int_to_str(actual.len()) + " != " + int_to_str(expected.len()));
+        return 1;
+    }
+    val parsed: StFile = st_parse(actual);
+    if parsed.err != "" || st_tensor(actual, parsed, "z").shape.get(0) != 9000 {
+        println("FAIL parse " + parsed.err);
+        return 1;
+    }
+    println("PASS");
+    return 0;
+}

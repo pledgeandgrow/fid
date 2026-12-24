@@ -39,10 +39,11 @@
 // TFLite reference resolver (BUILTIN_REF) runs is settled by the oracle
 // (tests/ml/oracle/gen_tflite.py records both).
 //
-// Limits: one subgraph is run (the first); one input and one output are
-// fed and read (tfl_run); shapes are the model's static shapes; uint8,
-// int16 and float16 tensors, sparse tensors, custom operators and other
-// builtin operators are errors that name what was found. Malformed input
+// Limits: one subgraph is run (the first); tfl_run feeds one input and
+// returns the first output, while tfl_run_many handles every model input and
+// output. Shapes are the model's static shapes; uint8, int16 and float16
+// tensors, sparse tensors, custom operators and other builtin operators are
+// errors that name what was found. Malformed input
 // never panics: every FlatBuffer read is bounds-checked and the model has
 // ok == false and `err`.
 //
@@ -1984,57 +1985,35 @@ fn tfl_out_err(msg: str) -> TflOut {
     };
 }
 
-/// Runs the model on one input: `input_f` for a float32 input tensor,
-/// `input_q` for an integer one (int8 values in -128..127). The values are
-/// in row-major order of the input's shape.
-pub fn tfl_run(m: &TflModel, input_f: Vec<f64>, input_q: Vec<i64>) -> TflOut {
-    if !m.ok {
-        return tfl_out_err(m.err);
-    }
-    if m.inputs.len() != 1 || m.outputs.len() < 1 {
-        return tfl_out_err("tflite: " + int_to_str(m.inputs.len()) + " inputs; tfl_run feeds one");
-    }
-    var vals: Vec<TflVal> = Vec::new();
-    var i: i64 = 0;
-    while i < m.tensors.len() {
-        vals.push(tfl_none());
-        i = i + 1;
-    }
-    val ti: i64 = m.inputs.get(0);
-    val tin: TflTensor = m.tensors.get(ti);
-    val want: i64 = tfl_numel(&tin.shape);
-    if tin.ttype == TFL_FLOAT32 {
-        if input_f.len() != want {
-            return tfl_out_err("tflite: input " + tfl_shape_text(&tin.shape) + " takes " + int_to_str(want) + " floats, got " + int_to_str(input_f.len()));
-        }
-        tfl_put_f(&mut vals, ti, input_f);
-    } else if tin.ttype == TFL_INT8 {
-        if input_q.len() != want {
-            return tfl_out_err("tflite: input " + tfl_shape_text(&tin.shape) + " takes " + int_to_str(want) + " int8 values, got " + int_to_str(input_q.len()));
-        }
-        var k: i64 = 0;
-        while k < input_q.len() {
-            if input_q.get(k) < -128 || input_q.get(k) > 127 {
-                return tfl_out_err("tflite: input value " + int_to_str(input_q.get(k)) + " is not an int8");
-            }
-            k = k + 1;
-        }
-        tfl_put_q(&mut vals, ti, input_q);
-    } else {
-        return tfl_out_err("tflite: input type " + tfl_type_name(tin.ttype) + " not supported");
-    }
-    var j: i64 = 0;
-    while j < m.ops.len() {
-        val op: TflOp = m.ops.get(j);
-        val e: str = tfl_exec(m, &op, &mut vals);
-        if str_len(e) > 0 {
-            return tfl_out_err("tflite: operator " + int_to_str(j) + " (" + tfl_op_name(op.code) + "): " + e);
-        }
-        j = j + 1;
-    }
-    val oi: i64 = m.outputs.get(0);
+/// One model input for tfl_run_many. Set `f` for a float32 tensor or `q`
+/// for an int8 tensor; the other vector stays empty.
+pub struct TflInput {
+    pub f: Vec<f64>,
+    pub q: Vec<i64>,
+}
+
+pub fn tfl_input_f64(values: Vec<f64>) -> TflInput {
+    return TflInput { f: values, q: Vec::new() };
+}
+
+pub fn tfl_input_i64(values: Vec<i64>) -> TflInput {
+    return TflInput { f: Vec::new(), q: values };
+}
+
+/// All outputs of a model, in the subgraph's output order.
+pub struct TflOutputs {
+    pub ok: bool,
+    pub err: str,
+    pub values: Vec<TflOut>,
+}
+
+fn tfl_outputs_err(msg: str) -> TflOutputs {
+    return TflOutputs { ok: false, err: msg, values: Vec::new() };
+}
+
+fn tfl_output_value(m: &TflModel, vals: &Vec<TflVal>, oi: i64) -> TflOut {
     val tout: TflTensor = m.tensors.get(oi);
-    val v: TflVal = tfl_get(m, &vals, oi);
+    val v: TflVal = tfl_get(m, vals, oi);
     if !v.ready {
         return tfl_out_err("tflite: the output has no value");
     }
@@ -2046,14 +2025,103 @@ pub fn tfl_run(m: &TflModel, input_f: Vec<f64>, input_q: Vec<i64>) -> TflOut {
     val s: f64 = tfl_scale(&tout);
     val zp: i64 = tfl_zp(&tout);
     var f: Vec<f64> = Vec::new();
-    var k2: i64 = 0;
-    while k2 < v.q.len() {
-        f.push(((v.q.get(k2) - zp) as f64) * s);
-        k2 = k2 + 1;
+    var k: i64 = 0;
+    while k < v.q.len() {
+        f.push(((v.q.get(k) - zp) as f64) * s);
+        k = k + 1;
     }
     return TflOut {
         ok: true, err: "", shape: tout.shape, ttype: tout.ttype, f: f, q: v.q
     };
+}
+
+fn tfl_feed_input(m: &TflModel, vals: &mut Vec<TflVal>, input_index: i64, input: &TflInput) -> str {
+    val ti: i64 = m.inputs.get(input_index);
+    val tin: TflTensor = m.tensors.get(ti);
+    val want: i64 = tfl_numel(&tin.shape);
+    if tin.ttype == TFL_FLOAT32 {
+        if input.f.len() != want {
+            return "tflite: input " + tfl_shape_text(&tin.shape) + " takes " + int_to_str(want) + " floats, got " + int_to_str(input.f.len());
+        }
+        tfl_put_f(vals, ti, input.f.clone());
+    } else if tin.ttype == TFL_INT8 {
+        if input.q.len() != want {
+            return "tflite: input " + tfl_shape_text(&tin.shape) + " takes " + int_to_str(want) + " int8 values, got " + int_to_str(input.q.len());
+        }
+        var k: i64 = 0;
+        while k < input.q.len() {
+            if input.q.get(k) < -128 || input.q.get(k) > 127 {
+                return "tflite: input value " + int_to_str(input.q.get(k)) + " is not an int8";
+            }
+            k = k + 1;
+        }
+        tfl_put_q(vals, ti, input.q.clone());
+    } else {
+        return "tflite: input type " + tfl_type_name(tin.ttype) + " not supported";
+    }
+    return "";
+}
+
+/// Run every operator and return every subgraph output. Inputs are in the
+/// model's input order and may mix float32 and int8 tensors.
+pub fn tfl_run_many(m: &TflModel, inputs: &Vec<TflInput>) -> TflOutputs {
+    if !m.ok {
+        return tfl_outputs_err(m.err);
+    }
+    if inputs.len() != m.inputs.len() || m.outputs.len() < 1 {
+        return tfl_outputs_err("tflite: model takes " + int_to_str(m.inputs.len()) + " inputs, got " + int_to_str(inputs.len()));
+    }
+    var vals: Vec<TflVal> = Vec::new();
+    var i: i64 = 0;
+    while i < m.tensors.len() {
+        vals.push(tfl_none());
+        i = i + 1;
+    }
+    i = 0;
+    while i < inputs.len() {
+        val feed_err: str = tfl_feed_input(m, &mut vals, i, &inputs.get(i));
+        if str_len(feed_err) > 0 {
+            return tfl_outputs_err(feed_err);
+        }
+        i = i + 1;
+    }
+    var j: i64 = 0;
+    while j < m.ops.len() {
+        val op: TflOp = m.ops.get(j);
+        val e: str = tfl_exec(m, &op, &mut vals);
+        if str_len(e) > 0 {
+            return tfl_outputs_err("tflite: operator " + int_to_str(j) + " (" + tfl_op_name(op.code) + "): " + e);
+        }
+        j = j + 1;
+    }
+    var out: TflOutputs = TflOutputs { ok: true, err: "", values: Vec::new() };
+    j = 0;
+    while j < m.outputs.len() {
+        val value: TflOut = tfl_output_value(m, &vals, m.outputs.get(j));
+        if !value.ok {
+            return tfl_outputs_err(value.err);
+        }
+        out.values.push(value);
+        j = j + 1;
+    }
+    return out;
+}
+
+/// Runs the model on one input: `input_f` for a float32 input tensor,
+/// `input_q` for an integer one (int8 values in -128..127). The values are
+/// in row-major order of the input's shape. Use tfl_run_many for multiple
+/// inputs or outputs.
+pub fn tfl_run(m: &TflModel, input_f: Vec<f64>, input_q: Vec<i64>) -> TflOut {
+    if m.ok && (m.inputs.len() != 1 || m.outputs.len() < 1) {
+        return tfl_out_err("tflite: " + int_to_str(m.inputs.len()) + " inputs; tfl_run feeds one");
+    }
+    var inputs: Vec<TflInput> = Vec::new();
+    inputs.push(TflInput { f: input_f, q: input_q });
+    val all: TflOutputs = tfl_run_many(m, &inputs);
+    if !all.ok {
+        return tfl_out_err(all.err);
+    }
+    return all.values.get(0);
 }
 
 /// tfl_run with a float32 input.

@@ -1300,6 +1300,425 @@ fn shck_has_shape_ann(anns: Vec<Annotation>) -> bool {
     return false;
 }
 
+// -------------------------------------------------------------------------
+// Runtime boundary guards
+// -------------------------------------------------------------------------
+// The static checker above deliberately treats a plain Tensor as dynamic.
+// Before type checking, this source-to-source pass wraps shaped declarations,
+// assignments and results in the tensor module's checked identity and puts a
+// check at every shaped parameter's entry. A symbolic dimension is read from
+// the first parameter that binds it, so a later argument must have the same
+// run-time size. Known-to-known mismatches are still rejected statically;
+// these checks cover the boundary that static erasure cannot.
+
+struct ShapeGuardCtx {
+    const_names: Vec<str>,
+    const_vals: Vec<i64>,
+    sym_names: Vec<str>,
+    sym_tensors: Vec<str>,
+    sym_axes: Vec<i64>,
+    local_names: Vec<str>,
+    local_shapes: Vec<Shp>,
+}
+
+struct ShapeGuardExpected {
+    ok: bool,
+    dims: Vec<Expr>,
+}
+
+fn sg_const(c: &ShapeGuardCtx, name: str) -> i64 {
+    var i: i64 = 0;
+    while i < c.const_names.len() {
+        if c.const_names.get(i) == name {
+            return c.const_vals.get(i);
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn sg_has_const(c: &ShapeGuardCtx, name: str) -> bool {
+    var i: i64 = 0;
+    while i < c.const_names.len() {
+        if c.const_names.get(i) == name {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn sg_dim_expr(c: &mut ShapeGuardCtx, d: ShapeDim, tensor: str, axis: i64) -> ShapeGuardExpected {
+    var out: Vec<Expr> = Vec::new();
+    match d {
+        ShapeDim::Known(n) => {
+            out.push(Expr::IntLit(n));
+            return ShapeGuardExpected { ok: true, dims: out };
+        }
+        ShapeDim::Symbolic(s) => {
+            if sg_has_const(c, s) {
+                out.push(Expr::IntLit(sg_const(c, s)));
+                return ShapeGuardExpected { ok: true, dims: out };
+            }
+            var i: i64 = 0;
+            while i < c.sym_names.len() {
+                if c.sym_names.get(i) == s {
+                    var args: Vec<Expr> = Vec::new();
+                    args.push(Expr::Ident(c.sym_tensors.get(i)));
+                    args.push(Expr::IntLit(c.sym_axes.get(i)));
+                    out.push(Expr::Call("__tensor_shape_dim", args));
+                    return ShapeGuardExpected { ok: true, dims: out };
+                }
+                i = i + 1;
+            }
+            if str_len(tensor) == 0 {
+                return ShapeGuardExpected { ok: false, dims: out };
+            }
+            c.sym_names.push(s);
+            c.sym_tensors.push(tensor);
+            c.sym_axes.push(axis);
+            var first: Vec<Expr> = Vec::new();
+            first.push(Expr::Ident(tensor));
+            first.push(Expr::IntLit(axis));
+            out.push(Expr::Call("__tensor_shape_dim", first));
+            return ShapeGuardExpected { ok: true, dims: out };
+        }
+    }
+    return ShapeGuardExpected { ok: false, dims: out };
+}
+
+fn sg_expected(c: &mut ShapeGuardCtx, shape: Shp, tensor: str) -> ShapeGuardExpected {
+    if !shape.known {
+        return ShapeGuardExpected { ok: false, dims: Vec::new() };
+    }
+    var out: Vec<Expr> = Vec::new();
+    var i: i64 = 0;
+    while i < shape.dims.len() {
+        val d: ShapeGuardExpected = sg_dim_expr(c, shape.dims.get(i), tensor, i);
+        if !d.ok || d.dims.len() != 1 {
+            return ShapeGuardExpected { ok: false, dims: Vec::new() };
+        }
+        out.push(d.dims.get(0));
+        i = i + 1;
+    }
+    return ShapeGuardExpected { ok: true, dims: out };
+}
+
+fn sg_context(fname: str, what: str, line: i64) -> str {
+    return fname + ": " + what + " (line " + int_to_str(line) + ")";
+}
+
+fn sg_checked(c: &mut ShapeGuardCtx, value: Expr, shape: Shp, tensor: str, context: str) -> Expr {
+    val expected: ShapeGuardExpected = sg_expected(c, shape, tensor);
+    if !expected.ok {
+        return value;
+    }
+    var args: Vec<Expr> = Vec::new();
+    args.push(value);
+    var shape_args: Vec<Expr> = Vec::new();
+    shape_args.push(Expr::ArrayLit(Box::new(Type::I64), expected.dims));
+    args.push(Expr::Call("__tensor_shape_dims", shape_args));
+    args.push(Expr::StringLit(context));
+    return Expr::Call("__tensor_shape_checked", args);
+}
+
+fn sg_type_shape(c: &ShapeGuardCtx, t: Type) -> Shp {
+    match t {
+        Type::ShapedTensor(_, dims) => {
+            var out: Vec<ShapeDim> = Vec::new();
+            var i: i64 = 0;
+            while i < dims.len() {
+                match dims.get(i) {
+                    ShapeDim::Known(n) => {
+                        out.push(ShapeDim::Known(n));
+                    }
+                    ShapeDim::Symbolic(s) => {
+                        if sg_has_const(c, s) {
+                            out.push(ShapeDim::Known(sg_const(c, s)));
+                        } else {
+                            out.push(ShapeDim::Symbolic(s));
+                        }
+                    }
+                }
+                i = i + 1;
+            }
+            return shp_of(out);
+        }
+        _ => {
+        }
+    }
+    return shp_none();
+}
+
+fn sg_local(c: &ShapeGuardCtx, name: str) -> Shp {
+    var i: i64 = c.local_names.len();
+    while i > 0 {
+        i = i - 1;
+        if c.local_names.get(i) == name {
+            return c.local_shapes.get(i);
+        }
+    }
+    return shp_none();
+}
+
+fn sg_bind(c: &mut ShapeGuardCtx, name: str, shape: Shp) {
+    c.local_names.push(name);
+    c.local_shapes.push(shape);
+}
+
+fn sg_leave(c: &mut ShapeGuardCtx, mark: i64) {
+    while c.local_names.len() > mark {
+        c.local_names.pop();
+        c.local_shapes.pop();
+    }
+}
+
+fn sg_opt_type(c: &ShapeGuardCtx, t: OptType) -> Shp {
+    match t {
+        OptType::Some(ty) => {
+            return sg_type_shape(c, ty);
+        }
+        OptType::None => {
+        }
+    }
+    return shp_none();
+}
+
+fn sg_opt_block(c: &mut ShapeGuardCtx, b: OptStmts, ret: Shp, fname: str) -> OptStmts {
+    match b {
+        OptStmts::Some(stmts) => {
+            return OptStmts::Some(sg_block(c, stmts, ret, fname));
+        }
+        OptStmts::None => {
+        }
+    }
+    return OptStmts::None;
+}
+
+fn sg_arms(c: &mut ShapeGuardCtx, arms: Vec<MatchArm>, ret: Shp, fname: str) -> Vec<MatchArm> {
+    var out: Vec<MatchArm> = Vec::new();
+    var i: i64 = 0;
+    while i < arms.len() {
+        var arm: MatchArm = arms.get(i);
+        arm.body = sg_block(c, arm.body, ret, fname);
+        out.push(arm);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn sg_stmt(c: &mut ShapeGuardCtx, s: Stmt, ret: Shp, fname: str) -> Stmt {
+    match s {
+        Stmt::Let(name, ty, init, mutable, persistent, anns, line) => {
+            val declared: Shp = sg_opt_type(c, ty);
+            var value: Expr = init;
+            if declared.known {
+                value = sg_checked(c, value, declared, "", sg_context(fname, "declaration `" + name + "`", line));
+            }
+            sg_bind(c, name, declared);
+            return Stmt::Let(name, ty, value, mutable, persistent, anns, line);
+        }
+        Stmt::LetTuple(names, init, line, mutable) => {
+            var i: i64 = 0;
+            while i < names.len() {
+                sg_bind(c, names.get(i), shp_none());
+                i = i + 1;
+            }
+            return Stmt::LetTuple(names, init, line, mutable);
+        }
+        Stmt::LetUninit(name, ty, anns, line) => {
+            val declared: Shp = sg_type_shape(c, ty);
+            sg_bind(c, name, declared);
+            return Stmt::LetUninit(name, ty, anns, line);
+        }
+        Stmt::Assign(name, op, value, line) => {
+            var v: Expr = value;
+            match op {
+                AssignOp::Assign => {
+                    val target: Shp = sg_local(c, name);
+                    if target.known {
+                        v = sg_checked(c, v, target, "", sg_context(fname, "assignment `" + name + "`", line));
+                    }
+                }
+                _ => {
+                }
+            }
+            return Stmt::Assign(name, op, v, line);
+        }
+        Stmt::Return(value, line) => {
+            match value {
+                OptBoxExpr::Some(v) => {
+                    if ret.known {
+                        val checked: Expr = sg_checked(c, box_expr_unbox(v), ret, "", sg_context(fname, "result", line));
+                        return Stmt::Return(OptBoxExpr::Some(box_expr_new(checked)), line);
+                    }
+                }
+                OptBoxExpr::None => {
+                }
+            }
+            return Stmt::Return(value, line);
+        }
+        Stmt::If(cond, then_b, else_b, line) => {
+            return Stmt::If(cond, sg_block(c, then_b, ret, fname), sg_opt_block(c, else_b, ret, fname), line);
+        }
+        Stmt::While(cond, body, line) => {
+            return Stmt::While(cond, sg_block(c, body, ret, fname), line);
+        }
+        Stmt::For(name, iter, body, line) => {
+            var mark: i64 = c.local_names.len();
+            sg_bind(c, name, shp_none());
+            val rewritten: Vec<Stmt> = sg_block(c, body, ret, fname);
+            sg_leave(c, mark);
+            return Stmt::For(name, iter, rewritten, line);
+        }
+        Stmt::Loop(body, line) => {
+            return Stmt::Loop(sg_block(c, body, ret, fname), line);
+        }
+        Stmt::Defer(body, line) => {
+            return Stmt::Defer(sg_block(c, body, ret, fname), line);
+        }
+        Stmt::Match(value, arms, line) => {
+            return Stmt::Match(value, sg_arms(c, arms, ret, fname), line);
+        }
+        Stmt::RegionBlock(name, a, b, d, e, body, line) => {
+            return Stmt::RegionBlock(name, a, b, d, e, sg_block(c, body, ret, fname), line);
+        }
+        Stmt::Sandbox(body, line) => {
+            return Stmt::Sandbox(sg_block(c, body, ret, fname), line);
+        }
+        Stmt::Unsafe(body, line) => {
+            return Stmt::Unsafe(sg_block(c, body, ret, fname), line);
+        }
+        Stmt::Txn(body, line) => {
+            return Stmt::Txn(sg_block(c, body, ret, fname), line);
+        }
+        Stmt::GradBlock(name, body, line) => {
+            return Stmt::GradBlock(name, sg_block(c, body, ret, fname), line);
+        }
+        Stmt::SpawnScope(body, line) => {
+            return Stmt::SpawnScope(sg_block(c, body, ret, fname), line);
+        }
+        _ => {
+        }
+    }
+    return s;
+}
+
+fn sg_block(c: &mut ShapeGuardCtx, body: Vec<Stmt>, ret: Shp, fname: str) -> Vec<Stmt> {
+    var out: Vec<Stmt> = Vec::new();
+    var mark: i64 = c.local_names.len();
+    var i: i64 = 0;
+    while i < body.len() {
+        var stmt: Stmt = body.get(i);
+        if i == body.len() - 1 && ret.known {
+            match stmt {
+                Stmt::Expr(value, line) => {
+                    val checked: Expr = sg_checked(c, value, ret, "", sg_context(fname, "result", line));
+                    out.push(Stmt::Expr(checked, line));
+                    i = i + 1;
+                    continue;
+                }
+                _ => {
+                }
+            }
+        }
+        out.push(sg_stmt(c, stmt, ret, fname));
+        i = i + 1;
+    }
+    sg_leave(c, mark);
+    return out;
+}
+
+fn sg_func(c: &mut ShapeGuardCtx, f: Func) -> Func {
+    var f: Func = f;
+    c.sym_names = Vec::new();
+    c.sym_tensors = Vec::new();
+    c.sym_axes = Vec::new();
+    c.local_names = Vec::new();
+    c.local_shapes = Vec::new();
+    val ret: Shp = sg_type_shape(c, f.ret_ty);
+    var prefix: Vec<Stmt> = Vec::new();
+    var i: i64 = 0;
+    while i < f.params.len() {
+        val p: Param = f.params.get(i);
+        val shape: Shp = sg_type_shape(c, p.ty);
+        sg_bind(c, p.name, shape);
+        if shape.known {
+            val expected: ShapeGuardExpected = sg_expected(c, shape, p.name);
+            if expected.ok {
+                var args: Vec<Expr> = Vec::new();
+                args.push(Expr::Ident(p.name));
+                var shape_args: Vec<Expr> = Vec::new();
+                shape_args.push(Expr::ArrayLit(Box::new(Type::I64), expected.dims));
+                args.push(Expr::Call("__tensor_shape_dims", shape_args));
+                args.push(Expr::StringLit(sg_context(f.name, "parameter `" + p.name + "`", f.line)));
+                prefix.push(Stmt::Expr(Expr::Call("__tensor_shape_check", args), f.line));
+            }
+        }
+        i = i + 1;
+    }
+    var rewritten: Vec<Stmt> = sg_block(c, f.body, ret, f.name);
+    var body: Vec<Stmt> = Vec::new();
+    i = 0;
+    while i < prefix.len() {
+        body.push(prefix.get(i));
+        i = i + 1;
+    }
+    i = 0;
+    while i < rewritten.len() {
+        body.push(rewritten.get(i));
+        i = i + 1;
+    }
+    f.body = body;
+    return f;
+}
+
+pub fn shape_insert_guards(program: &mut Program) {
+    var c: ShapeGuardCtx = ShapeGuardCtx {
+        const_names: Vec::new(), const_vals: Vec::new(), sym_names: Vec::new(), sym_tensors: Vec::new(), sym_axes: Vec::new(), local_names: Vec::new(), local_shapes: Vec::new()
+    };
+    var i: i64 = 0;
+    while i < program.consts.len() {
+        val cd: ConstDef = program.consts.get(i);
+        match cd.expr {
+            Expr::IntLit(v) => {
+                c.const_names.push(cd.name);
+                c.const_vals.push(v);
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < program.funcs.len() {
+        program.funcs.set(i, sg_func(&mut c, program.funcs.get(i)));
+        i = i + 1;
+    }
+    i = 0;
+    while i < program.impls.len() {
+        var imp: ImplDef = program.impls.get(i);
+        var j: i64 = 0;
+        while j < imp.methods.len() {
+            imp.methods.set(j, sg_func(&mut c, imp.methods.get(j)));
+            j = j + 1;
+        }
+        program.impls.set(i, imp);
+        i = i + 1;
+    }
+    i = 0;
+    while i < program.trait_impls.len() {
+        var imp2: TraitImpl = program.trait_impls.get(i);
+        var j2: i64 = 0;
+        while j2 < imp2.methods.len() {
+            imp2.methods.set(j2, sg_func(&mut c, imp2.methods.get(j2)));
+            j2 = j2 + 1;
+        }
+        program.trait_impls.set(i, imp2);
+        i = i + 1;
+    }
+}
+
 pub fn shape_check(program: Program) -> Vec<str> {
     // (a module parsed in an earlier build sets no flag: its signatures say)
     var wanted: bool = parser_saw_shaped();

@@ -1,0 +1,45 @@
+// Current-source differential-privacy accountant validation.
+// Expected output: dp accountant diagnostics: PASS
+// expect-error: @dp sigma 0; sigma must be positive
+// expect-error: @dp sample_rate 0; the rate must be in (0, 1]
+// expect-error: @dp delta 0; delta must be in (0, 1)
+use core;
+use compiler::lexer;
+use compiler::token;
+use compiler::ast;
+use compiler::parser;
+use compiler::typechecker;
+
+fn main() -> i64 {
+    val source: str = "@dp(epsilon=1.0, sigma=0.0, sample_rate=0.0, delta=0.0)\nfn private_step() { }\n";
+    var lex: Lexer = Lexer::new(source);
+    var tokens: Vec<Token> = lex.tokenize();
+    if lex.errors.len() != 0 { p_panic("accountant test did not lex"); }
+    var parser: Parser = Parser::new(tokens);
+    match parser.parse() {
+        ParseResultProgram::Err(e) => { p_panic(e); }
+        ParseResultProgram::Ok(program) => {
+            var checker: TypeChecker = TypeChecker::new();
+            checker.check(program);
+            expect_error(checker.errors, "@dp sigma 0; sigma must be positive");
+            expect_error(checker.errors, "@dp sample_rate 0; the rate must be in (0, 1]");
+            expect_error(checker.errors, "@dp delta 0; delta must be in (0, 1)");
+        }
+    }
+    println("dp accountant diagnostics: PASS");
+    return 0;
+}
+
+fn expect_error(errors: Vec<str>, expected: str) {
+    var i: i64 = 0;
+    while i < errors.len() {
+        if str_contains(errors.get(i), expected) { return; }
+        i = i + 1;
+    }
+    i = 0;
+    while i < errors.len() {
+        println(errors.get(i));
+        i = i + 1;
+    }
+    p_panic("missing accountant diagnostic: " + expected);
+}

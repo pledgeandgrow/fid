@@ -109,6 +109,13 @@ add, sub, mul, div and sqrt on the three backends, in f32 and in f64.
       excising them means retargeting the ~90 call sites on the builtin
       Tensor API, a change too broad to land blind while other sessions
       edit the tree; and the interpreter's thin simulation.
+      Dec 24, later partial: `tensorcore.fd` adds an incremental legacy ABI
+      bridge (`tc_from_builtin`, `tc_to_builtin`, and add/sub/mul/matmul/
+      softmax entry points). It copies at the legacy Tensor boundary while
+      preserving zero-copy views inside tensorcore.
+      `tests/ml/test_tensorcore_bridge.fd` passes 9 interpreted cases with
+      release/fid.exe. No `p_tensor_*` body was excised and the interpreter's
+      simulation is unchanged; the full done-when remains open.
 
 - [~] AI3. One type parameter: `Tensor<f32>` and `Tensor<f64>` (M).
       f32 is what the engine runs on; f64 stays for science and for the
@@ -129,6 +136,12 @@ add, sub, mul, div and sqrt on the three backends, in f32 and in f64.
       type parameter (`x: T + y: T` does not typecheck) � constructors
       take the tag (`tc_zeros_dt(shape, TC_F32)`), ops dispatch on it.
       Left: the 27 functions and infer.fd's kernels on both types.
+      Dec 24, later partial: `infer.fd` now has binary32 AXPY, scaling,
+      matvec, RMSNorm and stable softmax kernels. Reductions accumulate f32
+      in source index order; no reassociation is requested.
+      `tests/ml/test_infer_f32.fd` passes 16 interpreted cases with
+      release/fid.exe. The legacy 27-function API, all-kernel f32 coverage
+      and the three-backend gate remain open.
 
 - [~] AI8. Integer and quantized tensors (M).
       i8, i16, i32, i64, u8 and bool tensors; `q8` symmetric and
@@ -146,6 +159,11 @@ add, sub, mul, div and sqrt on the three backends, in f32 and in f64.
       max|x|/7, codes in [-8, 7] � the GGUF block is AI27's to match).
       Left: `e ~> q8` syntax, the reference byte layout, and GGUF's exact
       block order when AI27 lands.
+      Dec 24, later partial: `stdlib/quant_ext.fd` now implements raw-q
+      ReLU/ReLU6, requantized NCHW convolution with zero points, max pooling
+      and biased linear instead of returning placeholder tensors.
+      `tests/ml/test_quant_ext.fd` passes 61 exact interpreted cases. Packed
+      byte storage, saturating-cast syntax and compiled-backend gates remain.
 
 - [~] AI12. The same bits on every path (M).
       Every reduction (sum, dot, matmul, softmax, a norm) returns the same
@@ -298,7 +316,7 @@ PyTorch, and the GEMM is within 2 times OpenBLAS.
       machine; `par_map`, `par_for_each`, `par_reduce`, `par_sum` and
       `par_dot` are as before (they take Vecs and closures).
 
-- [ ] AI19. `@simd` on f32 loops (M).
+- [~] AI19. `@simd` on f32 loops (M).
       The vectorizer of the machine layer (`@simd`, checked operations,
       TG11) learns f32 loads and stores, reductions in a fixed order and
       strided loads; an explicit `@simd(fast)` asks for reassociation and
@@ -315,6 +333,12 @@ PyTorch, and the GEMM is within 2 times OpenBLAS.
       vectorizer's part of compiler/nat_ir.fd was being changed by
       another session that day (`--nat` failed the MIR verifier on a
       vector register), so the work was left for a quiet tree.
+      Dec 24, later partial: the new f32 AXPY and scaling loops carry
+      `@simd`; f32 matvec, RMSNorm and softmax exist but their ordered
+      reductions deliberately remain unmarked. The 16-case interpreted
+      arithmetic test passes. No FID_NAT_DUMP vector-instruction inspection,
+      compiled-backend bit comparison or speed scoreboard run is claimed;
+      ordered vector reductions and strided loads remain for another pass.
 
 - [~] AI20. Fused kernels (M).
       Bias and activation, RMS norm, layer norm, softmax and gelu, each in
@@ -395,6 +419,11 @@ PyTorch, and the GEMM is within 2 times OpenBLAS.
       emit, a blocked/SIMD GEMM, adapters to Tensor/TcTensor, and the
       images/second of a ResNet-18-shaped block on the scoreboard; then
       [x].
+      Dec 24, later partial: `quant_ext.fd` adds real q8 NCHW/OIHW
+      convolution (stride, padding, dilation and zero points) and
+      shape-preserving NCHW max pooling over raw q values. Exact fixtures in
+      `test_quant_ext.fd` pass 61 interpreted cases; this does not cover the
+      floating-point layout/SIMD/performance gates above.
 
 - [~] AI23. Quantized matmul (L).
       q8 by q8 into i32 (`vpmaddubsw` and `vpmaddwd` on x86, `sdot` on
@@ -426,6 +455,11 @@ PyTorch, and the GEMM is within 2 times OpenBLAS.
       vpmaddwd, vpdpbusd, sdot) in nat_enc.fd/pe_ir_enc.fd with
       CPU-feature dispatch; wiring into llm.fd's GGUF path; the timing
       against llama.cpp's Q8_0/Q4_0 matmul (the 2x target); then [x].
+      Dec 24, later partial: `quant_ext.fd` now performs actual requantized
+      q8 convolution and linear `x @ w^T + b` for vector and batched inputs,
+      with accumulator-scale bias. `test_quant_ext.fd` passes 61 interpreted
+      cases. The block-packed q8/q4 matmul kernels and their SIMD and timing
+      requirements are unchanged and remain open.
 
 - [~] AI24. Weights in one arena, read once (M).
       `region weights { … }`: every parameter of a model in one arena,
@@ -526,6 +560,16 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       the done-when: it asks ten PUBLIC models — four are public pinned
       (the three MNIST, the BERT) — and a CIFAR CNN among them.
 
+      Dec 24, later partial: the legacy `stdlib/onnx_import.fd` compatibility
+      layer now delegates protobuf decoding to `onnx.fd` and implements model,
+      graph, node, attribute, shape, opset, metadata and tensor conversion in
+      both directions. It decodes typed/raw floating-point, integer, bool,
+      f16 and bf16 tensors, retains external-data references, loads external
+      bytes through the robust reader and assigns stable graph-wide value IDs.
+      A real save/load test with exact tensors and raw bytes passes 43
+      interpreted cases. Graph-valued attributes and dropped doc/denotation
+      fields are not claimed; the ten-public-model compiled gate is unchanged.
+
 - [~] AI30. ONNX to Fides source (L).
       A converter (`fid onnx2fd`) that writes a Fides model with the
       `layer` and `model` sugar and its weights in safetensors, so that
@@ -624,12 +668,22 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       With TensorFlow installed the generator also builds MNIST- and
       CIFAR-shaped Keras models, converts them to float and full int8,
       and records the interpreter's outputs for both softmax kernels.
-      Not supported: uint8, int16 and float16 tensors, custom ops, more
-      than one input, sparsity. Still needed: a TensorFlow run (pinned
+      Not supported: uint8, int16 and float16 tensors, custom ops and
+      sparsity. Still needed: a TensorFlow run (pinned
       trained MNIST/CIFAR-10 models with --train), checking which int8
       SOFTMAX kernel the reference resolver uses and that the
       LOGISTIC/TANH tables match bit for bit, ccompile and emit; then
       [x].
+      Dec 24, later partial: `TflInput`, `TflOutputs` and `tfl_run_many`
+      handle every model input and output in subgraph order; the old
+      single-input API refuses multi-input models. The standard-library-only
+      `tests/ml/oracle/gen_tflite_multi.py` writes deterministic f32 and int8
+      two-input/two-output ADD fixtures without NumPy or flatbuffers.
+      `tests/ml/test_tflite_multi.fd` passes 52 cases on both run and native
+      Windows emit, checking values, shapes, output order, wrong count/type,
+      int8 range errors and single-API refusal. The original test still
+      passes 14 interpreted cases. These expected values are hand-computed,
+      not a TensorFlow oracle; trained MNIST/CIFAR and ccompile remain open.
 
 ## D. The inference engine (AI37–AI49)
 
@@ -660,6 +714,11 @@ OpenAI-compatible API.
       (i, i + d/2) for every model, where llama-architecture files need
       (2i, 2i + 1); stories260K's perplexity is 95.7 with it and 6.56
       without.
+      Dec 24, later partial: the separate `quant_ext.fd` q8 operator library
+      now has real activation, convolution, pooling and linear computations,
+      verified by 61 exact interpreted fixtures. This is not an end-to-end
+      GGUF inference change: the 0.5B wikitext perplexity and speed gates
+      remain entirely unmeasured.
 
 - [~] AI43. Speculative decoding (L).
       A small draft model proposes k tokens and the target verifies them
@@ -967,6 +1026,16 @@ OpenAI-compatible API.
       quantized matmul is the performance half, still open); a real
       llama.cpp-family GGUF (a Llama/Mistral Q4_K_M as users actually
       have them) has not been loaded yet, only the f32 toy conversion.
+      Dec 24, later partial: safetensors Qwen3 and Phi-3 now map onto the
+      decoder instead of being refused. Qwen3 loads per-head q/k RMSNorm gains
+      into the arena and applies them before RoPE in prefill, KV and batched
+      paths. Phi-3 splits fused QKV weights and optional biases into the same
+      three transposed arena tensors. Non-null `rope_scaling` and partial
+      rotary factors are refused from config before weights. Independent
+      NumPy float32 full-logit oracles pass `PASS llm_qwen3 1681 cases` and
+      `PASS llm_phi3 1126 cases`; existing Llama prefill also passes 1691.
+      Gemma2/3 and GPT-2 remain explicitly refused, ONNX loading remains
+      absent, and no real pinned Qwen3/Phi-3 checkpoint was available.
 
 ## E. The Python bridge and the tools (AI50–AI59)
 
@@ -1114,6 +1183,12 @@ get the result without a copy.
       the loop as one task); the ten-cell notebook in JupyterLab and
       `jupyter kernelspec list` showing fides; variables across cells,
       streaming output, and `cancel scope;` for interrupts; then [x].
+      Dec 24, later partial: the harness now supports `BUILD=emit` and the
+      explicit Windows native target. `BUILD=emit ZMTP=1` passes the raw
+      ZMTP integration: signed kernel_info, heartbeat, execute result 42,
+      SVG display_data, function definitions across cells and clean shutdown.
+      This does not prove variable persistence, streaming, JupyterLab or
+      interrupt acceptance; those clauses and the kernelspec check remain.
 
 - [~] AI55. Plots without Python (S-M).
       `stdlib/plot.fd`: line, scatter, bar, histogram, heatmap (an
@@ -1136,6 +1211,12 @@ get the result without a copy.
 
       Open clauses Nov 29: rendering in the kernel (AI54) and the loss curves of AI86 in docs — both dependencies are themselves open.
       Dec 7: the AI86 curves/numbers are in docs (docs/perf/ml-training-mnist.md); kernel rendering still waits on AI54.
+      Dec 24, later partial: `plot_display_svg`, `plot_display_png` and
+      `plot_display_html` emit the kernel's `@@fid-display` protocol.
+      `tests/ml/test_plot.fd` passes 123 interpreted cases, and the native
+      raw-ZMTP kernel run observes SVG `display_data`. PNG/HTML helper
+      emission is implemented but only SVG rich display was exercised end
+      to end in this pass; the full six-plot JupyterLab gate remains open.
 
 - [~] AI57. `fid profile` for operations (M).
       The time, the calls and the peak memory of each operation of a model
@@ -1294,13 +1375,21 @@ weights.
       deterministic pow/sin/cos, EMIT=1 runs, the same hashes on Linux
       and macOS in CI, and the done-when's 10 prompts x 3 models; then
       [x].
-      Dec 24, partial: FIDES_DETERMINISTIC now disables external BLAS in
-      blas_init and names that fallback; llm's SwiGLU and both attention
-      softmax paths use det_math_exp. The focused
-      tests/ml/test_deterministic_paths.fd covers the BLAS wiring and passes
-      2 cases under `fid run`. RoPE pow/sin/cos, sampling's exp/log wiring
-      and recorded-hash update, the compiler flag, cross-platform hashes and
-      the 10 x 3 model gate remain open; no completion is claimed.
+      Dec 24, partial: FIDES_DETERMINISTIC disables external BLAS in
+      blas_init and names that fallback. `determinism.fd` now supplies
+      fixed-arithmetic exp/log/pow/sin/cos (sin/cos use fdlibm-style kernels
+      and two-word pi/2 reduction; inputs outside the supported |x| <= 1e18
+      reduction range return NaN). Sampling softmax/log-softmax/beam length
+      penalty, transformer sinusoidal positions, LLM RoPE and prefill
+      SwiGLU/attention exp use these paths; cached decoding uses det_math_exp.
+      `fid run --deterministic` is wired in main.fd and cli.fd to set the
+      environment for the interpreted program, but the current release
+      executable predates that flag so its end-to-end invocation is untested.
+      `tests/ml/test_deterministic_paths.fd` passes 13 interpreted cases, and
+      `FIDES_DETERMINISTIC=1 fid run tests/determinism/sampler_mlp.fd`
+      reproduces the recorded sampler_mlp sha256, so no hash update is needed.
+      Compiled runs, cross-platform hashes and the 10 prompts x 3 models gate
+      remain open; no completion is claimed.
 
 ## G. Autograd and training (AI66–AI77)
 
@@ -1342,6 +1431,17 @@ trained in Fides, and a run that resumes bit for bit.
       reference.md §5.6 (the grad/backward row), and wiring the rules
       into the runtime tape in interp.fd and codegen_c.fd (still nine
       primitives); then [x].
+      Dec 24, later partial: the separate `stdlib/autograd.fd` library was
+      repaired from nonfunctional stubs: real forward edges and seeded-loss
+      backward now cover add/sub/mul/matmul/ReLU/sum/div/pow, flat tensor
+      helpers are shape-aware, gradients remain observable through copied Var
+      handles, SGD reads current gradients, and Adam keeps bias-corrected
+      first/second moments. `backward_var(loss)` avoids the reserved keyword.
+      `tests/ml/test_autograd_library.fd` passes 37 interpreted cases,
+      including hand-computed graph gradients, finite-difference power and an
+      Adam step. `stdlib/train.fd` is restored to the borrowed Trainable API
+      and `test_train.fd` passes 560 cases. The compiler runtime tapes and
+      100-point compiled finite-difference gate above are still not wired/run.
 
 - [~] AI67. Training on several processes and machines (M-L).
       Data-parallel training: a rank per process or per machine; the
@@ -1367,6 +1467,17 @@ trained in Fides, and a run that resumes bit for bit.
       the accuracy of one process with four times the batch; the gradient
       of the first step equals the one-process gradient of the joined
       batch within 1e-6, and so does the loss curve.
+      Dec 24, later partial: `stdlib/dp_tcp.fd` adds bounded DPT1 frames,
+      checked little-endian f64 bucket decoding, loopback connection setup,
+      send/receive, ring sum and bucketed gradient averaging.
+      `tests/ml/test_dp_tcp_wire.fd` passes 19 cases, including malformed
+      frames and explicit refusal of worlds above two. Native Windows emit
+      passes two ranks averaging 103 gradients in 17-value buckets. Three-
+      and four-rank startup did not pass: a successor connect completed but
+      the receiving rank's accept stayed blocked under both accept APIs, so
+      larger worlds now return an error instead of hanging. This is not
+      cross-machine or four-rank TCP proof; overlap and the CNN gate also
+      remain. The separate existing four-process collective test is unchanged.
 
 - [~] AI68. Autograd at compile time (L).
       `grad(x) { … backward(loss); }` is rewritten by the compiler
@@ -1661,6 +1772,14 @@ kernels written in Fides.
       end-to-end pass. spirv-val and ptxas are not on PATH. thread_id
       remains blocked in lower.fd and the PTX float remainder remains
       open.
+      Dec 24, later partial: `ptx_farith` now lowers BinOp::Mod to PTX
+      `rem.rn` for f32 and f64, and the obsolete untranslated-remainder
+      diagnostics are removed. `tests/tooling/gpu_ptx_float_rem_unit.fd`
+      imports the current generator and passes manual-IR checks for both
+      opcodes with zero untranslated instructions; `fid check compiler/gpu.fd`
+      and both existing CFG unit regressions also pass. No compiler rebuild,
+      ptxas/JIT execution or spirv-val run is claimed. thread_id lowering is
+      unchanged, so the overall goal stays partial.
 
 - [ ] AI88. Running a kernel: Vulkan (L).
       `kern.launch([n], args)`: an instance, a device with a compute queue,

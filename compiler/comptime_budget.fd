@@ -1,0 +1,54 @@
+// OM201: deterministic logical-memory accounting for comptime evaluation.
+// This is a budget over evaluator/AST bytes, not a claim about allocator RSS.
+module compiler::comptime_budget;
+use core;
+
+var g_ctb_limit: i64 = 0;
+var g_ctb_used: i64 = 0;
+
+pub fn ctb_reset() {
+    g_ctb_used = 0;
+}
+
+/// Explicit configuration for drivers and focused tests; nonpositive limits
+/// leave the current/default limit unchanged.
+pub fn ctb_set_limit(limit: i64) {
+    if limit > 0 {
+        g_ctb_limit = limit;
+    }
+}
+
+pub fn ctb_used() -> i64 {
+    return g_ctb_used;
+}
+
+pub fn ctb_limit() -> i64 {
+    if g_ctb_limit == 0 {
+        g_ctb_limit = 268435456;
+        var me: str = p_getenv("FID_CT_MEMORY");
+        if str_len(me) > 0 {
+            var requested: i64 = str_parse_int(me);
+            if requested > 0 {
+                g_ctb_limit = requested;
+            }
+        }
+    }
+    return g_ctb_limit;
+}
+
+pub fn ctb_charge(bytes: i64) -> bool {
+    var limit: i64 = ctb_limit();
+    if bytes < 0 || bytes > limit || g_ctb_used > limit - bytes {
+        return false;
+    }
+    g_ctb_used = g_ctb_used + bytes;
+    return true;
+}
+
+pub fn ctb_sequence_charge(base: i64, count: i64, stride: i64) -> bool {
+    if base < 0 || stride <= 0 || count < 0
+            || count > (9223372036854775807 - base) / stride {
+        return false;
+    }
+    return ctb_charge(base + count * stride);
+}

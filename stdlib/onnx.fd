@@ -729,25 +729,38 @@ pub fn onnx_tensor_bytes(m: &OnnxModel, t: &OnnxTensor) -> Vec<i64> {
     var out: Vec<i64> = Vec::new();
     if t.external {
         val path: str = fs_join(m.dir, t.location);
-        val all: Vec<i64> = fs_read_bytes(path);
+        val file_size: i64 = fs_file_size(path);
         var off: i64 = 0;
         if t.ext_offset > 0 {
             off = t.ext_offset;
         }
-        var n: i64 = all.len() - off;
+        var n: i64 = file_size - off;
         if t.ext_length >= 0 {
             n = t.ext_length;
         }
-        if off < 0 || n < 0 || off + n > all.len() {
+        if file_size < 0 || off < 0 || n < 0 || off + n > file_size {
             return out;
         }
-        out = Vec::filled(n, 0);
-        var i: i64 = 0;
-        while i < n {
-            out.set(i, all.get(off + i));
-            i = i + 1;
+        match File::open(path) {
+            Option::Some(fh) => {
+                var f: File = fh;
+                if !f.seek(off) {
+                    return out;
+                }
+                // Read only this tensor's range. Reading the whole external
+                // file for every initializer exhausts the interpreter's
+                // memory on ordinary models such as ResNet-18.
+                out = f.read(n);
+                f.close();
+                if out.len() != n {
+                    return Vec::new();
+                }
+                return out;
+            }
+            Option::None => {
+                return out;
+            }
         }
-        return out;
     }
     if t.raw_len < 0 {
         return out;
@@ -853,18 +866,65 @@ pub fn onnx_tensor_words(m: &OnnxModel, ti: i64) -> Vec<i64> {
     if size == 0 {
         return out;
     }
-    if t.external || t.raw_len >= 0 {
+    var step: i64 = size;
+    if dt == ONNX_COMPLEX64 || dt == ONNX_COMPLEX128 {
+        step = size / 2;
+    }
+    var sub: i64 = dt;
+    if dt == ONNX_COMPLEX64 {
+        sub = ONNX_FLOAT;
+    } else if dt == ONNX_COMPLEX128 {
+        sub = ONNX_DOUBLE;
+    }
+    if t.external {
+        val path: str = fs_join(m.dir, t.location);
+        val file_size: i64 = fs_file_size(path);
+        var off: i64 = 0;
+        if t.ext_offset > 0 {
+            off = t.ext_offset;
+        }
+        var n: i64 = file_size - off;
+        if t.ext_length >= 0 {
+            n = t.ext_length;
+        }
+        if file_size < 0 || off < 0 || n < 0 || off + n > file_size {
+            return Vec::new();
+        }
+        match File::open(path) {
+            Option::Some(fh) => {
+                var f: File = fh;
+                if !f.seek(off) {
+                    return Vec::new();
+                }
+                var left: i64 = n;
+                while left >= step {
+                    var want: i64 = 65536;
+                    if want > left {
+                        want = left;
+                    }
+                    want = want - (want % step);
+                    val b: Vec<i64> = f.read(want);
+                    if b.len() != want {
+                        f.close();
+                        return Vec::new();
+                    }
+                    var o: i64 = 0;
+                    while o + step <= b.len() {
+                        out.push(ox_raw_word(sub, &b, o));
+                        o = o + step;
+                    }
+                    left = left - want;
+                }
+                f.close();
+                return out;
+            }
+            Option::None => {
+                return Vec::new();
+            }
+        }
+    }
+    if t.raw_len >= 0 {
         val b: Vec<i64> = onnx_tensor_bytes(m, &t);
-        var step: i64 = size;
-        if dt == ONNX_COMPLEX64 || dt == ONNX_COMPLEX128 {
-            step = size / 2;
-        }
-        var sub: i64 = dt;
-        if dt == ONNX_COMPLEX64 {
-            sub = ONNX_FLOAT;
-        } else if dt == ONNX_COMPLEX128 {
-            sub = ONNX_DOUBLE;
-        }
         var o: i64 = 0;
         while o + step <= b.len() {
             out.push(ox_raw_word(sub, &b, o));

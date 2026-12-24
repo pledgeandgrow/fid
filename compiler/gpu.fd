@@ -1569,8 +1569,7 @@ fn gpu_cfg_plain(g: &mut GpuCfg) {
 //
 // Not translated (counted in `skipped`, an error since FC126 unless
 // --allow-untranslated, then their results are 0): calls `fid gpu` could
-// not inline, memory other than slots and buffers, prints, dyn values,
-// a float remainder in PTX.
+// not inline, memory other than slots and buffers, prints, dyn values.
 
 pub struct SpirVCodeGen {
     // The finished module (generate_spirv's result)
@@ -2884,7 +2883,7 @@ pub fn opcode_name(opcode: i64) -> str {
 // `target_N`, which no label defined; `ret_val` and registers past r31 were
 // undeclared, `return;` is not PTX). Not translated (a comment, counted,
 // reported on stderr; the result register is 0): calls, other memory,
-// prints, dyn values, a float remainder.
+// prints, dyn values.
 
 pub struct PtxCodeGen {
     pub output: str,
@@ -3205,8 +3204,8 @@ fn ptx_arith(op: BinOp) -> str {
     return "";
 }
 
-/// AI87: the PTX float arithmetic of a BinOp, without its type ("" if
-/// none: PTX has no float remainder).
+/// AI87: the PTX float arithmetic of a BinOp, without its type ("" if none).
+/// PTX rem.rn has the round-to-nearest floating-remainder semantics.
 fn ptx_farith(op: BinOp) -> str {
     if binop_eq(op, BinOp::Add) {
         return "add.rn";
@@ -3219,6 +3218,9 @@ fn ptx_farith(op: BinOp) -> str {
     }
     if binop_eq(op, BinOp::Div) {
         return "div.rn";
+    }
+    if binop_eq(op, BinOp::Mod) {
+        return "rem.rn";
     }
     return "";
 }
@@ -3250,7 +3252,7 @@ fn ptx_gen_binop(self: &mut PtxCodeGen, id: i64, op: BinOp, a: i64, b: i64, ty: 
             ptx_line(self, fo + "." + ptx_ty(k) + " " + fd + ", " + fa + ", " + fb + ";");
             ptx_finish(self, id, fd, k);
         } else {
-            ptx_skip(self, "float remainder", id, true);
+            ptx_skip(self, "float operation", id, true);
         }
         return;
     }
@@ -3508,10 +3510,10 @@ pub fn generate_ptx(module: &IrModule) -> str {
     if gen.skipped > 0 {
         if g_gpu_allow_untranslated {
             p_eprint_str("warning: fid gpu: " + int_to_str(gen.skipped)
-                + " instructions have no PTX translation (calls, memory other than slots and buffers, float remainder); their results are 0\n");
+                + " instructions have no PTX translation (calls, memory other than slots and buffers); their results are 0\n");
         } else {
             p_eprint_str("error: fid gpu: " + int_to_str(gen.skipped)
-                + " instructions have no PTX translation (calls the inliner could not remove, memory other than slots and buffers, float remainder)\n    Fix: keep the kernel to arithmetic on its parameters, locals, buffer elements and one-block helpers; --allow-untranslated writes them as 0 (the old behaviour)\n");
+                + " instructions have no PTX translation (calls the inliner could not remove, memory other than slots and buffers)\n    Fix: keep the kernel to arithmetic on its parameters, locals, buffer elements and one-block helpers; --allow-untranslated writes them as 0 (the old behaviour)\n");
         }
     }
     return gen.output;

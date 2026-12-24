@@ -61,14 +61,23 @@ impl LlmTensorRef {
 // layer is rows `[Ntok, inputs]` times `[inputs, outputs]`.
 pub struct LlmLayer {
     pub @shape(Emb) input_ln: LlmTensorRef,
+    pub input_ln_bias: LlmTensorRef,
     pub @shape(Emb, Qdim) q: LlmTensorRef,
     pub @shape(Emb, Kdim) k: LlmTensorRef,
     pub @shape(Emb, Kdim) v: LlmTensorRef,
     pub @shape(Qdim, Emb) o: LlmTensorRef,
+    pub o_bias: LlmTensorRef,
     pub @shape(Qdim) q_bias: LlmTensorRef,
     pub @shape(Kdim) k_bias: LlmTensorRef,
     pub @shape(Kdim) v_bias: LlmTensorRef,
+    // Qwen3 applies one RMSNorm independently to every query/key head,
+    // after projection and before RoPE. Empty for the other architectures.
+    pub @shape(Hdim) q_norm: LlmTensorRef,
+    pub @shape(Hdim) k_norm: LlmTensorRef,
     pub @shape(Emb) post_ln: LlmTensorRef,
+    pub post_ln_bias: LlmTensorRef,
+    pub fc_bias: LlmTensorRef,
+    pub down_bias: LlmTensorRef,
     pub @shape(Emb, Ffn) gate: LlmTensorRef,
     pub @shape(Emb, Ffn) up: LlmTensorRef,
     pub @shape(Ffn, Emb) down: LlmTensorRef,
@@ -81,6 +90,11 @@ pub struct LlmModel {
     pub @shape(Vocab, Emb) embed: LlmTensorRef,
     pub layers: Vec<LlmLayer>,
     pub @shape(Emb) final_ln: LlmTensorRef,
+    pub final_ln_bias: LlmTensorRef,
+    // GPT-2's learned absolute positions; empty for rotary architectures.
+    pub pos_embed: LlmTensorRef,
+    // "" for the Llama family, "gpt2" for Conv1D/LayerNorm/GELU.
+    pub kind: str = "",
     pub @shape(Emb, Vocab) lm_head: LlmTensorRef,
     // RoPE turns the pairs (2i, 2i + 1) of a head (GGUF files of the llama
     // and mistral architectures, as llama.cpp does) and not the pairs
@@ -97,7 +111,9 @@ pub fn llm_tensor_empty() -> LlmTensorRef {
 fn llm_weight_set(weights: &mut Vec<i64>, i: i64, value: f32) {
     val bits: i64 = f32_bits(value) & 0xFFFFFFFF;
     if i % 2 == 0 {
-        weights.set(i / 2, bits);
+        // Out-of-order arena writers (the tied-head transpose) may write the
+        // high lane first; preserve it when storing the low lane.
+        weights.set(i / 2, (weights.get(i / 2) & (0xFFFFFFFF << 32)) | bits);
     } else {
         weights.set(i / 2, weights.get(i / 2) | (bits << 32));
     }
@@ -161,6 +177,9 @@ pub fn llm_config_json(text: str) -> LlmConfig {
     }
     var inter: i64 = llm_cfg_int(&d, r, "intermediate_size", 0);
     if inter == 0 {
+        inter = llm_cfg_int(&d, r, "n_inner", 0);
+    }
+    if inter == 0 {
         inter = hidden * 4;
     }
     var kv: i64 = llm_cfg_int(&d, r, "num_key_value_heads", heads);
@@ -171,8 +190,16 @@ pub fn llm_config_json(text: str) -> LlmConfig {
     if hidden <= 0 || layers <= 0 || heads <= 0 || kv <= 0 || hd <= 0 || heads % kv != 0 {
         panic("llm: bad config sizes");
     }
+    var max_pos: i64 = llm_cfg_int(&d, r, "max_position_embeddings", 0);
+    if max_pos == 0 {
+        max_pos = llm_cfg_int(&d, r, "n_positions", 0);
+    }
+    var norm_eps: f64 = llm_cfg_num(&d, r, "rms_norm_eps", 0.0);
+    if norm_eps == 0.0 {
+        norm_eps = llm_cfg_num(&d, r, "layer_norm_epsilon", 0.00001);
+    }
     return LlmConfig {
-        vocab_size: llm_cfg_int(&d, r, "vocab_size", 0), hidden_size: hidden, intermediate_size: inter, num_hidden_layers: layers, num_attention_heads: heads, num_key_value_heads: kv, head_dim: hd, max_position_embeddings: llm_cfg_int(&d, r, "max_position_embeddings", 0), rope_theta: llm_cfg_num(&d, r, "rope_theta", 10000.0), rms_norm_eps: llm_cfg_num(&d, r, "rms_norm_eps", 0.00001), tie_word_embeddings: llm_cfg_bool(&d, r, "tie_word_embeddings", false), attention_bias: llm_cfg_bool(&d, r, "attention_bias", false),
+        vocab_size: llm_cfg_int(&d, r, "vocab_size", 0), hidden_size: hidden, intermediate_size: inter, num_hidden_layers: layers, num_attention_heads: heads, num_key_value_heads: kv, head_dim: hd, max_position_embeddings: max_pos, rope_theta: llm_cfg_num(&d, r, "rope_theta", 10000.0), rms_norm_eps: norm_eps, tie_word_embeddings: llm_cfg_bool(&d, r, "tie_word_embeddings", false), attention_bias: llm_cfg_bool(&d, r, "attention_bias", false),
     };
 }
 
@@ -302,6 +329,73 @@ fn llm_st_store_layer(v: &StView, layer: i64, suffix: str, rows: i64, cols: i64,
     return llm_st_store_tensor(v, t, suffix, rows, cols, transpose, weights, cursor);
 }
 
+/// Split Phi-3's [Q; K; V] fused projection into the three transposed
+/// matrices used by the decoder. The source remains Hugging Face [out, in].
+fn llm_st_store_fused_qkv(v: &StView, layer: i64, qrows: i64, krows: i64, cols: i64, weights: &mut Vec<i64>, cursor: &mut i64, q: &mut LlmTensorRef, k: &mut LlmTensorRef, vout: &mut LlmTensorRef) {
+    val suffix: str = "self_attn.qkv_proj.weight";
+    val t: StTensor = llm_st_layer_tensor(v, layer, suffix);
+    if !t.found {
+        panic("llm: missing fused qkv projection in layer " + int_to_str(layer));
+    }
+    llm_expect_len(suffix, st_elems(t), (qrows + 2 * krows) * cols);
+    var part: i64 = 0;
+    while part < 3 {
+        val rows: i64 = if part == 0 { qrows } else { krows };
+        val row0: i64 = if part == 0 { 0 } else if part == 1 { qrows } else { qrows + krows };
+        val start: i64 = *cursor;
+        var c: i64 = 0;
+        while c < cols {
+            var r: i64 = 0;
+            while r < rows {
+                llm_weight_set(weights, start + c * rows + r, st_map_f32(v, &t, (row0 + r) * cols + c) as f32);
+                r = r + 1;
+            }
+            c = c + 1;
+        }
+        *cursor = start + rows * cols;
+        val dst: LlmTensorRef = LlmTensorRef { offset: start, length: rows * cols };
+        if part == 0 {
+            *q = dst;
+        } else if part == 1 {
+            *k = dst;
+        } else {
+            *vout = dst;
+        }
+        part = part + 1;
+    }
+}
+
+/// Split the optional fused QKV bias, retaining each output row's order.
+fn llm_st_store_fused_qkv_bias(v: &StView, layer: i64, qrows: i64, krows: i64, weights: &mut Vec<i64>, cursor: &mut i64, q: &mut LlmTensorRef, k: &mut LlmTensorRef, vout: &mut LlmTensorRef) {
+    val suffix: str = "self_attn.qkv_proj.bias";
+    val t: StTensor = llm_st_layer_tensor(v, layer, suffix);
+    if !t.found {
+        return;
+    }
+    llm_expect_len(suffix, st_elems(t), qrows + 2 * krows);
+    var part: i64 = 0;
+    while part < 3 {
+        val rows: i64 = if part == 0 { qrows } else { krows };
+        val row0: i64 = if part == 0 { 0 } else if part == 1 { qrows } else { qrows + krows };
+        val start: i64 = *cursor;
+        var r: i64 = 0;
+        while r < rows {
+            llm_weight_set(weights, start + r, st_map_f32(v, &t, row0 + r) as f32);
+            r = r + 1;
+        }
+        *cursor = start + rows;
+        val dst: LlmTensorRef = LlmTensorRef { offset: start, length: rows };
+        if part == 0 {
+            *q = dst;
+        } else if part == 1 {
+            *k = dst;
+        } else {
+            *vout = dst;
+        }
+        part = part + 1;
+    }
+}
+
 fn llm_st_has(v: &StView, name: str) -> bool {
     var empty: Vec<i64> = Vec::new();
     return st_tensor(empty, v.file, name).found;
@@ -322,14 +416,26 @@ fn llm_st_weight_count(cfg: LlmConfig, v: &StView) -> i64 {
     var li: i64 = 0;
     while li < cfg.num_hidden_layers {
         total = total + 2 * e + hq * hd * e + 2 * hk * hd * e + e * hq * hd + 3 * inter * e;
-        if llm_st_has_layer(v, li, "self_attn.q_proj.bias") {
-            total = total + hq * hd;
+        if llm_st_has_layer(v, li, "self_attn.qkv_proj.weight") {
+            if llm_st_has_layer(v, li, "self_attn.qkv_proj.bias") {
+                total = total + (hq + 2 * hk) * hd;
+            }
+        } else {
+            if llm_st_has_layer(v, li, "self_attn.q_proj.bias") {
+                total = total + hq * hd;
+            }
+            if llm_st_has_layer(v, li, "self_attn.k_proj.bias") {
+                total = total + hk * hd;
+            }
+            if llm_st_has_layer(v, li, "self_attn.v_proj.bias") {
+                total = total + hk * hd;
+            }
         }
-        if llm_st_has_layer(v, li, "self_attn.k_proj.bias") {
-            total = total + hk * hd;
+        if llm_st_has_layer(v, li, "self_attn.q_norm.weight") {
+            total = total + hd;
         }
-        if llm_st_has_layer(v, li, "self_attn.v_proj.bias") {
-            total = total + hk * hd;
+        if llm_st_has_layer(v, li, "self_attn.k_norm.weight") {
+            total = total + hd;
         }
         li = li + 1;
     }
@@ -375,6 +481,13 @@ fn llm_weight_budget_bytes() -> i64 {
     return bytes as i64;
 }
 
+/// The process-wide byte ceiling used by the loader and by servers for
+/// request reservations. 0 means no configured limit. Accepts bytes or a
+/// K/M/G suffix (an optional trailing B), as the generated-C allocator does.
+pub fn llm_memory_limit_bytes() -> i64 {
+    return llm_weight_budget_bytes();
+}
+
 fn llm_preflight_weight_arena(weight_total: i64) {
     val limit: i64 = llm_weight_budget_bytes();
     if limit <= 0 {
@@ -405,7 +518,8 @@ fn llm_weights_store_transpose(weights: &mut Vec<i64>, cursor: &mut i64, source:
     while r < rows {
         var c: i64 = 0;
         while c < cols {
-            llm_weight_set(weights, start + c * rows + r, llm_weight_get(weights, source.offset + r * cols + c));
+            val value: f32 = llm_weight_get(weights, source.offset + r * cols + c);
+            llm_weight_set(weights, start + c * rows + r, value);
             c = c + 1;
         }
         r = r + 1;
@@ -424,7 +538,7 @@ fn llm_expect_len(name: str, got: i64, want: i64) {
 
 fn llm_layer_empty() -> LlmLayer {
     return LlmLayer {
-        input_ln: llm_tensor_empty(), q: llm_tensor_empty(), k: llm_tensor_empty(), v: llm_tensor_empty(), o: llm_tensor_empty(), q_bias: llm_tensor_empty(), k_bias: llm_tensor_empty(), v_bias: llm_tensor_empty(), post_ln: llm_tensor_empty(), gate: llm_tensor_empty(), up: llm_tensor_empty(), down: llm_tensor_empty(),
+        input_ln: llm_tensor_empty(), input_ln_bias: llm_tensor_empty(), q: llm_tensor_empty(), k: llm_tensor_empty(), v: llm_tensor_empty(), o: llm_tensor_empty(), o_bias: llm_tensor_empty(), q_bias: llm_tensor_empty(), k_bias: llm_tensor_empty(), v_bias: llm_tensor_empty(), q_norm: llm_tensor_empty(), k_norm: llm_tensor_empty(), post_ln: llm_tensor_empty(), post_ln_bias: llm_tensor_empty(), fc_bias: llm_tensor_empty(), down_bias: llm_tensor_empty(), gate: llm_tensor_empty(), up: llm_tensor_empty(), down: llm_tensor_empty(),
     };
 }
 
@@ -590,7 +704,7 @@ pub fn llm_load_gguf(path: str, arch_out: &mut str) -> LlmModel {
     llm_expect_len("output.weight", lm_head.len(), vocab * e);
     llm_expect_len("weight cursor", cursor, weight_total);
     var model: LlmModel = LlmModel {
-        cfg: cfg, weights: weights, embed: embed, layers: layers, final_ln: final_ln, lm_head: lm_head, rope_pairs: arch != "qwen2",
+        cfg: cfg, weights: weights, embed: embed, layers: layers, final_ln: final_ln, final_ln_bias: llm_tensor_empty(), pos_embed: llm_tensor_empty(), lm_head: lm_head, rope_pairs: arch != "qwen2",
     };
 
     *arch_out = arch;
@@ -618,19 +732,31 @@ pub fn llm_load_safetensors(cfg: LlmConfig, path: str) -> LlmModel {
     while li < cfg.num_hidden_layers {
         var z: LlmLayer = llm_layer_empty();
         z.input_ln = llm_st_store_layer(&st, li, "input_layernorm.weight", 0, 0, false, &mut weights, &mut cursor);
-        z.q = llm_st_store_layer(&st, li, "self_attn.q_proj.weight", hq * hd, e, true, &mut weights, &mut cursor);
-        z.k = llm_st_store_layer(&st, li, "self_attn.k_proj.weight", hk * hd, e, true, &mut weights, &mut cursor);
-        z.v = llm_st_store_layer(&st, li, "self_attn.v_proj.weight", hk * hd, e, true, &mut weights, &mut cursor);
+        if llm_st_has_layer(&st, li, "self_attn.qkv_proj.weight") {
+            llm_st_store_fused_qkv(&st, li, hq * hd, hk * hd, e, &mut weights, &mut cursor, &mut z.q, &mut z.k, &mut z.v);
+            llm_st_store_fused_qkv_bias(&st, li, hq * hd, hk * hd, &mut weights, &mut cursor, &mut z.q_bias, &mut z.k_bias, &mut z.v_bias);
+        } else {
+            z.q = llm_st_store_layer(&st, li, "self_attn.q_proj.weight", hq * hd, e, true, &mut weights, &mut cursor);
+            z.k = llm_st_store_layer(&st, li, "self_attn.k_proj.weight", hk * hd, e, true, &mut weights, &mut cursor);
+            z.v = llm_st_store_layer(&st, li, "self_attn.v_proj.weight", hk * hd, e, true, &mut weights, &mut cursor);
+            // Qwen2 config files omit attention_bias even though the checkpoint
+            // carries the vectors; the tensors themselves are authoritative.
+            z.q_bias = llm_st_store_optional_layer(&st, li, "self_attn.q_proj.bias", hq * hd, &mut weights, &mut cursor);
+            z.k_bias = llm_st_store_optional_layer(&st, li, "self_attn.k_proj.bias", hk * hd, &mut weights, &mut cursor);
+            z.v_bias = llm_st_store_optional_layer(&st, li, "self_attn.v_proj.bias", hk * hd, &mut weights, &mut cursor);
+        }
         z.o = llm_st_store_layer(&st, li, "self_attn.o_proj.weight", e, hq * hd, true, &mut weights, &mut cursor);
         z.post_ln = llm_st_store_layer(&st, li, "post_attention_layernorm.weight", 0, 0, false, &mut weights, &mut cursor);
         z.gate = llm_st_store_layer(&st, li, "mlp.gate_proj.weight", inter, e, true, &mut weights, &mut cursor);
         z.up = llm_st_store_layer(&st, li, "mlp.up_proj.weight", inter, e, true, &mut weights, &mut cursor);
         z.down = llm_st_store_layer(&st, li, "mlp.down_proj.weight", e, inter, true, &mut weights, &mut cursor);
-        // Qwen2 config files omit attention_bias even though the checkpoint
-        // carries the vectors; the tensors themselves are authoritative.
-        z.q_bias = llm_st_store_optional_layer(&st, li, "self_attn.q_proj.bias", hq * hd, &mut weights, &mut cursor);
-        z.k_bias = llm_st_store_optional_layer(&st, li, "self_attn.k_proj.bias", hk * hd, &mut weights, &mut cursor);
-        z.v_bias = llm_st_store_optional_layer(&st, li, "self_attn.v_proj.bias", hk * hd, &mut weights, &mut cursor);
+        // Qwen3's tensors are authoritative: normalize each projected head
+        // before RoPE, with one gain vector shared across heads of each kind.
+        z.q_norm = llm_st_store_optional_layer(&st, li, "self_attn.q_norm.weight", hd, &mut weights, &mut cursor);
+        z.k_norm = llm_st_store_optional_layer(&st, li, "self_attn.k_norm.weight", hd, &mut weights, &mut cursor);
+        if (z.q_norm.len() == 0) != (z.k_norm.len() == 0) {
+            panic("llm: q_norm.weight and k_norm.weight must occur together in layer " + int_to_str(li));
+        }
         llm_expect_len("input_layernorm.weight", z.input_ln.len(), e);
         llm_expect_len("q_proj.weight", z.q.len(), hq * hd * e);
         llm_expect_len("k_proj.weight", z.k.len(), hk * hd * e);
@@ -657,9 +783,146 @@ pub fn llm_load_safetensors(cfg: LlmConfig, path: str) -> LlmModel {
     llm_expect_len("lm_head.weight", lm_head.len(), cfg.vocab_size * e);
     llm_expect_len("weight cursor", cursor, weight_total);
     var model: LlmModel = LlmModel {
-        cfg: cfg, weights: weights, embed: embed, layers: layers, final_ln: final_ln, lm_head: lm_head, rope_pairs: false,
+        cfg: cfg, weights: weights, embed: embed, layers: layers, final_ln: final_ln, final_ln_bias: llm_tensor_empty(), pos_embed: llm_tensor_empty(), lm_head: lm_head, rope_pairs: false,
     };
 
+    st_unmap(&mut st);
+    return model;
+}
+
+// ---------------------------------------------------------------------------
+// GPT-2 safetensors. Hugging Face Conv1D matrices are already [input, output]
+// (unlike Linear's [output, input]), so they enter the packed arena without a
+// transpose. c_attn's output columns are Q, K and V side by side.
+
+fn llm_gpt_weight_count(cfg: LlmConfig, v: &StView) -> i64 {
+    val e: i64 = cfg.hidden_size;
+    val inter: i64 = cfg.intermediate_size;
+    var total: i64 = cfg.vocab_size * e + cfg.max_position_embeddings * e + 2 * e + cfg.vocab_size * e;
+    var li: i64 = 0;
+    while li < cfg.num_hidden_layers {
+        total = total + 4 * e + 3 * e * e + 3 * e + e * e + e + inter * e + inter + inter * e + e;
+        li = li + 1;
+    }
+    return total;
+}
+
+fn llm_gpt_store_qkv(v: &StView, name: str, e: i64, weights: &mut Vec<i64>, cursor: &mut i64, q: &mut LlmTensorRef, k: &mut LlmTensorRef, vout: &mut LlmTensorRef) {
+    val t: StTensor = llm_st_tensor(v, name);
+    if !t.found {
+        panic("llm: missing tensor " + name);
+    }
+    llm_expect_len(name, st_elems(t), 3 * e * e);
+    var part: i64 = 0;
+    while part < 3 {
+        val start: i64 = *cursor;
+        var input: i64 = 0;
+        while input < e {
+            var output: i64 = 0;
+            while output < e {
+                llm_weight_set(weights, start + input * e + output, st_map_f32(v, &t, input * 3 * e + part * e + output) as f32);
+                output = output + 1;
+            }
+            input = input + 1;
+        }
+        *cursor = start + e * e;
+        val dst: LlmTensorRef = LlmTensorRef { offset: start, length: e * e };
+        if part == 0 {
+            *q = dst;
+        } else if part == 1 {
+            *k = dst;
+        } else {
+            *vout = dst;
+        }
+        part = part + 1;
+    }
+}
+
+fn llm_gpt_store_qkv_bias(v: &StView, name: str, e: i64, weights: &mut Vec<i64>, cursor: &mut i64, q: &mut LlmTensorRef, k: &mut LlmTensorRef, vout: &mut LlmTensorRef) {
+    val t: StTensor = llm_st_tensor(v, name);
+    if !t.found {
+        panic("llm: missing tensor " + name);
+    }
+    llm_expect_len(name, st_elems(t), 3 * e);
+    var part: i64 = 0;
+    while part < 3 {
+        val start: i64 = *cursor;
+        var output: i64 = 0;
+        while output < e {
+            llm_weight_set(weights, start + output, st_map_f32(v, &t, part * e + output) as f32);
+            output = output + 1;
+        }
+        *cursor = start + e;
+        val dst: LlmTensorRef = LlmTensorRef { offset: start, length: e };
+        if part == 0 {
+            *q = dst;
+        } else if part == 1 {
+            *k = dst;
+        } else {
+            *vout = dst;
+        }
+        part = part + 1;
+    }
+}
+
+pub fn llm_load_gpt2_safetensors(cfg: LlmConfig, path: str) -> LlmModel {
+    var st: StView = st_map(path);
+    if !st.ok {
+        panic("llm: " + st.err);
+    }
+    if cfg.max_position_embeddings <= 0 {
+        panic("llm: GPT-2 config needs n_positions or max_position_embeddings");
+    }
+    val e: i64 = cfg.hidden_size;
+    val inter: i64 = cfg.intermediate_size;
+    val total: i64 = llm_gpt_weight_count(cfg, &st);
+    llm_preflight_weight_arena(total);
+    var weights: Vec<i64> = Vec::filled((total + 1) / 2, 0);
+    var cursor: i64 = 0;
+    var layers: Vec<LlmLayer> = Vec::new();
+    var li: i64 = 0;
+    while li < cfg.num_hidden_layers {
+        val root: str = "transformer.h." + int_to_str(li) + ".";
+        var z: LlmLayer = llm_layer_empty();
+        z.input_ln = llm_st_store(&st, root + "ln_1.weight", 0, 0, false, &mut weights, &mut cursor);
+        z.input_ln_bias = llm_st_store(&st, root + "ln_1.bias", 0, 0, false, &mut weights, &mut cursor);
+        llm_gpt_store_qkv(&st, root + "attn.c_attn.weight", e, &mut weights, &mut cursor, &mut z.q, &mut z.k, &mut z.v);
+        llm_gpt_store_qkv_bias(&st, root + "attn.c_attn.bias", e, &mut weights, &mut cursor, &mut z.q_bias, &mut z.k_bias, &mut z.v_bias);
+        z.o = llm_st_store(&st, root + "attn.c_proj.weight", 0, 0, false, &mut weights, &mut cursor);
+        z.o_bias = llm_st_store(&st, root + "attn.c_proj.bias", 0, 0, false, &mut weights, &mut cursor);
+        z.post_ln = llm_st_store(&st, root + "ln_2.weight", 0, 0, false, &mut weights, &mut cursor);
+        z.post_ln_bias = llm_st_store(&st, root + "ln_2.bias", 0, 0, false, &mut weights, &mut cursor);
+        z.up = llm_st_store(&st, root + "mlp.c_fc.weight", 0, 0, false, &mut weights, &mut cursor);
+        z.fc_bias = llm_st_store(&st, root + "mlp.c_fc.bias", 0, 0, false, &mut weights, &mut cursor);
+        z.down = llm_st_store(&st, root + "mlp.c_proj.weight", 0, 0, false, &mut weights, &mut cursor);
+        z.down_bias = llm_st_store(&st, root + "mlp.c_proj.bias", 0, 0, false, &mut weights, &mut cursor);
+        llm_expect_len("GPT-2 ln_1", z.input_ln.len() + z.input_ln_bias.len(), 2 * e);
+        llm_expect_len("GPT-2 c_proj attention", z.o.len() + z.o_bias.len(), e * e + e);
+        llm_expect_len("GPT-2 ln_2", z.post_ln.len() + z.post_ln_bias.len(), 2 * e);
+        llm_expect_len("GPT-2 c_fc", z.up.len() + z.fc_bias.len(), inter * e + inter);
+        llm_expect_len("GPT-2 c_proj MLP", z.down.len() + z.down_bias.len(), inter * e + e);
+        layers.push(z);
+        li = li + 1;
+    }
+    val embed: LlmTensorRef = llm_st_store(&st, "transformer.wte.weight", 0, 0, false, &mut weights, &mut cursor);
+    val positions: LlmTensorRef = llm_st_store(&st, "transformer.wpe.weight", 0, 0, false, &mut weights, &mut cursor);
+    val final_ln: LlmTensorRef = llm_st_store(&st, "transformer.ln_f.weight", 0, 0, false, &mut weights, &mut cursor);
+    val final_bias: LlmTensorRef = llm_st_store(&st, "transformer.ln_f.bias", 0, 0, false, &mut weights, &mut cursor);
+    var head: LlmTensorRef = llm_tensor_empty();
+    if llm_st_has(&st, "lm_head.weight") {
+        head = llm_st_store(&st, "lm_head.weight", cfg.vocab_size, e, true, &mut weights, &mut cursor);
+    } else if cfg.tie_word_embeddings {
+        head = llm_weights_store_transpose(&mut weights, &mut cursor, embed, cfg.vocab_size, e);
+    } else {
+        panic("llm: GPT-2 has no lm_head.weight and embeddings are not tied");
+    }
+    llm_expect_len("transformer.wte.weight", embed.len(), cfg.vocab_size * e);
+    llm_expect_len("transformer.wpe.weight", positions.len(), cfg.max_position_embeddings * e);
+    llm_expect_len("transformer.ln_f", final_ln.len() + final_bias.len(), 2 * e);
+    llm_expect_len("GPT-2 weight cursor", cursor, total);
+    val model: LlmModel = LlmModel {
+        cfg: cfg, weights: weights, embed: embed, layers: layers, final_ln: final_ln, final_ln_bias: final_bias, pos_embed: positions, kind: "gpt2", lm_head: head, rope_pairs: false,
+    };
     st_unmap(&mut st);
     return model;
 }
@@ -686,6 +949,12 @@ pub fn llm_embed_all(m: &LlmModel, @shape(Ntok) tokens: &Vec<i64>) -> Vec<f32> {
         var c: i64 = 0;
         while c < e {
             x.set(t * e + c, llm_tensor_get(&m.weights, &m.embed, tok * e + c));
+            if m.kind == "gpt2" {
+                if t >= m.cfg.max_position_embeddings {
+                    panic("llm: GPT-2 position exceeds n_positions");
+                }
+                x.set(t * e + c, x.get(t * e + c) + llm_tensor_get(&m.weights, &m.pos_embed, t * e + c));
+            }
             c = c + 1;
         }
         t = t + 1;
@@ -788,6 +1057,111 @@ pub fn llm_rms_all(@shape(Ntok, Emb) x: &Vec<f32>, n: i64, e: i64, weights: &Vec
     return out;
 }
 
+fn llm_layer_norm_all(x: &Vec<f32>, n: i64, e: i64, weights: &Vec<i64>, w: &LlmTensorRef, bias: &LlmTensorRef, eps: f64) -> Vec<f32> {
+    llm_expect_len("LayerNorm weight", w.len(), e);
+    llm_expect_len("LayerNorm bias", bias.len(), e);
+    var out: Vec<f32> = Vec::filled(n * e, 0.0 as f32);
+    var t: i64 = 0;
+    while t < n {
+        var mean: f32 = 0.0 as f32;
+        var c: i64 = 0;
+        while c < e {
+            mean = mean + x.get(t * e + c);
+            c = c + 1;
+        }
+        mean = mean / (e as f32);
+        var variance: f32 = 0.0 as f32;
+        c = 0;
+        while c < e {
+            val d: f32 = x.get(t * e + c) - mean;
+            variance = variance + d * d;
+            c = c + 1;
+        }
+        variance = variance / (e as f32);
+        val inv: f32 = (1.0 / math_sqrt(variance as f64 + eps)) as f32;
+        c = 0;
+        while c < e {
+            val at: i64 = t * e + c;
+            out.set(at, (x.get(at) - mean) * inv * llm_tensor_get(weights, w, c) + llm_tensor_get(weights, bias, c));
+            c = c + 1;
+        }
+        t = t + 1;
+    }
+    return out;
+}
+
+fn llm_norm_all(m: &LlmModel, x: &Vec<f32>, n: i64, e: i64, w: &LlmTensorRef, bias: &LlmTensorRef) -> Vec<f32> {
+    if m.kind == "gpt2" {
+        return llm_layer_norm_all(x, n, e, &m.weights, w, bias, m.cfg.rms_norm_eps);
+    }
+    return llm_rms_all(x, n, e, &m.weights, w, m.cfg.rms_norm_eps);
+}
+
+fn llm_gelu_all(x: &Vec<f32>) -> Vec<f32> {
+    var out: Vec<f32> = Vec::filled(x.len(), 0.0 as f32);
+    var i: i64 = 0;
+    while i < x.len() {
+        val v: f64 = x.get(i) as f64;
+        val inner: f64 = 0.7978845608028654 * (v + 0.044715 * v * v * v);
+        var th: f64 = 1.0;
+        if math_fabs(inner) < 20.0 {
+            val ex: f64 = det_exp(2.0 * math_fabs(inner));
+            th = (ex - 1.0) / (ex + 1.0);
+        }
+        if inner < 0.0 {
+            th = 0.0 - th;
+        }
+        out.set(i, (0.5 * v * (1.0 + th)) as f32);
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Qwen3's per-head query/key RMSNorm, after projection and before RoPE.
+/// The gain has head_dim values and is shared by every head of its kind.
+fn llm_qk_norm_all(@shape(Ntok, Qdim) qall: &mut Vec<f32>, @shape(Ntok, Kdim) kall: &mut Vec<f32>, n: i64, hq: i64, hk: i64, d: i64, weights: &Vec<i64>, @shape(Hdim) qw: &LlmTensorRef, @shape(Hdim) kw: &LlmTensorRef, eps: f64) {
+    if (qw.len() == 0) != (kw.len() == 0) {
+        panic("llm: query and key norms must occur together");
+    }
+    if qw.len() == 0 {
+        return;
+    }
+    llm_expect_len("q_norm.weight", qw.len(), d);
+    llm_expect_len("k_norm.weight", kw.len(), d);
+    var t: i64 = 0;
+    while t < n {
+        var hh: i64 = 0;
+        while hh < hq + hk {
+            val is_q: bool = hh < hq;
+            val head: i64 = if is_q { hh } else { hh - hq };
+            val width: i64 = if is_q { hq } else { hk };
+            val base: i64 = (t * width + head) * d;
+            var row: Vec<f32> = Vec::new();
+            var c: i64 = 0;
+            while c < d {
+                if is_q {
+                    row.push(qall.get(base + c));
+                } else {
+                    row.push(kall.get(base + c));
+                }
+                c = c + 1;
+            }
+            val nr: Vec<f32> = if is_q { llm_rms_row(&row, weights, qw, eps) } else { llm_rms_row(&row, weights, kw, eps) };
+            c = 0;
+            while c < d {
+                if is_q {
+                    qall.set(base + c, nr.get(c));
+                } else {
+                    kall.set(base + c, nr.get(c));
+                }
+                c = c + 1;
+            }
+            hh = hh + 1;
+        }
+        t = t + 1;
+    }
+}
+
 // rows of x [n, inn] times an already-transposed weight [inn, out].
 /// x times the packed weight `wt` (+ bias), by `gemm`: blas_sgemm_packed_range
 /// (a BLAS library when there is one) or blas_fides_sgemm_packed_range
@@ -816,9 +1190,12 @@ pub fn llm_linear_all(@shape(Ntok, Ins) x: &Vec<f32>, weights: &Vec<i64>, @shape
 fn llm_rope_row(x: &mut Vec<f32>, base: i64, pos: i64, d: i64, theta: f64, pairs: bool) {
     var i: i64 = 0;
     while i < d / 2 {
-        val a: f64 = pos as f64 * math_pow(theta, -1.0 * (2 * i) as f64 / d as f64);
-        val ca: f32 = math_cos(a) as f32;
-        val sa: f32 = math_sin(a) as f32;
+        val exponent: f64 = -1.0 * (2 * i) as f64 / d as f64;
+        // RoPE is shared by pure and environment-driven entry points. Keep
+        // its arithmetic fixed in both, so !Pure does not acquire an env read.
+        val a: f64 = pos as f64 * det_pow(theta, exponent);
+        val ca: f32 = det_cos(a) as f32;
+        val sa: f32 = det_sin(a) as f32;
         var iu: i64 = base + i;
         var iv: i64 = base + i + d / 2;
         if pairs {
@@ -835,7 +1212,7 @@ fn llm_rope_row(x: &mut Vec<f32>, base: i64, pos: i64, d: i64, theta: f64, pairs
 
 fn llm_silu(x: f32) -> f32 {
     val z: f64 = x as f64;
-    val sig: f32 = (1.0 / (1.0 + det_math_exp(0.0 - z))) as f32;
+    val sig: f32 = (1.0 / (1.0 + det_exp(0.0 - z))) as f32;
     return x * sig;
 }
 
@@ -870,7 +1247,7 @@ fn llm_attn_row(m: &LlmModel, @shape(Ntok, Qdim) qall: &Vec<f32>, @shape(Ntok, K
         var sum: f32 = 0.0 as f32;
         j = 0;
         while j <= t {
-            val ex: f32 = det_math_exp((scores.get(j) - mx) as f64) as f32;
+            val ex: f32 = det_exp((scores.get(j) - mx) as f64) as f32;
             scores.set(j, ex);
             sum = sum + ex;
             j = j + 1;
@@ -922,24 +1299,33 @@ fn llm_forward_with(m: &LlmModel, @shape(Ntok) tokens: Vec<i64>, gemm: fn(i64, i
     var li: i64 = 0;
     while li < m.layers.len() {
         val z: LlmLayer = m.layers.get(li);
-        val nx: Vec<f32> = llm_rms_all(&x, n, e, &m.weights, &z.input_ln, m.cfg.rms_norm_eps);
+        val nx: Vec<f32> = llm_norm_all(m, &x, n, e, &z.input_ln, &z.input_ln_bias);
         var qall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.q, &z.q_bias, n, e, h * d, gemm);
         var kall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.k, &z.k_bias, n, e, hk * d, gemm);
         val vall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.v, &z.v_bias, n, e, hk * d, gemm);
-        llm_rope_all(&mut qall, n, h, d, m.cfg.rope_theta, m.rope_pairs);
-        llm_rope_all(&mut kall, n, hk, d, m.cfg.rope_theta, m.rope_pairs);
+        llm_qk_norm_all(&mut qall, &mut kall, n, h, hk, d, &m.weights, &z.q_norm, &z.k_norm, m.cfg.rms_norm_eps);
+        if m.kind != "gpt2" {
+            llm_rope_all(&mut qall, n, h, d, m.cfg.rope_theta, m.rope_pairs);
+            llm_rope_all(&mut kall, n, hk, d, m.cfg.rope_theta, m.rope_pairs);
+        }
         val ctxall: Vec<f32> = llm_attn_all(m, &qall, &kall, &vall, n);
-        val ao: Vec<f32> = llm_linear_all(&ctxall, &m.weights, &z.o, &nobias, n, h * d, e, gemm);
+        val ao: Vec<f32> = llm_linear_all(&ctxall, &m.weights, &z.o, &z.o_bias, n, h * d, e, gemm);
         llm_add_into(&mut x, &ao);
-        val nx2: Vec<f32> = llm_rms_all(&x, n, e, &m.weights, &z.post_ln, m.cfg.rms_norm_eps);
-        val gate: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.gate, &nobias, n, e, inter, gemm);
-        val up: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.up, &nobias, n, e, inter, gemm);
-        val act: Vec<f32> = llm_swiglu_all(&gate, &up);
-        val ff: Vec<f32> = llm_linear_all(&act, &m.weights, &z.down, &nobias, n, inter, e, gemm);
+        val nx2: Vec<f32> = llm_norm_all(m, &x, n, e, &z.post_ln, &z.post_ln_bias);
+        var act: Vec<f32> = Vec::new();
+        if m.kind == "gpt2" {
+            val fc: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.up, &z.fc_bias, n, e, inter, gemm);
+            act = llm_gelu_all(&fc);
+        } else {
+            val gate: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.gate, &nobias, n, e, inter, gemm);
+            val up: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.up, &nobias, n, e, inter, gemm);
+            act = llm_swiglu_all(&gate, &up);
+        }
+        val ff: Vec<f32> = llm_linear_all(&act, &m.weights, &z.down, &z.down_bias, n, inter, e, gemm);
         llm_add_into(&mut x, &ff);
         li = li + 1;
     }
-    val nx3: Vec<f32> = llm_rms_all(&x, n, e, &m.weights, &m.final_ln, m.cfg.rms_norm_eps);
+    val nx3: Vec<f32> = llm_norm_all(m, &x, n, e, &m.final_ln, &m.final_ln_bias);
     val logits_out: Vec<f32> = llm_linear_all(&nx3, &m.weights, &m.lm_head, &nobias, n, e, m.cfg.vocab_size, gemm);
     return logits_out;
 }
@@ -1054,24 +1440,33 @@ pub fn llm_kv_step(m: &LlmModel, cache: &mut LlmKv, token: i64) -> Vec<f32> {
     var c: i64 = 0;
     while c < e {
         x.set(c, llm_tensor_get(&m.weights, &m.embed, token * e + c));
+        if m.kind == "gpt2" {
+            if pos >= m.cfg.max_position_embeddings {
+                panic("llm: GPT-2 position exceeds n_positions");
+            }
+            x.set(c, x.get(c) + llm_tensor_get(&m.weights, &m.pos_embed, pos * e + c));
+        }
         c = c + 1;
     }
     var li: i64 = 0;
     while li < m.layers.len() {
         val z: LlmLayer = m.layers.get(li);
-        val nx: Vec<f32> = llm_rms_all(&x, 1, e, &m.weights, &z.input_ln, m.cfg.rms_norm_eps);
+        val nx: Vec<f32> = llm_norm_all(m, &x, 1, e, &z.input_ln, &z.input_ln_bias);
         var qall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.q, &z.q_bias, 1, e, h * d, blas_sgemm_packed_range);
         var kall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.k, &z.k_bias, 1, e, hk * d, blas_sgemm_packed_range);
         val vall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.v, &z.v_bias, 1, e, hk * d, blas_sgemm_packed_range);
-        var hh: i64 = 0;
-        while hh < h {
-            llm_rope_row(&mut qall, hh * d, pos, d, m.cfg.rope_theta, m.rope_pairs);
-            hh = hh + 1;
-        }
-        hh = 0;
-        while hh < hk {
-            llm_rope_row(&mut kall, hh * d, pos, d, m.cfg.rope_theta, m.rope_pairs);
-            hh = hh + 1;
+        llm_qk_norm_all(&mut qall, &mut kall, 1, h, hk, d, &m.weights, &z.q_norm, &z.k_norm, m.cfg.rms_norm_eps);
+        if m.kind != "gpt2" {
+            var hh: i64 = 0;
+            while hh < h {
+                llm_rope_row(&mut qall, hh * d, pos, d, m.cfg.rope_theta, m.rope_pairs);
+                hh = hh + 1;
+            }
+            hh = 0;
+            while hh < hk {
+                llm_rope_row(&mut kall, hh * d, pos, d, m.cfg.rope_theta, m.rope_pairs);
+                hh = hh + 1;
+            }
         }
         c = 0;
         while c < hk * d {
@@ -1080,18 +1475,24 @@ pub fn llm_kv_step(m: &LlmModel, cache: &mut LlmKv, token: i64) -> Vec<f32> {
             c = c + 1;
         }
         val ctx: Vec<f32> = llm_attn_cached(m, &qall, &cache.ks, &cache.vs, pos + 1, li, cache.layers);
-        val ao: Vec<f32> = llm_linear_all(&ctx, &m.weights, &z.o, &nobias, 1, h * d, e, blas_sgemm_packed_range);
+        val ao: Vec<f32> = llm_linear_all(&ctx, &m.weights, &z.o, &z.o_bias, 1, h * d, e, blas_sgemm_packed_range);
         llm_add_into(&mut x, &ao);
-        val nx2: Vec<f32> = llm_rms_all(&x, 1, e, &m.weights, &z.post_ln, m.cfg.rms_norm_eps);
-        val gate: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.gate, &nobias, 1, e, inter, blas_sgemm_packed_range);
-        val up: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.up, &nobias, 1, e, inter, blas_sgemm_packed_range);
-        val act: Vec<f32> = llm_swiglu_all(&gate, &up);
-        val ff: Vec<f32> = llm_linear_all(&act, &m.weights, &z.down, &nobias, 1, inter, e, blas_sgemm_packed_range);
+        val nx2: Vec<f32> = llm_norm_all(m, &x, 1, e, &z.post_ln, &z.post_ln_bias);
+        var act: Vec<f32> = Vec::new();
+        if m.kind == "gpt2" {
+            val fc: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.up, &z.fc_bias, 1, e, inter, blas_sgemm_packed_range);
+            act = llm_gelu_all(&fc);
+        } else {
+            val gate: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.gate, &nobias, 1, e, inter, blas_sgemm_packed_range);
+            val up: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.up, &nobias, 1, e, inter, blas_sgemm_packed_range);
+            act = llm_swiglu_all(&gate, &up);
+        }
+        val ff: Vec<f32> = llm_linear_all(&act, &m.weights, &z.down, &z.down_bias, 1, inter, e, blas_sgemm_packed_range);
         llm_add_into(&mut x, &ff);
         li = li + 1;
     }
     cache.len = pos + 1;
-    val nx3: Vec<f32> = llm_rms_all(&x, 1, e, &m.weights, &m.final_ln, m.cfg.rms_norm_eps);
+    val nx3: Vec<f32> = llm_norm_all(m, &x, 1, e, &m.final_ln, &m.final_ln_bias);
     return llm_linear_all(&nx3, &m.weights, &m.lm_head, &nobias, 1, e, m.cfg.vocab_size, blas_sgemm_packed_range);
 }
 
@@ -1323,6 +1724,7 @@ pub fn llm_batch_step(m: &LlmModel, caches: &mut Vec<LlmKv>, tokens: Vec<i64>) -
         var qall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.q, &z.q_bias, nb, e, h * d, blas_sgemm_packed_range);
         var kall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.k, &z.k_bias, nb, e, hk * d, blas_sgemm_packed_range);
         val vall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.v, &z.v_bias, nb, e, hk * d, blas_sgemm_packed_range);
+        llm_qk_norm_all(&mut qall, &mut kall, nb, h, hk, d, &m.weights, &z.q_norm, &z.k_norm, m.cfg.rms_norm_eps);
         // rope at each sequence's own position, then append the rows to
         // the caches (the current row included in attention below)
         b = 0;
@@ -1553,10 +1955,10 @@ pub fn llm_arch_problem(arch: str) -> str {
         return "";
     }
     if str_equal(arch, "Qwen3ForCausalLM") {
-        return "qwen3 qk-norm is not implemented";
+        return "";
     }
     if str_equal(arch, "Phi3ForCausalLM") {
-        return "phi-3 fused qkv projection is not implemented";
+        return "";
     }
     if str_equal(arch, "Gemma2ForCausalLM") {
         return "gemma2 attention scaling and norm placement are not implemented";
@@ -1565,12 +1967,29 @@ pub fn llm_arch_problem(arch: str) -> str {
         return "gemma3 attention scaling and norm placement are not implemented";
     }
     if str_equal(arch, "GPT2LMHeadModel") {
-        return "gpt-2 layout (conv1d weights, learned positions, layer norm) is not implemented";
+        return "";
     }
     if str_len(arch) == 0 {
         return "config names no architecture";
     }
     return "unknown architecture '" + arch + "'";
+}
+
+/// Configuration features the common decoder does not implement. This is a
+/// separate pre-weight gate because llm_arch_problem only sees the class name.
+pub fn llm_config_problem(text: str, arch: str) -> str {
+    val d: JsonDoc = json_index(text);
+    if !d.ok {
+        return "invalid config json";
+    }
+    val r: i64 = jd_root(&d);
+    if jd_has(d, r, "rope_scaling") && !jd_is_null(&d, jd_get(d, r, "rope_scaling")) {
+        return arch + " rope_scaling is not implemented";
+    }
+    if jd_has(d, r, "partial_rotary_factor") && llm_cfg_num(&d, r, "partial_rotary_factor", 1.0) != 1.0 {
+        return arch + " partial rotary embeddings are not implemented";
+    }
+    return "";
 }
 
 /// The first entry of the config's architectures array, or "".
@@ -1664,6 +2083,10 @@ pub fn llm_load(path: str) -> LlmHandle {
     if str_len(problem) > 0 {
         panic("llm_load: refusing " + at + " before reading weights: " + problem);
     }
+    val cfg_problem: str = llm_config_problem(cfg_text, arch);
+    if str_len(cfg_problem) > 0 {
+        panic("llm_load: refusing " + at + " before reading weights: " + cfg_problem);
+    }
     if !fs_exists(weights) {
         panic("llm_load: missing weights file " + weights);
     }
@@ -1672,7 +2095,7 @@ pub fn llm_load(path: str) -> LlmHandle {
         panic("llm_load: missing tokenizer.json in " + dir + " (tokenizer wiring is part of a load)");
     }
     var h: LlmHandle = LlmHandle {
-        model: llm_load_safetensors(llm_load_config(cfg_path), weights), tok: tokenizer_load_json(tok_path), arch: arch, format: "safetensors",
+        model: if arch == "GPT2LMHeadModel" { llm_load_gpt2_safetensors(llm_load_config(cfg_path), weights) } else { llm_load_safetensors(llm_load_config(cfg_path), weights) }, tok: tokenizer_load_json(tok_path), arch: arch, format: "safetensors",
     };
     if !h.tok.ok {
         panic("llm_load: tokenizer.json did not parse: " + h.tok.err);

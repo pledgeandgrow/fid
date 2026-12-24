@@ -40,6 +40,14 @@ fn dim_value(s: str, b: i64, t: i64) -> i64 {
     return str_parse_int(s);
 }
 
+fn want_btn(b: i64, t: i64, e: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    out.push(b);
+    out.push(t);
+    out.push(e);
+    return out;
+}
+
 fn check_shape(r: &mut MlReport, id: str, rep: &ModelReport, op: str, want: Vec<i64>, b: i64, t: i64) {
     val k: i64 = ma_find_op(rep, op);
     if k < 0 {
@@ -218,12 +226,27 @@ fn main() -> i64 {
     // a server's preflight: empty when the cpu runs every operation, the
     // missing ones named otherwise
     mlo_check_str(&mut r, "preflight/decoder", model_audit_preflight("tests/ml/data/model_audit/decoder.safetensors", "cpu"), "");
-    val pf: str = model_audit_preflight("tests/ml/data/model_audit/qknorm.safetensors", "cpu");
-    if str_contains(pf, "model.layers.0.self_attn.q_norm (qk_norm)") && str_contains(pf, "Qwen3ForCausalLM") {
-        mlo_ok(&mut r);
-    } else {
-        mlo_bad(&mut r, "preflight/qknorm", pf, "names q_norm and the architecture");
-    }
+    // Qwen3 q/k RMSNorm is a supported CPU kernel and a loadable architecture.
+    mlo_check_str(&mut r, "preflight/qknorm", model_audit_preflight("tests/ml/data/model_audit/qknorm.safetensors", "cpu"), "");
+    // AI49: GPT-2 uses Conv1D-shaped weights, learned positions, LayerNorm
+    // and GELU; its decoder preflight must account for those, not an MLP.
+    var go: ModelOpts = model_audit_opts();
+    go.ctx = 32;
+    val gpt: ModelReport = model_audit("tests/ml/data/llm/gpt2_tiny/model.safetensors", go);
+    mlo_check_str(&mut r, "gpt2/err", gpt.err, "");
+    mlo_check_str(&mut r, "gpt2/family", gpt.family, "decoder");
+    mlo_check_str(&mut r, "gpt2/arch", gpt.arch, "GPT2LMHeadModel");
+    mlo_check_int(&mut r, "gpt2/hidden", gpt.cfg.hidden, 8);
+    mlo_check_int(&mut r, "gpt2/ffn", gpt.cfg.ffn, 16);
+    mlo_check_int(&mut r, "gpt2/heads", gpt.cfg.heads, 2);
+    mlo_check_int(&mut r, "gpt2/head_dim", gpt.cfg.head_dim, 4);
+    mlo_check_int(&mut r, "gpt2/kv_cache_bytes", gpt.kv_cache_bytes, 4096);
+    mlo_check_int(&mut r, "gpt2/missing_cpu", gpt.missing.len(), 0);
+    check_shape(&mut r, "gpt2", &gpt, "transformer.h.0.attn.c_attn", want_btn(sb, st, 24), sb, st);
+    check_shape(&mut r, "gpt2", &gpt, "transformer.h.0.mlp.c_fc", want_btn(sb, st, 16), sb, st);
+    check_shape(&mut r, "gpt2", &gpt, "transformer.wpe", want_btn(sb, st, 8), sb, st);
+    check_shape(&mut r, "gpt2", &gpt, "transformer.h.0.gelu", want_btn(sb, st, 16), sb, st);
+    mlo_check_str(&mut r, "gpt2/preflight", model_audit_preflight("tests/ml/data/llm/gpt2_tiny/model.safetensors", "cpu"), "");
     // a file that is not there and a device that is not one
     mlo_check_str(&mut r, "err/missing_file", model_audit("tests/ml/data/model_audit/none.safetensors", model_audit_opts()).err, "cannot read tests/ml/data/model_audit/none.safetensors");
     var bad: ModelOpts = model_audit_opts();

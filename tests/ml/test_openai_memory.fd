@@ -1,0 +1,34 @@
+// AI48: saturating estimates and atomic request-memory reservations.
+// Run with FID_MEM_LIMIT=8192 so no OaiConfig/server setup is needed.
+use openai_server;
+
+fn check(r: &mut i64, name: str, ok: bool) {
+    if !ok {
+        print("FAIL " + name + "\n");
+        *r = *r + 1;
+    }
+}
+
+fn main() -> i64 {
+    var bad: i64 = 0;
+    check(&mut bad, "limit", oai_memory_limit() == 8192);
+    val one: OaiMemoryEstimate = oai_memory_estimate(20, 8, 1);
+    val four: OaiMemoryEstimate = oai_memory_estimate(20, 8, 4);
+    check(&mut bad, "sequence accounting", four.kv_bytes == one.kv_bytes * 4 && four.activation_bytes == one.activation_bytes * 4 && four.total_bytes == one.total_bytes * 4);
+    val huge: OaiMemoryEstimate = oai_memory_estimate(9223372036854775807, 9223372036854775807, 8);
+    check(&mut bad, "saturating arithmetic", huge.total_bytes == 9223372036854775807);
+    check(&mut bad, "first reservation", oai_memory_try_reserve(6000));
+    check(&mut bad, "reservation visible", oai_memory_reserved() == 6000);
+    check(&mut bad, "over limit refused", !oai_memory_try_reserve(3000));
+    check(&mut bad, "refusal does not undo", oai_memory_reserved() == 6000);
+    oai_memory_release(6000);
+    check(&mut bad, "release", oai_memory_reserved() == 0);
+    check(&mut bad, "space reusable", oai_memory_try_reserve(3000));
+    oai_memory_release(3000);
+    check(&mut bad, "final release", oai_memory_reserved() == 0);
+    if bad == 0 {
+        print("PASS openai_memory 10 cases\n");
+        return 0;
+    }
+    return 1;
+}

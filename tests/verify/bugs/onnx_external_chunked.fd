@@ -1,0 +1,74 @@
+// External ONNX tensors are read only over their declared range and decoded
+// across 64 KiB chunk boundaries without reading the whole backing file.
+// Expected: PASS
+//@ backends: run,ccompile,emit,nat
+
+use fs;
+use onnx;
+
+fn fail(message: str) -> i64 {
+    println("FAIL " + message);
+    return 1;
+}
+
+fn main() -> i64 {
+    val path: str = "build/test_onnx_external_chunks.tmp";
+    val count: i64 = 17000;
+    val nbytes: i64 = count * 4;
+    var bytes: Vec<i64> = Vec::filled(7, 235);
+    var i: i64 = 0;
+    while i < count {
+        // Little-endian IEEE-754 float32 1.0.
+        bytes.push(0);
+        bytes.push(0);
+        bytes.push(128);
+        bytes.push(63);
+        i = i + 1;
+    }
+    bytes.push(171);
+    if !fs_write_bytes(path, bytes) {
+        return fail("write");
+    }
+
+    var m: OnnxModel = onnx_load("tests/ml/data/onnx/external.onnx");
+    if !m.ok {
+        fs_delete(path);
+        return fail("fixture load");
+    }
+    val ti: i64 = m.graphs.get(0).initializers.get(0);
+    var t: OnnxTensor = m.tensors.get(ti);
+    t.dims = Vec::filled(1, count);
+    t.data_type = ONNX_FLOAT;
+    t.location = "test_onnx_external_chunks.tmp";
+    t.ext_offset = 7;
+    t.ext_length = nbytes;
+    m.dir = "build";
+    m.tensors.set(ti, t);
+
+    val raw: Vec<i64> = onnx_tensor_bytes(&m, &t);
+    if raw.len() != nbytes || raw.get(0) != 0 || raw.get(3) != 63 || raw.get(65536) != 0 || raw.get(65539) != 63 || raw.get(nbytes - 1) != 63 {
+        fs_delete(path);
+        return fail("range bytes");
+    }
+    val words: Vec<i64> = onnx_tensor_words(&m, ti);
+    val one: i64 = p_f64_to_bits(1.0);
+    if words.len() != count || words.get(0) != one || words.get(16384) != one || words.get(count - 1) != one {
+        fs_delete(path);
+        return fail("chunked words");
+    }
+    val values: Vec<f64> = onnx_tensor_f64(&m, ti);
+    if values.len() != count || values.get(0) != 1.0 || values.get(16384) != 1.0 || values.get(count - 1) != 1.0 {
+        fs_delete(path);
+        return fail("chunked f64");
+    }
+
+    t.ext_length = nbytes + 8;
+    m.tensors.set(ti, t);
+    if onnx_tensor_bytes(&m, &t).len() != 0 || onnx_tensor_words(&m, ti).len() != 0 {
+        fs_delete(path);
+        return fail("truncated range");
+    }
+    fs_delete(path);
+    println("PASS");
+    return 0;
+}

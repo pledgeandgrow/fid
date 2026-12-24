@@ -1,7 +1,10 @@
-// AI64: the deterministic switch must reach external BLAS selection, not
-// only tensorcore.
+// AI64: the deterministic switch must reach external BLAS selection, libm
+// calls in sampling and RoPE, and the standalone transcendental helpers.
 use blas;
 use determinism;
+use sampling;
+use llm;
+use math;
 
 var cases: i64 = 0;
 
@@ -16,6 +19,57 @@ fn main() -> i64 {
     det_force(true);
     ok(!blas_available(), "external BLAS disabled");
     ok(blas_backend() == "fides (FIDES_DETERMINISTIC: external BLAS disabled)", "BLAS fallback named");
+
+    var angles: Vec<f64> = Vec::new();
+    angles.push(-7.25); angles.push(-1.5707963267948966); angles.push(-0.25);
+    angles.push(0.0); angles.push(0.25); angles.push(1.5707963267948966);
+    angles.push(3.141592653589793); angles.push(17.125);
+    var i: i64 = 0;
+    var worst_sin: f64 = 0.0;
+    var worst_cos: f64 = 0.0;
+    while i < angles.len() {
+        val a: f64 = angles.get(i);
+        val ds: f64 = det_sin(a) - math_sin(a);
+        val dc: f64 = det_cos(a) - math_cos(a);
+        if ds > worst_sin || 0.0 - ds > worst_sin { worst_sin = if ds >= 0.0 { ds } else { 0.0 - ds }; }
+        if dc > worst_cos || 0.0 - dc > worst_cos { worst_cos = if dc >= 0.0 { dc } else { 0.0 - dc }; }
+        i = i + 1;
+    }
+    ok(worst_sin < 0.000000000000002, "deterministic sin agrees with libm");
+    ok(worst_cos < 0.000000000000002, "deterministic cos agrees with libm");
+    ok(det_pow(2.0, 10.0) == 1024.0, "integral deterministic pow");
+    ok(det_pow(-2.0, 3.0) == -8.0, "negative integral deterministic pow");
+    val rope_scale: f64 = det_pow(10000.0, -0.5) - 0.01;
+    ok(rope_scale < 0.000000000000001 && rope_scale > -0.000000000000001, "RoPE deterministic pow");
+
+    var logits: Vec<f64> = Vec::new();
+    logits.push(0.125); logits.push(-0.75); logits.push(1.5); logits.push(0.375);
+    val probs: Vec<f64> = sampling_softmax(&logits);
+    var expected: Vec<f64> = Vec::new();
+    var sum: f64 = 0.0;
+    i = 0;
+    while i < logits.len() {
+        val e: f64 = det_exp(logits.get(i) - 1.5);
+        expected.push(e);
+        sum = sum + e;
+        i = i + 1;
+    }
+    i = 0;
+    while i < probs.len() {
+        ok(p_f64_to_bits(probs.get(i)) == p_f64_to_bits(expected.get(i) / sum), "sampling uses deterministic exp " + int_to_str(i));
+        i = i + 1;
+    }
+
+    var x: Vec<f32> = Vec::new();
+    x.push(1.0 as f32); x.push(2.0 as f32); x.push(3.0 as f32); x.push(4.0 as f32);
+    x.push(1.0 as f32); x.push(2.0 as f32); x.push(3.0 as f32); x.push(4.0 as f32);
+    llm_rope_all(&mut x, 2, 1, 4, 10000.0, false);
+    val a1: f64 = det_pow(10000.0, -0.5);
+    val e4: f32 = (1.0 * det_cos(1.0) - 3.0 * det_sin(1.0)) as f32;
+    val e5: f32 = (2.0 * det_cos(a1) - 4.0 * det_sin(a1)) as f32;
+    ok(p_f64_to_bits(x.get(4) as f64) == p_f64_to_bits(e4 as f64), "RoPE half-pair uses deterministic trig");
+    ok(p_f64_to_bits(x.get(5) as f64) == p_f64_to_bits(e5 as f64), "RoPE second pair uses deterministic trig");
+
     println("PASS deterministic_paths " + int_to_str(cases) + " cases");
     return 0;
 }

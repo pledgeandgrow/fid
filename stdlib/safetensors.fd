@@ -1574,11 +1574,17 @@ pub struct StWriter {
     data: Vec<i64>,
     meta_keys: Vec<str>,
     meta_vals: Vec<str>,
+    // Streaming files announce every tensor before st_stream_begin, then
+    // write one F64 tensor at a time in st_bytes' canonical order.
+    stream_layout: bool,
+    stream_active: bool,
+    stream_order: Vec<i64>,
+    stream_next: i64,
 }
 
 pub fn st_writer() -> StWriter {
     return StWriter {
-        ok: true, err: "", names: Vec::new(), dtypes: Vec::new(), shape_at: Vec::new(), shape_len: Vec::new(), shapes: Vec::new(), data_at: Vec::new(), data_len: Vec::new(), data: Vec::new(), meta_keys: Vec::new(), meta_vals: Vec::new()
+        ok: true, err: "", names: Vec::new(), dtypes: Vec::new(), shape_at: Vec::new(), shape_len: Vec::new(), shapes: Vec::new(), data_at: Vec::new(), data_len: Vec::new(), data: Vec::new(), meta_keys: Vec::new(), meta_vals: Vec::new(), stream_layout: false, stream_active: false, stream_order: Vec::new(), stream_next: 0
     };
 }
 
@@ -1590,10 +1596,64 @@ fn st_wfail(w: &mut StWriter, msg: str) -> bool {
     return false;
 }
 
+/// Announce an F64 tensor for a streaming file. All tensors must be
+/// announced before st_stream_begin; unlike st_put, this retains no values.
+pub fn st_announce(w: &mut StWriter, name: str, dtype: str, shape: Vec<i64>) -> bool {
+    if w.stream_active || w.data.len() > 0 {
+        return st_wfail(w, "cannot mix buffered and streaming tensors");
+    }
+    if str_equal(name, "__metadata__") {
+        return st_wfail(w, "a tensor cannot be named __metadata__");
+    }
+    if st_dtype_rank(dtype) < 0 {
+        return st_wfail(w, "unknown dtype " + dtype);
+    }
+    var i: i64 = 0;
+    while i < w.names.len() {
+        if str_equal(w.names.get(i), name) {
+            return st_wfail(w, "tensor " + name + " added twice");
+        }
+        i = i + 1;
+    }
+    var total: i64 = 1;
+    i = 0;
+    while i < shape.len() {
+        val x: i64 = shape.get(i);
+        if x < 0 || (total > 0 && x > 9223372036854775807 / total) {
+            return st_wfail(w, "bad shape for " + name);
+        }
+        total = total * x;
+        i = i + 1;
+    }
+    val bits: i64 = st_dtype_bits(dtype);
+    if total > 0 && bits > 9223372036854775807 / total {
+        return st_wfail(w, "bad shape for " + name);
+    }
+    if (total * bits) % 8 != 0 {
+        return st_wfail(w, "bad shape for " + name);
+    }
+    w.stream_layout = true;
+    w.names.push(name);
+    w.dtypes.push(dtype);
+    w.shape_at.push(w.shapes.len());
+    w.shape_len.push(shape.len());
+    i = 0;
+    while i < shape.len() {
+        w.shapes.push(shape.get(i));
+        i = i + 1;
+    }
+    w.data_at.push(0);
+    w.data_len.push(total * bits / 8);
+    return true;
+}
+
 /// Add a tensor from its raw little-endian bytes. False (and the writer
 /// keeps the first error in `err`) for an unknown dtype, a size that does
 /// not match the shape, the name "__metadata__" or a name already added.
 pub fn st_put(w: &mut StWriter, name: str, dtype: str, shape: Vec<i64>, bytes: Vec<i64>) -> bool {
+    if w.stream_layout || w.stream_active {
+        return st_wfail(w, "cannot add buffered tensors to a streaming writer");
+    }
     if str_equal(name, "__metadata__") {
         return st_wfail(w, "a tensor cannot be named __metadata__");
     }
@@ -1769,14 +1829,8 @@ fn st_name_less(a: str, b: str) -> bool {
     return na < nb;
 }
 
-/// The file's bytes (empty when a st_put failed): tensors sorted by dtype,
-/// largest first, then by name, as the reference writes them.
-pub fn st_bytes(w: &StWriter) -> Vec<i64> {
-    var out: Vec<i64> = Vec::new();
-    if !w.ok {
-        return out;
-    }
-    // the order: insertion by (rank descending, name ascending)
+// The canonical tensor order: dtype rank descending, then name ascending.
+fn st_order(w: &StWriter) -> Vec<i64> {
     var order: Vec<i64> = Vec::new();
     var i: i64 = 0;
     while i < w.names.len() {
@@ -1793,6 +1847,12 @@ pub fn st_bytes(w: &StWriter) -> Vec<i64> {
         order.insert(pos, i);
         i = i + 1;
     }
+    return order;
+}
+
+// The length-prefixed JSON header, including its padding.
+fn st_header(w: &StWriter, order: &Vec<i64>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
     var sb: StringBuilder = StringBuilder::new();
     sb.append_char(123);
     var first: bool = true;
@@ -1802,9 +1862,8 @@ pub fn st_bytes(w: &StWriter) -> Vec<i64> {
         sb.append_char(34);
         sb.append_char(58);
         sb.append_char(123);
-        // keys sorted
         var mo: Vec<i64> = Vec::new();
-        i = 0;
+        var i: i64 = 0;
         while i < w.meta_keys.len() {
             var pos: i64 = mo.len();
             while pos > 0 && st_name_less(w.meta_keys.get(i), w.meta_keys.get(mo.get(pos - 1))) {
@@ -1827,7 +1886,7 @@ pub fn st_bytes(w: &StWriter) -> Vec<i64> {
         first = false;
     }
     var off: i64 = 0;
-    i = 0;
+    var i: i64 = 0;
     while i < order.len() {
         val k: i64 = order.get(i);
         if !first {
@@ -1876,7 +1935,19 @@ pub fn st_bytes(w: &StWriter) -> Vec<i64> {
         out.push(hb.get(i) & 255);
         i = i + 1;
     }
-    i = 0;
+    return out;
+}
+
+/// The file's bytes (empty when a st_put failed): tensors sorted by dtype,
+/// largest first, then by name, as the reference writes them.
+pub fn st_bytes(w: &StWriter) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    if !w.ok || w.stream_layout || w.stream_active {
+        return out;
+    }
+    val order: Vec<i64> = st_order(w);
+    out = st_header(w, &order);
+    var i: i64 = 0;
     while i < order.len() {
         val k: i64 = order.get(i);
         var j: i64 = 0;
@@ -1890,9 +1961,101 @@ pub fn st_bytes(w: &StWriter) -> Vec<i64> {
     return out;
 }
 
+/// Start a streaming file after st_announce and optional metadata entries.
+/// Only its header is buffered. st_stream_put_f64 appends tensors in the
+/// canonical order, exposed by st_stream_next_name.
+pub fn st_stream_begin(w: &mut StWriter, path: str) -> bool {
+    if !w.ok {
+        return false;
+    }
+    if w.stream_active || w.data.len() > 0 {
+        return st_wfail(w, "invalid streaming writer state");
+    }
+    w.stream_layout = true;
+    w.stream_order = st_order(w);
+    w.stream_next = 0;
+    if !fs_write_bytes(path, st_header(w, &w.stream_order)) {
+        return st_wfail(w, "cannot write " + path);
+    }
+    w.stream_active = true;
+    return true;
+}
+
+pub fn st_stream_done(w: &StWriter) -> bool {
+    return w.stream_active && w.stream_next >= w.stream_order.len();
+}
+
+/// The next tensor name required by st_stream_put_f64, or "" at the end.
+pub fn st_stream_next_name(w: &StWriter) -> str {
+    if !w.stream_active || w.stream_next >= w.stream_order.len() {
+        return "";
+    }
+    return w.names.get(w.stream_order.get(w.stream_next));
+}
+
+/// Append the next announced F64 tensor, converting at most 4096 values at
+/// a time. This keeps large model exports out of StWriter's byte buffer.
+pub fn st_stream_put_f64(w: &mut StWriter, path: str, name: str, vals: Vec<f64>) -> bool {
+    if !w.stream_active || w.stream_next >= w.stream_order.len() {
+        return st_wfail(w, "no streaming tensor is waiting for values");
+    }
+    val k: i64 = w.stream_order.get(w.stream_next);
+    if w.names.get(k) != name {
+        return st_wfail(w, "stream expected " + w.names.get(k) + ", got " + name);
+    }
+    if w.dtypes.get(k) != "F64" {
+        return st_wfail(w, "streaming writer expects F64 for " + name);
+    }
+    if vals.len() != w.data_len.get(k) / 8 {
+        return st_wfail(w, name + ": wrong value count");
+    }
+    match File::append(path) {
+        Option::Some(fh) => {
+            var f: File = fh;
+            var at: i64 = 0;
+            while at < vals.len() {
+                var end: i64 = at + 4096;
+                if end > vals.len() {
+                    end = vals.len();
+                }
+                var bytes: Vec<i64> = Vec::new();
+                var i: i64 = at;
+                while i < end {
+                    st_put_word(&mut bytes, p_f64_to_bits(vals.get(i)), 8);
+                    i = i + 1;
+                }
+                if !f.write(bytes) {
+                    f.close();
+                    return st_wfail(w, "cannot append " + name);
+                }
+                at = end;
+            }
+            if !f.close() {
+                return st_wfail(w, "cannot finish " + name);
+            }
+            w.stream_next = w.stream_next + 1;
+            return true;
+        }
+        Option::None => {
+            return st_wfail(w, "cannot append to " + path);
+        }
+    }
+}
+
+pub fn st_stream_finish(w: &mut StWriter) -> bool {
+    if !w.stream_active {
+        return st_wfail(w, "streaming has not started");
+    }
+    if w.stream_next != w.stream_order.len() {
+        return st_wfail(w, "not every announced tensor was written");
+    }
+    w.stream_active = false;
+    return true;
+}
+
 /// Write the file to `path`; false when a st_put failed or the write did.
 pub fn st_save(w: &StWriter, path: str) -> bool {
-    if !w.ok {
+    if !w.ok || w.stream_layout || w.stream_active {
         return false;
     }
     return fs_write_bytes(path, st_bytes(w));

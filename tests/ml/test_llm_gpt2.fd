@@ -1,0 +1,77 @@
+// AI49: GPT-2 Conv1D weights, learned positions, LayerNorm, GELU and tied
+// output embeddings against an independent NumPy float32 oracle.
+use json;
+use llm;
+use ml_oracle;
+
+fn expect(cond: bool, what: str) {
+    if !cond {
+        panic(what);
+    }
+}
+
+fn ints_of(d: &JsonDoc, node: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < jd_len(d, node) {
+        out.push(jd_int(d, jd_at(d, node, i), 0));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn nums_of(d: &JsonDoc, node: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < jd_len(d, node) {
+        out.push(jd_num(d, jd_at(d, node, i), 0.0));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("llm_gpt2");
+    val d: JsonDoc = mlo_load("llm_gpt2");
+    val dir: str = jd_str(&d, jd_get(&d, jd_root(&d), "model_dir"));
+    var h: LlmHandle = llm_load(dir);
+    expect(str_equal(h.arch, "GPT2LMHeadModel"), "GPT-2 architecture reported");
+    expect(h.tok.ok, "GPT-2 tokenizer loaded");
+    expect(h.model.kind == "gpt2", "GPT-2 decoder selected");
+    mlo_check_int(&mut r, "gpt2/load/positions", h.model.pos_embed.len(), 32 * 8);
+    mlo_check_int(&mut r, "gpt2/load/q", h.model.layers.get(0).q.len(), 8 * 8);
+    mlo_check_int(&mut r, "gpt2/load/k", h.model.layers.get(0).k.len(), 8 * 8);
+    mlo_check_int(&mut r, "gpt2/load/v", h.model.layers.get(0).v.len(), 8 * 8);
+    mlo_check_int(&mut r, "gpt2/load/fc_bias", h.model.layers.get(0).fc_bias.len(), 16);
+    mlo_check_int(&mut r, "gpt2/load/tied_head", h.model.lm_head.len(), 31 * 8);
+    val tol: MlTol = mlo_tol_close(0.0001, 0.0002);
+    val cases: Vec<i64> = mlo_cases(&d);
+    var c: i64 = 0;
+    while c < cases.len() {
+        val cn: i64 = cases.get(c);
+        val id: str = mlo_id(&d, cn);
+        val tokens: Vec<i64> = ints_of(&d, jd_get(&d, cn, "tokens"));
+        val want: Vec<f64> = nums_of(&d, jd_get(&d, cn, "want"));
+        val got: Vec<f32> = llm_forward(&h.model, tokens);
+        mlo_check_int(&mut r, id + "/len", got.len(), want.len());
+        var i: i64 = 0;
+        while i < want.len() && i < got.len() {
+            mlo_check_f64(&mut r, id + "/prefill[" + int_to_str(i) + "]", got.get(i) as f64, want.get(i), &tol);
+            i = i + 1;
+        }
+        var kv: LlmKv = llm_kv_new(&h.model);
+        var t: i64 = 0;
+        while t < tokens.len() {
+            val one: Vec<f32> = llm_kv_step(&h.model, &mut kv, tokens.get(t));
+            i = 0;
+            while i < h.model.cfg.vocab_size {
+                val expected: f32 = got.get(t * h.model.cfg.vocab_size + i);
+                mlo_check_f64(&mut r, id + "/kv[" + int_to_str(t) + "," + int_to_str(i) + "]", one.get(i) as f64, expected as f64, &tol);
+                i = i + 1;
+            }
+            t = t + 1;
+        }
+        c = c + 1;
+    }
+    return mlo_finish(&r);
+}

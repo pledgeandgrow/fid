@@ -82,8 +82,10 @@ use string;
 use encoding;
 use http;
 use json;
+use fs;
 use llm;
 use metrics;
+use model_audit;
 use signal;
 use simd;
 use sse;
@@ -100,6 +102,9 @@ pub struct OaiConfig {
     pub context: i64,
     pub default_max_tokens: i64,
     pub max_concurrent: i64,
+    // AI48: bytes available to model weights and request KV/activation
+    // reservations. 0 reads FID_MEM_LIMIT; a positive value overrides it.
+    pub memory_budget: i64,
     pub request_timeout_ms: i64,
     pub idle_ms: i64,
     // the stub's time per token (0: none)
@@ -113,7 +118,7 @@ pub struct OaiConfig {
 
 pub fn oai_config_default() -> OaiConfig {
     return OaiConfig {
-        chat_model: "fides-stub-chat", embed_model: "fides-stub-embed", context: 512, default_max_tokens: 16, max_concurrent: 64, request_timeout_ms: 30000, idle_ms: 30000, token_ms: 0, embed_dim: 64, api_key: "", admin_token: "",
+        chat_model: "fides-stub-chat", embed_model: "fides-stub-embed", context: 512, default_max_tokens: 16, max_concurrent: 64, memory_budget: 0, request_timeout_ms: 30000, idle_ms: 30000, token_ms: 0, embed_dim: 64, api_key: "", admin_token: "",
     };
 }
 
@@ -138,6 +143,7 @@ const OAI_W_STREAMS: i64 = 7;
 const OAI_W_PROMPT: i64 = 8;
 const OAI_W_CANCELLED: i64 = 9;
 const OAI_W_REQUESTS: i64 = 10;
+const OAI_W_RESERVED: i64 = 11;
 const OAI_NE: i64 = 6;
 const OAI_NS: i64 = 12;
 const OAI_NB: i64 = 12;
@@ -363,6 +369,8 @@ pub fn oai_metrics_text() -> str {
     metrics_set(&mut m, g2, oai_get(OAI_W_CONNS));
     val g3: i64 = metrics_gauge(&mut m, "fides_openai_streams_active", "Streamed responses being written now.");
     metrics_set(&mut m, g3, oai_get(OAI_W_STREAMS));
+    val g4: i64 = metrics_gauge(&mut m, "fides_openai_memory_reserved_bytes", "KV and activation bytes reserved by admitted generation requests.");
+    metrics_set(&mut m, g4, oai_memory_reserved());
     val c1: i64 = metrics_counter(&mut m, "fides_openai_tokens_generated_total", "Completion tokens generated.");
     metrics_inc(&mut m, c1, oai_get(OAI_W_TOKENS));
     val c2: i64 = metrics_counter(&mut m, "fides_openai_prompt_tokens_total", "Prompt tokens read.");
@@ -399,10 +407,27 @@ fn oai_stopping() -> bool {
 var g_eng: LlmHandle = llm_empty_handle();
 var g_eng_on: bool = false;
 
+/// Audit the resolved weights without mapping tensor data. Returns "" when
+/// this server has every required kernel, otherwise the named startup error.
+/// This is public so launchers can report the error without catching a panic.
+pub fn oai_engine_preflight(dir: str, device: str) -> str {
+    val at: str = llm_resolve(dir);
+    var weights: str = at;
+    if fs_is_dir(at) {
+        weights = at + "/model.safetensors";
+    }
+    return model_audit_preflight(weights, device);
+}
+
 /// Load the engine's model (once, before serving); the chat completions
-/// and completions endpoints run it. Panics as llm_load does when the
-/// directory is not a model.
+/// and completions endpoints run it. Kernel coverage is checked before
+/// llm_load maps or packs any weights. Panics with the named audit error
+/// when the model cannot be served on the CPU.
 pub fn oai_engine_load(dir: str) {
+    val problem: str = oai_engine_preflight(dir, "cpu");
+    if str_len(problem) > 0 {
+        panic("oai_engine_load: " + problem);
+    }
     g_eng = llm_load(dir);
     g_eng_on = true;
 }
@@ -413,7 +438,7 @@ fn llm_empty_handle() -> LlmHandle {
     };
     return LlmHandle {
         model: LlmModel {
-            cfg: cfg, weights: Vec::new(), embed: llm_tensor_empty(), layers: Vec::new(), final_ln: llm_tensor_empty(), lm_head: llm_tensor_empty()
+            cfg: cfg, weights: Vec::new(), embed: llm_tensor_empty(), layers: Vec::new(), final_ln: llm_tensor_empty(), final_ln_bias: llm_tensor_empty(), pos_embed: llm_tensor_empty(), lm_head: llm_tensor_empty()
         }, tok: tok_empty(), arch: "", format: "",
     };
 }
@@ -704,6 +729,161 @@ fn oai_send(c: i64, status: i64, ctype: str, body: str, close: bool) -> OaiOut {
 
 fn oai_fail(c: i64, status: i64, message: str, kind: str, param: str, code: str, close: bool) -> OaiOut {
     return oai_send(c, status, "application/json", oai_error_json(message, kind, param, code), close);
+}
+
+// ─── AI48: request memory admission ─────────────────────────────────────
+//
+// The allocator's FID_MEM_LIMIT remains the last line of defence, but an
+// allocation failure must not be how an HTTP request is refused. Parsed
+// generation requests reserve their worst-case KV and activation bytes
+// before entering llm_generate. The reservation is one atomic word shared
+// by all connection tasks and is released on every normal response path.
+
+pub struct OaiMemoryEstimate {
+    pub weight_bytes: i64,
+    pub kv_bytes: i64,
+    pub activation_bytes: i64,
+    pub total_bytes: i64,
+}
+
+struct OaiMemoryAdmission {
+    out: OaiOut,
+    bytes: i64,
+}
+
+const OAI_MEM_MAX: i64 = 9223372036854775807;
+
+fn oai_mem_mul(a: i64, b: i64) -> i64 {
+    if a <= 0 || b <= 0 {
+        return 0;
+    }
+    if a > OAI_MEM_MAX / b {
+        return OAI_MEM_MAX;
+    }
+    return a * b;
+}
+
+fn oai_mem_add(a: i64, b: i64) -> i64 {
+    if a < 0 || b < 0 || a > OAI_MEM_MAX - b {
+        return OAI_MEM_MAX;
+    }
+    return a + b;
+}
+
+/// Estimate one parsed generation request. For a real decoder the KV term
+/// is two f32 tensors per layer and KV head for prompt + completion. The
+/// activation term covers the simultaneous residual, projection, FFN,
+/// attention-score and sampler buffers of the token-at-a-time decode path.
+/// All arithmetic saturates: an adversarial size becomes a refusal, never a
+/// wrapped small reservation. The stub uses the same admission machinery.
+pub fn oai_memory_estimate(prompt_tokens: i64, max_tokens: i64, sequences: i64) -> OaiMemoryEstimate {
+    var weights: i64 = 0;
+    if g_eng_on {
+        weights = oai_mem_mul(g_eng.model.weights.len(), 8);
+    }
+    val tokens: i64 = oai_mem_add(prompt_tokens, max_tokens);
+    var kv_one: i64 = 0;
+    var act_one: i64 = 0;
+    if g_eng_on {
+        val c: LlmConfig = g_eng.model.cfg;
+        kv_one = oai_mem_mul(2 * c.num_hidden_layers * c.num_key_value_heads * c.head_dim, oai_mem_mul(tokens, 4));
+        val qdim: i64 = c.num_attention_heads * c.head_dim;
+        val kdim: i64 = c.num_key_value_heads * c.head_dim;
+        var words: i64 = oai_mem_mul(12, c.hidden_size);
+        words = oai_mem_add(words, oai_mem_mul(4, qdim));
+        words = oai_mem_add(words, oai_mem_mul(6, kdim));
+        words = oai_mem_add(words, oai_mem_mul(6, c.intermediate_size));
+        words = oai_mem_add(words, oai_mem_mul(6, c.vocab_size));
+        words = oai_mem_add(words, oai_mem_mul(2 * c.num_attention_heads, tokens));
+        act_one = oai_mem_mul(words, 4);
+    } else {
+        // Stub responses own their token strings and incremental text too.
+        act_one = oai_mem_add(oai_mem_mul(tokens, 128), oai_mem_mul(max_tokens, 256));
+    }
+    val kv: i64 = oai_mem_mul(kv_one, sequences);
+    val act: i64 = oai_mem_mul(act_one, sequences);
+    return OaiMemoryEstimate {
+        weight_bytes: weights, kv_bytes: kv, activation_bytes: act,
+        total_bytes: oai_mem_add(kv, act)
+    };
+}
+
+pub fn oai_memory_limit() -> i64 {
+    if g_cfg.memory_budget > 0 {
+        return g_cfg.memory_budget;
+    }
+    return llm_memory_limit_bytes();
+}
+
+pub fn oai_memory_reserved() -> i64 {
+    return oai_get(OAI_W_RESERVED);
+}
+
+/// Atomically reserve bytes if weights + all reservations + this request
+/// fit. Compare-and-swap avoids the add-then-undo overcommit race.
+pub fn oai_memory_try_reserve(bytes: i64) -> bool {
+    if bytes < 0 {
+        return false;
+    }
+    while true {
+        val old: i64 = oai_get(OAI_W_RESERVED);
+        if old < 0 || old > OAI_MEM_MAX - bytes {
+            return false;
+        }
+        val next: i64 = old + bytes;
+        val limit: i64 = oai_memory_limit();
+        if limit > 0 {
+            var weights: i64 = 0;
+            if g_eng_on {
+                weights = oai_mem_mul(g_eng.model.weights.len(), 8);
+            }
+            if weights > limit || next > limit - weights {
+                return false;
+            }
+        }
+        if p_atomic_cas(g_oai + 8 * OAI_W_RESERVED, old, next) != 0 {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn oai_memory_release(bytes: i64) {
+    if bytes > 0 {
+        oai_add(OAI_W_RESERVED, 0 - bytes);
+    }
+}
+
+fn oai_memory_prompt_tokens(text: str, fallback: i64) -> i64 {
+    if g_eng_on {
+        return tokenizer_encode_ids(&g_eng.tok, text).len();
+    }
+    return fallback;
+}
+
+fn oai_memory_admit(c: i64, prompt_tokens: i64, max_tokens: i64, sequences: i64, close: bool) -> OaiMemoryAdmission {
+    val est: OaiMemoryEstimate = oai_memory_estimate(prompt_tokens, max_tokens, sequences);
+    if oai_memory_try_reserve(est.total_bytes) {
+        return OaiMemoryAdmission {
+            out: OaiOut { status: -1, ok: true }, bytes: est.total_bytes
+        };
+    }
+    oai_add(OAI_W_REFUSED, 1);
+    val limit: i64 = oai_memory_limit();
+    var left: i64 = limit - est.weight_bytes - oai_memory_reserved();
+    if left < 0 || limit <= 0 {
+        left = 0;
+    }
+    val msg: str = "The request needs " + int_to_str(est.total_bytes) + " bytes for KV cache and activations (" + int_to_str(est.kv_bytes) + " KV, " + int_to_str(est.activation_bytes) + " activation), but only " + int_to_str(left) + " bytes remain in the " + int_to_str(limit) + "-byte model memory budget (" + int_to_str(est.weight_bytes) + " weights, " + int_to_str(oai_memory_reserved()) + " reserved). Reduce the prompt, completion, or number of sequences, or retry later.";
+    return OaiMemoryAdmission {
+        out: oai_fail(c, 429, msg, "server_overloaded", "", "memory_budget_exceeded", close),
+        bytes: 0
+    };
+}
+
+fn oai_memory_finish(bytes: i64, out: OaiOut) -> OaiOut {
+    oai_memory_release(bytes);
+    return out;
 }
 
 fn oai_bad(c: i64, message: str, param: str, close: bool) -> OaiOut {
@@ -1230,6 +1410,11 @@ fn oai_chat(c: i64, req: HttpRequest, close: bool) -> OaiOut {
     if ck.status >= 0 {
         return ck;
     }
+    val memory_tokens: i64 = oai_memory_prompt_tokens(p.text, p.tokens);
+    val admission: OaiMemoryAdmission = oai_memory_admit(c, memory_tokens, gr.max_tokens, gr.n, close);
+    if admission.out.status >= 0 {
+        return admission.out;
+    }
     oai_add(OAI_W_PROMPT, p.tokens);
     val id: str = oai_next_id("chatcmpl");
     val created: i64 = oai_now_s();
@@ -1243,7 +1428,7 @@ fn oai_chat(c: i64, req: HttpRequest, close: bool) -> OaiOut {
         prompts.push(p.text);
         val o: OaiOut = oai_stream(c, true, id, model, created, prompts, p.tokens, &gr, deadline);
         trace_span_end(span, "openai.generate", "chat stream " + int_to_str(gr.n), o.ok);
-        return o;
+        return oai_memory_finish(admission.bytes, o);
     }
     var choices: str = "";
     var completion: i64 = 0;
@@ -1253,7 +1438,7 @@ fn oai_chat(c: i64, req: HttpRequest, close: bool) -> OaiOut {
         if ch.timed_out {
             oai_add(OAI_W_TIMEOUTS, 1);
             trace_span_end(span, "openai.generate", "chat timeout", false);
-            return oai_fail(c, 504, "The request passed its time limit of " + int_to_str(g_cfg.request_timeout_ms) + " ms.", "timeout", "", "request_timeout", close);
+            return oai_memory_finish(admission.bytes, oai_fail(c, 504, "The request passed its time limit of " + int_to_str(g_cfg.request_timeout_ms) + " ms.", "timeout", "", "request_timeout", close));
         }
         if i > 0 {
             choices = choices + ",";
@@ -1264,7 +1449,7 @@ fn oai_chat(c: i64, req: HttpRequest, close: bool) -> OaiOut {
     }
     trace_span_end(span, "openai.generate", "chat " + int_to_str(gr.n), true);
     val body: str = "{\"id\":" + json_string(id) + ",\"object\":\"chat.completion\",\"created\":" + int_to_str(created) + ",\"model\":" + json_string(model) + ",\"system_fingerprint\":\"fides-stub\",\"choices\":[" + choices + "],\"usage\":" + oai_usage(p.tokens, completion) + "}";
-    return oai_send(c, 200, "application/json", body, close);
+    return oai_memory_finish(admission.bytes, oai_send(c, 200, "application/json", body, close));
 }
 
 fn oai_completions(c: i64, req: HttpRequest, close: bool) -> OaiOut {
@@ -1318,6 +1503,25 @@ fn oai_completions(c: i64, req: HttpRequest, close: bool) -> OaiOut {
     if ck.status >= 0 {
         return ck;
     }
+    var memory_longest: i64 = longest;
+    if g_eng_on {
+        memory_longest = 0;
+        k = 0;
+        while k < prompts.len() {
+            val mt: i64 = oai_memory_prompt_tokens(prompts.get(k), 0);
+            if mt > memory_longest {
+                memory_longest = mt;
+            }
+            k = k + 1;
+        }
+    }
+    // n choices for each prompt are reserved as one adversarial upper bound.
+    var gr2: OaiGenReq = gr;
+    gr2.n = gr.n * prompts.len();
+    val admission: OaiMemoryAdmission = oai_memory_admit(c, memory_longest, gr.max_tokens, gr2.n, close);
+    if admission.out.status >= 0 {
+        return admission.out;
+    }
     val echo: bool = jd_bool(&d, jd_get(&d, root, "echo"), false);
     oai_add(OAI_W_PROMPT, all_tokens);
     val id: str = oai_next_id("cmpl");
@@ -1326,14 +1530,11 @@ fn oai_completions(c: i64, req: HttpRequest, close: bool) -> OaiOut {
     if g_cfg.request_timeout_ms > 0 {
         deadline = p_clock_now_ms() + g_cfg.request_timeout_ms;
     }
-    // n choices for each prompt
-    var gr2: OaiGenReq = gr;
-    gr2.n = gr.n * prompts.len();
     val span: i64 = trace_span_begin();
     if gr.stream {
         val o: OaiOut = oai_stream(c, false, id, model, created, prompts, all_tokens, &gr2, deadline);
         trace_span_end(span, "openai.generate", "completions stream " + int_to_str(gr2.n), o.ok);
-        return o;
+        return oai_memory_finish(admission.bytes, o);
     }
     var choices: str = "";
     var completion: i64 = 0;
@@ -1344,7 +1545,7 @@ fn oai_completions(c: i64, req: HttpRequest, close: bool) -> OaiOut {
         if ch.timed_out {
             oai_add(OAI_W_TIMEOUTS, 1);
             trace_span_end(span, "openai.generate", "completions timeout", false);
-            return oai_fail(c, 504, "The request passed its time limit of " + int_to_str(g_cfg.request_timeout_ms) + " ms.", "timeout", "", "request_timeout", close);
+            return oai_memory_finish(admission.bytes, oai_fail(c, 504, "The request passed its time limit of " + int_to_str(g_cfg.request_timeout_ms) + " ms.", "timeout", "", "request_timeout", close));
         }
         if i > 0 {
             choices = choices + ",";
@@ -1359,7 +1560,7 @@ fn oai_completions(c: i64, req: HttpRequest, close: bool) -> OaiOut {
     }
     trace_span_end(span, "openai.generate", "completions " + int_to_str(gr2.n), true);
     val body: str = "{\"id\":" + json_string(id) + ",\"object\":\"text_completion\",\"created\":" + int_to_str(created) + ",\"model\":" + json_string(model) + ",\"system_fingerprint\":\"fides-stub\",\"choices\":[" + choices + "],\"usage\":" + oai_usage(all_tokens, completion) + "}";
-    return oai_send(c, 200, "application/json", body, close);
+    return oai_memory_finish(admission.bytes, oai_send(c, 200, "application/json", body, close));
 }
 
 // An embedding as base64 of little-endian f32.

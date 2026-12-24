@@ -1,0 +1,104 @@
+// AI76: operation helpers consume the active autocast policy, including
+// nested disabled scopes and non-scalar autocast return values.
+use amp;
+
+fn expect(r: &mut i64, name: str, ok: bool) {
+    if ok {
+        print("ok " + name + "\n");
+    } else {
+        print("FAIL " + name + "\n");
+        *r = *r + 1;
+    }
+}
+
+fn matrix(kind: i64, values: &Vec<f64>) -> AmpTensor {
+    return amp_tensor_from_f32(kind, &nn_shape(), values);
+}
+
+fn nn_shape() -> Vec<i64> {
+    var s: Vec<i64> = Vec::new();
+    s.push(2);
+    s.push(2);
+    return s;
+}
+
+fn scope_tensor(p: &AmpPolicy) -> AmpTensor {
+    var shape: Vec<i64> = Vec::new();
+    shape.push(1);
+    var values: Vec<f64> = Vec::new();
+    values.push(1.0);
+    if p.enabled {
+        return amp_tensor_from_f32(AMP_BF16, &shape, &values);
+    }
+    return amp_tensor_from_f32(AMP_F32, &shape, &values);
+}
+
+fn same_f64(a: &Vec<f64>, b: &Vec<f64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if p_f64_to_bits(a.get(i)) != p_f64_to_bits(b.get(i)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn same_i64(a: &Vec<i64>, b: &Vec<i64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if a.get(i) != b.get(i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    var av: Vec<f64> = Vec::new();
+    av.push(1.0); av.push(2.0); av.push(3.0); av.push(4.0);
+    var bv: Vec<f64> = Vec::new();
+    bv.push(1.0); bv.push(0.0); bv.push(0.0); bv.push(1.0);
+    val a: AmpTensor = matrix(AMP_F32, &av);
+    val b: AmpTensor = matrix(AMP_F32, &bv);
+    var p: AmpPolicy = amp_policy(AMP_BF16);
+
+    val plain: AmpTensor = amp_matmul_autocast(&p, &a, &b);
+    expect(&mut failures, "disabled keeps f32", plain.kind == AMP_F32 && same_i64(&plain.data, &a.data));
+    amp_autocast_enter(&mut p, true);
+    val low: AmpTensor = amp_matmul_autocast(&p, &a, &b);
+    expect(&mut failures, "enabled uses bf16", low.kind == AMP_BF16 && same_f64(&amp_tensor_to_f32(&low), &av));
+    val normed: AmpTensor = amp_cast_tensor_for(&p, AMP_OP_NORM, &low);
+    expect(&mut failures, "f32 policy casts tensor", normed.kind == AMP_F32 && same_i64(&normed.data, &a.data));
+    amp_autocast_enter(&mut p, false);
+    val inner: AmpTensor = amp_matmul_autocast(&p, &low, &b);
+    expect(&mut failures, "nested disable keeps input type", inner.kind == AMP_BF16);
+    amp_autocast_exit(&mut p);
+    expect(&mut failures, "outer scope restored", p.enabled && p.stack.len() == 1);
+    amp_autocast_exit(&mut p);
+
+    var x: Vec<f64> = Vec::new(); x.push(1.0); x.push(2.0);
+    var w: Vec<f64> = Vec::new(); w.push(1.0); w.push(0.0); w.push(0.0); w.push(1.0);
+    var bias: Vec<f64> = Vec::new(); bias.push(0.1); bias.push(0.0);
+    amp_autocast_enter(&mut p, true);
+    val got: Vec<f64> = amp_linear_autocast(&p, &x, &w, &bias, 1, 2, 2);
+    val want: Vec<f64> = amp_linear(&x, &w, &bias, 1, 2, 2, AMP_BF16, AMP_BF16);
+    expect(&mut failures, "linear uses policy", same_f64(&got, &want));
+    amp_autocast_exit(&mut p);
+
+    val returned: AmpTensor = autocast(&mut p, scope_tensor);
+    expect(&mut failures, "generic scope result", returned.kind == AMP_BF16 && !p.enabled && p.stack.len() == 0);
+    if failures == 0 {
+        print("PASS amp_autocast_ops 7 cases\n");
+        return 0;
+    }
+    return 1;
+}

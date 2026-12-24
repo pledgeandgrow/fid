@@ -1,0 +1,117 @@
+// Exact fallback-math checks for stdlib/quant_ext.fd.
+use quant_ext;
+use tensor;
+use tensor_index;
+
+var cases: i64 = 0;
+
+fn ok(cond: bool, name: str) {
+    cases = cases + 1;
+    if !cond {
+        panic("quant_ext: " + name);
+    }
+}
+
+fn make_tensor(shape: Vec<i64>, data: Vec<f64>) -> Tensor {
+    return tensor_from_flat(shape, data);
+}
+
+fn shape4(a: i64, b: i64, c: i64, d: i64) -> Vec<i64> {
+    var sh: Vec<i64> = Vec::new();
+    sh.push(a); sh.push(b); sh.push(c); sh.push(d);
+    return sh;
+}
+
+fn shape2(a: i64, b: i64) -> Vec<i64> {
+    var sh: Vec<i64> = Vec::new();
+    sh.push(a); sh.push(b);
+    return sh;
+}
+
+fn shape1(a: i64) -> Vec<i64> {
+    var sh: Vec<i64> = Vec::new();
+    sh.push(a);
+    return sh;
+}
+
+fn check_tensor(got: Tensor, shape: Vec<i64>, want: Vec<f64>, name: str) {
+    val gs: Vec<i64> = tensor::shape(got);
+    ok(gs.len() == shape.len(), name + "/rank");
+    var i: i64 = 0;
+    while i < gs.len() && i < shape.len() {
+        ok(gs.get(i) == shape.get(i), name + "/shape" + int_to_str(i));
+        i = i + 1;
+    }
+    val values: Vec<f64> = tensor_to_flat(got);
+    ok(values.len() == want.len(), name + "/size");
+    i = 0;
+    while i < values.len() && i < want.len() {
+        ok(values.get(i) == want.get(i), name + "[" + int_to_str(i) + "] got " + float_to_str(values.get(i)) + " want " + float_to_str(want.get(i)));
+        i = i + 1;
+    }
+}
+
+fn check_conv() {
+    var x: Vec<f64> = Vec::new();
+    x.push(1.0); x.push(2.0); x.push(3.0);
+    x.push(4.0); x.push(5.0); x.push(6.0);
+    x.push(7.0); x.push(8.0); x.push(9.0);
+    var w: Vec<f64> = Vec::new();
+    w.push(1.0); w.push(2.0); w.push(-1.0); w.push(1.0);
+    val y: Tensor = q8_conv2d(make_tensor(shape4(1, 1, 2, 2), w), make_tensor(shape4(1, 1, 3, 3), x), 0.5, 1, 0.25, 1, 0.125, 0, 1, 0, 1);
+    var want: Vec<f64> = Vec::new();
+    want.push(-5.0); want.push(-6.0); want.push(-8.0); want.push(-9.0);
+    check_tensor(y, shape4(1, 1, 2, 2), want, "conv/zero_points");
+
+    var w1: Vec<f64> = Vec::new(); w1.push(1.0);
+    var stride_want: Vec<f64> = Vec::new();
+    stride_want.push(0.0); stride_want.push(0.0); stride_want.push(0.0);
+    stride_want.push(0.0); stride_want.push(5.0); stride_want.push(0.0);
+    stride_want.push(0.0); stride_want.push(0.0); stride_want.push(0.0);
+    val ys: Tensor = q8_conv2d(make_tensor(shape4(1, 1, 1, 1), w1), make_tensor(shape4(1, 1, 3, 3), x), 1.0, 0, 1.0, 0, 1.0, 0, 2, 1, 1);
+    check_tensor(ys, shape4(1, 1, 3, 3), stride_want, "conv/stride_pad");
+}
+
+fn check_pool_activations() {
+    var x: Vec<f64> = Vec::new();
+    var i: i64 = 1;
+    while i <= 12 { x.push(i as f64); i = i + 1; }
+    i = 21;
+    while i <= 32 { x.push(i as f64); i = i + 1; }
+    val y: Tensor = q8_max_pool2d(make_tensor(shape4(1, 2, 3, 4), x), 0.5, -3, 2, 2, 0);
+    var want: Vec<f64> = Vec::new();
+    want.push(6.0); want.push(8.0); want.push(26.0); want.push(28.0);
+    check_tensor(y, shape4(1, 2, 1, 2), want, "pool/nchw");
+
+    var a: Vec<f64> = Vec::new(); a.push(-5.0); a.push(0.0); a.push(3.0);
+    var ar: Vec<f64> = Vec::new(); ar.push(-2.0); ar.push(0.0); ar.push(3.0);
+    check_tensor(q8_relu(make_tensor(shape1(3), a), -2), shape1(3), ar, "relu");
+    var a6: Vec<f64> = Vec::new(); a6.push(-8.0); a6.push(-3.0); a6.push(4.0); a6.push(12.0);
+    var ar6: Vec<f64> = Vec::new(); ar6.push(-3.0); ar6.push(-3.0); ar6.push(4.0); ar6.push(9.0);
+    check_tensor(q8_relu6(make_tensor(shape1(4), a6), 0.5, -3), shape1(4), ar6, "relu6");
+}
+
+fn check_linear() {
+    var w: Vec<f64> = Vec::new();
+    w.push(1.0); w.push(2.0); w.push(3.0); w.push(-1.0); w.push(0.0); w.push(2.0);
+    var x: Vec<f64> = Vec::new();
+    x.push(2.0); x.push(4.0); x.push(6.0); x.push(1.0); x.push(0.0); x.push(-1.0);
+    var b: Vec<f64> = Vec::new(); b.push(2.0); b.push(-4.0);
+    val y: Tensor = q8_linear(make_tensor(shape2(2, 3), x), make_tensor(shape2(2, 3), w), make_tensor(shape1(2), b), 0.5, 0, 0.25, 1, 0.125, 0);
+    var want: Vec<f64> = Vec::new(); want.push(24.0); want.push(5.0); want.push(-6.0); want.push(-8.0);
+    check_tensor(y, shape2(2, 2), want, "linear/batch_bias");
+
+    var xv: Vec<f64> = Vec::new(); xv.push(2.0); xv.push(4.0); xv.push(6.0);
+    var empty: Vec<f64> = Vec::new();
+    val yv: Tensor = q8_linear(make_tensor(shape1(3), xv), make_tensor(shape2(2, 3), w), make_tensor(shape1(0), empty), 0.5, 0, 0.25, 1, 0.125, 0);
+    var wantv: Vec<f64> = Vec::new(); wantv.push(22.0); wantv.push(9.0);
+    check_tensor(yv, shape1(2), wantv, "linear/vector");
+}
+
+fn main() -> i64 {
+    check_conv();
+    check_pool_activations();
+    check_linear();
+    println("PASS quant_ext " + int_to_str(cases) + " cases");
+    return 0;
+}

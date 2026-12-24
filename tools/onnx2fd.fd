@@ -65,6 +65,7 @@ struct O2fGen {
     used: Vec<str>,
     // the weights: ONNX names in the order of the struct's fields
     wnames: Vec<str>,
+    wtensors: Vec<i64>,
     wdims: Vec<str>,
     lines: Vec<str>,
     errs: Vec<str>,
@@ -277,20 +278,54 @@ fn o2f_refusal(m: &OnnxModel, n: &OnnxNode) -> str {
 
 // ─── Writing the source ─────────────────────────────────────────────────
 
-// Add a weight (an initializer or a Constant's tensor) to the file and to
-// the struct; its reference is &self.w.wK.
+// Announce a weight (an initializer or a Constant's tensor) and its struct
+// field. Values are streamed after the source has been generated, so the
+// converter never retains the whole model's weights.
 fn o2f_weight(g: &mut O2fGen, w: &mut StWriter, m: &OnnxModel, ti: i64, name: str) {
     val t: OnnxTensor = m.tensors.get(ti);
-    val vals: Vec<f64> = onnx_tensor_f64(m, ti);
-    if !st_put_f64(w, name, t.dims.clone(), vals) {
+    if !st_announce(w, name, "F64", t.dims.clone()) {
         g.errs.push("weight " + name + ": " + w.err);
         return;
     }
     val k: i64 = g.wnames.len();
     g.wnames.push(name);
+    g.wtensors.push(ti);
     g.wdims.push(o2f_join(&t.dims));
     g.names.push(name);
     g.refs.push("&self.w.w" + int_to_str(k));
+}
+
+fn o2f_stream_weights(g: &mut O2fGen, w: &mut StWriter, m: &OnnxModel, path: str) -> bool {
+    if !st_stream_begin(w, path) {
+        g.errs.push("weights: " + w.err);
+        return false;
+    }
+    while !st_stream_done(w) {
+        val name: str = st_stream_next_name(w);
+        var i: i64 = 0;
+        var ti: i64 = -1;
+        while i < g.wnames.len() {
+            if g.wnames.get(i) == name {
+                ti = g.wtensors.get(i);
+                break;
+            }
+            i = i + 1;
+        }
+        if ti < 0 {
+            g.errs.push("weights: announced tensor not found: " + name);
+            return false;
+        }
+        val vals: Vec<f64> = onnx_tensor_f64(m, ti);
+        if !st_stream_put_f64(w, path, name, vals) {
+            g.errs.push("weight " + name + ": " + w.err);
+            return false;
+        }
+    }
+    if !st_stream_finish(w) {
+        g.errs.push("weights: " + w.err);
+        return false;
+    }
+    return true;
 }
 
 fn o2f_attr_line(k: i64, a: &OnnxAttr) -> str {
@@ -433,7 +468,7 @@ fn o2f_convert(path: str, out_fd: str, out_st: str, weight_ref: str, tname: str,
     }
     val gr: OnnxGraph = m.graphs.get(0);
     var g: O2fGen = O2fGen {
-        names: Vec::new(), refs: Vec::new(), used: Vec::new(), wnames: Vec::new(), wdims: Vec::new(), lines: Vec::new(), errs: Vec::new()
+        names: Vec::new(), refs: Vec::new(), used: Vec::new(), wnames: Vec::new(), wtensors: Vec::new(), wdims: Vec::new(), lines: Vec::new(), errs: Vec::new()
     };
     // refuse what onnx_run does not run, every node named
     var i: i64 = 0;
@@ -524,8 +559,12 @@ fn o2f_convert(path: str, out_fd: str, out_st: str, weight_ref: str, tname: str,
         io_eprintln("onnx2fd: cannot write " + out_fd);
         return 1;
     }
-    if !st_save(&w, out_st) {
-        io_eprintln("onnx2fd: cannot write " + out_st + " " + w.err);
+    if !o2f_stream_weights(&mut g, &mut w, &m, out_st) {
+        i = 0;
+        while i < g.errs.len() {
+            io_eprintln("onnx2fd: cannot write " + out_st + ": " + g.errs.get(i));
+            i = i + 1;
+        }
         return 1;
     }
     println("onnx2fd: " + path + ": " + int_to_str(gr.nodes.len()) + " nodes, " + int_to_str(g.wnames.len()) + " weights -> " + out_fd + ", " + out_st);

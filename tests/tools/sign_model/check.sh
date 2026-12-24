@@ -48,6 +48,14 @@ printf 'a\nb\n' > "$M/tokenizer.txt"
 check keygen 0 "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a" \
     keygen "$OUT/key" --seed 9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60
 check keygen_random 0 "" keygen "$OUT/other"
+cp "$OUT/key" "$OUT/key.before"
+cp "$OUT/key.pub" "$OUT/key.pub.before"
+check keygen_no_clobber 1 "refusing to overwrite" keygen "$OUT/key" --seed 9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60
+if cmp -s "$OUT/key" "$OUT/key.before" && cmp -s "$OUT/key.pub" "$OUT/key.pub.before"; then
+    pass=$((pass + 1)); echo "ok   keygen_preserves_existing_pair"
+else
+    fail=$((fail + 1)); echo "FAIL keygen_preserves_existing_pair"
+fi
 check sign 0 "signed" sign "$M" --key "$OUT/key" --name tiny --min-engine 0.8.7
 check verify_signed 0 "signed by the pinned key" verify "$M" --pubkey "$OUT/key.pub"
 check verify_signed_hex 0 "ok" verify "$M" --pubkey d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a

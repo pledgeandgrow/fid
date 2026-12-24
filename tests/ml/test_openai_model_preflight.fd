@@ -1,0 +1,30 @@
+// AI58: the OpenAI server's startup preflight resolves the same model path
+// as llm_load, audits only the weight header, and names unsupported kernels.
+use openai_server;
+
+fn expect(r: &mut i64, name: str, ok: bool, detail: str) {
+    if ok {
+        print("ok " + name + "\n");
+    } else {
+        print("FAIL " + name + ": " + detail + "\n");
+        *r = *r + 1;
+    }
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    val qwen: str = oai_engine_preflight("tests/ml/data/llm/qwen3_tiny", "cpu");
+    expect(&mut failures, "qwen3 cpu", str_len(qwen) == 0, qwen);
+    val phi: str = oai_engine_preflight("tests/ml/data/llm/phi3_tiny", "cpu");
+    expect(&mut failures, "phi3 cpu", str_len(phi) == 0, phi);
+    val gpt: str = oai_engine_preflight("tests/ml/data/llm/gpt2_tiny", "cpu");
+    expect(&mut failures, "gpt2 cpu", str_len(gpt) == 0, gpt);
+    val gpu: str = oai_engine_preflight("tests/ml/data/llm/qwen3_tiny", "gpu");
+    expect(&mut failures, "missing kernels named", str_contains(gpu, "operations have no kernel on gpu") && str_contains(gpu, "matmul"), gpu);
+    expect(&mut failures, "missing file named", str_contains(oai_engine_preflight("tests/ml/data/llm/qwen3_tiny/model.safetensors", "tpu"), "unknown device 'tpu'"), "unknown device not reported");
+    if failures == 0 {
+        print("PASS openai_model_preflight 5 cases\n");
+        return 0;
+    }
+    return 1;
+}

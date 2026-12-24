@@ -1,0 +1,40 @@
+// AI87: current-source PTX generation for f32/f64 floating remainder.
+// Manual IR lets release/fid.exe test compiler/gpu.fd without rebuilding fid.
+use core;
+use string;
+use compiler::ast;
+use compiler::ir;
+use compiler::gpu;
+
+fn remainder_kernel(name: str, ty: IrType) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::Void);
+    f.is_kernel = true;
+    var a: i64 = IrFunction_new_value(&mut f, ValueMeta_new(ty));
+    var b: i64 = IrFunction_new_value(&mut f, ValueMeta_new(ty));
+    f.params.push(ValueIdType_new(a, ty));
+    f.params.push(ValueIdType_new(b, ty));
+    IrFunction_emit(&mut f, Inst::BinOp(BinOp::Mod, a, b, ty));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::None));
+    return f;
+}
+
+fn main() -> i64 {
+    var m: IrModule = IrModule_new();
+    IrModule_add_function(&mut m, remainder_kernel("k_rem_f32", IrType::F32));
+    IrModule_add_function(&mut m, remainder_kernel("k_rem_f64", IrType::F64));
+    val text: str = generate_ptx(&m);
+    if !str_contains(text, "rem.rn.f32") {
+        println("FAIL PTX f32 remainder\n" + text);
+        return 1;
+    }
+    if !str_contains(text, "rem.rn.f64") {
+        println("FAIL PTX f64 remainder\n" + text);
+        return 1;
+    }
+    if str_contains(text, "not translated") || gpu_untranslated() != 0 {
+        println("FAIL PTX remainder counted as untranslated");
+        return 1;
+    }
+    println("PASS gpu_ptx_float_rem: rem.rn.f32, rem.rn.f64, zero untranslated");
+    return 0;
+}

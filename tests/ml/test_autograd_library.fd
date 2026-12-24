@@ -1,0 +1,154 @@
+// Focused checks for stdlib/autograd.fd's runtime tape and optimizers.
+use autograd;
+use tensor;
+use tensor_index;
+
+var cases: i64 = 0;
+
+fn ok(cond: bool, name: str) {
+    cases = cases + 1;
+    if !cond {
+        panic("autograd_library: " + name);
+    }
+}
+
+fn near(a: f64, b: f64, tol: f64) -> bool {
+    val d: f64 = a - b;
+    return d < tol && d > 0.0 - tol;
+}
+
+fn tensor1(data: Vec<f64>) -> Tensor {
+    return tensor_from_flat(ti_one(data.len()), data);
+}
+
+fn tensor2(r: i64, c: i64, data: Vec<f64>) -> Tensor {
+    var sh: Vec<i64> = Vec::new();
+    sh.push(r); sh.push(c);
+    return tensor_from_flat(sh, data);
+}
+
+fn nums(items: Vec<f64>) -> Vec<f64> {
+    return items;
+}
+
+fn check_flat(t: Tensor, want: Vec<f64>, tol: f64, name: str) {
+    val got: Vec<f64> = tensor_to_flat(t);
+    ok(got.len() == want.len(), name + "/shape");
+    var i: i64 = 0;
+    while i < got.len() && i < want.len() {
+        ok(near(got.get(i), want.get(i), tol), name + "[" + int_to_str(i) + "]");
+        i = i + 1;
+    }
+}
+
+fn graph_matmul_relu_sum() {
+    val prev: i64 = tape_push();
+    var av: Vec<f64> = Vec::new();
+    av.push(1.0); av.push(2.0); av.push(-3.0); av.push(4.0);
+    var bv: Vec<f64> = Vec::new();
+    bv.push(1.0); bv.push(0.0); bv.push(0.0); bv.push(1.0);
+    var vars: Vec<Var> = Vec::new();
+    val a: Var = var_auto(tensor2(2, 2, av));
+    val b: Var = var_auto(tensor2(2, 2, bv));
+    val loss: Var = autograd::sum(autograd::relu(autograd::matmul(a, b)));
+    tape_pop(prev);
+    backward_var(loss);
+    var le: Vec<f64> = Vec::new(); le.push(7.0);
+    check_flat(var_val(loss), le, 0.000000000001, "matmul_relu_sum/value");
+    var ga: Vec<f64> = Vec::new();
+    ga.push(1.0); ga.push(1.0); ga.push(0.0); ga.push(1.0);
+    check_flat(var_grad(a), ga, 0.000000000001, "matmul_relu_sum/da");
+    var gb: Vec<f64> = Vec::new();
+    gb.push(1.0); gb.push(-2.0); gb.push(2.0); gb.push(6.0);
+    check_flat(var_grad(b), gb, 0.000000000001, "matmul_relu_sum/db");
+}
+
+fn graph_sub_div() {
+    var av: Vec<f64> = Vec::new(); av.push(2.0); av.push(3.0);
+    var bv: Vec<f64> = Vec::new(); bv.push(4.0); bv.push(5.0);
+    var prev: i64 = tape_push();
+    val a: Var = var_auto(tensor1(av));
+    val b: Var = var_auto(tensor1(bv));
+    val loss: Var = autograd::sum(autograd::sub(a, b));
+    tape_pop(prev);
+    backward_var(loss);
+    var lv: Vec<f64> = Vec::new(); lv.push(-4.0);
+    check_flat(var_val(loss), lv, 0.000000000001, "sub/value");
+    var da: Vec<f64> = Vec::new(); da.push(1.0); da.push(1.0);
+    var db: Vec<f64> = Vec::new(); db.push(-1.0); db.push(-1.0);
+    check_flat(var_grad(a), da, 0.000000000001, "sub/da");
+    check_flat(var_grad(b), db, 0.000000000001, "sub/db");
+
+    var av2: Vec<f64> = Vec::new(); av2.push(2.0); av2.push(3.0);
+    var bv2: Vec<f64> = Vec::new(); bv2.push(4.0); bv2.push(5.0);
+    prev = tape_push();
+    val c: Var = var_auto(tensor1(av2));
+    val d: Var = var_auto(tensor1(bv2));
+    val dl: Var = autograd::sum(autograd::div(c, d));
+    tape_pop(prev);
+    backward_var(dl);
+    var dlv: Vec<f64> = Vec::new(); dlv.push(1.1);
+    check_flat(var_val(dl), dlv, 0.000000000001, "div/value");
+    var dc: Vec<f64> = Vec::new(); dc.push(0.25); dc.push(0.2);
+    var dd: Vec<f64> = Vec::new(); dd.push(-0.125); dd.push(-0.12);
+    check_flat(var_grad(c), dc, 0.000000000001, "div/da");
+    check_flat(var_grad(d), dd, 0.000000000001, "div/db");
+}
+
+fn pow_sum(a: Vec<f64>, b: Vec<f64>) -> f64 {
+    val av: Vec<f64> = tensor_to_flat(var_val(autograd::pow(var_const(tensor1(a)), var_const(tensor1(b)))));
+    return av.get(0) + av.get(1);
+}
+
+fn graph_pow_finite_difference() {
+    var av: Vec<f64> = Vec::new(); av.push(2.0); av.push(3.0);
+    var bv: Vec<f64> = Vec::new(); bv.push(3.0); bv.push(2.0);
+    val prev: i64 = tape_push();
+    val a: Var = var_auto(tensor1(av));
+    val b: Var = var_auto(tensor1(bv));
+    val loss: Var = autograd::sum(autograd::pow(a, b));
+    tape_pop(prev);
+    backward_var(loss);
+    var lv: Vec<f64> = Vec::new(); lv.push(17.0);
+    check_flat(var_val(loss), lv, 0.000000000001, "pow/value");
+    val ga: Vec<f64> = tensor_to_flat(var_grad(a));
+    val gb: Vec<f64> = tensor_to_flat(var_grad(b));
+    val eps: f64 = 0.00001;
+    var i: i64 = 0;
+    while i < 2 {
+        var ap: Vec<f64> = av.clone(); var am: Vec<f64> = av.clone();
+        ap.set(i, ap.get(i) + eps); am.set(i, am.get(i) - eps);
+        val num_a: f64 = (pow_sum(ap, bv) - pow_sum(am, bv)) / (2.0 * eps);
+        ok(near(ga.get(i), num_a, 0.00001), "pow/finite_da" + int_to_str(i));
+        var bp: Vec<f64> = bv.clone(); var bm: Vec<f64> = bv.clone();
+        bp.set(i, bp.get(i) + eps); bm.set(i, bm.get(i) - eps);
+        val num_b: f64 = (pow_sum(av, bp) - pow_sum(av, bm)) / (2.0 * eps);
+        ok(near(gb.get(i), num_b, 0.00001), "pow/finite_db" + int_to_str(i));
+        i = i + 1;
+    }
+}
+
+fn graph_adam() {
+    var pv: Vec<f64> = Vec::new(); pv.push(1.0); pv.push(2.0);
+    var cv: Vec<f64> = Vec::new(); cv.push(2.0); cv.push(-4.0);
+    val prev: i64 = tape_push();
+    val p: Var = var_auto(tensor1(pv));
+    val c: Var = var_const(tensor1(cv));
+    val loss: Var = autograd::sum(autograd::mul(p, c));
+    tape_pop(prev);
+    backward_var(loss);
+    var opt: Adam = adam_new(0.1);
+    var vars: Vec<Var> = Vec::new(); vars.push(p);
+    adam_step(&mut opt, vars);
+    var want: Vec<f64> = Vec::new(); want.push(0.9); want.push(2.1);
+    check_flat(var_val(p), want, 0.00000001, "adam/first_step");
+}
+
+fn main() -> i64 {
+    graph_matmul_relu_sum();
+    graph_sub_div();
+    graph_pow_finite_difference();
+    graph_adam();
+    println("PASS autograd_library " + int_to_str(cases) + " cases");
+    return 0;
+}

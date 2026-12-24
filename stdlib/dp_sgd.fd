@@ -515,6 +515,41 @@ pub fn dp_step_allowed(acc: &DpAccountant, sigma: f64, q: f64, target_eps: f64, 
     return dp_epsilon_after(acc, sigma, q, 1, delta) <= target_eps;
 }
 
+// Compiler-facing accountant for
+// @dp(epsilon=E, sigma=S, sample_rate=Q, delta=D). compiler/dp_accounting.fd
+// inserts one call at entry to each such function. Keeping the history here,
+// rather than adding epsilon arithmetically in p_dp_budget_check, composes the
+// actual subsampled Gaussian mechanisms. Admission happens before the step is
+// recorded, so a refused call leaves both history and epsilon unchanged.
+var g_dp_compiler_accountant: DpAccountant = dp_accountant_new();
+var g_dp_compiler_last_epsilon: f64 = 0.0;
+
+pub fn dp_compiler_reset() -> void {
+    g_dp_compiler_accountant = dp_accountant_new();
+    g_dp_compiler_last_epsilon = 0.0;
+}
+
+pub fn dp_compiler_step(sigma: f64, sample_rate: f64, target_epsilon: f64, delta: f64) -> f64 {
+    if sigma <= 0.0 || sample_rate <= 0.0 || sample_rate > 1.0 || target_epsilon <= 0.0 || delta <= 0.0 || delta >= 1.0 {
+        panic("invalid @dp accountant parameters: require sigma > 0, 0 < sample_rate <= 1, epsilon > 0 and 0 < delta < 1");
+    }
+    val next: f64 = dp_epsilon_after(&g_dp_compiler_accountant, sigma, sample_rate, 1, delta);
+    if next > target_epsilon {
+        panic("DP budget exhausted: RDP accountant would report epsilon " + float_to_str(next) + " > limit " + float_to_str(target_epsilon) + " at delta " + float_to_str(delta));
+    }
+    dp_accountant_step(&mut g_dp_compiler_accountant, sigma, sample_rate);
+    g_dp_compiler_last_epsilon = dp_epsilon(&g_dp_compiler_accountant, delta);
+    return g_dp_compiler_last_epsilon;
+}
+
+pub fn dp_compiler_epsilon() -> f64 {
+    return g_dp_compiler_last_epsilon;
+}
+
+pub fn dp_compiler_steps() -> i64 {
+    return dp_accountant_total_steps(&g_dp_compiler_accountant);
+}
+
 // ─── Clipping and noise (Opacus DPOptimizer) ───
 
 /// The L2 norm of each example's gradient (`grad_sample[i]` is example

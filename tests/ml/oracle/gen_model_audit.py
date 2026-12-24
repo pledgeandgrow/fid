@@ -12,9 +12,8 @@ Writes, from the repository root:
                             head counts in __metadata__
       qknorm.safetensors    a Qwen3-shaped decoder (q/k norm, tied output
                             head, no head counts in the file: the head dim
-                            comes from the q_norm width); llm.fd has no q/k
-                            norm and refuses Qwen3ForCausalLM, so the audit
-                            must name those operations as having no kernel
+                            comes from the q_norm width); llm.fd implements
+                            per-head q/k RMSNorm and loads Qwen3ForCausalLM
       mlp.safetensors       nn.Sequential of three Linear layers (F32)
       cnn.safetensors       Conv2d, BatchNorm2d, Conv2d, BatchNorm2d, Linear:
                             F16 weights, F32 running statistics and I64
@@ -431,9 +430,7 @@ def main():
     cases.append(decoder_case(
         "qknorm", "qknorm.safetensors", 64, 32, 64, 1, 2, 1, 16, True, True, lambda k: torch.float32,
         {"architecture": "Qwen3ForCausalLM"},
-        [{"name": "model.layers.0.self_attn.q_norm", "kind": "qk_norm"},
-         {"name": "model.layers.0.self_attn.k_norm", "kind": "qk_norm"},
-         {"name": "architecture Qwen3ForCausalLM", "kind": "load"}],
+        [],
         "Qwen3ForCausalLM"))
     cases.append(mlp_case())
     cases.append(cnn_case())

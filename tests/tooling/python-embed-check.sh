@@ -86,14 +86,20 @@ if ! "$PY" -c "import numpy, matplotlib" >/dev/null 2>&1; then
     bad "$PY has no numpy or matplotlib (pip install numpy matplotlib)"
 fi
 
-BACKENDS="ccompile"
-[ $WIN = 1 ] && BACKENDS="ccompile emit"
+if [ -z "${BACKENDS+x}" ]; then
+    BACKENDS="ccompile"
+    [ $WIN = 1 ] && BACKENDS="ccompile emit"
+fi
+# The host is Windows even when the compiler's platform probe disagrees;
+# never produce a Mach-O test executable for the Windows ctypes lane.
+TARGET_ARGS=()
+[ $WIN = 1 ] && TARGET_ARGS=(--target x86_64-windows)
 for be in $BACKENDS; do
     exe="$OUT/test_python_embed_$be$EXE"
     if [ $be = emit ]; then
-        "$FID" emit tests/ml/test_python_embed.fd -o "$exe" > "$exe.log" 2>&1
+        "$FID" emit tests/ml/test_python_embed.fd "${TARGET_ARGS[@]}" -o "$exe" > "$exe.log" 2>&1
     else
-        "$FID" ccompile tests/ml/test_python_embed.fd -o "$exe" > "$exe.log" 2>&1
+        "$FID" ccompile tests/ml/test_python_embed.fd "${TARGET_ARGS[@]}" -o "$exe" > "$exe.log" 2>&1
     fi
     if [ $? -ne 0 ] || [ ! -f "$exe" ]; then bad "$be: build failed ($(tail -2 "$exe.log"))"; continue; fi
     if [ $WIN = 1 ]; then

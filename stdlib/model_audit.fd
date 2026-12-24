@@ -36,8 +36,9 @@
 // safetensors F32, F16 and BF16 (st_map_f32) and from every GGUF type
 // gguf.fd dequantizes (ggml_block_elems > 0); its GGUF loader takes the
 // architectures llama, qwen2 and mistral, its config loader
-// LlamaForCausalLM, MistralForCausalLM and Qwen2ForCausalLM. It has no
-// q/k norm (Qwen3), no fused qkv or gate_up projection (Phi-3). Other
+// LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM,
+// Qwen3ForCausalLM and Phi3ForCausalLM. Qwen3 per-head q/k RMSNorm and
+// Phi-3 fused QKV splitting are implemented in llm.fd. Other
 // models run in stdlib/nn_layers.fd: Linear, Embedding, Conv1d, Conv2d,
 // BatchNorm, LayerNorm, RMSNorm (no Conv3d). "gpu": compiler/gpu.fd
 // compiles a program's own @kernel functions to SPIR-V and PTX; the
@@ -283,12 +284,16 @@ fn ma_layer_after(name: str, prefix: str) -> i64 {
     return str_parse_int(str_slice(name, p, e));
 }
 
-/// The decoder block of a tensor name (Hugging Face "model.layers.N." or
-/// GGUF "blk.N."), -1 when it is in none.
+/// The decoder block of a tensor name (Hugging Face "model.layers.N.",
+/// GPT-2 "transformer.h.N.", or GGUF "blk.N."), -1 when it is in none.
 pub fn ma_layer_of(name: str) -> i64 {
     val a: i64 = ma_layer_after(name, "model.layers.");
     if a >= 0 {
         return a;
+    }
+    val g: i64 = ma_layer_after(name, "transformer.h.");
+    if g >= 0 {
+        return g;
     }
     return ma_layer_after(name, "blk.");
 }
@@ -297,11 +302,17 @@ pub fn ma_layer_of(name: str) -> i64 {
 /// v_bias, q_norm, k_norm, qkv, ffn_norm, gate, up, gate_up, down,
 /// final_norm, lm_head, or "" for a name the llama layout does not have.
 pub fn ma_role(name: str) -> str {
-    if name == "model.embed_tokens.weight" || name == "token_embd.weight" {
+    if name == "model.embed_tokens.weight" || name == "token_embd.weight" || name == "transformer.wte.weight" {
         return "embed";
     }
-    if name == "model.norm.weight" || name == "output_norm.weight" {
+    if name == "transformer.wpe.weight" {
+        return "pos_embed";
+    }
+    if name == "model.norm.weight" || name == "output_norm.weight" || name == "transformer.ln_f.weight" {
         return "final_norm";
+    }
+    if name == "transformer.ln_f.bias" {
+        return "final_norm_bias";
     }
     if name == "lm_head.weight" || name == "output.weight" {
         return "lm_head";
@@ -313,14 +324,22 @@ pub fn ma_role(name: str) -> str {
     var rest: str = "";
     if str_starts_with(name, "model.layers.") {
         rest = str_slice(name, str_len("model.layers.") + str_len(int_to_str(ma_layer_of(name))) + 1, str_len(name));
+    } else if str_starts_with(name, "transformer.h.") {
+        rest = str_slice(name, str_len("transformer.h.") + str_len(int_to_str(ma_layer_of(name))) + 1, str_len(name));
     } else {
         rest = str_slice(name, str_len("blk.") + str_len(int_to_str(ma_layer_of(name))) + 1, str_len(name));
     }
-    if rest == "input_layernorm.weight" || rest == "attn_norm.weight" {
+    if rest == "input_layernorm.weight" || rest == "attn_norm.weight" || rest == "ln_1.weight" {
         return "attn_norm";
     }
-    if rest == "post_attention_layernorm.weight" || rest == "ffn_norm.weight" {
+    if rest == "ln_1.bias" {
+        return "attn_norm_bias";
+    }
+    if rest == "post_attention_layernorm.weight" || rest == "ffn_norm.weight" || rest == "ln_2.weight" {
         return "ffn_norm";
+    }
+    if rest == "ln_2.bias" {
+        return "ffn_norm_bias";
     }
     if rest == "self_attn.q_proj.weight" || rest == "attn_q.weight" {
         return "q";
@@ -331,8 +350,11 @@ pub fn ma_role(name: str) -> str {
     if rest == "self_attn.v_proj.weight" || rest == "attn_v.weight" {
         return "v";
     }
-    if rest == "self_attn.o_proj.weight" || rest == "attn_output.weight" {
+    if rest == "self_attn.o_proj.weight" || rest == "attn_output.weight" || rest == "attn.c_proj.weight" {
         return "o";
+    }
+    if rest == "attn.c_proj.bias" {
+        return "o_bias";
     }
     if rest == "self_attn.q_proj.bias" || rest == "attn_q.bias" {
         return "q_bias";
@@ -349,20 +371,29 @@ pub fn ma_role(name: str) -> str {
     if rest == "self_attn.k_norm.weight" || rest == "attn_k_norm.weight" {
         return "k_norm";
     }
-    if rest == "self_attn.qkv_proj.weight" || rest == "attn_qkv.weight" {
+    if rest == "self_attn.qkv_proj.weight" || rest == "attn_qkv.weight" || rest == "attn.c_attn.weight" {
         return "qkv";
+    }
+    if rest == "self_attn.qkv_proj.bias" || rest == "attn_qkv.bias" || rest == "attn.c_attn.bias" {
+        return "qkv_bias";
     }
     if rest == "mlp.gate_proj.weight" || rest == "ffn_gate.weight" {
         return "gate";
     }
-    if rest == "mlp.up_proj.weight" || rest == "ffn_up.weight" {
+    if rest == "mlp.up_proj.weight" || rest == "ffn_up.weight" || rest == "mlp.c_fc.weight" {
         return "up";
+    }
+    if rest == "mlp.c_fc.bias" {
+        return "up_bias";
     }
     if rest == "mlp.gate_up_proj.weight" {
         return "gate_up";
     }
-    if rest == "mlp.down_proj.weight" || rest == "ffn_down.weight" {
+    if rest == "mlp.down_proj.weight" || rest == "ffn_down.weight" || rest == "mlp.c_proj.weight" {
         return "down";
+    }
+    if rest == "mlp.c_proj.bias" {
+        return "down_bias";
     }
     return "";
 }
@@ -444,16 +475,26 @@ fn ma_cfg_from_pairs(r: &mut ModelReport, keys: &Vec<str>, vals: &Vec<str>) {
     while i < keys.len() {
         val k: str = keys.get(i);
         val n: i64 = str_parse_int(vals.get(i));
-        if k == "num_attention_heads" {
+        if k == "num_attention_heads" || k == "n_head" {
             r.cfg.heads = n;
+            r.cfg.kv_heads = n;
         }
         if k == "num_key_value_heads" {
             r.cfg.kv_heads = n;
         }
+        if k == "n_embd" {
+            r.cfg.hidden = n;
+        }
+        if k == "n_inner" {
+            r.cfg.ffn = n;
+        }
+        if k == "n_layer" {
+            r.cfg.layers = n;
+        }
         if k == "head_dim" {
             r.cfg.head_dim = n;
         }
-        if k == "max_position_embeddings" {
+        if k == "max_position_embeddings" || k == "n_positions" {
             r.cfg.max_pos = n;
         }
         if k == "architecture" {
@@ -496,6 +537,10 @@ fn ma_cfg_from_config_json(r: &mut ModelReport, path: str) {
         r.cfg.heads = jd_int(&d, jd_get(&d, root, "num_attention_heads"), 0);
         r.cfg.kv_heads = r.cfg.heads;
     }
+    if jd_has(&d, root, "n_head") {
+        r.cfg.heads = jd_int(&d, jd_get(&d, root, "n_head"), 0);
+        r.cfg.kv_heads = r.cfg.heads;
+    }
     if jd_has(&d, root, "num_key_value_heads") {
         r.cfg.kv_heads = jd_int(&d, jd_get(&d, root, "num_key_value_heads"), 0);
     }
@@ -504,6 +549,9 @@ fn ma_cfg_from_config_json(r: &mut ModelReport, path: str) {
     }
     if jd_has(&d, root, "max_position_embeddings") {
         r.cfg.max_pos = jd_int(&d, jd_get(&d, root, "max_position_embeddings"), 0);
+    }
+    if jd_has(&d, root, "n_positions") {
+        r.cfg.max_pos = jd_int(&d, jd_get(&d, root, "n_positions"), 0);
     }
     if jd_has(&d, root, "architectures") {
         val a: i64 = jd_get(&d, root, "architectures");
@@ -626,6 +674,13 @@ fn ma_decoder_config(r: &mut ModelReport) {
     if ff == 0 {
         ff = ma_dim(r, ma_find_role(r, "gate_up"), 0) / 2;
     }
+    if ff == 0 && r.arch == "GPT2LMHeadModel" {
+        // GPT-2 Conv1D is [in, out], unlike a torch Linear [out, in].
+        ff = ma_dim(r, ma_find_role(r, "up"), 1);
+    }
+    if ff == 0 {
+        ff = ma_dim(r, ma_find_role(r, "up"), 0);
+    }
     r.cfg.ffn = ff;
     var layers: i64 = 0;
     var i: i64 = 0;
@@ -643,7 +698,11 @@ fn ma_decoder_config(r: &mut ModelReport) {
     var krows: i64 = ma_dim(r, ma_find_role(r, "k"), 0);
     if qrows == 0 {
         // fused qkv with no head counts: take q, k and v the same width
-        qrows = ma_dim(r, ma_find_role(r, "qkv"), 0) / 3;
+        if r.arch == "GPT2LMHeadModel" {
+            qrows = ma_dim(r, ma_find_role(r, "qkv"), 1) / 3;
+        } else {
+            qrows = ma_dim(r, ma_find_role(r, "qkv"), 0) / 3;
+        }
         krows = qrows;
     }
     if r.cfg.head_dim == 0 {
@@ -680,11 +739,20 @@ fn ma_cpu_decoder_kernel(kind: str) -> str {
     if kind == "rmsnorm" {
         return "llm.fd rmsnorm (f32)";
     }
+    if kind == "layernorm" {
+        return "llm.fd GPT-2 LayerNorm (f32)";
+    }
+    if kind == "position_add" {
+        return "llm.fd GPT-2 learned position embedding add";
+    }
+    if kind == "gelu" {
+        return "llm.fd GPT-2 tanh-approximate GELU";
+    }
     if kind == "matmul" {
         return "llm.fd linear over blas.fd sgemm (f32)";
     }
     if kind == "bias_add" {
-        return "llm.fd q/k/v bias";
+        return "llm.fd projection and normalization bias";
     }
     if kind == "rope" {
         return "llm.fd rope";
@@ -700,6 +768,12 @@ fn ma_cpu_decoder_kernel(kind: str) -> str {
     }
     if kind == "add" {
         return "llm.fd residual add";
+    }
+    if kind == "qk_norm" {
+        return "llm.fd per-head q/k RMSNorm (Qwen3)";
+    }
+    if kind == "fused_qkv" {
+        return "llm.fd fused QKV split into packed linear weights (Phi-3)";
     }
     return "";
 }
@@ -852,15 +926,28 @@ fn ma_decoder_ops(r: &mut ModelReport) {
     val v: i64 = r.cfg.vocab;
     val emb: str = r.tensors.get(ma_find_role(r, "embed")).name;
     ma_add_op(r, ma_module_of(emb), "embedding", -1, ma_shape2("B", "T"), ma_btn(e), emb);
+    val pos: i64 = ma_find_role(r, "pos_embed");
+    if pos >= 0 {
+        val pn: str = r.tensors.get(pos).name;
+        ma_add_op(r, ma_module_of(pn), "position_add", -1, ma_btn(e), ma_btn(e), pn);
+    }
     var l: i64 = 0;
     while l < r.cfg.layers {
-        ma_decoder_block(r, l, e, hq, hk, hd, ff);
+        if r.arch == "GPT2LMHeadModel" {
+            ma_gpt2_block(r, l, e, hq, hd, ff);
+        } else {
+            ma_decoder_block(r, l, e, hq, hk, hd, ff);
+        }
         l = l + 1;
     }
     val fnorm: i64 = ma_find_role(r, "final_norm");
     if fnorm >= 0 {
         val fn_name: str = r.tensors.get(fnorm).name;
-        ma_add_op(r, ma_module_of(fn_name), "rmsnorm", -1, ma_btn(e), ma_btn(e), fn_name);
+        var nk: str = "rmsnorm";
+        if r.arch == "GPT2LMHeadModel" {
+            nk = "layernorm";
+        }
+        ma_add_op(r, ma_module_of(fn_name), nk, -1, ma_btn(e), ma_btn(e), fn_name);
     }
     val head: i64 = ma_find_role(r, "lm_head");
     if head >= 0 {
@@ -908,14 +995,55 @@ fn ma_arch_check(r: &mut ModelReport) {
             why = "llm_load_gguf takes the architectures llama, qwen2 and mistral";
         }
     } else if str_ends_with(r.arch, "ForCausalLM") || str_ends_with(r.arch, "LMHeadModel") {
-        if r.arch != "LlamaForCausalLM" && r.arch != "MistralForCausalLM" && r.arch != "Qwen2ForCausalLM" {
-            why = "llm_load takes LlamaForCausalLM, MistralForCausalLM and Qwen2ForCausalLM";
+        if r.arch != "LlamaForCausalLM" && r.arch != "MistralForCausalLM" && r.arch != "Qwen2ForCausalLM" && r.arch != "Qwen3ForCausalLM" && r.arch != "Phi3ForCausalLM" && r.arch != "GPT2LMHeadModel" {
+            why = "llm_load takes LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM, Qwen3ForCausalLM and Phi3ForCausalLM";
         }
     }
     if str_len(why) > 0 {
         r.ops.push(MaOp {
             name: "architecture " + r.arch, kind: "load", layer: -1, inp: Vec::new(), out: Vec::new(), weight: "", kernel: false, via: why
         });
+    }
+}
+
+// GPT-2 stores Conv1D kernels transposed ([in, out]), uses learned absolute
+// positions, LayerNorm and tanh-approximate GELU. Its fused QKV projection
+// still has output width 3E, so q/k/v share E and use the same head count.
+fn ma_gpt2_block(r: &mut ModelReport, l: i64, e: i64, hq: i64, hd: i64, ff: i64) {
+    val pre: str = "transformer.h." + ma_s(l) + ".";
+    val an: str = ma_layer_tensor(r, l, "attn_norm");
+    ma_add_op(r, ma_module_of(an), "layernorm", l, ma_btn(e), ma_btn(e), an);
+    ma_bias_op(r, l, "attn_norm_bias", e);
+    val qkv: str = ma_layer_tensor(r, l, "qkv");
+    ma_add_op(r, ma_module_of(qkv), "matmul", l, ma_btn(e), ma_btn(3 * e), qkv);
+    ma_bias_op(r, l, "qkv_bias", 3 * e);
+    val qh: Vec<str> = ma_shape4("B", ma_s(hq), "T", ma_s(hd));
+    val scores: Vec<str> = ma_shape4("B", ma_s(hq), "T", "T");
+    ma_add_op(r, pre + "attn_scores", "attention", l, qh, scores, "");
+    ma_add_op(r, pre + "attn_softmax", "softmax", l, scores, scores, "");
+    ma_add_op(r, pre + "attn_values", "attention", l, scores, qh, "");
+    val o: str = ma_layer_tensor(r, l, "o");
+    ma_add_op(r, ma_module_of(o), "matmul", l, ma_btn(e), ma_btn(e), o);
+    ma_bias_op(r, l, "o_bias", e);
+    ma_add_op(r, pre + "attn_residual", "add", l, ma_btn(e), ma_btn(e), "");
+    val fnm: str = ma_layer_tensor(r, l, "ffn_norm");
+    ma_add_op(r, ma_module_of(fnm), "layernorm", l, ma_btn(e), ma_btn(e), fnm);
+    ma_bias_op(r, l, "ffn_norm_bias", e);
+    val u: str = ma_layer_tensor(r, l, "up");
+    ma_add_op(r, ma_module_of(u), "matmul", l, ma_btn(e), ma_btn(ff), u);
+    ma_bias_op(r, l, "up_bias", ff);
+    ma_add_op(r, pre + "gelu", "gelu", l, ma_btn(ff), ma_btn(ff), "");
+    val d: str = ma_layer_tensor(r, l, "down");
+    ma_add_op(r, ma_module_of(d), "matmul", l, ma_btn(ff), ma_btn(e), d);
+    ma_bias_op(r, l, "down_bias", e);
+    ma_add_op(r, pre + "mlp_residual", "add", l, ma_btn(e), ma_btn(e), "");
+    var i: i64 = 0;
+    while i < r.tensors.len() {
+        val n: str = r.tensors.get(i).name;
+        if ma_layer_of(n) == l && str_len(ma_role(n)) == 0 {
+            ma_add_op(r, ma_module_of(n), "unknown", l, Vec::new(), Vec::new(), n);
+        }
+        i = i + 1;
     }
 }
 
@@ -926,6 +1054,10 @@ fn ma_decoder_block(r: &mut ModelReport, l: i64, e: i64, hq: i64, hk: i64, hd: i
     val qkv: str = ma_layer_tensor(r, l, "qkv");
     if str_len(qkv) > 0 {
         ma_add_op(r, ma_module_of(qkv), "fused_qkv", l, ma_btn(e), ma_btn(hq * hd + 2 * hk * hd), qkv);
+        val qkvb: str = ma_layer_tensor(r, l, "qkv_bias");
+        if str_len(qkvb) > 0 {
+            ma_add_op(r, qkvb, "bias_add", l, ma_btn(hq * hd + 2 * hk * hd), ma_btn(hq * hd + 2 * hk * hd), qkvb);
+        }
     } else {
         val q: str = ma_layer_tensor(r, l, "q");
         val k: str = ma_layer_tensor(r, l, "k");

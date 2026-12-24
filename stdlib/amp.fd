@@ -407,11 +407,47 @@ pub fn amp_autocast_exit(p: &mut AmpPolicy) {
     p.stack.pop();
 }
 
+/// Cast a storage tensor for an operation under the current policy. Outside
+/// autocast, and for AMP_KEEP operations, the tensor is cloned unchanged.
+pub fn amp_cast_tensor_for(p: &AmpPolicy, op: i64, t: &AmpTensor) -> AmpTensor {
+    val kind: i64 = amp_op_type(p, op);
+    if kind == AMP_KEEP {
+        return AmpTensor { kind: t.kind, shape: t.shape.clone(), data: t.data.clone() };
+    }
+    return amp_tensor_to(t, kind);
+}
+
+/// Matrix multiplication dispatched through the active autocast policy.
+/// Outside autocast the inputs keep their types and the result has A's type;
+/// inside it both operands and the result use the policy's matmul type.
+pub fn amp_matmul_autocast(p: &AmpPolicy, a: &AmpTensor, b: &AmpTensor) -> AmpTensor {
+    var kind: i64 = amp_op_type(p, AMP_OP_MATMUL);
+    if kind == AMP_KEEP {
+        kind = a.kind;
+    }
+    val aa: AmpTensor = amp_tensor_to(a, kind);
+    val bb: AmpTensor = amp_tensor_to(b, kind);
+    return amp_matmul_t(&aa, &bb, kind);
+}
+
+/// Linear dispatched through the active autocast policy. Its values have the
+/// same layout as amp_linear. With no active cast it uses the ordinary f32
+/// path; inside a scope it uses the policy's linear type for inputs/output.
+pub fn amp_linear_autocast(p: &AmpPolicy, x: &Vec<f64>, w: &Vec<f64>, bias: &Vec<f64>, n: i64, din: i64, dout: i64) -> Vec<f64> {
+    var kind: i64 = amp_op_type(p, AMP_OP_LINEAR);
+    if kind == AMP_KEEP {
+        kind = AMP_F32;
+    }
+    return amp_linear(x, w, bias, n, din, dout, kind, kind);
+}
+
 /// Run `body` with autocast enabled and return what it returns; the scope
-/// closes after it (the library form of an `autocast { }` block).
-pub fn autocast(p: &mut AmpPolicy, body: fn(&AmpPolicy) -> f64) -> f64 {
+/// closes after it (the library form of an `autocast { }` block). The result
+/// is generic so a scope can return an AmpTensor or another training value,
+/// not only a scalar loss.
+pub fn autocast<T>(p: &mut AmpPolicy, body: fn(&AmpPolicy) -> T) -> T {
     amp_autocast_enter(p, true);
-    val r: f64 = body(p);
+    val r: T = body(p);
     amp_autocast_exit(p);
     return r;
 }

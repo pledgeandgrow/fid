@@ -20,6 +20,7 @@
 
 module quant_ext;
 use tensor;
+use tensor_index;
 use vec;
 use string;
 use quant;
@@ -45,15 +46,27 @@ pub fn q8_add(a: Tensor, b: Tensor) -> Tensor {
     // We implement via dequant/add/requant for correctness on any backend.
     var fa: Tensor = dequantize_q8(a, 1.0, 0);
     var fb: Tensor = dequantize_q8(b, 1.0, 0);
-    var fc: Tensor = tensor.add(fa, fb);
+    var fc: Tensor = fa.add(fb);
     return quantize_q8(fc, 1.0, 0);
 }
 
-/// ReLU for q8: clamp to [zp, 127] (assuming zp >= 0, typical for ReLU input).
+/// ReLU for q8: max(x, 0) is max(q, zp) in the same quant space.
 pub fn q8_relu(t: Tensor, zp: i64) -> Tensor {
-    var f: Tensor = dequantize_q8(t, 1.0, zp);
-    var r: Tensor = tensor.relu(f);
-    return quantize_q8(r, 1.0, zp);
+    if zp < -128 || zp > 127 {
+        panic("q8_relu: zero point is outside int8");
+    }
+    val input: Vec<f64> = tensor_to_flat(t);
+    var out: Vec<f64> = Vec::filled(input.len(), 0.0);
+    var i: i64 = 0;
+    while i < input.len() {
+        var q: f64 = input.get(i);
+        if q < (zp as f64) {
+            q = zp as f64;
+        }
+        out.set(i, q);
+        i = i + 1;
+    }
+    return tensor_from_flat(tensor::shape(t), out);
 }
 
 /// INT8 convolution: q8 weight x q8 input -> q8 output.
@@ -65,79 +78,141 @@ pub fn q8_relu(t: Tensor, zp: i64) -> Tensor {
 /// Uses im2col + q8 matmul when available, falls back to dequant/f32/requant
 /// otherwise. stride and dilation default to 1.
 pub fn q8_conv2d(w: Tensor, x: Tensor, scale_w: f64, zp_w: i64, scale_x: f64, zp_x: i64, scale_y: f64, zp_y: i64, stride: i64, pad: i64, dilation: i64) -> Tensor {
-    // Im2col: [N, out_channels, OH*OW] <- [N, IC, H, W] x [OC, IC, kH, kW]
-    // We implement via dequant->f32->matmul->requant for correctness on any
-    // backend. A native INT8 GEMM backend can replace this body.
-    var w_f: Tensor = dequantize_q8(w, scale_w, zp_w);
-    var x_f: Tensor = dequantize_q8(x, scale_x, zp_x);
-    var y_f: Tensor = tensor.matmul(w_f, x_f);  // placeholder: real conv2d
-    var y_q: Tensor = quantize_q8(y_f, scale_y, zp_y);
-    return y_q;
+    val ws: Vec<i64> = tensor::shape(w);
+    val xs: Vec<i64> = tensor::shape(x);
+    if ws.len() != 4 || xs.len() != 4 {
+        panic("q8_conv2d: weight and input must both have four dimensions");
+    }
+    if stride <= 0 || dilation <= 0 || pad < 0 {
+        panic("q8_conv2d: stride/dilation must be positive and pad nonnegative");
+    }
+    if scale_w <= 0.0 || scale_x <= 0.0 || scale_y <= 0.0 {
+        panic("q8_conv2d: scales must be positive");
+    }
+    val n: i64 = xs.get(0);
+    val ic: i64 = xs.get(1);
+    val h: i64 = xs.get(2);
+    val width: i64 = xs.get(3);
+    val oc: i64 = ws.get(0);
+    val kh: i64 = ws.get(2);
+    val kw: i64 = ws.get(3);
+    if ws.get(1) != ic {
+        panic("q8_conv2d: input and weight channel counts differ");
+    }
+    val eff_h: i64 = dilation * (kh - 1) + 1;
+    val eff_w: i64 = dilation * (kw - 1) + 1;
+    if h + 2 * pad < eff_h || width + 2 * pad < eff_w {
+        panic("q8_conv2d: kernel is larger than the padded input");
+    }
+    val oh: i64 = (h + 2 * pad - eff_h) / stride + 1;
+    val ow: i64 = (width + 2 * pad - eff_w) / stride + 1;
+    val wq: Vec<f64> = tensor_to_flat(w);
+    val xq: Vec<f64> = tensor_to_flat(x);
+    var out: Vec<f64> = Vec::filled(n * oc * oh * ow, 0.0);
+    val output_scale: f64 = scale_w * scale_x;
+    var ni: i64 = 0;
+    while ni < n {
+        var oi: i64 = 0;
+        while oi < oc {
+            var oy: i64 = 0;
+            while oy < oh {
+                var ox: i64 = 0;
+                while ox < ow {
+                    var acc: f64 = 0.0;
+                    var ci: i64 = 0;
+                    while ci < ic {
+                        var ky: i64 = 0;
+                        while ky < kh {
+                            val iy: i64 = oy * stride - pad + ky * dilation;
+                            var kx: i64 = 0;
+                            while kx < kw {
+                                val ix: i64 = ox * stride - pad + kx * dilation;
+                                if iy >= 0 && iy < h && ix >= 0 && ix < width {
+                                    val xi: i64 = ((ni * ic + ci) * h + iy) * width + ix;
+                                    val wi: i64 = ((oi * ic + ci) * kh + ky) * kw + kx;
+                                    acc = acc + (wq.get(wi) - (zp_w as f64)) * (xq.get(xi) - (zp_x as f64));
+                                }
+                                kx = kx + 1;
+                            }
+                            ky = ky + 1;
+                        }
+                        ci = ci + 1;
+                    }
+                    out.set(((ni * oc + oi) * oh + oy) * ow + ox, acc * output_scale);
+                    ox = ox + 1;
+                }
+                oy = oy + 1;
+            }
+            oi = oi + 1;
+        }
+        ni = ni + 1;
+    }
+    var out_shape: Vec<i64> = Vec::new();
+    out_shape.push(n); out_shape.push(oc); out_shape.push(oh); out_shape.push(ow);
+    return quantize_q8(tensor_from_flat(out_shape, out), scale_y, zp_y);
 }
 
-/// Max pool 2d for q8: just apply maxpool on dequantized then requant.
+/// Max pool 2d in q8. Positive scales preserve ordering, so pooling raw q
+/// values avoids a dequantize/requantize round trip and preserves exactness.
 pub fn q8_max_pool2d(t: Tensor, scale: f64, zp: i64, k: i64, stride: i64, pad: i64) -> Tensor {
-    var f: Tensor = dequantize_q8(t, scale, zp);
-    // Simple maxpool: slide window, take max. Naive impl below.
-    var n: i64 = tensor.shape(t).get(0);
-    var c: i64 = tensor.shape(t).get(1);
-    var h: i64 = tensor.shape(t).get(2);
-    var w: i64 = tensor.shape(t).get(3);
-    var oh: i64 = (h + 2 * pad - k) / stride + 1;
-    var ow: i64 = (w + 2 * pad - k) / stride + 1;
-    var out_shape: Vec<i64> = Vec::new();
-    out_shape.push(n);
-    out_shape.push(c);
-    out_shape.push(oh);
-    out_shape.push(ow);
-    var out: Tensor = tensor.filled(out_shape, -127.0);
-    var n_idx: i64 = 0;
-    while n_idx < n {
-        var c_idx: i64 = 0;
-        while c_idx < c {
-            var h_idx: i64 = 0;
-            while h_idx < oh {
-                var w_idx: i64 = 0;
-                while w_idx < ow {
-                    var h_start: i64 = h_idx * stride - pad;
-                    var w_start: i64 = w_idx * stride - pad;
-                    var h_end: i64 = h_start + k;
-                    var w_end: i64 = w_start + k;
-                    var max_val: f64 = -1e30;
-                    var hh: i64 = h_start;
-                    while hh < h_end {
-                        var ww: i64 = w_start;
-                        while ww < w_end {
-                            if hh >= 0 && hh < h && ww >= 0 && ww < w {
-                                var idx: Vec<i64> = Vec::new();
-                                idx.push(n_idx);
-                                idx.push(c_idx);
-                                idx.push(hh);
-                                idx.push(ww);
-                                var v: f64 = tensor.get(t, idx);
-                                if v > max_val {
-                                    max_val = v;
+    if scale <= 0.0 {
+        panic("q8_max_pool2d: scale must be positive");
+    }
+    if k <= 0 || stride <= 0 || pad < 0 {
+        panic("q8_max_pool2d: kernel/stride must be positive and pad nonnegative");
+    }
+    val shape: Vec<i64> = tensor::shape(t);
+    if shape.len() != 4 {
+        panic("q8_max_pool2d: input must have NCHW shape");
+    }
+    val n: i64 = shape.get(0);
+    val c: i64 = shape.get(1);
+    val h: i64 = shape.get(2);
+    val w: i64 = shape.get(3);
+    if h + 2 * pad < k || w + 2 * pad < k {
+        panic("q8_max_pool2d: kernel is larger than the padded input");
+    }
+    val oh: i64 = (h + 2 * pad - k) / stride + 1;
+    val ow: i64 = (w + 2 * pad - k) / stride + 1;
+    val input: Vec<f64> = tensor_to_flat(t);
+    var out: Vec<f64> = Vec::filled(n * c * oh * ow, -128.0);
+    var ni: i64 = 0;
+    while ni < n {
+        var ci: i64 = 0;
+        while ci < c {
+            var oy: i64 = 0;
+            while oy < oh {
+                var ox: i64 = 0;
+                while ox < ow {
+                    var max_q: f64 = -128.0;
+                    var ky: i64 = 0;
+                    while ky < k {
+                        val iy: i64 = oy * stride - pad + ky;
+                        var kx: i64 = 0;
+                        while kx < k {
+                            val ix: i64 = ox * stride - pad + kx;
+                            if iy >= 0 && iy < h && ix >= 0 && ix < w {
+                                val q: f64 = input.get(((ni * c + ci) * h + iy) * w + ix);
+                                if q > max_q {
+                                    max_q = q;
                                 }
                             }
-                            ww = ww + 1;
+                            kx = kx + 1;
                         }
-                        hh = hh + 1;
+                        ky = ky + 1;
                     }
-                    var idx: Vec<i64> = Vec::new();
-                    idx.push(n_idx);
-                    idx.push(c_idx);
-                    idx.push(h_idx);
-                    idx.push(w_idx);
-                    tensor.set(out, idx, max_val);
-                    w_idx = w_idx + 1;
+                    out.set(((ni * c + ci) * oh + oy) * ow + ox, max_q);
+                    ox = ox + 1;
                 }
-                h_idx = h_idx + 1;
+                oy = oy + 1;
             }
-            c_idx = c_idx + 1;
+            ci = ci + 1;
         }
-        n_idx = n_idx + 1;
+        ni = ni + 1;
     }
-    return quantize_q8(out, scale, zp);
+    var out_shape: Vec<i64> = Vec::new();
+    out_shape.push(n); out_shape.push(c); out_shape.push(oh); out_shape.push(ow);
+    return tensor_from_flat(out_shape, out);
 }
 
 /// Quantize a full tensor to q8 with per-tensor scale/zp.
@@ -160,23 +235,90 @@ pub fn q8_matmul(a: Tensor, b: Tensor) -> Tensor {
 /// x: [in_features] or [batch, in_features] q8
 /// b: [out_features] q8 (optional, empty for no bias)
 pub fn q8_linear(x: Tensor, w: Tensor, b: Tensor, scale_w: f64, zp_w: i64, scale_x: f64, zp_x: i64, scale_y: f64, zp_y: i64) -> Tensor {
-    var y_q: Tensor = q8_matmul(w, x);
-    // If bias provided, add it (dequant both, add, requant)
-    if b.len() > 0 {
-        var b_f: Tensor = dequantize_q8(b, scale_w, zp_w);
-        var y_f: Tensor = dequantize_q8(y_q, scale_y, zp_y);
-        var y_f2: Tensor = tensor.add(y_f, b_f);
-        return quantize_q8(y_f2, scale_y, zp_y);
+    val xs: Vec<i64> = tensor::shape(x);
+    val ws: Vec<i64> = tensor::shape(w);
+    if (xs.len() != 1 && xs.len() != 2) || ws.len() != 2 {
+        panic("q8_linear: x must be [in] or [batch,in], and w [out,in]");
     }
-    return y_q;
+    if scale_w <= 0.0 || scale_x <= 0.0 || scale_y <= 0.0 {
+        panic("q8_linear: scales must be positive");
+    }
+    var batch: i64 = 1;
+    var input_count: i64 = xs.get(0);
+    if xs.len() == 2 {
+        batch = xs.get(0);
+        input_count = xs.get(1);
+    }
+    val output_count: i64 = ws.get(0);
+    if ws.get(1) != input_count {
+        panic("q8_linear: input and weight feature counts differ");
+    }
+    val has_bias: bool = p_tensor_size(b) > 0;
+    if has_bias && p_tensor_size(b) != output_count {
+        panic("q8_linear: bias length must equal the output feature count");
+    }
+    val xq: Vec<f64> = tensor_to_flat(x);
+    val wq: Vec<f64> = tensor_to_flat(w);
+    var bq: Vec<f64> = Vec::new();
+    if has_bias {
+        bq = tensor_to_flat(b);
+    }
+    var out: Vec<f64> = Vec::filled(batch * output_count, 0.0);
+    val mul_scale: f64 = scale_w * scale_x;
+    var bi: i64 = 0;
+    while bi < batch {
+        var oi: i64 = 0;
+        while oi < output_count {
+            var acc: f64 = 0.0;
+            var k: i64 = 0;
+            while k < input_count {
+                acc = acc + (xq.get(bi * input_count + k) - (zp_x as f64)) * (wq.get(oi * input_count + k) - (zp_w as f64));
+                k = k + 1;
+            }
+            var value: f64 = acc * mul_scale;
+            if has_bias {
+                // Bias is quantized in the accumulator space: zero point 0,
+                // scale scale_x * scale_w.
+                value = value + bq.get(oi) * mul_scale;
+            }
+            out.set(bi * output_count + oi, value);
+            oi = oi + 1;
+        }
+        bi = bi + 1;
+    }
+    var out_shape: Vec<i64> = Vec::new();
+    if xs.len() == 2 {
+        out_shape.push(batch);
+    }
+    out_shape.push(output_count);
+    return quantize_q8(tensor_from_flat(out_shape, out), scale_y, zp_y);
 }
 
-/// Quantized ReLU6: clamp to [zp, zp + 6].
+/// Quantized ReLU6: clamp the real value to [0, 6], directly in q space.
 pub fn q8_relu6(t: Tensor, scale: f64, zp: i64) -> Tensor {
-    var f: Tensor = dequantize_q8(t, scale, zp);
-    var r: Tensor = tensor.relu(f);
-    // clamp at 6: min(r, 6)
-    var six: Tensor = tensor.filled(shape(r), 6.0);
-    var r6: Tensor = tensor.min(r, six);  // elementwise min
-    return quantize_q8(r6, scale, zp);
+    if scale <= 0.0 || zp < -128 || zp > 127 {
+        panic("q8_relu6: invalid scale or zero point");
+    }
+    var upper: i64 = math_floor(6.0 / scale + 0.5) as i64 + zp;
+    if upper > 127 {
+        upper = 127;
+    }
+    if upper < zp {
+        upper = zp;
+    }
+    val input: Vec<f64> = tensor_to_flat(t);
+    var out: Vec<f64> = Vec::filled(input.len(), 0.0);
+    var i: i64 = 0;
+    while i < input.len() {
+        var q: f64 = input.get(i);
+        if q < (zp as f64) {
+            q = zp as f64;
+        }
+        if q > (upper as f64) {
+            q = upper as f64;
+        }
+        out.set(i, q);
+        i = i + 1;
+    }
+    return tensor_from_flat(tensor::shape(t), out);
 }
