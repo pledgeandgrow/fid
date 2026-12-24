@@ -1,0 +1,38 @@
+// AI67: TCP gradient frames are bounded and lossless without opening sockets.
+use dp_tcp;
+
+fn main() -> i64 {
+    var x: Vec<f64> = Vec::new();
+    x.push(0.0); x.push(-1.5); x.push(123456.25);
+    val encoded: Vec<i64> = dp_tcp_encode_bucket(&x);
+    val decoded: DpTcpValues = dp_tcp_decode_bucket(&encoded);
+    assert(decoded.ok);
+    assert(decoded.values.len() == x.len());
+    var i: i64 = 0;
+    while i < x.len() {
+        assert(p_f64_to_bits(decoded.values.get(i)) == p_f64_to_bits(x.get(i)));
+        i = i + 1;
+    }
+    var bad_magic: Vec<i64> = encoded.clone();
+    bad_magic.set(0, 0);
+    assert(!dp_tcp_decode_bucket(&bad_magic).ok);
+    var truncated: Vec<i64> = encoded.clone();
+    truncated.pop();
+    assert(!dp_tcp_decode_bucket(&truncated).ok);
+    var trailing: Vec<i64> = encoded.clone();
+    trailing.push(0);
+    assert(!dp_tcp_decode_bucket(&trailing).ok);
+    var huge: Vec<i64> = encoded.clone();
+    huge.set(4, 1); huge.set(5, 0); huge.set(6, 0); huge.set(7, 0);
+    assert(!dp_tcp_decode_bucket(&huge).ok);
+    assert(!dp_tcp_decode_bucket(&Vec::new()).ok);
+    val empty: DpTcpValues = dp_tcp_decode_bucket(&dp_tcp_encode_bucket(&Vec::new()));
+    assert(empty.ok && empty.values.len() == 0);
+    val ring: DpTcpRing = dp_tcp_ring_open(0, 1, 20000);
+    assert(ring.ok);
+    val local: DpTcpValues = dp_tcp_ring_sum(&ring, &x);
+    assert(local.ok && local.values.len() == x.len());
+    assert(p_f64_to_bits(local.values.get(2)) == p_f64_to_bits(x.get(2)));
+    println("PASS dp_tcp_wire 18 cases");
+    return 0;
+}

@@ -1,0 +1,46 @@
+// AI67 native worker: average 103 gradients in 17-value TCP ring buckets.
+use dp_tcp;
+
+fn arg_number(n: i64) -> i64 {
+    match arg_at(n) {
+        Option::Some(s) => { return str_parse_int(s); }
+        Option::None => { return -1; }
+    }
+}
+
+fn main() -> i64 {
+    val rank: i64 = arg_number(1);
+    val world: i64 = arg_number(2);
+    val port: i64 = arg_number(3);
+    var ring: DpTcpRing = dp_tcp_ring_open(rank, world, port);
+    if !ring.ok {
+        println("rank " + int_to_str(rank) + ": " + ring.err);
+        return 2;
+    }
+    var grads: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < 103 {
+        grads.push(((i + 1) * (rank + 1)) as f64);
+        i = i + 1;
+    }
+    val reduced: DpTcpValues = dp_tcp_average_grads(&ring, &grads, 17);
+    if !reduced.ok {
+        println("rank " + int_to_str(rank) + ": " + reduced.err);
+        dp_tcp_ring_close(&mut ring);
+        return 3;
+    }
+    i = 0;
+    while i < grads.len() {
+        val want: f64 = ((i + 1) * (world + 1)) as f64 / 2.0;
+        if reduced.values.get(i) != want {
+            println("rank " + int_to_str(rank) + ": gradient " + int_to_str(i)
+                + " got " + float_to_str(reduced.values.get(i)) + " want " + float_to_str(want));
+            dp_tcp_ring_close(&mut ring);
+            return 4;
+        }
+        i = i + 1;
+    }
+    dp_tcp_ring_close(&mut ring);
+    println("PASS dp_tcp rank " + int_to_str(rank) + " world " + int_to_str(world));
+    return 0;
+}

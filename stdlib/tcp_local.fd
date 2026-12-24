@@ -30,20 +30,47 @@ module tcp_local;
 // allocated, each at least as long as the length passed with it. The
 // Windows functions are only called from @cfg(windows) functions, the
 // others only from @cfg(unix) ones.
+extern "C" link "kernel32" {
+    fn Sleep as tlw_sleep(ms: i64);
+}
+
 extern "C" include "<stdint.h>" link "ws2_32" {
     fn WSAStartup as tlw_startup(version: i64, data: i64) -> i32;
     fn socket as tlw_socket(family: i64, kind: i64, proto: i64) -> i64;
     fn bind as tlw_bind(s: i64, addr: i64, len: i64) -> i32;
     fn listen as tlw_listen(s: i64, backlog: i64) -> i32;
+    fn accept as tlw_accept(s: i64, addr: i64, len: i64) -> i64;
+    fn connect as tlw_connect(s: i64, addr: i64, len: i64) -> i32;
     fn getsockname as tlw_getsockname(s: i64, addr: i64, len: i64) -> i32;
     fn setsockopt as tlw_setsockopt(s: i64, level: i64, name: i64, val: i64, len: i64) -> i32;
     fn closesocket as tlw_close(s: i64) -> i32;
 }
 
 extern "C" include "<stdint.h>" link "" {
+    fn usleep as tlx_usleep(micros: i64) -> i32;
+}
+
+@cfg(windows)
+fn tl_os_sleep(ms: i64) {
+    unsafe { tlw_sleep(ms); }
+}
+
+@cfg(unix)
+fn tl_os_sleep(ms: i64) {
+    unsafe { tlx_usleep(ms * 1000); }
+}
+
+/// Blocking retry delay for synchronous loopback transports.
+pub fn tcp_sleep_local(ms: i64) {
+    if ms > 0 && !tl_interpreted() { tl_os_sleep(ms); }
+}
+
+extern "C" include "<stdint.h>" link "" {
     fn socket as tlx_socket(family: i64, kind: i64, proto: i64) -> i32;
     fn bind as tlx_bind(s: i64, addr: i64, len: i64) -> i32;
     fn listen as tlx_listen(s: i64, backlog: i64) -> i32;
+    fn accept as tlx_accept(s: i64, addr: i64, len: i64) -> i32;
+    fn connect as tlx_connect(s: i64, addr: i64, len: i64) -> i32;
     fn getsockname as tlx_getsockname(s: i64, addr: i64, len: i64) -> i32;
     fn setsockopt as tlx_setsockopt(s: i64, level: i64, name: i64, val: i64, len: i64) -> i32;
     fn close as tlx_close(s: i64) -> i32;
@@ -95,6 +122,81 @@ fn tl_sockaddr(b: i64, port: i64, len_byte: bool) {
 }
 
 var g_tl_wsa: bool = false;
+
+@cfg(windows)
+fn tl_os_connect(port: i64) -> i64 {
+    if !g_tl_wsa {
+        val data: i64 = tl_block(512);
+        unsafe { tlw_startup(0x0202, data); }
+        tl_free(data);
+        g_tl_wsa = true;
+    }
+    var s: i64 = 0;
+    unsafe { s = tlw_socket(2, 1, 6); }
+    if s == -1 || s == 0 { return -1; }
+    val sa: i64 = tl_block(16);
+    tl_sockaddr(sa, port, false);
+    var ok: bool = false;
+    // SAFETY: sa is the 16-byte sockaddr_in built above; the socket is owned
+    // here and is either returned or closed on every path.
+    unsafe { ok = tlw_connect(s, sa, 16) == 0; }
+    tl_free(sa);
+    if !ok {
+        unsafe { tlw_close(s); }
+        return -1;
+    }
+    return s;
+}
+
+@cfg(unix)
+fn tl_os_connect(port: i64) -> i64 {
+    var s: i32 = 0;
+    unsafe { s = tlx_socket(2, 1, 6); }
+    if s < 0 { return -1; }
+    val sa: i64 = tl_block(16);
+    tl_sockaddr(sa, port, tl_bsd());
+    var ok: bool = false;
+    unsafe { ok = tlx_connect(s, sa, 16) == 0; }
+    tl_free(sa);
+    if !ok {
+        unsafe { tlx_close(s); }
+        return -1;
+    }
+    return s as i64;
+}
+
+/// Connect synchronously to 127.0.0.1:port, without entering the task
+/// scheduler. Use p_co_connect for task-oriented code instead.
+pub fn tcp_connect_local(port: i64) -> i64 {
+    if port < 1 || port > 65535 || tl_interpreted() { return -1; }
+    return tl_os_connect(port);
+}
+
+@cfg(windows)
+fn tl_os_accept(s: i64) -> i64 {
+    var c: i64 = -1;
+    // SAFETY: null address pointers ask Winsock for no peer address; the
+    // listener remains owned by the caller and the returned socket is new.
+    unsafe { c = tlw_accept(s, 0, 0); }
+    return c;
+}
+
+@cfg(unix)
+fn tl_os_accept(s: i64) -> i64 {
+    var c: i32 = -1;
+    // SAFETY: as the Windows form, with the platform's int descriptor.
+    unsafe { c = tlx_accept(s, 0, 0); }
+    return c as i64;
+}
+
+/// Accept one loopback connection without entering the task scheduler.
+/// This is for synchronous process transports whose main thread intends to
+/// wait in the operating system. The listener is still blocking here; task-
+/// oriented servers should continue to use p_co_accept.
+pub fn tcp_accept_local(fd: i64) -> i64 {
+    if fd < 0 || tl_interpreted() { return -1; }
+    return tl_os_accept(fd);
+}
 
 @cfg(windows)
 fn tl_os_listen(port: i64) -> i64 {

@@ -1,0 +1,430 @@
+// stdlib/dp_tcp.fd — bucketed data-parallel transport over TCP (AI67).
+//
+// Two ranks use one duplex connection. Larger worlds use a rooted tree: rank
+// zero owns one listener per non-root rank, accepts in rank order, reduces and
+// broadcasts the result. Each non-root rank only connects to its root listener.
+// Frames are DPT1, a little-endian u32 element count, then little-endian f64
+// bits. Counts are bounded so corrupt headers cannot request unbounded memory.
+// Communication is synchronous; dp_average_bucket remains the hook at which a
+// backward engine can schedule ready buckets. No global collector is used.
+
+module dp_tcp;
+
+use tcp_local;
+
+pub const DP_TCP_MAGIC: i64 = 0x31545044; // "DPT1" little endian
+pub const DP_TCP_MAX_VALUES: i64 = 4096;
+pub const DP_TCP_HEADER_BYTES: i64 = 8;
+const DP_TCP_CONNECT_TRIES: i64 = 500;
+const DP_TCP_TIMEOUT_MS: i64 = 30000;
+
+pub struct DpTcpRing {
+    pub rank: i64,
+    pub world: i64,
+    pub next_fd: i64,
+    pub prev_fd: i64,
+    pub peers: Vec<i64>,
+    pub ok: bool,
+    pub err: str,
+}
+
+pub struct DpTcpValues {
+    pub ok: bool,
+    pub err: str,
+    pub values: Vec<f64>,
+}
+
+fn dpt_ring_error(rank: i64, world: i64, msg: str) -> DpTcpRing {
+    return DpTcpRing {
+        rank: rank, world: world, next_fd: -1, prev_fd: -1, peers: Vec::new(),
+        ok: false, err: msg,
+    };
+}
+
+fn dpt_values_error(msg: str) -> DpTcpValues {
+    return DpTcpValues { ok: false, err: msg, values: Vec::new() };
+}
+
+fn dpt_store32(out: &mut Vec<i64>, v: i64) {
+    out.push(v & 255);
+    out.push((v >> 8) & 255);
+    out.push((v >> 16) & 255);
+    out.push((v >> 24) & 255);
+}
+
+fn dpt_store64(out: &mut Vec<i64>, v: i64) {
+    var i: i64 = 0;
+    while i < 8 {
+        out.push((v >> (i * 8)) & 255);
+        i = i + 1;
+    }
+}
+
+fn dpt_load32(b: &Vec<i64>, at: i64) -> i64 {
+    return (b.get(at) & 255) | ((b.get(at + 1) & 255) << 8)
+        | ((b.get(at + 2) & 255) << 16) | ((b.get(at + 3) & 255) << 24);
+}
+
+fn dpt_load64(b: &Vec<i64>, at: i64) -> i64 {
+    var out: i64 = 0;
+    var i: i64 = 0;
+    while i < 8 {
+        out = out | ((b.get(at + i) & 255) << (i * 8));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Encode one bounded gradient bucket. Public so framing can be fuzzed without
+/// opening sockets.
+pub fn dp_tcp_encode_bucket(values: &Vec<f64>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    dpt_store32(&mut out, DP_TCP_MAGIC);
+    dpt_store32(&mut out, values.len());
+    var i: i64 = 0;
+    while i < values.len() {
+        dpt_store64(&mut out, p_f64_to_bits(values.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Decode one complete frame, rejecting truncation, trailing bytes, a bad
+/// magic and buckets larger than DP_TCP_MAX_VALUES.
+pub fn dp_tcp_decode_bucket(bytes: &Vec<i64>) -> DpTcpValues {
+    if bytes.len() < DP_TCP_HEADER_BYTES {
+        return dpt_values_error("dp_tcp: truncated frame header");
+    }
+    if dpt_load32(bytes, 0) != DP_TCP_MAGIC {
+        return dpt_values_error("dp_tcp: bad frame magic");
+    }
+    val n: i64 = dpt_load32(bytes, 4);
+    if n < 0 || n > DP_TCP_MAX_VALUES {
+        return dpt_values_error("dp_tcp: invalid bucket length " + int_to_str(n));
+    }
+    if bytes.len() != DP_TCP_HEADER_BYTES + n * 8 {
+        return dpt_values_error("dp_tcp: frame length does not match its bucket");
+    }
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        out.push(p_f64_from_bits(dpt_load64(bytes, DP_TCP_HEADER_BYTES + i * 8)));
+        i = i + 1;
+    }
+    return DpTcpValues { ok: true, err: "", values: out };
+}
+
+fn dpt_connect(port: i64) -> i64 {
+    var tries: i64 = 0;
+    while tries < DP_TCP_CONNECT_TRIES {
+        val fd: i64 = tcp_connect_local(port);
+        if fd >= 0 {
+            return fd;
+        }
+        tcp_sleep_local(10);
+        tries = tries + 1;
+    }
+    return -1;
+}
+
+/// Open the synchronous loopback transport. `fid run` has no real socket API
+/// and returns an error; use emit/ccompile for the ranks. One rank needs no
+/// sockets. Two ranks retain their duplex ring connection. Larger worlds use
+/// a rooted tree: rank zero listens on base_port + r and accepts for every
+/// other rank r; each non-root rank only connects to its root listener.
+pub fn dp_tcp_ring_open(rank: i64, world: i64, base_port: i64) -> DpTcpRing {
+    if world <= 0 || rank < 0 || rank >= world || base_port < 1
+            || base_port + world - 1 > 65535 {
+        return dpt_ring_error(rank, world, "dp_tcp: invalid rank, world or port range");
+    }
+    if world == 1 {
+        return DpTcpRing {
+            rank: rank, world: world, next_fd: -1, prev_fd: -1, peers: Vec::new(), ok: true, err: "",
+        };
+    }
+    var peers: Vec<i64> = Vec::new();
+    if world > 2 {
+        if rank == 0 {
+            var listeners: Vec<i64> = Vec::new();
+            var r: i64 = 1;
+            while r < world {
+                val listener: i64 = tcp_listen_local(base_port + r);
+                if listener < 0 {
+                    var j: i64 = 0;
+                    while j < listeners.len() {
+                        p_socket_close(listeners.get(j));
+                        j = j + 1;
+                    }
+                    return dpt_ring_error(rank, world, "dp_tcp: tree listener failed");
+                }
+                listeners.push(listener);
+                r = r + 1;
+            }
+            // All listeners exist before any accept. Non-root ranks connect to
+            // their rank's own port, so accepted sockets are already in rank
+            // order and no rank-id handshake is needed.
+            tcp_sleep_local(100);
+            r = 1;
+            while r < world {
+                val fd: i64 = tcp_accept_local(listeners.get(r - 1));
+                p_socket_close(listeners.get(r - 1));
+                if fd < 0 {
+                    var j: i64 = r;
+                    while j < listeners.len() {
+                        p_socket_close(listeners.get(j));
+                        j = j + 1;
+                    }
+                    j = 0;
+                    while j < peers.len() {
+                        p_socket_close(peers.get(j));
+                        j = j + 1;
+                    }
+                    return dpt_ring_error(rank, world, "dp_tcp: tree accept failed");
+                }
+                peers.push(fd);
+                r = r + 1;
+            }
+            return DpTcpRing {
+                rank: rank, world: world, next_fd: peers.get(0), prev_fd: -1,
+                peers: peers, ok: true, err: "",
+            };
+        }
+        // A non-root rank only connects, to the root's listener reserved for
+        // this rank. No process both connects and accepts in the tree.
+        val peer: i64 = dpt_connect(base_port + rank);
+        if peer < 0 { return dpt_ring_error(rank, world, "dp_tcp: tree connection failed"); }
+        peers.push(peer);
+        return DpTcpRing {
+            rank: rank, world: world, next_fd: peer, prev_fd: peer,
+            peers: peers, ok: true, err: "",
+        };
+    }
+    val listener: i64 = tcp_listen_local(base_port + rank);
+    if listener < 0 {
+        return dpt_ring_error(rank, world,
+            "dp_tcp: cannot listen on 127.0.0.1:" + int_to_str(base_port + rank)
+            + " (the interpreter has no socket API)");
+    }
+    var next_fd: i64 = -1;
+    var prev_fd: i64 = -1;
+    // Opposite accept/connect order avoids the two-rank startup deadlock.
+    if rank == 0 {
+        prev_fd = tcp_accept_local(listener);
+        if prev_fd >= 0 { next_fd = dpt_connect(base_port + 1); }
+    } else {
+        next_fd = dpt_connect(base_port);
+        if next_fd >= 0 { prev_fd = tcp_accept_local(listener); }
+    }
+    p_socket_close(listener);
+    if next_fd < 0 || prev_fd < 0 {
+        if next_fd >= 0 { p_socket_close(next_fd); }
+        if prev_fd >= 0 { p_socket_close(prev_fd); }
+        return dpt_ring_error(rank, world, "dp_tcp: ring connection failed");
+    }
+    return DpTcpRing {
+        rank: rank, world: world, next_fd: next_fd, prev_fd: prev_fd,
+        peers: Vec::new(), ok: true, err: "",
+    };
+}
+
+pub fn dp_tcp_ring_close(ring: &mut DpTcpRing) {
+    if ring.peers.len() == 0 {
+        if ring.next_fd >= 0 { p_socket_close(ring.next_fd); }
+        if ring.prev_fd >= 0 { p_socket_close(ring.prev_fd); }
+    } else {
+        var i: i64 = 0;
+        while i < ring.peers.len() {
+            p_socket_close(ring.peers.get(i));
+            i = i + 1;
+        }
+        ring.peers = Vec::new();
+    }
+    ring.next_fd = -1;
+    ring.prev_fd = -1;
+    ring.ok = false;
+}
+
+fn dpt_send_all(fd: i64, bytes: &Vec<i64>) -> bool {
+    val n: i64 = bytes.len();
+    if n == 0 { return true; }
+    var mem: i64 = 0;
+    unsafe { mem = p_malloc(n); }
+    if mem == 0 { return false; }
+    var i: i64 = 0;
+    while i < n {
+        p_volatile_store8(mem + i, bytes.get(i) & 255);
+        i = i + 1;
+    }
+    var sent: i64 = 0;
+    var ok: bool = true;
+    while sent < n && ok {
+        val wrote: i64 = p_co_send(fd, mem + sent, n - sent);
+        if wrote <= 0 { ok = false; } else { sent = sent + wrote; }
+    }
+    unsafe { p_free(mem); }
+    return ok;
+}
+
+fn dpt_recv_exact(fd: i64, n: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    if n <= 0 { return out; }
+    var mem: i64 = 0;
+    unsafe { mem = p_malloc(n); }
+    if mem == 0 { return out; }
+    var got: i64 = 0;
+    var ok: bool = true;
+    var idle_ms: i64 = 0;
+    while got < n && ok {
+        // Retry short receive waits: a native readiness notification can race
+        // with data arriving just before the wait is registered. The socket
+        // call itself is retried after every slice, so no frame depends on
+        // that notification being delivered. idle_ms bounds a dead peer.
+        val read: i64 = p_co_recv(fd, mem + got, n - got, 100);
+        if read > 0 {
+            got = got + read;
+            idle_ms = 0;
+        } else if read == -2 {
+            idle_ms = idle_ms + 100;
+            if idle_ms >= DP_TCP_TIMEOUT_MS { ok = false; }
+        } else {
+            ok = false;
+        }
+    }
+    if ok {
+        var i: i64 = 0;
+        while i < n {
+            out.push(p_volatile_load8(mem + i) & 255);
+            i = i + 1;
+        }
+    }
+    unsafe { p_free(mem); }
+    if !ok { return Vec::new(); }
+    return out;
+}
+
+pub fn dp_tcp_send_bucket(fd: i64, values: &Vec<f64>) -> bool {
+    if values.len() > DP_TCP_MAX_VALUES { return false; }
+    return dpt_send_all(fd, &dp_tcp_encode_bucket(values));
+}
+
+pub fn dp_tcp_recv_bucket(fd: i64) -> DpTcpValues {
+    val head: Vec<i64> = dpt_recv_exact(fd, DP_TCP_HEADER_BYTES);
+    if head.len() != DP_TCP_HEADER_BYTES {
+        return dpt_values_error("dp_tcp: failed to receive frame header");
+    }
+    if dpt_load32(&head, 0) != DP_TCP_MAGIC {
+        return dpt_values_error("dp_tcp: bad frame magic");
+    }
+    val n: i64 = dpt_load32(&head, 4);
+    if n < 0 || n > DP_TCP_MAX_VALUES {
+        return dpt_values_error("dp_tcp: invalid bucket length " + int_to_str(n));
+    }
+    var frame: Vec<i64> = head;
+    val body: Vec<i64> = dpt_recv_exact(fd, n * 8);
+    if body.len() != n * 8 {
+        return dpt_values_error("dp_tcp: failed to receive frame body");
+    }
+    var i: i64 = 0;
+    while i < body.len() {
+        frame.push(body.get(i));
+        i = i + 1;
+    }
+    return dp_tcp_decode_bucket(&frame);
+}
+
+/// Sum one bucket over the two-rank ring or the larger rooted tree; every
+/// rank receives the same total. Tree contributions are reduced in rank order.
+pub fn dp_tcp_ring_sum(ring: &DpTcpRing, values: &Vec<f64>) -> DpTcpValues {
+    if !ring.ok { return dpt_values_error(ring.err); }
+    if values.len() > DP_TCP_MAX_VALUES {
+        return dpt_values_error("dp_tcp: bucket exceeds DP_TCP_MAX_VALUES");
+    }
+    if ring.world == 1 {
+        return DpTcpValues { ok: true, err: "", values: values.clone() };
+    }
+    if ring.world > 2 {
+        if ring.peers.len() != ring.world - 1 && ring.rank == 0 {
+            return dpt_values_error("dp_tcp: root is missing a tree peer");
+        }
+        if ring.peers.len() != 1 && ring.rank != 0 {
+            return dpt_values_error("dp_tcp: non-root rank has no root peer");
+        }
+        if ring.rank != 0 {
+            if !dp_tcp_send_bucket(ring.peers.get(0), values) {
+                return dpt_values_error("dp_tcp: tree contribution send failed");
+            }
+            return dp_tcp_recv_bucket(ring.peers.get(0));
+        }
+        var tree_total: Vec<f64> = values.clone();
+        var r: i64 = 1;
+        while r < ring.world {
+            val incoming: DpTcpValues = dp_tcp_recv_bucket(ring.peers.get(r - 1));
+            if !incoming.ok { return incoming; }
+            if incoming.values.len() != tree_total.len() {
+                return dpt_values_error("dp_tcp: ranks used different bucket lengths");
+            }
+            var i: i64 = 0;
+            while i < tree_total.len() {
+                tree_total.set(i, tree_total.get(i) + incoming.values.get(i));
+                i = i + 1;
+            }
+            r = r + 1;
+        }
+        r = 1;
+        while r < ring.world {
+            if !dp_tcp_send_bucket(ring.peers.get(r - 1), &tree_total) {
+                return dpt_values_error("dp_tcp: tree result send failed");
+            }
+            r = r + 1;
+        }
+        return DpTcpValues { ok: true, err: "", values: tree_total };
+    }
+    var token: Vec<f64> = values.clone();
+    var total: Vec<f64> = values.clone();
+    var round: i64 = 0;
+    while round < ring.world - 1 {
+        if !dp_tcp_send_bucket(ring.next_fd, &token) {
+            return dpt_values_error("dp_tcp: send failed in ring round " + int_to_str(round));
+        }
+        val incoming: DpTcpValues = dp_tcp_recv_bucket(ring.prev_fd);
+        if !incoming.ok { return incoming; }
+        if incoming.values.len() != total.len() {
+            return dpt_values_error("dp_tcp: ranks used different bucket lengths");
+        }
+        var i: i64 = 0;
+        while i < total.len() {
+            total.set(i, total.get(i) + incoming.values.get(i));
+            i = i + 1;
+        }
+        token = incoming.values;
+        round = round + 1;
+    }
+    return DpTcpValues { ok: true, err: "", values: total };
+}
+
+/// Average a flat gradient vector in bounded buckets over the TCP ring.
+pub fn dp_tcp_average_grads(ring: &DpTcpRing, grads: &Vec<f64>, bucket_values: i64) -> DpTcpValues {
+    var width: i64 = bucket_values;
+    if width <= 0 || width > DP_TCP_MAX_VALUES { width = DP_TCP_MAX_VALUES; }
+    var out: Vec<f64> = Vec::filled(grads.len(), 0.0);
+    var start: i64 = 0;
+    while start < grads.len() {
+        var count: i64 = grads.len() - start;
+        if count > width { count = width; }
+        var bucket: Vec<f64> = Vec::new();
+        var i: i64 = 0;
+        while i < count {
+            bucket.push(grads.get(start + i));
+            i = i + 1;
+        }
+        val reduced: DpTcpValues = dp_tcp_ring_sum(ring, &bucket);
+        if !reduced.ok { return reduced; }
+        i = 0;
+        while i < count {
+            out.set(start + i, reduced.values.get(i) / (ring.world as f64));
+            i = i + 1;
+        }
+        start = start + count;
+    }
+    return DpTcpValues { ok: true, err: "", values: out };
+}
