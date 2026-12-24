@@ -1,0 +1,163 @@
+// OM211: named allocator accounting is executable and optimizer-visible.
+use core;
+use file;
+use compiler::lexer;
+use compiler::token;
+use compiler::ast;
+use compiler::parser;
+use compiler::ir;
+use compiler::lower;
+use compiler::interp;
+use compiler::iropt;
+use compiler::codegen_c;
+
+fn allocator_program() -> Program {
+    val source: str = "fn main() -> i64 {\n" + "    var a = p_allocator_create(\"same\");\n"
+        + "    var b = p_allocator_create(\"same\");\n" + "    var p = p_allocator_alloc(a, 8);\n"
+        + "    var q = p_allocator_alloc(a, 16);\n" + "    var z = p_allocator_alloc(a, 0);\n"
+        + "    if p == 0 || q == 0 || z == 0 { return 10; }\n"
+        + "    if p_allocator_stats(a) != 24 { return 11; }\n"
+        + "    if p_allocator_stats(b) != 0 { return 12; }\n" + "    p_allocator_free(b, p);\n"
+        + "    if p_allocator_stats(a) != 24 { return 13; }\n" + "    p_allocator_free(a, p);\n"
+        + "    if p_allocator_stats(a) != 16 { return 14; }\n" + "    p_allocator_free(a, p);\n"
+        + "    if p_allocator_stats(a) != 16 { return 15; }\n" + "    p_allocator_free(a, q);\n"
+        + "    p_allocator_free(a, z);\n" + "    p_allocator_free(a, 0);\n"
+        + "    if p_allocator_stats(a) != 0 { return 16; }\n"
+        + "    if p_allocator_alloc(a, -1) != 0 { return 17; }\n"
+        + "    if p_allocator_alloc(0, 8) != 0 { return 18; }\n"
+        + "    if p_allocator_stats(0) != 0 { return 19; }\n" + "    return 0;\n" + "}\n";
+    var lex: Lexer = Lexer::new(source);
+    var tokens: Vec<Token> = lex.tokenize();
+    if lex.errors.len() != 0 {
+        p_panic("OM211 source did not lex");
+    }
+    var p: Parser = Parser::new(tokens);
+    match p.parse() {
+        ParseResultProgram::Ok(program) => {
+            return program;
+        }
+        ParseResultProgram::Err(error) => {
+            p_panic("OM211 source did not parse: " + error);
+        }
+    }
+}
+
+fn lower_allocator() -> IrModule {
+    var lowerer: Lowerer = Lowerer_new();
+    Lowerer_register_runtime(&mut lowerer);
+    return Lowerer_lower_program(&mut lowerer, allocator_program());
+}
+
+fn run_module(module: IrModule, label: str, failures: &mut i64) {
+    var ip: Interpreter = Interpreter_new(module);
+    match Interpreter_run(&mut ip) {
+        RunResult::Return(value) => {
+            match value {
+                Value::Int(code) => {
+                    if code != 0 {
+                        println("FAIL " + label + " allocator program returned "
+                            + int_to_str(code));
+                        *failures = *failures + 1;
+                    }
+                }
+                _ => {
+                    println("FAIL " + label + " allocator program returned a non-integer");
+                    *failures = *failures + 1;
+                }
+            }
+        }
+        RunResult::Panic(message) => {
+            println("FAIL " + label + " allocator program panicked: " + message);
+            *failures = *failures + 1;
+        }
+        _ => {
+            println("FAIL " + label + " allocator program did not return");
+            *failures = *failures + 1;
+        }
+    }
+}
+
+fn require_effects(name: str, effect: Effect, count: i64, failures: &mut i64) {
+    match runtime_effects(name) {
+        OptEffectSet::Some(effects) => {
+            if effects.effects.len() != count || !EffectSet_contains(&effects, effect) {
+                println("FAIL wrong effect contract for " + name);
+                *failures = *failures + 1;
+            }
+        }
+        OptEffectSet::None => {
+            println("FAIL missing effect contract for " + name);
+            *failures = *failures + 1;
+        }
+    }
+}
+
+fn allocator_call_count(module: &IrModule) -> i64 {
+    var count: i64 = 0;
+    var fi: i64 = 0;
+    while fi < module.functions.len() {
+        var f: IrFunction = module.functions.get(fi).func;
+        var i: i64 = 0;
+        while i < f.insts.len() {
+            match f.insts.get(i).inst {
+                Inst::Call(name, _, _, _) => {
+                    if str_starts_with(name, "p_allocator_") {
+                        count = count + 1;
+                    }
+                }
+                _ => {
+                }
+            }
+            i = i + 1;
+        }
+        fi = fi + 1;
+    }
+    return count;
+}
+
+fn save_c(module: IrModule, variable: str, failures: &mut i64) {
+    match env_var(variable) {
+        Option::Some(path) => {
+            var generator: CCodeGen = CCodeGen_new();
+            var generated: str = CCodeGen_generate(&mut generator, module);
+            if file::file_write(path, generated) != 0 {
+                println("FAIL could not write generated C for " + variable);
+                *failures = *failures + 1;
+            }
+        }
+        Option::None => {
+        }
+    }
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    require_effects("p_allocator_create", Effect::Alloc, 2, &mut failures);
+    require_effects("p_allocator_alloc", Effect::Alloc, 2, &mut failures);
+    require_effects("p_allocator_free", Effect::Alloc, 2, &mut failures);
+    require_effects("p_allocator_stats", Effect::Read, 1, &mut failures);
+
+    var module: IrModule = lower_allocator();
+    var original_calls: i64 = allocator_call_count(&module);
+    if original_calls != 20 {
+        println("FAIL allocator fixture lowered an unexpected call count: "
+            + int_to_str(original_calls));
+        failures = failures + 1;
+    }
+    run_module(module, "unoptimized", &mut failures);
+    save_c(module, "FID_OM211_C", &mut failures);
+
+    var optimized: IrModule = module;
+    iropt_native_c(&mut optimized);
+    if allocator_call_count(&optimized) != original_calls {
+        println("FAIL mid-end merged or removed observable allocator calls");
+        failures = failures + 1;
+    }
+    run_module(optimized, "optimized", &mut failures);
+    save_c(optimized, "FID_OM211_OPT_C", &mut failures);
+
+    if failures == 0 {
+        println("om211 allocator observability unit: PASS");
+    }
+    return failures;
+}

@@ -1,0 +1,89 @@
+// OM187/OM192: target pointer and memory rules shared by lowering backends.
+// IR values remain 64-bit words; pointer storage and linear-memory addresses
+// are target properties, not a license to truncate every integer value.
+module compiler::opt_memory;
+use core;
+
+pub struct OptMemoryModel {
+    pub backend: str,
+    pub pointer_bytes: i64,
+    pub value_word_bytes: i64,
+    pub stack_align: i64,
+    pub linear_memory: bool,
+    pub address_bias: i64,
+}
+
+pub fn opt_memory_model(backend: str) -> OptMemoryModel {
+    if backend == "wasm" || backend == "c-wasm" {
+        return OptMemoryModel {
+            backend: backend, pointer_bytes: 4, value_word_bytes: 8,
+            stack_align: 16, linear_memory: true, address_bias: 4096
+        };
+    }
+    if backend == "aarch64" || backend == "riscv64" || backend == "x86_64" {
+        return OptMemoryModel {
+            backend: backend, pointer_bytes: 8, value_word_bytes: 8,
+            stack_align: 16, linear_memory: false, address_bias: 0
+        };
+    }
+    // The portable C backend's default model is the host word ABI. A C wasm32
+    // compilation must select c-wasm explicitly instead of inheriting this.
+    return OptMemoryModel {
+        backend: backend, pointer_bytes: 8, value_word_bytes: 8,
+        stack_align: 16, linear_memory: false, address_bias: 0
+    };
+}
+
+/// A power-of-two alignment logarithm for a scalar memory access, -1 when the
+/// byte width is not one of the target-independent load/store widths.
+pub fn opt_memory_align_log2(bytes: i64) -> i64 {
+    if bytes == 1 { return 0; }
+    if bytes == 2 { return 1; }
+    if bytes == 4 { return 2; }
+    if bytes == 8 { return 3; }
+    return 0 - 1;
+}
+
+/// Overflow-checked address alignment. Negative addresses, invalid alignment
+/// and results beyond i64 are rejected with -1 rather than wrapping.
+pub fn opt_memory_align_up(address: i64, alignment: i64) -> i64 {
+    if address < 0 || alignment <= 0 || (alignment & (alignment - 1)) != 0 {
+        return 0 - 1;
+    }
+    var misalignment: i64 = address & (alignment - 1);
+    if misalignment == 0 {
+        return address;
+    }
+    var adjustment: i64 = alignment - misalignment;
+    if address > 9223372036854775807 - adjustment {
+        return 0 - 1;
+    }
+    return address + adjustment;
+}
+
+/// Overflow-checked byte offset of element `index`, -1 for an invalid shape.
+pub fn opt_memory_scaled_offset(index: i64, element_bytes: i64) -> i64 {
+    if index < 0 || opt_memory_align_log2(element_bytes) < 0 {
+        return 0 - 1;
+    }
+    if index > 9223372036854775807 / element_bytes {
+        return 0 - 1;
+    }
+    return index * element_bytes;
+}
+
+/// Model WASM's i32.wrap_i64 followed by i32.sub without allowing the host
+/// compiler's signed i64 subtraction to overflow. The result is unsigned u32
+/// bits in an i64, exactly the linear-memory address encoded by the backend.
+pub fn opt_memory_wasm_address(program_address: i64, bias: i64) -> i64 {
+    return ((program_address & 0xFFFFFFFF) - (bias & 0xFFFFFFFF)) & 0xFFFFFFFF;
+}
+
+/// C's intermediate integer type for an integer/pointer conversion. Integer
+/// values never travel through intptr_t (32 bits on wasm32); pointers do.
+pub fn opt_memory_c_cast_intermediate(pointer: bool) -> str {
+    if pointer {
+        return "intptr_t";
+    }
+    return "int64_t";
+}

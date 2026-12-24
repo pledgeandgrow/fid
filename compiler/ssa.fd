@@ -1711,26 +1711,33 @@ fn ssa_materialize(f: &mut IrFunction, cfg: &IroCfg, st: &SsaState, exits: &Vec<
                 }
                 ops4.clear();
                 peir_inst_operands(peir_inst_of(f, y3), &mut ops4);
-                var hit: i64 = 0 - 1;
+                var m3: Vec<i64> = Vec::new();
+                var mapped3: bool = false;
                 var o3: i64 = 0;
-                while o3 < ops4.len() && hit < 0 {
+                while o3 < ops4.len() {
                     var u3: i64 = ops4.get(o3);
                     if u3 >= 0 && u3 < vphi2.len() && vphi2.get(u3) > 0 && st.ph_block.get(vphi2.get(u3) - 1) != b3 {
-                        hit = u3;
+                        if m3.len() == 0 {
+                            m3 = peir_zeros(f.next_value + 1);
+                        }
+                        if m3.get(u3) == 0 {
+                            var k4: i64 = vphi2.get(u3) - 1;
+                            var ty3: IrType = ssa_alloca_ty(f, st.cands.get(st.ph_cand.get(k4)));
+                            var ld3: i64 = ssa_detached(f, Inst::Load(slot.get(k4), ty3));
+                            m3.set(u3, ld3 + 1);
+                            if tpos >= 0 {
+                                out3.insert(tpos, ld3);
+                            } else {
+                                out3.push(ld3);
+                            }
+                            mapped3 = true;
+                        }
                     }
                     o3 = o3 + 1;
                 }
-                if hit >= 0 {
-                    var k4: i64 = vphi2.get(hit) - 1;
-                    var ty3: IrType = ssa_alloca_ty(f, st.cands.get(st.ph_cand.get(k4)));
-                    var ld3: i64 = ssa_detached(f, Inst::Load(slot.get(k4), ty3));
-                    var m3: Vec<i64> = peir_zeros(f.next_value + 1);
-                    m3.set(hit, ld3 + 1);
-                    if tpos >= 0 {
-                        out3.insert(tpos, ld3);
-                    } else {
-                        out3.push(ld3);
-                    }
+                if mapped3 {
+                    // One instruction can read several foreign phis (or one
+                    // twice): refresh every distinct one at this program point.
                     out3.push(y3);
                     IrFunction_set_inst(f, y3, ssa_remap(peir_inst_of(f, y3), &m3));
                     any3 = true;

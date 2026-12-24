@@ -1,0 +1,133 @@
+// OM191/OM193: portable SIMD planning before target instruction selection.
+// A scalar plan is a real fallback contract (one lane, scalar-width memory),
+// not a hardware vector descriptor with a missing encoder.
+module compiler::opt_vector;
+use core;
+use compiler::opt_memory;
+
+pub const OV_I64: i64 = 1;
+pub const OV_F64: i64 = 2;
+pub const OV_F32: i64 = 3;
+
+pub const OV_ADD: i64 = 1;
+pub const OV_SUB: i64 = 2;
+pub const OV_MUL: i64 = 3;
+pub const OV_DIV: i64 = 4;
+pub const OV_AND: i64 = 5;
+pub const OV_OR: i64 = 6;
+pub const OV_XOR: i64 = 7;
+
+pub struct OptVectorPlan {
+    pub target: str,
+    pub scalar_kind: i64,
+    pub vector_bytes: i64,
+    pub element_bytes: i64,
+    pub lanes: i64,
+    pub hardware: bool,
+    pub reason: str,
+}
+
+pub fn opt_vector_scalar_bytes(scalar_kind: i64) -> i64 {
+    if scalar_kind == OV_F32 { return 4; }
+    if scalar_kind == OV_I64 || scalar_kind == OV_F64 { return 8; }
+    return 0;
+}
+
+pub fn opt_vector_lanes(scalar_kind: i64, vector_bytes: i64) -> i64 {
+    var element_bytes: i64 = opt_vector_scalar_bytes(scalar_kind);
+    if element_bytes == 0 || vector_bytes <= 0 || vector_bytes < element_bytes
+            || (vector_bytes & (element_bytes - 1)) != 0
+            || vector_bytes % element_bytes != 0 {
+        return 0;
+    }
+    return vector_bytes / element_bytes;
+}
+
+fn opt_vector_scalar_plan(target: str, scalar_kind: i64, reason: str) -> OptVectorPlan {
+    var element_bytes: i64 = opt_vector_scalar_bytes(scalar_kind);
+    if element_bytes == 0 {
+        return OptVectorPlan {
+            target: target, scalar_kind: scalar_kind, vector_bytes: 0,
+            element_bytes: 0, lanes: 0, hardware: false,
+            reason: "unsupported scalar lane type"
+        };
+    }
+    return OptVectorPlan {
+        target: target, scalar_kind: scalar_kind, vector_bytes: element_bytes,
+        element_bytes: element_bytes, lanes: 1, hardware: false, reason: reason
+    };
+}
+
+/// Select the common vector contract. `wide` requests the target's wider
+/// vector only where that target actually has one; it never changes lane type.
+pub fn opt_vector_plan(target: str, scalar_kind: i64, wide: bool) -> OptVectorPlan {
+    var element_bytes: i64 = opt_vector_scalar_bytes(scalar_kind);
+    if element_bytes == 0 {
+        return opt_vector_scalar_plan(target, scalar_kind, "unsupported scalar lane type");
+    }
+    if target == "x86_64" || target == "aarch64" {
+        var vector_bytes: i64 = 16;
+        if target == "x86_64" && wide {
+            vector_bytes = 32;
+        }
+        return OptVectorPlan {
+            target: target, scalar_kind: scalar_kind, vector_bytes: vector_bytes,
+            element_bytes: element_bytes,
+            lanes: opt_vector_lanes(scalar_kind, vector_bytes),
+            hardware: true, reason: "hardware"
+        };
+    }
+    if target == "riscv64" {
+        if scalar_kind == OV_F32 {
+            // The current RVV memory path and VSETVLI remain e64. Keeping this
+            // scalar avoids executing packed f32 bits as 64-bit elements.
+            return opt_vector_scalar_plan(target, scalar_kind, "RVV e64 memory path has no packed f32 plan");
+        }
+        return OptVectorPlan {
+            target: target, scalar_kind: scalar_kind, vector_bytes: 16,
+            element_bytes: element_bytes, lanes: opt_vector_lanes(scalar_kind, 16),
+            hardware: true, reason: "hardware"
+        };
+    }
+    if target == "wasm" {
+        if scalar_kind == OV_F32 {
+            // The current WASM vector matcher/lowering has i64x2 and f64x2.
+            return opt_vector_scalar_plan(target, scalar_kind, "WASM packed f32 lowering is not implemented");
+        }
+        return OptVectorPlan {
+            target: target, scalar_kind: scalar_kind, vector_bytes: 16,
+            element_bytes: element_bytes, lanes: opt_vector_lanes(scalar_kind, 16),
+            hardware: true, reason: "hardware"
+        };
+    }
+    return opt_vector_scalar_plan(target, scalar_kind, "target uses the scalar loop");
+}
+
+/// Arithmetic legality independent of the opcode numbers of any backend.
+/// Checked integer + and - are rejected here; @simd may admit them only after
+/// its runtime pre-scan proves that wrapping lanes cannot lose an overflow.
+pub fn opt_vector_operation(scalar_kind: i64, operation: i64, wrapping: bool) -> bool {
+    if scalar_kind == OV_F64 || scalar_kind == OV_F32 {
+        return operation == OV_ADD || operation == OV_SUB
+            || operation == OV_MUL || operation == OV_DIV;
+    }
+    if scalar_kind != OV_I64 {
+        return false;
+    }
+    if operation == OV_AND || operation == OV_OR || operation == OV_XOR {
+        return true;
+    }
+    return wrapping && (operation == OV_ADD || operation == OV_SUB);
+}
+
+pub fn opt_vector_element_shift(element_bytes: i64) -> i64 {
+    return opt_memory_align_log2(element_bytes);
+}
+
+/// Byte displacement of a lane, with negative and overflowing offsets denied.
+pub fn opt_vector_lane_offset(plan: &OptVectorPlan, lane: i64) -> i64 {
+    if plan.lanes <= 0 || lane < 0 || lane >= plan.lanes {
+        return 0 - 1;
+    }
+    return opt_memory_scaled_offset(lane, plan.element_bytes);
+}

@@ -1,0 +1,51 @@
+// OM191/OM193: portable lane selection, overflow legality and scalar fallback.
+use core;
+use compiler::opt_memory;
+use compiler::opt_vector;
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    var x64: OptVectorPlan = opt_vector_plan("x86_64", OV_I64, false);
+    var avx: OptVectorPlan = opt_vector_plan("x86_64", OV_F32, true);
+    var neon: OptVectorPlan = opt_vector_plan("aarch64", OV_F32, false);
+    var rvv32: OptVectorPlan = opt_vector_plan("riscv64", OV_F32, false);
+    var wasm32: OptVectorPlan = opt_vector_plan("wasm", OV_F32, false);
+    var scalar: OptVectorPlan = opt_vector_plan("scalar", OV_I64, false);
+    if !x64.hardware || x64.vector_bytes != 16 || x64.lanes != 2
+            || !avx.hardware || avx.vector_bytes != 32 || avx.element_bytes != 4 || avx.lanes != 8
+            || !neon.hardware || neon.lanes != 4 {
+        println("FAIL native hardware lane plans");
+        failures = failures + 1;
+    }
+    if rvv32.hardware || rvv32.lanes != 1 || rvv32.element_bytes != 4
+            || wasm32.hardware || wasm32.lanes != 1 || wasm32.element_bytes != 4
+            || scalar.hardware || scalar.lanes != 1 || scalar.vector_bytes != 8 {
+        println("FAIL scalar fallback plans");
+        failures = failures + 1;
+    }
+    if opt_vector_lanes(OV_F32, 16) != 4 || opt_vector_lanes(OV_F32, 15) != 0
+            || opt_vector_lanes(0, 16) != 0 || opt_vector_lanes(OV_I64, 0) != 0 {
+        println("FAIL lane width validation");
+        failures = failures + 1;
+    }
+    if opt_vector_operation(OV_I64, OV_ADD, false)
+            || !opt_vector_operation(OV_I64, OV_ADD, true)
+            || opt_vector_operation(OV_I64, OV_MUL, true)
+            || !opt_vector_operation(OV_I64, OV_XOR, false)
+            || !opt_vector_operation(OV_F32, OV_DIV, false)
+            || opt_vector_operation(OV_F64, OV_AND, false) {
+        println("FAIL portable overflow/operation legality");
+        failures = failures + 1;
+    }
+    if opt_vector_lane_offset(&avx, 0) != 0 || opt_vector_lane_offset(&avx, 1) != 4
+            || opt_vector_lane_offset(&avx, 7) != 28 || opt_vector_lane_offset(&avx, 8) != 0 - 1
+            || opt_vector_lane_offset(&avx, 0 - 1) != 0 - 1
+            || opt_vector_element_shift(4) != 2 || opt_vector_element_shift(8) != 3 {
+        println("FAIL vector lane addressing");
+        failures = failures + 1;
+    }
+    if failures == 0 {
+        println("om191 portable vector unit: PASS");
+    }
+    return failures;
+}

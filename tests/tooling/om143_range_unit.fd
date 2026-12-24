@@ -1,0 +1,114 @@
+// OM143/OM172: execute the shared range lattice and its real mid-end consumers.
+use core;
+use compiler::ast;
+use compiler::ir;
+use compiler::iropt;
+use compiler::opt_range;
+
+fn comparison() -> IrFunction {
+    var f: IrFunction = IrFunction_new("range_compare", IrType::Bool);
+    var x: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::I8));
+    f.params.push(ValueIdType_new(x, IrType::I8));
+    var extended: i64 = IrFunction_emit(&mut f, Inst::IntExtend(x, IrType::I8, IrType::I64));
+    var bound: i64 = IrFunction_emit(&mut f, Inst::ConstInt(200, IrType::I64));
+    var result: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Lt, extended, bound, IrType::Bool));
+    var _r: i64 = IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(result)));
+    return f;
+}
+
+fn masked_division() -> IrFunction {
+    var f: IrFunction = IrFunction_new("range_division", IrType::I8);
+    var x: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::I8));
+    f.params.push(ValueIdType_new(x, IrType::I8));
+    var mask: i64 = IrFunction_emit(&mut f, Inst::ConstInt(127, IrType::I8));
+    var masked: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::BitAnd, x, mask, IrType::I8));
+    var divisor: i64 = IrFunction_emit(&mut f, Inst::ConstInt(2, IrType::I8));
+    var result: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Div, masked, divisor, IrType::I8));
+    var _r: i64 = IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(result)));
+    return f;
+}
+
+fn expect_true(f: &IrFunction) -> bool {
+    match IrFunction_get_inst(f, 3) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::ConstBool(v) => {
+                    return v;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return false;
+}
+
+fn expect_plain_shift(f: &IrFunction) -> bool {
+    match IrFunction_get_inst(f, 4) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::BinOp(op, _, _, _) => {
+                    if !binop_eq(op, BinOp::Shr) {
+                        return false;
+                    }
+                }
+                _ => {
+                    return false;
+                }
+            }
+        }
+        OptInst::None => {
+            return false;
+        }
+    }
+    var i: i64 = 0;
+    while i < f.insts.len() {
+        match f.insts.get(i).inst {
+            Inst::BinOp(op, _, _, _) => {
+                if binop_eq(op, BinOp::Add) || binop_eq(op, BinOp::Div) {
+                    return false;
+                }
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    var a: OptRange = opt_range_const(2, IrType::I16);
+    var b: OptRange = opt_range_const(5, IrType::I16);
+    var sum: OptRange = opt_range_add(a, b, IrType::I16);
+    var joined: OptRange = opt_range_join(a, b);
+    if !sum.known || sum.lo != 7 || sum.hi != 7 || joined.lo != 2 || joined.hi != 5 {
+        println("FAIL range constant arithmetic/join");
+        failures = failures + 1;
+    }
+    var full: OptRange = opt_range_unknown(IrType::I8);
+    var overflowing: OptRange = opt_range_add(full, opt_range_const(1, IrType::I8), IrType::I8);
+    if overflowing.known {
+        println("FAIL possible fixed-width overflow produced a precise range");
+        failures = failures + 1;
+    }
+    var cmp: IrFunction = comparison();
+    var div: IrFunction = masked_division();
+    var _c: bool = iro_simplify(&mut cmp);
+    var _d: bool = iro_simplify(&mut div);
+    if !expect_true(&cmp) {
+        println("FAIL range-proved comparison did not fold");
+        failures = failures + 1;
+    }
+    if !expect_plain_shift(&div) {
+        println("FAIL nonnegative mask did not select the plain signed shift");
+        failures = failures + 1;
+    }
+    if failures == 0 {
+        println("om143 range IR unit: PASS");
+    }
+    return failures;
+}

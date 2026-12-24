@@ -1,0 +1,102 @@
+// OM123: arithmetic modes and their real simplify/DCE consumers.
+use core;
+use compiler::ast;
+use compiler::ir;
+use compiler::iropt;
+use compiler::opt_semantics;
+
+fn dead_bin(name: str, op: BinOp, wrapping: bool) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    f.is_wrapping = wrapping;
+    var x: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::I64));
+    f.params.push(ValueIdType_new(x, IrType::I64));
+    var one: i64 = IrFunction_emit(&mut f, Inst::ConstInt(1, IrType::I64));
+    var _dead: i64 = IrFunction_emit(&mut f, Inst::BinOp(op, x, one, IrType::I64));
+    var _r: i64 = IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(x)));
+    return f;
+}
+
+fn has_binop(f: &IrFunction, op: BinOp) -> bool {
+    var b: i64 = 0;
+    while b < f.blocks.len() {
+        var ids: Vec<i64> = f.blocks.get(b).instructions;
+        var k: i64 = 0;
+        while k < ids.len() {
+            match IrFunction_get_inst(f, ids.get(k)) {
+                OptInst::Some(inst) => {
+                    match inst {
+                        Inst::BinOp(actual, _, _, _) => {
+                            if binop_eq(actual, op) { return true; }
+                        }
+                        _ => {}
+                    }
+                }
+                OptInst::None => {}
+            }
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    return false;
+}
+
+fn mul_two(wrapping: bool) -> IrFunction {
+    var f: IrFunction = IrFunction_new("mul_two", IrType::I64);
+    f.is_wrapping = wrapping;
+    var x: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::I64));
+    f.params.push(ValueIdType_new(x, IrType::I64));
+    var two: i64 = IrFunction_emit(&mut f, Inst::ConstInt(2, IrType::I64));
+    var product: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Mul, x, two, IrType::I64));
+    var _r: i64 = IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(product)));
+    return f;
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    var checked: OptArithmeticSemantics = opt_arithmetic_binop(BinOp::Add, false, false);
+    var wrapped: OptArithmeticSemantics = opt_arithmetic_binop(BinOp::Add, true, false);
+    var proved: OptArithmeticSemantics = opt_arithmetic_binop(BinOp::Add, false, true);
+    var poison_free: OptArithmeticSemantics = opt_arithmetic_binop(BinOp::BitAnd, false, false);
+    var wrapped_div: OptArithmeticSemantics = opt_arithmetic_binop(BinOp::Div, true, true);
+    if !checked.may_panic || opt_arithmetic_overflow_free(&checked)
+            || wrapped.may_panic || !wrapped.wrapping || !opt_arithmetic_overflow_free(&wrapped)
+            || proved.may_panic || !proved.unchecked_proven
+            || poison_free.may_panic || !poison_free.poison_free
+            || !wrapped_div.may_panic || !opt_arithmetic_overflow_free(&wrapped_div) {
+        println("FAIL arithmetic semantic lattice");
+        failures = failures + 1;
+    }
+    var dead_checked: IrFunction = dead_bin("dead_checked", BinOp::Add, false);
+    var dead_wrapped: IrFunction = dead_bin("dead_wrapped", BinOp::Add, true);
+    var dead_div: IrFunction = dead_bin("dead_div", BinOp::Div, true);
+    var dead_bits: IrFunction = dead_bin("dead_bits", BinOp::BitAnd, false);
+    var _a: bool = iro_dce_more(&mut dead_checked);
+    var _b: bool = iro_dce_more(&mut dead_wrapped);
+    var _c: bool = iro_dce_more(&mut dead_div);
+    var _d: bool = iro_dce_more(&mut dead_bits);
+    if !has_binop(&dead_checked, BinOp::Add) || has_binop(&dead_wrapped, BinOp::Add)
+            || !has_binop(&dead_div, BinOp::Div) || has_binop(&dead_bits, BinOp::BitAnd) {
+        println("FAIL arithmetic-aware DCE panic preservation");
+        failures = failures + 1;
+    }
+    var checked_mul: IrFunction = mul_two(false);
+    var wrapping_mul: IrFunction = mul_two(true);
+    var _e: bool = iro_simplify(&mut checked_mul);
+    var _f: bool = iro_simplify(&mut wrapping_mul);
+    if !has_binop(&checked_mul, BinOp::Mul) || has_binop(&checked_mul, BinOp::Shl)
+            || has_binop(&wrapping_mul, BinOp::Mul) || !has_binop(&wrapping_mul, BinOp::Shl) {
+        println("FAIL simplify did not consume arithmetic overflow mode");
+        failures = failures + 1;
+    }
+    var ct_mul: IrFunction = mul_two(true);
+    ct_mul.is_constant_time = true;
+    var _g: bool = iro_simplify(&mut ct_mul);
+    if !has_binop(&ct_mul, BinOp::Mul) || has_binop(&ct_mul, BinOp::Shl) {
+        println("FAIL constant-time instruction-substitution barrier");
+        failures = failures + 1;
+    }
+    if failures == 0 {
+        println("om123 arithmetic semantics unit: PASS");
+    }
+    return failures;
+}

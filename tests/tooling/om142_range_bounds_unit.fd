@@ -1,0 +1,73 @@
+// OM142/OM143: dominated Vec access with a shared-range nonnegative witness.
+use core;
+use compiler::ast;
+use compiler::checks;
+use compiler::ir;
+use compiler::opt_range;
+
+fn guarded_get(masked_index: bool) -> IrFunction {
+    var f: IrFunction = IrFunction_new("guarded_get", IrType::I64);
+    var v: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::I64));
+    var x: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::I64));
+    f.params.push(ValueIdType_new(v, IrType::I64));
+    f.params.push(ValueIdType_new(x, IrType::I64));
+    var index: i64 = x;
+    if masked_index {
+        var mask: i64 = IrFunction_emit(&mut f, Inst::ConstInt(7, IrType::I64));
+        index = IrFunction_emit(&mut f, Inst::BinOp(BinOp::BitAnd, x, mask, IrType::I64));
+    }
+    var len_args: Vec<i64> = Vec::new();
+    len_args.push(v);
+    var len: i64 = IrFunction_emit(&mut f, Inst::Call("Vec_len", len_args, IrType::I64, EffectSet_new()));
+    var cmp: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Lt, index, len, IrType::Bool));
+    var body: i64 = IrFunction_new_block(&mut f);
+    var other: i64 = IrFunction_new_block(&mut f);
+    var _branch: i64 = IrFunction_emit(&mut f, Inst::Branch(cmp, body, other));
+    f.current_block_idx = body;
+    var get_args: Vec<i64> = Vec::new();
+    get_args.push(v); get_args.push(index);
+    var got: i64 = IrFunction_emit(&mut f, Inst::Call("Vec_get", get_args, IrType::I64, EffectSet_new()));
+    var _r1: i64 = IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(got)));
+    f.current_block_idx = other;
+    var zero: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    var _r2: i64 = IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(zero)));
+    return f;
+}
+
+fn get_call_id(f: &IrFunction) -> i64 {
+    var i: i64 = 0;
+    while i < f.insts.len() {
+        match f.insts.get(i).inst {
+            Inst::Call(name, _, _, _) => {
+                if name == "Vec_get" { return f.insts.get(i).id; }
+            }
+            _ => {}
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    var masked: IrFunction = guarded_get(true);
+    var unknown: IrFunction = guarded_get(false);
+    var masked_id: i64 = get_call_id(&masked);
+    var unknown_id: i64 = get_call_id(&unknown);
+    var masked_flags: Vec<i64> = peir_unchecked_ops(&masked, masked.next_value + 1);
+    var unknown_flags: Vec<i64> = peir_unchecked_ops(&unknown, unknown.next_value + 1);
+    var masked_index: i64 = 3;
+    if !opt_range_nonnegative(opt_value_range(&masked, masked_index))
+            || masked_id < 0 || (masked_flags.get(masked_id) & 1) == 0 {
+        println("FAIL dominated range-witness bounds elimination");
+        failures = failures + 1;
+    }
+    if unknown_id < 0 || (unknown_flags.get(unknown_id) & 1) != 0 {
+        println("FAIL unknown signed index lost its bounds check");
+        failures = failures + 1;
+    }
+    if failures == 0 {
+        println("om142 range-witness bounds unit: PASS");
+    }
+    return failures;
+}

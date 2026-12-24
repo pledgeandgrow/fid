@@ -1,0 +1,196 @@
+// OM212: shared panic observability policy and a focused motion differential.
+use core;
+use file;
+use compiler::ir;
+use compiler::interp;
+use compiler::opt_barriers;
+use compiler::opt_motion;
+use compiler::codegen_c;
+
+struct PanicObservation {
+    message: str,
+    trace: str,
+}
+
+fn observe(module: IrModule, failures: &mut i64) -> PanicObservation {
+    var ip: Interpreter = Interpreter_new(module);
+    match Interpreter_run(&mut ip) {
+        RunResult::Panic(message) => {
+            var trace: str = "";
+            match Interpreter_take_panic_stack_trace(&mut ip) {
+                OptStr::Some(text) => {
+                    trace = text;
+                }
+                OptStr::None => {
+                }
+            }
+            return PanicObservation {
+                message: message, trace: trace
+            };
+        }
+        RunResult::Return(_) => {
+            println("FAIL panic fixture returned normally");
+            *failures = *failures + 1;
+        }
+        _ => {
+            println("FAIL panic fixture did not finish");
+            *failures = *failures + 1;
+        }
+    }
+    return PanicObservation {
+        message: "", trace: ""
+    };
+}
+
+fn panic_module(kind: str) -> IrModule {
+    var module: IrModule = IrModule_new();
+    var leaf: IrFunction = IrFunction_new("om212_" + kind, IrType::I64);
+    ir_note_fn_file(leaf.name, "om212_contract.fd");
+    if kind == "explicit" {
+        var _panic: i64 = IrFunction_emit_line(&mut leaf, Inst::Panic("contract panic"),
+            OptU64::Some(21));
+    } else if kind == "overflow" {
+        var large: i64 = IrFunction_emit(&mut leaf,
+            Inst::ConstInt(9223372036854775807, IrType::I64));
+        var one: i64 = IrFunction_emit(&mut leaf, Inst::ConstInt(1, IrType::I64));
+        var sum: i64 = IrFunction_emit_line(&mut leaf,
+            Inst::BinOp(BinOp::Add, large, one, IrType::I64), OptU64::Some(22));
+        var _ret: i64 = IrFunction_emit(&mut leaf, Inst::Return(OptValueId::Some(sum)));
+    } else {
+        var one: i64 = IrFunction_emit(&mut leaf, Inst::ConstInt(1, IrType::I64));
+        var zero: i64 = IrFunction_emit(&mut leaf, Inst::ConstInt(0, IrType::I64));
+        var quotient: i64 = IrFunction_emit_line(&mut leaf,
+            Inst::BinOp(BinOp::Div, one, zero, IrType::I64), OptU64::Some(23));
+        var _ret: i64 = IrFunction_emit(&mut leaf, Inst::Return(OptValueId::Some(quotient)));
+    }
+    IrModule_add_function(&mut module, leaf);
+
+    var main: IrFunction = IrFunction_new("main", IrType::I64);
+    ir_note_fn_file(main.name, "om212_contract.fd");
+    var slot: i64 = IrFunction_emit(&mut main, Inst::Alloca(IrType::I64, Region::Stack));
+    var value: i64 = IrFunction_emit(&mut main, Inst::ConstInt(7, IrType::I64));
+    var _store: i64 = IrFunction_emit_line(&mut main,
+        Inst::Store(slot, value, OptIrType::Some(IrType::I64)), OptU64::Some(30));
+    var _pure: i64 = IrFunction_emit_line(&mut main, Inst::ConstInt(9, IrType::I64),
+        OptU64::Some(30));
+    var _call: i64 = IrFunction_emit_line(&mut main,
+        Inst::Call("om212_" + kind, Vec::new(), IrType::I64, EffectSet_new()), OptU64::Some(40));
+    var zero: i64 = IrFunction_emit(&mut main, Inst::ConstInt(0, IrType::I64));
+    var _ret: i64 = IrFunction_emit(&mut main, Inst::Return(OptValueId::Some(zero)));
+    IrModule_add_function(&mut module, main);
+    return module;
+}
+
+fn sink_main(module: &mut IrModule, failures: &mut i64) {
+    var pos: i64 = IrModule_fn_pos(module, "main");
+    if pos < 0 {
+        println("FAIL panic fixture has no main");
+        *failures = *failures + 1;
+        return;
+    }
+    var entry: IrFunctionEntry = module.functions.get(pos);
+    var _changed: i64 = opt_store_sink(&mut entry.func);
+    module.functions.set(pos, entry);
+}
+
+fn check_panic(kind: str, line: str, failures: &mut i64) {
+    var original: IrModule = panic_module(kind);
+    var before: PanicObservation = observe(original, failures);
+    var transformed: IrModule = panic_module(kind);
+    sink_main(&mut transformed, failures);
+    var after: PanicObservation = observe(transformed, failures);
+    if before.message.len() == 0 || before.message != after.message || before.trace != after.trace {
+        println("FAIL store motion changed " + kind + " panic message or stack");
+        *failures = *failures + 1;
+    }
+    if !str_contains(after.trace, "om212_" + kind) || !str_contains(after.trace, "main")
+            || !str_contains(after.trace, "om212_contract.fd:" + line)
+            || !str_contains(after.trace, "om212_contract.fd:40") {
+        println("FAIL " + kind + " panic lost its panic line or caller call-site line");
+        *failures = *failures + 1;
+    }
+}
+
+fn save_c(module: IrModule, variable: str, mode: OptPanicMode, failures: &mut i64) {
+    match env_var(variable) {
+        Option::Some(path) => {
+            set_c_panic_mode(opt_panic_mode_code(mode));
+            var generator: CCodeGen = CCodeGen_new();
+            var generated: str = CCodeGen_generate(&mut generator, module);
+            if !str_contains(generated, "p_panic_ln(\"contract panic\", 21);") {
+                println("FAIL generated C lost the explicit panic source line");
+                *failures = *failures + 1;
+            }
+            if file::file_write(path, generated) != 0 {
+                println("FAIL could not write generated panic-mode C for " + variable);
+                *failures = *failures + 1;
+            }
+        }
+        Option::None => {
+        }
+    }
+}
+
+fn generate_c_only(mode: str) -> i64 {
+    var failures: i64 = 0;
+    var generated: IrModule = panic_module("explicit");
+    if mode == "full" {
+        save_c(generated, "FID_OM212_FULL_C", OptPanicMode::Full, &mut failures);
+    } else if mode == "compact" {
+        save_c(generated, "FID_OM212_COMPACT_C", OptPanicMode::Compact, &mut failures);
+    } else if mode == "minimal" {
+        save_c(generated, "FID_OM212_MINIMAL_C", OptPanicMode::Minimal, &mut failures);
+    } else {
+        println("FAIL unknown OM212 generation mode " + mode);
+        failures = failures + 1;
+    }
+    if failures == 0 {
+        println("om212 generated C fixture " + mode + ": PASS");
+    }
+    return failures;
+}
+
+fn main() -> i64 {
+    match env_var("FID_OM212_GENERATE") {
+        Option::Some(mode) => {
+            return generate_c_only(mode);
+        }
+        Option::None => {
+        }
+    }
+    var failures: i64 = 0;
+    if opt_panic_mode_code(OptPanicMode::Full) != 0
+            || opt_panic_mode_code(OptPanicMode::Compact) != 1
+            || opt_panic_mode_code(OptPanicMode::Minimal) != 2
+            || !opt_panic_location_observable(OptPanicMode::Full)
+            || !opt_panic_location_observable(OptPanicMode::Compact)
+            || !opt_panic_location_observable(OptPanicMode::Minimal)
+            || !opt_panic_frames_observable(OptPanicMode::Full)
+            || !opt_panic_frames_observable(OptPanicMode::Compact)
+            || opt_panic_frames_observable(OptPanicMode::Minimal)
+            || !opt_panic_call_sites_observable(OptPanicMode::Full)
+            || opt_panic_call_sites_observable(OptPanicMode::Compact)
+            || opt_panic_call_sites_observable(OptPanicMode::Minimal) {
+        println("FAIL panic full/compact/minimal observability truth table");
+        failures = failures + 1;
+    }
+    if !opt_source_line_barrier_required() || opt_panic_motion_allowed(true)
+            || !opt_panic_motion_allowed(false) {
+        println("FAIL source-line or potential-panic motion policy");
+        failures = failures + 1;
+    }
+
+    check_panic("explicit", "21", &mut failures);
+    check_panic("overflow", "22", &mut failures);
+    check_panic("division", "23", &mut failures);
+
+    var generated: IrModule = panic_module("explicit");
+    save_c(generated, "FID_OM212_FULL_C", OptPanicMode::Full, &mut failures);
+    save_c(generated, "FID_OM212_COMPACT_C", OptPanicMode::Compact, &mut failures);
+    save_c(generated, "FID_OM212_MINIMAL_C", OptPanicMode::Minimal, &mut failures);
+
+    if failures == 0 {
+        println("om212 panic observability unit: PASS");
+    }
+    return failures;
+}

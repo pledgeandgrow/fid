@@ -123,6 +123,58 @@ checker counts a non-zero exit as a failed step.)
   keeps a line table without the call-site rows, the caller frames are
   gone, and so is the place of a small panicking function.
 
+### Observable panic contract and motion barriers (OM212)
+
+The optimizer-facing contract is target-independent even though the runtimes
+do not print byte-identical text. `compiler/opt_barriers.fd` defines the
+three detail modes and the motion queries; generated C and store motion
+consume those queries rather than maintaining separate truth tables.
+
+| Build/mode | Panic place | Logical frames | Call-site lines |
+|---|---|---|---|
+| C `--panic full` (default) | message, file and line | function and file | yes when line rows are available |
+| C `--panic compact` | message, file and line | function and file | no |
+| C `--panic minimal` | message, file and line | none | no |
+| `fid run` | message, file and line | function and file | yes |
+| Native `emit` / `--nat` | message, file and line | function and file | according to the target's line metadata |
+
+Columns are not part of any runtime panic-location contract. All modes print
+on standard error and flush standard output before a process-ending panic.
+The general formatting rules, including the `Panic: <message> at <file>:<line>
+in <function>` form and backend-specific fallbacks, are in
+[reference.md](reference.md) §8.2. In particular, the interpreter can include
+overflow operands in its message; this is not a cross-backend byte-equality
+promise.
+
+Termination is control-flow behavior, not formatting. A panic in `main` (or
+one propagated to it) ends the process with status 1. A panic confined to a
+joined or detached task ends that task; awaiting propagates the same panic,
+while a supervisor can observe it without propagation. Runtime/scheduler
+panics are not confined. Backend coverage and the no-unwind rule remain those
+of [reference.md](reference.md) §8.2 and [tasks.md](tasks.md) §Containment.
+
+A transform must preserve the **first observable panic**, its message and
+place, the frames required by the selected mode, prior output and termination.
+It may not move an operation across explicit panic, checked overflow,
+division/remainder by zero, bounds checks or another potential trap unless it
+proves the same behavior. Source-line metadata is a barrier to motion even in
+minimal mode: it can identify the panic itself, and full mode additionally
+observes a caller's call-site line. Inlining must retain the required logical
+frames; a physical frame disappearing is not by itself permission to change
+the logical trace.
+
+This is a conservative legality rule, not a claim that every existing pass is
+already verified. The known C `-O2` and `--size` deviations listed above are
+still open OM8 work. Explicit IR panics with source metadata lower to
+`p_panic_ln`, so all three C modes retain the panic's own line; the focused
+full/compact/minimal C probes exit 1 with the required place and frame detail.
+`tests/tooling/om212_panic_observability_unit.fd` checks
+the policy truth table, source-line/trapping barriers and exact message/stack
+differentials for explicit panic, overflow and division around store motion;
+its generated-C probes cover full, compact and minimal output. Pass-by-pass
+line/stack/output/termination differentials for every pass and backend remain
+required before OM212 is complete.
+
 ## 4. Size
 
 Measure first. `python scripts/size-report.py` reads an executable (PE or
@@ -336,7 +388,14 @@ does nothing. Only functions `main` reaches are optimized (`midreach`).
 `fid explain f.fd --pipeline native|pe|c|wasm` prints the named pipeline's
 ordered `pipeline-pass` rows, module/function scope, configured repetition,
 the required and preserved invariants, the ordered passes inside `midend`, and
-the enabled rule and e-graph rewrites. Every pass requires and preserves
+the enabled rule and e-graph rewrites. The driver and this description use
+the same backend-explicit C allowlist and kill-switch query; describing a C
+pipeline therefore cannot inherit a previous native run's policy state.
+Named allocator creation, allocation and free carry `Alloc + Write`, while
+statistics carry `Read`. A statistics call observes the allocation/free
+sequence, so those calls are neither mergeable nor removable as dead pure
+code. The accounting and invalid-handle contracts are in
+[memory-model.md](memory-model.md) §Named allocators and observable accounting. Every pass requires and preserves
 `values,cfg,terminators,memory-types`; module boundaries additionally check
 `call-arity`. These names describe only what `irverify.fd` validates: value
 definition/dominance, CFG targets, reachable-block terminators, Store's
@@ -406,8 +465,8 @@ handwritten runtime—so unequal final totals alone are not optimizer defects.
    LF2).
 4. **Per function**, on what `main` reaches: iropt_me's restructuring
    passes (`sra`, `loops`, `unroll`, `loadhoist`, `licmguard`, `forward`,
-   `matchfacts`, `vecdata`, `ssa` + `ssaexit`, `linear`, `placefwd`, ...),
-   then `fold`, `simplify`, `branchfold`, `branchfacts`, `sccp`,
+   opt-in `storesink`, `matchfacts`, `vecdata`, `ssa` + `ssaexit`, `linear`,
+   `placefwd`, ...),   then `fold`, `simplify`, `branchfold`, `branchfacts`, `sccp`,
    `promote` (retired where `ssa` runs), `devirt`, `closuredevirt`, `dse`,
    dead calls, `dce`, `dalloca`, `tailcall`, `gvn`, `tagcse`, `licm`,
    `iv`, `version` (loop versioning) and `rotate`.
@@ -459,10 +518,12 @@ envtrim).
   e-graph over each function's pure values with placement (`egplace`)
   and the side-effect skeleton (`egskel`). `FID_EGRAPH_OFF=<family>,...`
   turns rule families off; `FID_EGRAPH_STATS=1` counts. Switches:
-  `FID_NAT_OFF=egraph,forward,egskel,egplace`. `FID_EGRAPH_MAX_NODES=<n>`
-  and `FID_EGRAPH_MAX_WORK=<n>` (proposal 0011) are the run's ceilings of a
-  function's e-graph, over the `EG_MAX_NODES` / `EG_MAX_WORK` constants;
-  unset or unparsable keeps the constant.
+  `FID_NAT_OFF=egraph,forward,egskel,egplace`. `FID_EGRAPH_MAX_NODES=<n>`,
+  `FID_EGRAPH_MAX_WORK=<n>` and `FID_EGRAPH_MAX_ROUNDS=<n>` (proposal 0011,
+  OM216) are the run's ceilings of a function's e-graph, over the
+  `EG_MAX_NODES` / `EG_MAX_WORK` / `EG_MAX_ROUNDS` constants. Zero rounds
+  skips saturation and still extracts the seeded graph. `FID_EGRAPH_STATS=1`
+  also reports extraction iterations and functions that hit the extraction cap.
 
 ### The pass memo and library facts
 

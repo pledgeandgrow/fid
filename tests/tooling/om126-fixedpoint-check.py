@@ -31,9 +31,33 @@ def check_file(fid, rel, repeat, work):
     return bad, rows
 
 
+def drive_states(initial, outputs, limit):
+    """Executable model of exact fixed-point/cycle/limit classification."""
+    history = []
+    current = initial
+    for rounds, after in enumerate(outputs[:limit], 1):
+        history.append(current)
+        if after == current:
+            return ('fixedpoint', rounds)
+        if after in history:
+            return ('cycle', rounds, history.index(after))
+        current = after
+    return ('limit', len(history))
+
+
 def self_test():
     assert sha256_text('a') != sha256_text('b') and sha256_text('a') == sha256_text('a')
-    print('om126 selftest: PASS')
+    assert drive_states('a', ['b', 'b'], 8) == ('fixedpoint', 2)
+    assert drive_states('a', ['b', 'a'], 8) == ('cycle', 2, 0)
+    assert drive_states('a', ['b', 'c'], 2) == ('limit', 2)
+    source = (ROOT / 'compiler/iropt.fd').read_text(encoding='utf-8')
+    for needle in ['pub fn iropt_fixedpoint', 'if after == before',
+                   'if after == history.get(i)', 'max_rounds > 16']:
+        assert needle in source, needle
+    main_source = (ROOT / 'compiler/main.fd').read_text(encoding='utf-8')
+    assert 'get_flag_int(n, start, "--fixpoint", 0)' in main_source
+    assert 'if fixpoint_rounds > 0' in main_source
+    print('om126 selftest: PASS (hash, fixed point, cycle, limit, source wiring)')
     return 0
 
 

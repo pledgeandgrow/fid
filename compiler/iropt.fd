@@ -42,8 +42,10 @@ use compiler::ast_ser;
 use compiler::ir_ser;
 use compiler::pgo;
 use compiler::irverify;
-/// Largest callee (instructions, its return included) that is inlined.
-const IRO_INLINE_MAX: i64 = 32;
+use compiler::opt_range;
+use compiler::opt_policy;
+use compiler::opt_semantics;
+use compiler::opt_barriers;
 /// SP2: per-pass times of the last iropt_native for the --time table
 /// (compiler.fd time_mark adds them under its "iropt" row).
 pub var g_iro_time_on: bool = false;
@@ -91,6 +93,55 @@ pub fn iropt_native_pe(module: &mut IrModule) {
     iropt_native(module);
 }
 
+/// OM126: iterate a selected pipeline until its exact textual IR reaches a
+/// fixed point, an earlier state (a cycle), or `max_rounds`. This is an opt-in
+/// inspection mode for `fid opt --fixpoint N`; ordinary builds retain the
+/// established single pipeline schedule. Full IR text, not a hash, makes cycle
+/// detection exact. The returned one-row status starts with `fixedpoint`,
+/// `cycle`, `limit`, or `error`.
+pub fn iropt_fixedpoint(module: &mut IrModule, backend: str, max_rounds: i64) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    if max_rounds <= 0 || max_rounds > 16 {
+        out.push("error fixpoint rounds must be in 1..16");
+        return out;
+    }
+    if backend != "native" && backend != "pe" && backend != "c" && backend != "wasm" {
+        out.push("error unknown fixpoint pipeline " + backend);
+        return out;
+    }
+    var history: Vec<str> = Vec::new();
+    var round: i64 = 0;
+    while round < max_rounds {
+        var before: str = IrModule_to_str(module);
+        history.push(before);
+        if backend == "c" {
+            iropt_native_c(module);
+        } else if backend == "wasm" {
+            iropt_native_wasm(module);
+        } else if backend == "pe" {
+            iropt_native_pe(module);
+        } else {
+            iropt_native(module);
+        }
+        round = round + 1;
+        var after: str = IrModule_to_str(module);
+        if after == before {
+            out.push("fixedpoint rounds " + int_to_str(round));
+            return out;
+        }
+        var i: i64 = 0;
+        while i < history.len() {
+            if after == history.get(i) {
+                out.push("cycle rounds " + int_to_str(round) + " earlier " + int_to_str(i));
+                return out;
+            }
+            i = i + 1;
+        }
+    }
+    out.push("limit rounds " + int_to_str(round));
+    return out;
+}
+
 pub fn iro_pipe_has_main(module: &IrModule) -> bool {
     var i: i64 = 0;
     while i < module.functions.len() {
@@ -118,25 +169,25 @@ pub fn iropt_pipeline_passes(module: &IrModule, backend: str) -> Vec<str> {
     val keep_c_env: bool = backend == "c";
     val has_main: bool = iro_pipe_has_main(module);
     out.push("midreach");
-    val on_cdev: bool = iro_pass_on("closuredevirt");
+    val on_cdev: bool = iro_pass_on_for("closuredevirt", keep_c_env);
     if on_cdev {
         out.push("closuredevirt");
     }
-    if iro_pass_on("hofspec") {
+    if iro_pass_on_for("hofspec", keep_c_env) {
         out.push("hofspec");
     }
-    if iro_pass_on("dynspec") {
+    if iro_pass_on_for("dynspec", keep_c_env) {
         out.push("dynspec");
     }
-    if iro_pass_on("fielddevirt") {
+    if iro_pass_on_for("fielddevirt", keep_c_env) {
         out.push("fielddevirt");
     }
-    val on_soleown: bool = iro_pass_on("soleown") && ime_on_for("soleown", wasm);
-    val on_vecsroa: bool = iro_pass_on("vecsroa") && ime_on_for("vecsroa", wasm);
+    val on_soleown: bool = ime_on_for("soleown", wasm);
+    val on_vecsroa: bool = ime_on_for("vecsroa", wasm);
     if on_soleown || on_vecsroa {
         out.push("vecsroa");
     }
-    if iro_pass_on("inline") {
+    if iro_pass_on_for("inline", keep_c_env) {
         out.push("inline");
     }
     if ime_on_for("inline2", wasm) {
@@ -144,27 +195,27 @@ pub fn iropt_pipeline_passes(module: &IrModule, backend: str) -> Vec<str> {
     } else if ime_on_for("inlineclo", wasm) {
         out.push("inlineclo");
     }
-    val on_fold: bool = iro_pass_on("fold");
-    val on_dce: bool = iro_pass_on("dce");
-    val on_tail: bool = IRO_TAILCALL && iro_pass_on("tailcall");
-    val on_gvn: bool = IRO_GVN && iro_pass_on("gvn");
-    val on_licm: bool = IRO_LICM && iro_pass_on("licm");
-    val on_iv: bool = IRO_IV && iro_pass_on("iv");
-    val on_version: bool = iro_pass_on("version") && ime_on_for("version", wasm);
-    val on_rotate: bool = iro_pass_on("rotate") && ime_on_for("rotate", wasm);
-    val on_branch: bool = iro_pass_on("branchfold") && ime_on_for("branchfold", wasm);
-    val on_facts: bool = iro_pass_on("branchfacts");
-    val on_sccp: bool = iro_pass_on("sccp");
-    val on_promote: bool = iro_pass_on("promote");
-    val on_envtrim: bool = !keep_c_env && iro_pass_on("envtrim");
-    val on_ipcp: bool = iro_pass_on("ipcp") && ime_on_for("ipcp", wasm);
-    val on_spec: bool = iro_pass_on("spec");
-    val on_devirt: bool = iro_pass_on("devirt");
-    val on_gconst: bool = iro_pass_on("gconst");
-    val on_dse: bool = iro_pass_on("dse");
-    val on_dalloca: bool = iro_pass_on("dalloca");
-    val on_tagcse: bool = iro_pass_on("tagcse");
-    val on_simplify: bool = iro_pass_on("simplify") && ime_on_for("simplify", wasm);
+    val on_fold: bool = iro_pass_on_for("fold", keep_c_env);
+    val on_dce: bool = iro_pass_on_for("dce", keep_c_env);
+    val on_tail: bool = !keep_c_env && IRO_TAILCALL && iro_pass_on_for("tailcall", keep_c_env);
+    val on_gvn: bool = IRO_GVN && iro_pass_on_for("gvn", keep_c_env);
+    val on_licm: bool = IRO_LICM && iro_pass_on_for("licm", keep_c_env);
+    val on_iv: bool = IRO_IV && iro_pass_on_for("iv", keep_c_env);
+    val on_version: bool = iro_pass_on_for("version", keep_c_env) && ime_on_for("version", wasm);
+    val on_rotate: bool = iro_pass_on_for("rotate", keep_c_env) && ime_on_for("rotate", wasm);
+    val on_branch: bool = iro_pass_on_for("branchfold", keep_c_env) && (keep_c_env || ime_on_for("branchfold", wasm));
+    val on_facts: bool = iro_pass_on_for("branchfacts", keep_c_env);
+    val on_sccp: bool = iro_pass_on_for("sccp", keep_c_env);
+    val on_promote: bool = iro_pass_on_for("promote", keep_c_env);
+    val on_envtrim: bool = !keep_c_env && iro_pass_on_for("envtrim", keep_c_env);
+    val on_ipcp: bool = iro_pass_on_for("ipcp", keep_c_env) && ime_on_for("ipcp", wasm);
+    val on_spec: bool = iro_pass_on_for("spec", keep_c_env);
+    val on_devirt: bool = iro_pass_on_for("devirt", keep_c_env);
+    val on_gconst: bool = iro_pass_on_for("gconst", keep_c_env);
+    val on_dse: bool = iro_pass_on_for("dse", keep_c_env);
+    val on_dalloca: bool = iro_pass_on_for("dalloca", keep_c_env);
+    val on_tagcse: bool = iro_pass_on_for("tagcse", keep_c_env);
+    val on_simplify: bool = iro_pass_on_for("simplify", keep_c_env) && (keep_c_env || ime_on_for("simplify", wasm));
     if has_main && on_envtrim {
         out.push("envtrim");
     }
@@ -180,15 +231,15 @@ pub fn iropt_pipeline_passes(module: &IrModule, backend: str) -> Vec<str> {
     if has_main && peir_prm_wanted() {
         out.push("paramrange");
     }
-    if has_main && on_licm && iro_pass_on("licmcall") {
+    if has_main && on_licm && iro_pass_on_for("licmcall", keep_c_env) {
         out.push("licmcall");
     }
-    val on_quiet: bool = has_main && iro_pass_on("quietcall");
+    val on_quiet: bool = has_main && iro_pass_on_for("quietcall", keep_c_env);
     if on_quiet {
         out.push("quietcall");
     }
-    val on_guardcall: bool = has_main && iro_pass_on("guardcall") && ime_on_for("licmguard", wasm);
-    val on_nowrite: bool = has_main && iro_pass_on("nowritecall") && (ime_on_for("loadhoist", wasm) || ime_on_for("forward", wasm) || ime_on_for("matchfacts", wasm) || ime_on_for("vecdata", wasm));
+    val on_guardcall: bool = has_main && iro_pass_on_for("guardcall", keep_c_env) && ime_on_for("licmguard", wasm);
+    val on_nowrite: bool = has_main && iro_pass_on_for("nowritecall", keep_c_env) && (ime_on_for("loadhoist", wasm) || ime_on_for("forward", wasm) || ime_on_for("matchfacts", wasm) || ime_on_for("vecdata", wasm));
     if on_guardcall || on_nowrite {
         out.push("callfacts");
     }
@@ -261,10 +312,10 @@ pub fn iropt_pipeline_passes(module: &IrModule, backend: str) -> Vec<str> {
     if on_rotate {
         out.push("rotate");
     }
-    if has_main && iro_pass_on("icf") {
+    if has_main && iro_pass_on_for("icf", keep_c_env) {
         out.push("icf");
     }
-    if has_main && iro_pass_on("deadf") {
+    if has_main && iro_pass_on_for("deadf", keep_c_env) {
         out.push("deadf");
     }
     out.push("vsafecall");
@@ -500,11 +551,11 @@ pub fn iropt_native(module: &mut IrModule) {
         iro_mod_sample_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "fielddevirt", timing, tm0, module);
         iro_verify_each(module, "fielddevirt");
     }
-    // LF16, LF14 (opt-in: FID_IROPT_ON=soleown, vecsroa; iro_vec_locals):
+    // LF16, LF14 (iro_vec_locals):
     // vec_own on a Vec nothing shares goes, a small local Vec of words
     // becomes stack slots; before inlining, while core's Vec calls are calls
-    var on_soleown: bool = iro_pass_on("soleown") && ime_on("soleown");
-    var on_vecsroa: bool = iro_pass_on("vecsroa") && ime_on("vecsroa");
+    var on_soleown: bool = ime_on("soleown");
+    var on_vecsroa: bool = ime_on("vecsroa");
     if on_soleown || on_vecsroa {
         tm0 = iro_mod_sample_clock(module, "vecsroa", timing);
         ime_trace("vecsroa", "-");
@@ -578,7 +629,7 @@ pub fn iropt_native(module: &mut IrModule) {
     // branchfold (ME12) is opt-in (FID_IROPT_ON=branchfold: not in
     // IME_DEFAULT_ON); branchfacts and sccp are on unless FID_IROPT_OFF
     // names them
-    var on_branch: bool = iro_pass_on("branchfold") && ime_on("branchfold");
+    var on_branch: bool = iro_pass_on("branchfold") && (g_iro_keep_c_env || ime_on("branchfold"));
     var on_facts: bool = iro_pass_on("branchfacts");
     var on_sccp: bool = iro_pass_on("sccp");
     var on_promote: bool = iro_pass_on("promote");
@@ -619,7 +670,7 @@ pub fn iropt_native(module: &mut IrModule) {
     // ime_tag_cse; FID_IROPT_OFF=tagcse keeps every load)
     var on_tagcse: bool = iro_pass_on("tagcse");
     var n_tagcse: i64 = 0;
-    var on_simplify: bool = iro_pass_on("simplify") && ime_on("simplify");
+    var on_simplify: bool = iro_pass_on("simplify") && (g_iro_keep_c_env || ime_on("simplify"));
     var n_cdev: i64 = 0;
     var n_branch: i64 = 0;
     var n_facts: i64 = 0;
@@ -790,8 +841,10 @@ pub fn iropt_native(module: &mut IrModule) {
         }
         var pure_set: i64 = 0;
         var nowrite_set: i64 = 0;
+        var pure_flags: Vec<i64> = Vec::new();
         if on_guardcall {
             pure_set = HashMap_new();
+            pure_flags = iro_pure_fns(module, &fact_masks);
         }
         if on_nowrite {
             nowrite_set = HashMap_new();
@@ -803,9 +856,9 @@ pub fn iropt_native(module: &mut IrModule) {
             var fbody: IrFunction = fent.func;
             // a declaration without a body (extern) has no instructions,
             // so its mask says nothing: never in either set
-            if !iro_site_effects_count(fname) && fbody.blocks.len() > 0 {
+            if !iro_site_effects_count(fname) && fbody.blocks.len() > 0 && fbody.insts.len() > 0 {
                 var fm: i64 = fact_masks.get(fpi);
-                if on_guardcall && (fm | IRO_EB_DIVERGE) == IRO_EB_DIVERGE {
+                if on_guardcall && iro_pure_fact_at(&pure_flags, fpi) {
                     HashMap_insert(pure_set, fname, 1);
                 }
                 if on_nowrite && iro_mask_no_write(fm) {
@@ -871,6 +924,14 @@ pub fn iropt_native(module: &mut IrModule) {
             continue;
         }
         var f: IrFunction = entry.func;
+        // EV18: @redundant channel B retains its lowered per-function IR.
+        // This is deliberately not a module-level or backend opt-out: earlier
+        // whole-module passes and the ordinary selected backend still apply.
+        // Skip the memo too, so a cached optimized result cannot erase diversity.
+        if f.skip_function_passes {
+            i = i + 1;
+            continue;
+        }
         var changed: bool = false;
         // CS6: a hit replays the recorded result and skips the passes
         // (FID_IROCACHE_VERIFY: they run anyway and the results are compared)
@@ -2346,54 +2407,26 @@ fn iro_remap(inst: Inst, map: Vec<i64>) -> Inst {
     return inst;
 }
 
-/// OP30: a callee the profiled run called at least this often is hot.
-const IRO_HOT_CALLS: i64 = 1000;
-/// OP30: a callee the profiled run called at least this often is very hot
-/// (deserves an even larger inline limit).
-const IRO_VERYHOT_CALLS: i64 = 10000;
-/// OP30: with a profile, a callee the run never called is inlined only up
-/// to this size (its call cost nothing in the run; its copy costs code).
-const IRO_INLINE_COLD_MAX: i64 = 8;
-
-/// OP30: the largest callee `iro_body` inlines. Without a profile (or with
-/// FID_IROPT_OFF=inlinepgo), IRO_INLINE_MAX. With one (`--profile-use`,
-/// pgo.fd: a real run's call counts, loaded when it counts main), a
-/// callee the run never called IRO_INLINE_COLD_MAX, one it called
-/// IRO_HOT_CALLS times or more twice IRO_INLINE_MAX, one it called
-/// IRO_VERYHOT_CALLS times or more three times IRO_INLINE_MAX. When the
-/// profile counts blocks (pgo.fd pgo_site_calls), the calls weighed are
-/// those of the call site: the times the run entered block `site` (a block
-/// id, -1: unknown) of `caller`, so a call in a block the run never entered
-/// stays a call though the callee is hot elsewhere.
-///
-/// D.3: a previous build's summary (iro_inl_summary_lookup) overrides the
-/// profile: a callee inlined before keeps its full limit, one rejected for
-/// size keeps its cold limit.
+/// OM129: the single-block inliner's target costs and profile rules are the
+/// same opt_policy model used by inline2. A previous build's summary overrides
+/// the profile: a callee inlined before keeps its nominal limit, one rejected
+/// for size keeps the shared cold limit. With block counts, calls are weighed
+/// at this call site rather than by the callee's global hotness.
 fn iro_inline_limit(callee: str, caller: str, site: i64) -> i64 {
+    var backend: str = "native";
+    if g_iro_keep_c_env {
+        backend = "c";
+    } else if g_ime_wasm_passes != 0 {
+        backend = "wasm";
+    }
+    var target: OptTargetPolicy = opt_target_policy(backend);
     var summary: i64 = iro_inl_summary_lookup(caller, callee);
-    if summary > 0 {
-        // inlined before: keep the full limit
-        return IRO_INLINE_MAX;
+    var profile_enabled: bool = pgo_count("main") > 0 && !iro_named_off(p_getenv("FID_IROPT_OFF"), "inlinepgo");
+    var calls: i64 = 0;
+    if profile_enabled {
+        calls = pgo_site_calls(caller, site, callee);
     }
-    if summary < 0 {
-        // not inlined before due to size: keep it cold
-        return IRO_INLINE_COLD_MAX;
-    }
-    // no summary: fall through to PGO
-    if pgo_count("main") <= 0 || iro_named_off(p_getenv("FID_IROPT_OFF"), "inlinepgo") {
-        return IRO_INLINE_MAX;
-    }
-    var calls: i64 = pgo_site_calls(caller, site, callee);
-    if calls == 0 {
-        return IRO_INLINE_COLD_MAX;
-    }
-    if calls >= IRO_VERYHOT_CALLS {
-        return 3 * IRO_INLINE_MAX;
-    }
-    if calls >= IRO_HOT_CALLS {
-        return 2 * IRO_INLINE_MAX;
-    }
-    return IRO_INLINE_MAX;
+    return opt_inline_limit(backend, target.inline_base, summary, profile_enabled, calls);
 }
 
 /// The instructions of `callee` to copy (its Return excluded) and the value
@@ -2417,17 +2450,13 @@ fn iro_body(callee: &IrFunction, caller: &IrFunction, site: i64) -> IroBody {
     if callee.is_interrupt || callee.is_wrapping != caller.is_wrapping {
         return none;
     }
-    // LF18: the backends verify @constant_time code function by function
-    // (peir_ct_check, ng_ct_check): a copy of it in other code would not be
-    // checked. (Code inlined into a @constant_time function is checked with it.)
-    if callee.is_constant_time && !caller.is_constant_time {
+    // LF18/LF20/OM207/OM208: copies stay inside the annotation domain that
+    // verifies or wipes them; zeroizing frames are not duplicated.
+    if !opt_code_copy_allowed(callee.is_constant_time, caller.is_constant_time,
+            callee.has_secret, caller.has_secret, callee.zeroize_locals.len()) {
         return none;
     }
-    if callee.zeroize_locals.len() > 0 || callee.drop_locals.len() > 0 {
-        return none;
-    }
-    // LF20: a secret's values stay in a function whose frame is wiped
-    if callee.has_secret && !caller.has_secret {
+    if callee.drop_locals.len() > 0 {
         return none;
     }
     if callee.persist_vars.len() > 0 {
@@ -2533,14 +2562,18 @@ fn iro_not_inlined_why(callee: &IrFunction, caller: &IrFunction, site: i64) -> s
     if callee.is_wrapping != caller.is_wrapping {
         return "@wrapping differs between caller and callee";
     }
-    if callee.is_constant_time && !caller.is_constant_time {
-        return "@constant_time code is checked in its own function";
-    }
-    if callee.zeroize_locals.len() > 0 || callee.drop_locals.len() > 0 {
-        return "it zeroizes or drops locals at its end";
-    }
-    if callee.has_secret && !caller.has_secret {
+    if !opt_code_copy_allowed(callee.is_constant_time, caller.is_constant_time,
+            callee.has_secret, caller.has_secret, callee.zeroize_locals.len()) {
+        if callee.is_constant_time && !caller.is_constant_time {
+            return "@constant_time code is checked in its own function";
+        }
+        if callee.zeroize_locals.len() > 0 {
+            return "it zeroizes locals at its end";
+        }
         return "it holds @secret values and the caller's frame is not wiped";
+    }
+    if callee.drop_locals.len() > 0 {
+        return "it drops locals at its end";
     }
     if callee.persist_vars.len() > 0 {
         return "it has persist variables";
@@ -2986,6 +3019,28 @@ fn iro_const_int(f: &IrFunction, id: i64) -> OptI64 {
                         }
                         _ => {
                         }
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return OptI64::None;
+}
+
+/// Division constants retain their narrow type in hand-built and imported IR.
+/// Keep the older i64-only reader for reassociation and multiplication; this
+/// reader is used only by the signed/unsigned division lowering below.
+fn iro_div_const_int(f: &IrFunction, id: i64) -> OptI64 {
+    match IrFunction_get_inst(f, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::ConstInt(v, t) => {
+                    if ir_type_is_signed(t) || iro_unsigned(t) {
+                        return OptI64::Some(v);
                     }
                 }
                 _ => {
@@ -4130,10 +4185,20 @@ fn iro_licm_loop(module: &IrModule, masks: &Vec<i64>, f: &mut IrFunction, head: 
 // tailcall, gvn, licm); FID_IROPT_STATS=1 prints how many functions each
 // pass changed. Every pass is also off when its constant is false.
 
+/// Backend-explicit policy query. Pipeline descriptions and execution apply
+/// the same C allowlist and the same per-pass kill switches; a description
+/// never depends on which pipeline happened to run most recently.
+fn iro_pass_on_for(name: str, keep_c_env: bool) -> bool {
+    if keep_c_env && !opt_c_pass_allowed(name) {
+        return false;
+    }
+    return !iro_named_off(p_getenv("FID_IROPT_OFF"), name);
+}
+
 /// Is iropt pass `name` on? Off when FID_IROPT_OFF or the `--no-pass`
 /// flag (ME5, iro_cli_off in compiler/checks.fd) names it.
 fn iro_pass_on(name: str) -> bool {
-    return !iro_named_off(p_getenv("FID_IROPT_OFF"), name);
+    return iro_pass_on_for(name, g_iro_keep_c_env);
 }
 
 fn iro_stats_on() -> bool {
@@ -6490,6 +6555,9 @@ fn iro_dse_barrier(inst: Inst) -> bool {
 }
 
 fn iro_dse(f: &mut IrFunction) -> bool {
+    if !opt_transform_allowed(f.is_constant_time, f.has_secret, f.zeroize_locals.len(), OptTransform::DeadStoreRemove) {
+        return false;
+    }
     var plain: Vec<i64> = iro_plain_locals(f);
     var n: i64 = plain.len();
     // the plain locals that are read at all
@@ -6702,10 +6770,8 @@ pub fn iro_dbg_build_on() {
     ime_dbg_build_on();
 }
 
-/// Values DCE may drop beyond iro_pure: ones that cannot panic, read no
-/// memory others write and do nothing else (comparisons, bit operations,
-/// widening, a load of a plain local). Checked arithmetic is not among
-/// them: dropping it would drop its overflow panic.
+/// The historical panic-free set used by LICM. Arithmetic requiring function
+/// or proof context is handled by iro_removable_arithmetic below.
 fn iro_removable(inst: Inst, plain: &Vec<i64>) -> bool {
     if iro_pure(inst) {
         return true;
@@ -6726,10 +6792,33 @@ fn iro_removable(inst: Inst, plain: &Vec<i64>) -> bool {
     }
 }
 
+/// DCE's context-aware form: dead wrapping/proven-unchecked add/sub/mul are
+/// removable; division and shifts retain their non-overflow traps (OM123).
+fn iro_removable_arithmetic(f: &IrFunction, id: i64, inst: Inst, plain: &Vec<i64>, flags: &Vec<i64>) -> bool {
+    if iro_removable(inst, plain) {
+        return true;
+    }
+    var unchecked: bool = id >= 0 && id < flags.len() && (flags.get(id) & 1) != 0;
+    match inst {
+        Inst::BinOp(op, _, _, _) => {
+            var semantics: OptArithmeticSemantics = opt_arithmetic_binop(op, f.is_wrapping, unchecked);
+            return !semantics.may_panic;
+        }
+        Inst::UnaryOp(op, _, _) => {
+            var semantics: OptArithmeticSemantics = opt_arithmetic_unary(op, f.is_wrapping, unchecked);
+            return !semantics.may_panic;
+        }
+        _ => {
+            return false;
+        }
+    }
+}
+
 /// DCE with iro_removable, until nothing more goes (the values the dead
 /// stores stored, the loads and comparisons only they used).
-fn iro_dce_more(f: &mut IrFunction) -> bool {
+pub fn iro_dce_more(f: &mut IrFunction) -> bool {
     var plain: Vec<i64> = iro_plain_locals(f);
+    var flags: Vec<i64> = peir_unchecked_ops(f, f.next_value + 1);
     var any: bool = false;
     var round: i64 = 0;
     while round < 4 {
@@ -6743,7 +6832,7 @@ fn iro_dce_more(f: &mut IrFunction) -> bool {
             var k: i64 = 0;
             while k < blk.instructions.len() {
                 var id: i64 = blk.instructions.get(k);
-                if id >= 0 && id < u.count.len() && u.count.get(id) == 0 && iro_removable(peir_inst_of(f, id), &plain) {
+                if id >= 0 && id < u.count.len() && u.count.get(id) == 0 && iro_removable_arithmetic(f, id, peir_inst_of(f, id), &plain, &flags) {
                     gone = true;
                 } else {
                     keep.push(id);
@@ -6775,6 +6864,9 @@ fn iro_dce_more(f: &mut IrFunction) -> bool {
 //     (checks.fd's flags, or an @wrapping function)
 //   - x / 2^k -> x >> k and x % 2^k -> x & (2^k - 1) for x known >= 0 or
 //     of an unsigned type (the divisor is not zero: no check is lost)
+//   - signed x / 2^k -> (x + ((x >> (width - 1)) & (2^k - 1))) >> k;
+//     signed x % 2^k -> x - (x / 2^k) * 2^k. The bias is nonnegative and
+//     added only to a negative x, so neither it nor q * 2^k can overflow.
 
 /// k when c is 2^k (1 <= k <= 62), else -1.
 fn iro_log2(c: i64) -> i64 {
@@ -7251,7 +7343,20 @@ fn iro_identities(f: &mut IrFunction) -> bool {
     return changed;
 }
 
-fn iro_simplify(f: &mut IrFunction) -> bool {
+/// Insert one instruction of a simplify rewrite and keep the shared use lists
+/// exact. The caller advances `pos`; the original instruction stays after all
+/// of the fresh instructions.
+fn iro_simplify_insert(u: &mut IroUses, f: &mut IrFunction, bi: i64, pos: i64, inst: Inst) -> i64 {
+    var id: i64 = iro_iv_insert(f, bi, pos, inst);
+    iro_uses_reg(u, id, bi);
+    iro_uses_add_ops(u, f, id);
+    return id;
+}
+
+pub fn iro_simplify(f: &mut IrFunction) -> bool {
+    if !opt_transform_allowed(f.is_constant_time, f.has_secret, f.zeroize_locals.len(), OptTransform::InstructionSubstitute) {
+        return false;
+    }
     var changed: bool = false;
     if iro_identities(f) {
         changed = true;
@@ -7268,8 +7373,91 @@ fn iro_simplify(f: &mut IrFunction) -> bool {
         while k < f.blocks.get(b).instructions.len() {
             var id: i64 = f.blocks.get(b).instructions.get(k);
             match peir_inst_of(f, id) {
+                Inst::IntTrunc(x, from, to) => {
+                    // OM64/OM170: narrowing twice is one narrowing, and
+                    // truncating an extension back to its original type is
+                    // exactly the original bit pattern. Keep the inner value
+                    // for DCE; only the live outer operation is rewritten.
+                    var replacement: OptInst = OptInst::None;
+                    if ir_type_eq(from, to) {
+                        replacement = OptInst::Some(Inst::BitCast(x, from, to));
+                    } else {
+                        match peir_inst_of(f, x) {
+                            Inst::IntExtend(y, original, extended) => {
+                                if ir_type_eq(extended, from) && ir_type_eq(original, to) {
+                                    replacement = OptInst::Some(Inst::BitCast(y, original, to));
+                                }
+                            }
+                            Inst::IntTrunc(y, original, narrowed) => {
+                                if ir_type_eq(narrowed, from)
+                                        && ir_type_size(original) >= ir_type_size(from)
+                                        && ir_type_size(from) >= ir_type_size(to) {
+                                    replacement = OptInst::Some(Inst::IntTrunc(y, original, to));
+                                }
+                            }
+                            _ => {
+                            }
+                        }
+                    }
+                    match replacement {
+                        OptInst::Some(next) => {
+                            iro_uses_drop(&mut u, f, id);
+                            IrFunction_set_inst(f, id, next);
+                            iro_uses_add_ops(&mut u, f, id);
+                            changed = true;
+                        }
+                        OptInst::None => {
+                        }
+                    }
+                }
+                Inst::IntExtend(x, from, to) => {
+                    // Collapse only monotonic same-signedness extensions.
+                    // Mixing sign and zero extension is deliberately retained.
+                    var replacement: OptInst = OptInst::None;
+                    if ir_type_eq(from, to) {
+                        replacement = OptInst::Some(Inst::BitCast(x, from, to));
+                    } else if ir_type_is_signed(from) == ir_type_is_signed(to) {
+                        match peir_inst_of(f, x) {
+                            Inst::IntExtend(y, original, extended) => {
+                                if ir_type_eq(extended, from)
+                                        && ir_type_is_signed(original) == ir_type_is_signed(from)
+                                        && ir_type_size(original) <= ir_type_size(from)
+                                        && ir_type_size(from) <= ir_type_size(to) {
+                                    replacement = OptInst::Some(Inst::IntExtend(y, original, to));
+                                }
+                            }
+                            _ => {
+                            }
+                        }
+                    }
+                    match replacement {
+                        OptInst::Some(next) => {
+                            iro_uses_drop(&mut u, f, id);
+                            IrFunction_set_inst(f, id, next);
+                            iro_uses_add_ops(&mut u, f, id);
+                            changed = true;
+                        }
+                        OptInst::None => {
+                        }
+                    }
+                }
                 Inst::BinOp(op, l, r, t) => {
                     var done: bool = false;
+                    // OM143/OM172: fold comparisons proved by the shared range
+                    // lattice. Unknown ranges and differing signedness never
+                    // produce a verdict; no arithmetic panic is removed here.
+                    if binop_eq(op, BinOp::Eq) || binop_eq(op, BinOp::Neq)
+                            || binop_eq(op, BinOp::Lt) || binop_eq(op, BinOp::LtEq)
+                            || binop_eq(op, BinOp::Gt) || binop_eq(op, BinOp::GtEq) {
+                        var verdict: i64 = opt_range_compare(op, opt_value_range(f, l), opt_value_range(f, r));
+                        if verdict >= 0 {
+                            iro_uses_drop(&mut u, f, id);
+                            IrFunction_set_inst(f, id, Inst::ConstBool(verdict != 0));
+                            iro_uses_add_ops(&mut u, f, id);
+                            changed = true;
+                            done = true;
+                        }
+                    }
                     // reassociation of constant steps
                     if binop_eq(op, BinOp::Add) || binop_eq(op, BinOp::Sub) {
                         match iro_step(f, id) {
@@ -7310,8 +7498,9 @@ fn iro_simplify(f: &mut IrFunction) -> bool {
                     }
                     // multiplication by a power of two
                     if !done && binop_eq(op, BinOp::Mul) && (ir_type_eq(t, IrType::I64) || iro_unsigned(t)) {
-                        var unchecked: bool = f.is_wrapping || (id < flags.len() && (flags.get(id) & 1) != 0);
-                        if unchecked {
+                        var unchecked: bool = id < flags.len() && (flags.get(id) & 1) != 0;
+                        var arithmetic: OptArithmeticSemantics = opt_arithmetic_binop(op, f.is_wrapping, unchecked);
+                        if opt_arithmetic_overflow_free(&arithmetic) {
                             var x2: i64 = -1;
                             var sh: i64 = -1;
                             match iro_const_int(f, r) {
@@ -7341,13 +7530,25 @@ fn iro_simplify(f: &mut IrFunction) -> bool {
                             }
                         }
                     }
-                    // division and remainder by a power of two
-                    if !done && (binop_eq(op, BinOp::Div) || binop_eq(op, BinOp::Mod)) && (ir_type_eq(t, IrType::I64) || iro_unsigned(t)) {
-                        var nonneg: bool = iro_unsigned(t) || (l >= 0 && l < flags.len() && (flags.get(l) & 2) != 0);
-                        match iro_const_int(f, r) {
+                    // Division and remainder by a signed power of two.
+                    // Unsigned and known-nonnegative values with a positive
+                    // divisor need one shift or mask. Other signed values need
+                    // a bias so the arithmetic shift truncates toward zero.
+                    // A negative divisor negates the quotient; its remainder
+                    // equals the remainder by the corresponding positive
+                    // magnitude. MIN as a divisor is deliberately excluded.
+                    if !done && (binop_eq(op, BinOp::Div) || binop_eq(op, BinOp::Mod)) && (ir_type_is_signed(t) || iro_unsigned(t)) {
+                        var nonneg: bool = iro_unsigned(t) || (l >= 0 && l < flags.len() && (flags.get(l) & 2) != 0)
+                            || opt_range_nonnegative(opt_value_range(f, l));
+                        match iro_div_const_int(f, r) {
                             OptI64::Some(c3) => {
-                                var sh2: i64 = iro_log2(c3);
-                                if nonneg && sh2 > 0 {
+                                var negative_div: bool = ir_type_is_signed(t) && c3 < -1 && c3 > (0 - IRO_I64_MAX - 1);
+                                var magnitude3: i64 = c3;
+                                if negative_div {
+                                    magnitude3 = 0 - c3;
+                                }
+                                var sh2: i64 = iro_log2(magnitude3);
+                                if nonneg && !negative_div && sh2 > 0 {
                                     iro_uses_drop(&mut u, f, id);
                                     var kid2: i64 = -1;
                                     if binop_eq(op, BinOp::Div) {
@@ -7360,6 +7561,50 @@ fn iro_simplify(f: &mut IrFunction) -> bool {
                                     iro_uses_reg(&mut u, kid2, b);
                                     iro_uses_add_ops(&mut u, f, id);
                                     changed = true;
+                                } else if ir_type_is_signed(t) && sh2 > 0 {
+                                    // q = (x + ((x >> (bits - 1)) & (c - 1))) >> k
+                                    // r = x - q * c. Every fresh arithmetic
+                                    // result is in range, including x = MIN.
+                                    // For a negative divisor, negate q for Div
+                                    // and retain the positive-magnitude q for Mod.
+                                    var pos2: i64 = k;
+                                    var bits2: i64 = ir_type_size(t) * 8;
+                                    iro_uses_drop(&mut u, f, id);
+                                    var sign_count: i64 = iro_simplify_insert(&mut u, f, b, pos2, Inst::ConstInt(bits2 - 1, t));
+                                    pos2 = pos2 + 1;
+                                    var sign2: i64 = iro_simplify_insert(&mut u, f, b, pos2, Inst::BinOp(BinOp::Shr, l, sign_count, t));
+                                    pos2 = pos2 + 1;
+                                    var mask2: i64 = iro_simplify_insert(&mut u, f, b, pos2, Inst::ConstInt(magnitude3 - 1, t));
+                                    pos2 = pos2 + 1;
+                                    var bias2: i64 = iro_simplify_insert(&mut u, f, b, pos2, Inst::BinOp(BinOp::BitAnd, sign2, mask2, t));
+                                    pos2 = pos2 + 1;
+                                    var adjusted2: i64 = iro_simplify_insert(&mut u, f, b, pos2, Inst::BinOp(BinOp::Add, l, bias2, t));
+                                    pos2 = pos2 + 1;
+                                    var shift2: i64 = iro_simplify_insert(&mut u, f, b, pos2, Inst::ConstInt(sh2, t));
+                                    pos2 = pos2 + 1;
+                                    if binop_eq(op, BinOp::Div) {
+                                        if negative_div {
+                                            var positive_q: i64 = iro_simplify_insert(&mut u, f, b, pos2, Inst::BinOp(BinOp::Shr, adjusted2, shift2, t));
+                                            pos2 = pos2 + 1;
+                                            IrFunction_set_inst(f, id, Inst::UnaryOp(UnaryOp::Neg, positive_q, t));
+                                        } else {
+                                            IrFunction_set_inst(f, id, Inst::BinOp(BinOp::Shr, adjusted2, shift2, t));
+                                        }
+                                    } else {
+                                        var quotient2: i64 = iro_simplify_insert(&mut u, f, b, pos2, Inst::BinOp(BinOp::Shr, adjusted2, shift2, t));
+                                        pos2 = pos2 + 1;
+                                        var divisor2: i64 = iro_simplify_insert(&mut u, f, b, pos2, Inst::ConstInt(magnitude3, t));
+                                        pos2 = pos2 + 1;
+                                        var product2: i64 = iro_simplify_insert(&mut u, f, b, pos2, Inst::BinOp(BinOp::Mul, quotient2, divisor2, t));
+                                        pos2 = pos2 + 1;
+                                        IrFunction_set_inst(f, id, Inst::BinOp(BinOp::Sub, l, product2, t));
+                                    }
+                                    iro_uses_add_ops(&mut u, f, id);
+                                    changed = true;
+                                    done = true;
+                                    // The original is now after the fresh
+                                    // sequence; none of it needs this rewrite.
+                                    k = pos2;
                                 }
                             }
                             OptI64::None => {
@@ -10078,6 +10323,7 @@ fn iro_clone_function(f: IrFunction, newname: str) -> IrFunction {
     nf.zeroize_locals = f.zeroize_locals.clone();
     nf.secret_values = f.secret_values.clone();
     nf.workgroup_size = f.workgroup_size.clone();
+    nf.independent_loops = f.independent_loops.clone();
     var neff: EffectSet = f.effects;
     neff.effects = f.effects.effects.clone();
     nf.effects = neff;
@@ -11168,8 +11414,16 @@ pub fn iro_effect_masks_in(module: &IrModule, reach: i64) -> Vec<i64> {
         var cs: Vec<i64> = Vec::new();
         if iro_kept_at(&keep, i) {
             var f: IrFunction = module.functions.get(i).func;
-            var lm: i64 = iro_local_ext_mask(module, &f, &mut cs);
-            masks.push(iro_mask_annotated(&f, lm));
+            // IrFunction_new creates an empty entry block even for a
+            // declaration. No emitted instruction means there is no body to
+            // summarize; do not confuse that shape with a pure empty function
+            // (a real empty definition still has Return).
+            if f.insts.len() == 0 {
+                masks.push(IRO_EB_ALL);
+            } else {
+                var lm: i64 = iro_local_ext_mask(module, &f, &mut cs);
+                masks.push(iro_mask_annotated(&f, lm));
+            }
         } else {
             masks.push(IRO_EB_ALL);
         }
@@ -11240,6 +11494,88 @@ pub fn iro_effect_masks_in(module: &IrModule, reach: i64) -> Vec<i64> {
     return masks;
 }
 
+/// OM205: direct-call motion purity as a least fixed point over the same
+/// transitive effect masks used by LICM, rule merging and dead-call removal.
+/// A pure result may still panic (IRO_EB_DIVERGE); each consumer separately
+/// decides whether its motion preserves that observation. Unlike the effect
+/// greatest fixed point, this predicate rejects direct-call cycles, empty
+/// declarations, runtime/unknown targets and every indirect/dynamic call.
+/// Thus an optimistic zero mask on a recursive SCC never licenses motion.
+/// Generic instances and devirtualized closures are ordinary direct edges;
+/// unresolved CallPtr/DynCall sites remain conservative.
+pub fn iro_pure_fns(module: &IrModule, masks: &Vec<i64>) -> Vec<i64> {
+    var n: i64 = module.functions.len();
+    var pure: Vec<i64> = peir_zeros(n);
+    if masks.len() != n {
+        return pure;
+    }
+    var local: Vec<i64> = peir_zeros(n);
+    var callees: Vec<Vec<i64>> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        var cs: Vec<i64> = Vec::new();
+        var f: IrFunction = module.functions.get(i).func;
+        var m: i64 = masks.get(i);
+        if f.insts.len() > 0 && !iro_site_effects_count(f.name)
+                && (m | IRO_EB_DIVERGE) == IRO_EB_DIVERGE {
+            local.set(i, 1);
+            var si: i64 = 0;
+            while si < f.insts.len() {
+                match f.insts.get(si).inst {
+                    Inst::Call(name, _, _, _) => {
+                        var pos: i64 = IrModule_fn_pos(module, name);
+                        if pos < 0 || iro_site_effects_count(name) {
+                            local.set(i, 0);
+                        } else {
+                            cs.push(pos);
+                        }
+                    }
+                    Inst::CallPtr(_, _, _, _, _) => { local.set(i, 0); }
+                    Inst::DynCall(_, _, _, _, _) => { local.set(i, 0); }
+                    _ => { }
+                }
+                si = si + 1;
+            }
+        }
+        callees.push(cs);
+        i = i + 1;
+    }
+    var changed: bool = true;
+    while changed {
+        changed = false;
+        i = 0;
+        while i < n {
+            if local.get(i) == 1 && pure.get(i) == 0 {
+                var cs2: Vec<i64> = callees.get(i);
+                var all: bool = true;
+                var c: i64 = 0;
+                while c < cs2.len() && all {
+                    var pos2: i64 = cs2.get(c);
+                    if pos2 < 0 || pos2 >= n || pure.get(pos2) == 0 {
+                        all = false;
+                    }
+                    c = c + 1;
+                }
+                if all {
+                    pure.set(i, 1);
+                    changed = true;
+                }
+            }
+            i = i + 1;
+        }
+    }
+    return pure;
+}
+
+/// OM205: a name may enter the mid-end's guarded-motion set only when the
+/// direct-call fixed point proves it. Result ownership remains a callsite
+/// rule (ime_guard_call_ok), not a property of the callee's effects.
+fn iro_pure_fact_at(pure: &Vec<i64>, at: i64) -> bool {
+    return at >= 0 && at < pure.len() && pure.get(at) == 1;
+}
+
+/// the module's masks (iro_effect_masks): a module function's transitive
+/// mask, or iro_absent_call_mask.
 /// The effect mask of a call to `name` with call-site effects `site`, given
 /// the module's masks (iro_effect_masks): a module function's transitive
 /// mask, or iro_absent_call_mask.
@@ -12065,7 +12401,7 @@ fn iro_version(f0: IrFunction) -> IrFunction {
     g_iro_nver = 0;
     g_iro_ver_fn = f0.name;
     var f: IrFunction = f0;
-    if f.is_constant_time {
+    if !opt_transform_allowed(f.is_constant_time, f.has_secret, f.zeroize_locals.len(), OptTransform::ControlFlowRewrite) {
         return f;
     }
     var rounds: i64 = 0;

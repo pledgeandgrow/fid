@@ -1,0 +1,236 @@
+// OM137: execute the registered store-sinking pass on hand-built IR.
+use core;
+use compiler::ir;
+use compiler::iropt;
+use compiler::iropt_me;
+use compiler::opt_policy;
+
+struct StoreFixture {
+    f: IrFunction,
+    slot: i64,
+    value: i64,
+    store: i64,
+}
+
+fn fixture(name: str) -> StoreFixture {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    var slot: i64 = IrFunction_emit(&mut f, Inst::Alloca(IrType::I64, Region::Stack));
+    var value: i64 = IrFunction_emit(&mut f, Inst::ConstInt(17, IrType::I64));
+    var store: i64 = IrFunction_emit(&mut f,
+        Inst::Store(slot, value, OptIrType::Some(IrType::I64)));
+    return StoreFixture {
+        f: f, slot: slot, value: value, store: store
+    };
+}
+
+fn finish_load(f: &mut IrFunction, slot: i64) -> i64 {
+    var load: i64 = IrFunction_emit(f, Inst::Load(slot, IrType::I64));
+    var _ret: i64 = IrFunction_emit(f, Inst::Return(OptValueId::Some(load)));
+    return load;
+}
+
+fn position(f: &IrFunction, wanted: i64) -> i64 {
+    var ids: Vec<i64> = f.blocks.get(0).instructions;
+    var i: i64 = 0;
+    while i < ids.len() {
+        if ids.get(i) == wanted {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn sunk(f: &IrFunction, store: i64, middle: i64, load: i64) -> bool {
+    var sp: i64 = position(f, store);
+    var mp: i64 = position(f, middle);
+    var lp: i64 = position(f, load);
+    return sp > mp && sp < lp && lp >= 0;
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    if !opt_c_pass_allowed("storesink") {
+        println("FAIL storesink was not deliberately classified for the C pipeline");
+        failures = failures + 1;
+    }
+
+    var yes: StoreFixture = fixture("yes");
+    var filler: i64 = IrFunction_emit(&mut yes.f, Inst::ConstInt(9, IrType::I64));
+    var load: i64 = finish_load(&mut yes.f, yes.slot);
+    if !ime_store_sink_pass(&mut yes.f) || !sunk(&yes.f, yes.store, filler, load) {
+        println("FAIL scalar store did not sink toward its first load");
+        failures = failures + 1;
+    }
+
+    // A word comparison is nontrapping and cannot alias the private slot.
+    var cmp: StoreFixture = fixture("comparison");
+    var other: i64 = IrFunction_emit(&mut cmp.f, Inst::ConstInt(1, IrType::I64));
+    var middle_cmp: i64 = IrFunction_emit(&mut cmp.f,
+        Inst::BinOp(BinOp::Lt, cmp.value, other, IrType::Bool));
+    var load_cmp: i64 = finish_load(&mut cmp.f, cmp.slot);
+    if !ime_store_sink_pass(&mut cmp.f) || !sunk(&cmp.f, cmp.store, middle_cmp, load_cmp) {
+        println("FAIL store did not cross a nontrapping word comparison");
+        failures = failures + 1;
+    }
+
+    // The pass may cross a quiet prefix, but the store must remain before the
+    // first call; this distinguishes a barrier from an all-or-nothing pass.
+    var prefix: StoreFixture = fixture("quiet_prefix");
+    var prefix_const: i64 = IrFunction_emit(&mut prefix.f, Inst::ConstInt(3, IrType::I64));
+    var prefix_call: i64 = IrFunction_emit(&mut prefix.f,
+        Inst::Call("unknown", Vec::new(), IrType::Void, EffectSet_new()));
+    var prefix_load: i64 = finish_load(&mut prefix.f, prefix.slot);
+    if !ime_store_sink_pass(&mut prefix.f)
+            || position(&prefix.f, prefix.store) <= position(&prefix.f, prefix_const)
+            || position(&prefix.f, prefix.store) >= position(&prefix.f, prefix_call)
+            || position(&prefix.f, prefix_call) >= position(&prefix.f, prefix_load) {
+        println("FAIL quiet-prefix motion crossed or failed to reach a call barrier");
+        failures = failures + 1;
+    }
+
+    var call: StoreFixture = fixture("call_barrier");
+    var _c: i64 = IrFunction_emit(&mut call.f,
+        Inst::Call("unknown", Vec::new(), IrType::Void, EffectSet_new()));
+    var _x: i64 = IrFunction_emit(&mut call.f, Inst::ConstInt(4, IrType::I64));
+    var _l: i64 = finish_load(&mut call.f, call.slot);
+    if ime_store_sink_pass(&mut call.f) || position(&call.f, call.store) != 2 {
+        println("FAIL store crossed an immediate call");
+        failures = failures + 1;
+    }
+
+    var arithmetic: StoreFixture = fixture("overflow_barrier");
+    var rhs: i64 = IrFunction_emit(&mut arithmetic.f, Inst::ConstInt(1, IrType::I64));
+    var _add: i64 = IrFunction_emit(&mut arithmetic.f,
+        Inst::BinOp(BinOp::Add, arithmetic.value, rhs, IrType::I64));
+    var _al: i64 = finish_load(&mut arithmetic.f, arithmetic.slot);
+    var _am: bool = ime_store_sink_pass(&mut arithmetic.f);
+    if position(&arithmetic.f, arithmetic.store) >= position(&arithmetic.f, _add)
+            || position(&arithmetic.f, _add) >= position(&arithmetic.f, _al) {
+        println("FAIL store crossed checked overflow");
+        failures = failures + 1;
+    }
+
+    var division: StoreFixture = fixture("division_barrier");
+    var zero: i64 = IrFunction_emit(&mut division.f, Inst::ConstInt(0, IrType::I64));
+    var _div: i64 = IrFunction_emit(&mut division.f,
+        Inst::BinOp(BinOp::Div, division.value, zero, IrType::I64));
+    var _dl: i64 = finish_load(&mut division.f, division.slot);
+    if ime_store_sink_pass(&mut division.f)
+            && position(&division.f, division.store) >= position(&division.f, _div) {
+        println("FAIL store crossed a division trap");
+        failures = failures + 1;
+    }
+
+    var panic: StoreFixture = fixture("panic_barrier");
+    var _p: i64 = IrFunction_emit(&mut panic.f, Inst::Panic("observed"));
+    if ime_store_sink_pass(&mut panic.f) {
+        println("FAIL store crossed an explicit panic");
+        failures = failures + 1;
+    }
+
+    var region: StoreFixture = fixture("region_barrier");
+    var _r: i64 = IrFunction_emit(&mut region.f,
+        Inst::RegionBegin("r", false, false, OptU64::None));
+    var _rx: i64 = IrFunction_emit(&mut region.f, Inst::ConstInt(1, IrType::I64));
+    var _rl: i64 = finish_load(&mut region.f, region.slot);
+    if ime_store_sink_pass(&mut region.f) {
+        println("FAIL store crossed a region boundary");
+        failures = failures + 1;
+    }
+
+    var branch: StoreFixture = fixture("control_barrier");
+    var new_block: i64 = IrFunction_new_block(&mut branch.f);
+    var condition: i64 = IrFunction_emit(&mut branch.f, Inst::ConstBool(true));
+    var _br: i64 = IrFunction_emit(&mut branch.f, Inst::Branch(condition, new_block, new_block));
+    var _bm: bool = ime_store_sink_pass(&mut branch.f);
+    if position(&branch.f, branch.store) >= position(&branch.f, _br) {
+        println("FAIL store crossed control flow");
+        failures = failures + 1;
+    }
+
+    var second: StoreFixture = fixture("second_store");
+    var second_store: i64 = IrFunction_emit(&mut second.f,
+        Inst::Store(second.slot, second.value, OptIrType::Some(IrType::I64)));
+    var _sx: i64 = IrFunction_emit(&mut second.f, Inst::ConstInt(1, IrType::I64));
+    var _sl: i64 = finish_load(&mut second.f, second.slot);
+    var _sm: bool = ime_store_sink_pass(&mut second.f);
+    if position(&second.f, second.store) >= position(&second.f, second_store)
+            || position(&second.f, second_store) >= position(&second.f, _sl) {
+        println("FAIL store crossed a later write of its slot");
+        failures = failures + 1;
+    }
+
+    var escaped: StoreFixture = fixture("escaped");
+    var escape_args: Vec<i64> = Vec::new();
+    escape_args.push(escaped.slot);
+    var _escape: i64 = IrFunction_emit(&mut escaped.f,
+        Inst::Call("escape", escape_args, IrType::Void, EffectSet_new()));
+    var _ex: i64 = IrFunction_emit(&mut escaped.f, Inst::ConstInt(1, IrType::I64));
+    var _el: i64 = finish_load(&mut escaped.f, escaped.slot);
+    if ime_store_sink_pass(&mut escaped.f) {
+        println("FAIL escaped slot store moved");
+        failures = failures + 1;
+    }
+
+    var derived: StoreFixture = fixture("derived_alias");
+    var index: i64 = IrFunction_emit(&mut derived.f, Inst::ConstInt(0, IrType::I64));
+    var _ptr: i64 = IrFunction_emit(&mut derived.f,
+        Inst::GetElemPtr(derived.slot, index, IrType::I64));
+    var _dx: i64 = IrFunction_emit(&mut derived.f, Inst::ConstInt(1, IrType::I64));
+    var _dload: i64 = finish_load(&mut derived.f, derived.slot);
+    if ime_store_sink_pass(&mut derived.f) {
+        println("FAIL derived-address slot store moved");
+        failures = failures + 1;
+    }
+
+    var dropped: StoreFixture = fixture("drop_metadata");
+    dropped.f.drop_locals.push(ValueIdString_new(dropped.slot, "Owner"));
+    var _drop_x: i64 = IrFunction_emit(&mut dropped.f, Inst::ConstInt(1, IrType::I64));
+    var _drop_l: i64 = finish_load(&mut dropped.f, dropped.slot);
+    if ime_store_sink_pass(&mut dropped.f) {
+        println("FAIL drop-owned slot store moved");
+        failures = failures + 1;
+    }
+
+    var zeroized: StoreFixture = fixture("zeroize_barrier");
+    zeroized.f.zeroize_locals.push(ValueIdU64_new(zeroized.slot, 0));
+    var _zx: i64 = IrFunction_emit(&mut zeroized.f, Inst::ConstInt(1, IrType::I64));
+    var _zl: i64 = finish_load(&mut zeroized.f, zeroized.slot);
+    if ime_store_sink_pass(&mut zeroized.f) {
+        println("FAIL zeroized store moved");
+        failures = failures + 1;
+    }
+
+    var secret: StoreFixture = fixture("secret_barrier");
+    secret.f.has_secret = true;
+    var _secx: i64 = IrFunction_emit(&mut secret.f, Inst::ConstInt(1, IrType::I64));
+    var _secl: i64 = finish_load(&mut secret.f, secret.slot);
+    if ime_store_sink_pass(&mut secret.f) {
+        println("FAIL secret-frame store moved");
+        failures = failures + 1;
+    }
+
+    var debug_slot: StoreFixture = fixture("debug_slot");
+    debug_slot.f.dbg_locals.push(StringValueId_new("slot", debug_slot.slot));
+    var _dbx: i64 = IrFunction_emit(&mut debug_slot.f, Inst::ConstInt(1, IrType::I64));
+    var _dbl: i64 = finish_load(&mut debug_slot.f, debug_slot.slot);
+    if ime_store_sink_pass(&mut debug_slot.f) {
+        println("FAIL debugger-named slot store moved");
+        failures = failures + 1;
+    }
+
+    var debug_line: StoreFixture = fixture("debug_line");
+    var _line: i64 = IrFunction_emit_line(&mut debug_line.f, Inst::ConstInt(1, IrType::I64),
+        OptU64::Some(42));
+    var _linel: i64 = finish_load(&mut debug_line.f, debug_line.slot);
+    if ime_store_sink_pass(&mut debug_line.f) {
+        println("FAIL store crossed a source-line boundary");
+        failures = failures + 1;
+    }
+
+    if failures == 0 {
+        println("om137 store-sinking IR unit: PASS");
+    }
+    return failures;
+}

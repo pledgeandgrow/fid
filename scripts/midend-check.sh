@@ -30,8 +30,10 @@ fi
 
 if [ $# -gt 0 ]; then
     FILES=("$@")
+    RUN_ORACLE=0
 else
     FILES=(tests/midend/*.fd)
+    RUN_ORACLE=${OM124_ORACLE:-1}
 fi
 
 fails=0
@@ -163,6 +165,18 @@ for f in "${FILES[@]}"; do
         fi
     done
 done
+
+# OM124: the ordinary corpus checks final output; this generated-input oracle
+# additionally compares original/optimized IR status, panics and heap limits.
+# A file-specific midend run stays focused and does not repeat the whole oracle.
+if [ "$RUN_ORACLE" = 1 ]; then
+    if python3 tests/tooling/om124-ir-oracle.py --fid "$FID" \
+            --count "${OM124_CASES:-4}"; then
+        oks=$((oks + 1))
+    else
+        fails=$((fails + 1))
+    fi
+fi
 
 echo "midend: $oks ok, $fails failed"
 if [ "$fails" -gt 0 ]; then

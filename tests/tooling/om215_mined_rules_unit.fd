@@ -1,0 +1,67 @@
+// OM215: execute the real rule-table self-test and nested-mask matcher on
+// hand-built IR. No C/native build is needed for this focused unit gate.
+use core;
+use compiler::ast;
+use compiler::ir;
+use compiler::rules;
+
+fn masked(name: str, mask: i64, ty: IrType) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, ty);
+    var x: i64 = IrFunction_emit(&mut f, Inst::ConstInt(5, ty));
+    var c: i64 = IrFunction_emit(&mut f, Inst::ConstInt(mask, ty));
+    var inner: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::BitAnd, x, c, ty));
+    var outer: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::BitAnd, inner, x, ty));
+    var _r: i64 = IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(outer)));
+    return f;
+}
+
+fn expect_move(m: &IrModule, name: str, expected: bool) -> bool {
+    match IrModule_get_function(m, name) {
+        OptIrFunction::Some(f) => {
+            match IrFunction_get_inst(&f, 3) {
+                OptInst::Some(inst) => {
+                    match inst {
+                        Inst::BitCast(from, from_ty, to_ty) => {
+                            return expected && from == 2 && ir_type_eq(from_ty, to_ty);
+                        }
+                        Inst::BinOp(op, _a, _b, _ty) => {
+                            return !expected && binop_eq(op, BinOp::BitAnd);
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptInst::None => {
+                }
+            }
+        }
+        OptIrFunction::None => {
+        }
+    }
+    return false;
+}
+
+fn main() -> i64 {
+    var failures: i64 = rules_selftest();
+    var m: IrModule = IrModule_new();
+    IrModule_add_function(&mut m, masked("mask3", 3, IrType::I8));
+    IrModule_add_function(&mut m, masked("mask7", 7, IrType::I8));
+    IrModule_add_function(&mut m, masked("wide_guard", 3, IrType::I16));
+    var counts: Vec<i64> = rules_run(&mut m);
+    if counts.get(0) != 2 {
+        println("FAIL nested rule count");
+        failures = failures + 1;
+    }
+    if !expect_move(&m, "mask3", true) || !expect_move(&m, "mask7", true) {
+        println("FAIL i8 nested masks did not become moves");
+        failures = failures + 1;
+    }
+    if !expect_move(&m, "wide_guard", false) {
+        println("FAIL unproved i8-only rule fired on i16");
+        failures = failures + 1;
+    }
+    if failures == 0 {
+        println("om215 mined rules: PASS");
+    }
+    return failures;
+}

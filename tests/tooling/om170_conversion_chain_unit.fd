@@ -1,0 +1,146 @@
+// OM64/OM170: execute real integer-conversion canonicalization on hand-built IR.
+use core;
+use compiler::ast;
+use compiler::ir;
+use compiler::iropt;
+
+fn begin(name: str, ty: IrType) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, ty);
+    var x: i64 = IrFunction_new_value(&mut f, ValueMeta_new(ty));
+    f.params.push(ValueIdType_new(x, ty));
+    return f;
+}
+
+fn finish(f: &mut IrFunction, result: i64) {
+    var _r: i64 = IrFunction_emit(f, Inst::Return(OptValueId::Some(result)));
+}
+
+fn roundtrip(name: str, narrow: IrType, wide: IrType) -> IrFunction {
+    var f: IrFunction = begin(name, narrow);
+    var extended: i64 = IrFunction_emit(&mut f, Inst::IntExtend(0, narrow, wide));
+    var result: i64 = IrFunction_emit(&mut f, Inst::IntTrunc(extended, wide, narrow));
+    finish(&mut f, result);
+    return f;
+}
+
+fn trunc_twice() -> IrFunction {
+    var f: IrFunction = begin("trunc_twice", IrType::I64);
+    var inner: i64 = IrFunction_emit(&mut f, Inst::IntTrunc(0, IrType::I64, IrType::I32));
+    var result: i64 = IrFunction_emit(&mut f, Inst::IntTrunc(inner, IrType::I32, IrType::I8));
+    finish(&mut f, result);
+    return f;
+}
+
+fn extend_twice() -> IrFunction {
+    var f: IrFunction = begin("extend_twice", IrType::I8);
+    var inner: i64 = IrFunction_emit(&mut f, Inst::IntExtend(0, IrType::I8, IrType::I32));
+    var result: i64 = IrFunction_emit(&mut f, Inst::IntExtend(inner, IrType::I32, IrType::I64));
+    finish(&mut f, result);
+    return f;
+}
+
+fn mixed_extend() -> IrFunction {
+    var f: IrFunction = begin("mixed_extend", IrType::I8);
+    var inner: i64 = IrFunction_emit(&mut f, Inst::IntExtend(0, IrType::I8, IrType::I32));
+    var result: i64 = IrFunction_emit(&mut f, Inst::IntExtend(inner, IrType::I32, IrType::U64));
+    finish(&mut f, result);
+    return f;
+}
+
+fn expect_alias(f: &IrFunction) -> bool {
+    match IrFunction_get_inst(f, 2) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::BitCast(x, _, _) => {
+                    return x == 0;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return false;
+}
+
+fn expect_single_trunc(f: &IrFunction) -> bool {
+    match IrFunction_get_inst(f, 2) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::IntTrunc(x, from, to) => {
+                    return x == 0 && ir_type_eq(from, IrType::I64) && ir_type_eq(to, IrType::I8);
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return false;
+}
+
+fn expect_single_extend(f: &IrFunction) -> bool {
+    match IrFunction_get_inst(f, 2) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::IntExtend(x, from, to) => {
+                    return x == 0 && ir_type_eq(from, IrType::I8) && ir_type_eq(to, IrType::I64);
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return false;
+}
+
+fn expect_mixed_retained(f: &IrFunction) -> bool {
+    match IrFunction_get_inst(f, 2) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::IntExtend(x, from, to) => {
+                    return x == 1 && ir_type_eq(from, IrType::I32) && ir_type_eq(to, IrType::U64);
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return false;
+}
+
+fn main() -> i64 {
+    var signed: IrFunction = roundtrip("signed", IrType::I8, IrType::I64);
+    var unsigned: IrFunction = roundtrip("unsigned", IrType::U16, IrType::U64);
+    var truncs: IrFunction = trunc_twice();
+    var extends: IrFunction = extend_twice();
+    var mixed: IrFunction = mixed_extend();
+    var _a: bool = iro_simplify(&mut signed);
+    var _b: bool = iro_simplify(&mut unsigned);
+    var _c: bool = iro_simplify(&mut truncs);
+    var _d: bool = iro_simplify(&mut extends);
+    var _e: bool = iro_simplify(&mut mixed);
+    var failures: i64 = 0;
+    if !expect_alias(&signed) || !expect_alias(&unsigned) {
+        println("FAIL extend/truncate round trip was not reduced to the original value");
+        failures = failures + 1;
+    }
+    if !expect_single_trunc(&truncs) || !expect_single_extend(&extends) {
+        println("FAIL monotonic conversion chain was not collapsed");
+        failures = failures + 1;
+    }
+    if !expect_mixed_retained(&mixed) {
+        println("FAIL mixed-sign extension was folded without a proof");
+        failures = failures + 1;
+    }
+    if failures == 0 {
+        println("om170 conversion-chain IR unit: PASS");
+    }
+    return failures;
+}

@@ -1,0 +1,40 @@
+// OM129: the shared target/size/coldness/PGO inlining decision lattice.
+use core;
+use compiler::opt_policy;
+
+fn expect_decision(backend: str, nominal: i64, summary: i64, profile: bool,
+        calls: i64, limit: i64, reason: str) -> bool {
+    var d: OptInlineDecision = opt_inline_decision(backend, nominal, summary, profile, calls);
+    return d.limit == limit && d.reason == reason
+        && opt_inline_limit(backend, nominal, summary, profile, calls) == limit;
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    var native: OptTargetPolicy = opt_target_policy("native");
+    var c: OptTargetPolicy = opt_target_policy("c");
+    var wasm: OptTargetPolicy = opt_target_policy("wasm");
+    if native.inline_base != 32 || c.inline_base != 32
+            || wasm.inline_base != 24 || wasm.inline_multi >= native.inline_multi
+            || wasm.inline_once >= native.inline_once
+            || wasm.inline_growth_min >= native.inline_growth_min {
+        println("FAIL target-specific inline costs");
+        failures = failures + 1;
+    }
+    if !expect_decision("native", 40, 0, false, 0, 40, "unprofiled")
+            || !expect_decision("native", 40, 1, true, 0, 40, "summary-inlined")
+            || !expect_decision("native", 40, 0 - 1, true, 99999, 8, "summary-cold")
+            || !expect_decision("native", 40, 0, true, 0, 8, "profile-cold")
+            || !expect_decision("native", 40, 0, true, 999, 40, "profile-warm")
+            || !expect_decision("native", 40, 0, true, 1000, 80, "profile-hot")
+            || !expect_decision("native", 40, 0, true, 10000, 120, "profile-very-hot")
+            || !expect_decision("wasm", 32, 0, true, 0, 6, "profile-cold")
+            || !expect_decision("wasm", 32, 0, true, 10000, 96, "profile-very-hot") {
+        println("FAIL shared inline summary/profile lattice");
+        failures = failures + 1;
+    }
+    if failures == 0 {
+        println("om129 inline policy unit: PASS");
+    }
+    return failures;
+}

@@ -40,12 +40,14 @@
 // Nov 16), unroll, linear, placefwd, vecalias, version, inlineclo and
 // lendref (since Nov 17), licmguard and vecdata (since Nov 21). Opt-in,
 // on only when FID_IROPT_ON names them (a comma list, or "all") and
-// FID_IROPT_OFF does not: switch, ivsr, rotate, and iropt.fd's
-// branchfold, ipcp, simplify, soleown, vecsroa and named promote.
+// FID_IROPT_OFF does not: switch, ivsr, rotate, storesink, and iropt.fd's
+// branchfold, ipcp, simplify and named promote.
 // What they must respect (the ownership lowering, proposal 0004):
 // owned slots are allocas zeroed in their function's entry block; the
 // dup/drop calls are calls with effects and are never moved; a move stores
-// 0. None of these passes reorders a call or a store; inlining copies them.
+// 0. None of these passes reorders a call; stores stay ordered except for
+// opt-in OM137 storesink, whose private-scalar and barrier proof lives in
+// compiler/opt_motion.fd. Inlining copies calls and stores without reordering.
 //
 // ME23 loop rotation (`rotate`, opt-in, ime_rotate below) is run by
 // iropt.fd last on each function, after licm and versioning.
@@ -67,6 +69,9 @@ use compiler::checks;
 use compiler::ssa;
 use compiler::tv;
 use compiler::pgo;
+use compiler::opt_policy;
+use compiler::opt_barriers;
+use compiler::opt_motion;
 /// Wasm pass defaults (FC125 investigation, Dec 4): cmd_wasm's mid-end runs
 /// with this set (iropt_native_wasm). On wasm, inline2's control-flow copies
 /// cost a state dispatch per block in the backend's task switch loops and
@@ -244,7 +249,7 @@ pub fn ime_on_for(name: str, wasm: bool) -> bool {
 /// tests/tooling/lendref-check.sh (its test, then
 /// midend-pass-suite-check.sh PASS=lendref on the whole suite, pe_ir and
 /// --nat: no DIFF/BUILD/VERIFY); if it fails, lendref leaves this list.
-const IME_DEFAULT_ON: str = ",loops,sra,loadhoist,forward,matchfacts,inline2,inlineclo,lendref,unroll,linear,placefwd,vecalias,version,ssa,ssaexit,licmguard,vecdata,vecloop,slp,";
+const IME_DEFAULT_ON: str = ",loops,sra,loadhoist,forward,matchfacts,inline2,inlineclo,lendref,unroll,linear,placefwd,vecalias,version,ssa,ssaexit,licmguard,vecdata,vecloop,slp,soleown,vecsroa,";
 
 // --- Helpers ----------------------------------------------------------------
 
@@ -677,14 +682,6 @@ fn ime_loop_body(lt: &IroLoops, h: i64) -> Vec<i64> {
 
 // --- ME20, ME21: inlining -----------------------------------------------------
 
-/// A callee of at most this many instructions is inlined at any call site.
-const IME_INLINE_MAX: i64 = 60;
-/// A callee with a single call site in the module: up to this size.
-const IME_INLINE_ONCE_MAX: i64 = 400;
-/// No caller grows past this many instructions by inlining.
-const IME_CALLER_MAX: i64 = 4000;
-/// Call sites inlined into one function at most (one pass).
-const IME_SITES_MAX: i64 = 64;
 fn ime_scalar_or_void(t: IrType) -> bool {
     match t {
         IrType::Void => {
@@ -779,10 +776,6 @@ fn ime_callee_ok(g: &IrFunction) -> bool {
         return false;
     }
     if g.drop_locals.len() > 0 || g.zeroize_locals.len() > 0 || g.persist_vars.len() > 0 {
-        return false;
-    }
-    // LF20: a secret's values stay in the function whose frame is wiped
-    if g.has_secret {
         return false;
     }
     if !ime_scalar_or_void(g.ret_ty) {
@@ -1100,23 +1093,9 @@ fn ime_inline_site(f: &mut IrFunction, g: &IrFunction, bi: i64, k: i64, call_id:
     ime_recompute_preds(f);
 }
 
-/// OP5: outside every loop of the caller, a callee called at several sites
-/// is inlined only up to this size (inside a loop: IME_INLINE_MAX). A call
-/// made once costs little; each copy costs code and compile time.
-const IME_INLINE_FLAT_MAX: i64 = 24;
-/// OP5: each constant argument (an integer, a bool, a function reference)
-/// lets the callee be this much bigger: its branches on it fold, a function
-/// reference becomes a direct call.
-const IME_CONST_ARG_BONUS: i64 = 8;
-/// OP5: the instructions multi-site inlining may add over the whole module:
-/// this percentage of what it inlines into (what main reaches), at least
-/// IME_GROWTH_MIN. A callee inlined at its only call site is not counted:
-/// it is no longer reached, so the module does not grow.
-const IME_GROWTH_PCT: i64 = 40;
-const IME_GROWTH_MIN: i64 = 600;
-/// OP5: one caller grows by multi-site inlining by at most its own size
-/// before inlining, or this many instructions when it is smaller.
-const IME_CALLER_SLACK: i64 = 300;
+/// OP5: inline2's target-scaled callsite and growth defaults live in
+/// opt_policy (OM129); these comments retain the historical tuning names used
+/// by FID_INLINE2_LIMITS and the regression tests.
 
 // RL20 (llvm-roadmap): under FID_CRASH_TRACE (`fid ... --crash-report`,
 // main.fd crash_report_run) each pass names itself and the function it is
@@ -1231,15 +1210,20 @@ pub fn ime_inline_limits_load() {
             list = "," + env + ",";
         }
     }
-    g_ime_lim_max = ime_lim_num(list, "max", if g_ime_lim_cli_max != 0 { g_ime_lim_cli_max } else { IME_INLINE_MAX });
-    g_ime_lim_once = ime_lim_num(list, "once", if g_ime_lim_cli_once != 0 { g_ime_lim_cli_once } else { IME_INLINE_ONCE_MAX });
-    g_ime_lim_caller = ime_lim_num(list, "caller", if g_ime_lim_cli_caller != 0 { g_ime_lim_cli_caller } else { IME_CALLER_MAX });
-    g_ime_lim_sites = ime_lim_num(list, "sites", if g_ime_lim_cli_sites != 0 { g_ime_lim_cli_sites } else { IME_SITES_MAX });
-    g_ime_lim_flat = ime_lim_num(list, "flat", if g_ime_lim_cli_flat != 0 { g_ime_lim_cli_flat } else { IME_INLINE_FLAT_MAX });
-    g_ime_lim_bonus = ime_lim_num(list, "bonus", if g_ime_lim_cli_bonus != 0 { g_ime_lim_cli_bonus } else { IME_CONST_ARG_BONUS });
-    g_ime_lim_growpct = ime_lim_num(list, "growth", if g_ime_lim_cli_growpct != 0 { g_ime_lim_cli_growpct } else { IME_GROWTH_PCT });
-    g_ime_lim_growmin = ime_lim_num(list, "growmin", if g_ime_lim_cli_growmin != 0 { g_ime_lim_cli_growmin } else { IME_GROWTH_MIN });
-    g_ime_lim_slack = ime_lim_num(list, "slack", if g_ime_lim_cli_slack != 0 { g_ime_lim_cli_slack } else { IME_CALLER_SLACK });
+    var backend: str = "native";
+    if g_ime_wasm_passes != 0 {
+        backend = "wasm";
+    }
+    var target: OptTargetPolicy = opt_target_policy(backend);
+    g_ime_lim_max = ime_lim_num(list, "max", if g_ime_lim_cli_max != 0 { g_ime_lim_cli_max } else { target.inline_multi });
+    g_ime_lim_once = ime_lim_num(list, "once", if g_ime_lim_cli_once != 0 { g_ime_lim_cli_once } else { target.inline_once });
+    g_ime_lim_caller = ime_lim_num(list, "caller", if g_ime_lim_cli_caller != 0 { g_ime_lim_cli_caller } else { target.inline_caller });
+    g_ime_lim_sites = ime_lim_num(list, "sites", if g_ime_lim_cli_sites != 0 { g_ime_lim_cli_sites } else { target.inline_sites });
+    g_ime_lim_flat = ime_lim_num(list, "flat", if g_ime_lim_cli_flat != 0 { g_ime_lim_cli_flat } else { target.inline_flat });
+    g_ime_lim_bonus = ime_lim_num(list, "bonus", if g_ime_lim_cli_bonus != 0 { g_ime_lim_cli_bonus } else { target.inline_bonus });
+    g_ime_lim_growpct = ime_lim_num(list, "growth", if g_ime_lim_cli_growpct != 0 { g_ime_lim_cli_growpct } else { target.inline_growth_pct });
+    g_ime_lim_growmin = ime_lim_num(list, "growmin", if g_ime_lim_cli_growmin != 0 { g_ime_lim_cli_growmin } else { target.inline_growth_min });
+    g_ime_lim_slack = ime_lim_num(list, "slack", if g_ime_lim_cli_slack != 0 { g_ime_lim_cli_slack } else { target.inline_caller_slack });
 }
 
 /// ME20: set inline2's limits from --fid-inline-limits CLI values.
@@ -1261,13 +1245,12 @@ pub fn ime_inline_stats_line() -> str {
     return "iropt: inline2 " + int_to_str(g_ime_inl_once_n + g_ime_inl_multi_n) + " sites (" + int_to_str(g_ime_inl_once_n) + " once, " + int_to_str(g_ime_inl_multi_n) + " multi), charged " + int_to_str(g_ime_inl_charged) + " of " + int_to_str(g_ime_inl_allow) + ", refused " + int_to_str(g_ime_inl_no_budget) + " by growth, " + int_to_str(g_ime_inl_no_caller) + " by caller size, weighed " + int_to_str(g_ime_inl_weighed) + "\n";
 }
 
-/// OP5: the size rule of a call site: a callee called at one site in the
-/// module up to IME_INLINE_ONCE_MAX; else up to IME_INLINE_MAX in a loop,
-/// IME_INLINE_FLAT_MAX outside every loop, plus IME_CONST_ARG_BONUS for
-/// each constant argument (ME20: the g_ime_lim_* values of those).
-fn ime_inline_cheap(f: &IrFunction, cost: i64, args: &Vec<i64>, in_loop: bool, once: bool) -> bool {
-    if once && cost <= g_ime_lim_once {
-        return true;
+/// OM129: nominal callsite allowance before the shared coldness/PGO decision.
+/// A once-called callee, loop context and foldable constant arguments all
+/// change size cost here; no pass keeps a separate profile lattice.
+fn ime_inline_cost_limit(f: &IrFunction, args: &Vec<i64>, in_loop: bool, once: bool) -> i64 {
+    if once {
+        return g_ime_lim_once;
     }
     var limit: i64 = g_ime_lim_flat;
     if in_loop {
@@ -1290,7 +1273,7 @@ fn ime_inline_cheap(f: &IrFunction, cost: i64, args: &Vec<i64>, in_loop: bool, o
         }
         a = a + 1;
     }
-    return cost <= limit;
+    return limit;
 }
 
 /// Inline the call sites of `f` the cost model accepts; true when any was.
@@ -1358,10 +1341,11 @@ fn ime_inline_function(module: &IrModule, f: &mut IrFunction, names: i64, sites:
                                 have_depth = true;
                             }
                             var in_loop: bool = b < depth.len() && depth.get(b) > 0;
-                            var cheap: bool = ime_inline_cheap(f, cost, &args, in_loop, once);
-                            // OP5: profile weights (`--profile-use`, pgo.fd)
-                            // (OP30: by the call's block when the profile counts blocks)
-                            cheap = ime_inline_weigh(cn, cost, cheap, f.name, f.blocks.get(b).id);
+                            var nominal: i64 = ime_inline_cost_limit(f, &args, in_loop, once);
+                            var cheap: bool = cost <= nominal;
+                            // OP5/OM129: profile weights use opt_policy's
+                            // common decision, including cold and very-hot.
+                            cheap = ime_inline_weigh(cn, cost, nominal, f.name, f.blocks.get(b).id);
                             // OP5: the module's and the caller's growth
                             var charge: i64 = cost;
                             if once {
@@ -1383,10 +1367,11 @@ fn ime_inline_function(module: &IrModule, f: &mut IrFunction, names: i64, sites:
                             }
                             if cheap && callee_ok && size_ok {
                                 var g: IrFunction = module.functions.get(gi).func;
-                                // LF18: @constant_time code is not copied into
-                                // other code, where no backend would verify it
-                                var ct_ok: bool = !g.is_constant_time || f.is_constant_time;
-                                if ct_ok && g.is_wrapping == f.is_wrapping && args.len() == g.params.len() {
+                                // LF18/LF20/OM207/OM208: copies stay in the
+                                // frame domain that verifies or wipes them.
+                                var copy_ok: bool = opt_code_copy_allowed(g.is_constant_time, f.is_constant_time,
+                                    g.has_secret, f.has_secret, g.zeroize_locals.len());
+                                if copy_ok && g.is_wrapping == f.is_wrapping && args.len() == g.params.len() {
                                     ime_inline_site(f, &g, b, k, ids.get(k), args);
                                     fsize = ime_size(f);
                                     if charge > 0 {
@@ -1418,31 +1403,20 @@ fn ime_inline_function(module: &IrModule, f: &mut IrFunction, names: i64, sites:
     return any;
 }
 
-/// OP5: a callee the profiled run called at least this often is hot.
-const IME_HOT_CALLS: i64 = 1000;
-/// OP5: with a profile, a callee the run never called is inlined only up
-/// to this size (its call costs nothing at run time; its copy costs code).
-const IME_INLINE_COLD_MAX: i64 = 12;
-
-/// OP5: the size rule weighed by a profile (`--profile-use`, pgo.fd), when
-/// one is loaded (it counts main): a callee the run never called is inlined
-/// only when tiny, one it called IME_HOT_CALLS times or more may be twice
-/// IME_INLINE_MAX. Without a profile, `cheap` as the size rule decided.
-/// FID_IROPT_OFF=inlinepgo ignores the profile. OP30: with block counts the
-/// calls weighed are the call site's (pgo_site_calls: the times the run
-/// entered block id `site` of `caller`).
-fn ime_inline_weigh(callee: str, cost: i64, cheap: bool, caller: str, site: i64) -> bool {
-    if pgo_count("main") <= 0 || iro_named_off(p_getenv("FID_IROPT_OFF"), "inlinepgo") {
-        return cheap;
+/// OM129: inline2 and the single-block inliner share target cold/hot limits.
+/// The nominal allowance retains inline2's callsite shape and constant-arg
+/// bonuses; the shared policy then applies summary/profile multipliers.
+fn ime_inline_weigh(callee: str, cost: i64, nominal: i64, caller: str, site: i64) -> bool {
+    var profile_enabled: bool = pgo_count("main") > 0 && !iro_named_off(p_getenv("FID_IROPT_OFF"), "inlinepgo");
+    var calls: i64 = 0;
+    if profile_enabled {
+        calls = pgo_site_calls(caller, site, callee);
     }
-    var calls: i64 = pgo_site_calls(caller, site, callee);
-    if calls == 0 {
-        return cost <= IME_INLINE_COLD_MAX;
+    var backend: str = "native";
+    if g_ime_wasm_passes != 0 {
+        backend = "wasm";
     }
-    if calls >= IME_HOT_CALLS && cost <= 2 * g_ime_lim_max {
-        return true;
-    }
-    return cheap;
+    return cost <= opt_inline_limit(backend, nominal, 0, profile_enabled, calls);
 }
 
 /// ME20, ME21: inline across the module, callees before their callers
@@ -2696,7 +2670,7 @@ fn ime_rotatable(f: &IrFunction, ids: Vec<i64>) -> bool {
 /// ME23: rotate the loops of `f` (see above). True when one changed.
 pub fn ime_rotate(f: &mut IrFunction) -> bool {
     // LF18: no new branches in code the backends verify as constant time
-    if f.is_constant_time {
+    if !opt_transform_allowed(f.is_constant_time, f.has_secret, f.zeroize_locals.len(), OptTransform::ControlFlowRewrite) {
         return false;
     }
     var changed: bool = false;
@@ -3102,7 +3076,7 @@ fn ime_sra_word_store(t: OptIrType) -> bool {
 /// replaced load observes the same address. Other pointer uses, repeated
 /// stores, secret frames and explicitly zeroized slots keep their memory.
 fn ime_sra_array_refs(f: &mut IrFunction) -> bool {
-    if f.has_secret {
+    if !opt_transform_allowed(f.is_constant_time, f.has_secret, f.zeroize_locals.len(), OptTransform::MemoryRewrite) {
         return false;
     }
     var n: i64 = f.next_value + 1;
@@ -4530,7 +4504,16 @@ fn ime_tv_pass(name: str, f: &mut IrFunction) -> bool {
     if name == "joinfwd" {
         return ime_join_forward(f);
     }
+    if name == "storesink" {
+        return opt_store_sink(f) > 0;
+    }
     return false;
+}
+
+/// OM137's public pass entry, also used by focused IR tests. The opt-in
+/// decision remains in the pipeline; this entry retains --validate checking.
+pub fn ime_store_sink_pass(f: &mut IrFunction) -> bool {
+    return ime_tv_run("storesink", f);
 }
 
 /// ME23: loop rotation, run by iropt_native last on each function (after
@@ -4577,6 +4560,9 @@ pub fn ime_pipeline_steps(wasm: bool) -> Vec<str> {
     if ime_on_for("forward", wasm) {
         out.push("forward");
     }
+    if ime_on_for("storesink", wasm) {
+        out.push("storesink");
+    }
     if ime_on_for("joinfwd", wasm) {
         out.push("joinfwd");
     }
@@ -4603,6 +4589,11 @@ pub fn ime_pipeline_steps(wasm: bool) -> Vec<str> {
 
 pub fn ime_function_passes(f: &mut IrFunction) -> bool {
     var changed: bool = false;
+    // EV30: a fact is only as good as its current CFG witnesses. Validation
+    // is deliberately conservative and does not itself license code motion.
+    if IrFunction_validate_independent_loops(f) > 0 {
+        changed = true;
+    }
     // OM147, OM146 (opt-in): forwarding blocks passed over, then the CFG in
     // one shape, before the loop passes give loops their own blocks
     if ime_on("jumpthread") && ime_tr("jumpthread", f.name) && ime_tv_run("jumpthread", f) {
@@ -4642,6 +4633,11 @@ pub fn ime_function_passes(f: &mut IrFunction) -> bool {
     if ime_on("forward") && ime_tr("forward", f.name) && ime_tv_run("forward", f) {
         changed = true;
     }
+    // OM137 (opt-in): delay a nonescaping scalar store inside its block, never
+    // across a slot access, call, trapping/debug/region or CFG boundary.
+    if ime_on("storesink") && ime_tr("storesink", f.name) && ime_store_sink_pass(f) {
+        changed = true;
+    }
     // OM136 (opt-in): a load at a join reads the one value every way in stored
     if ime_on("joinfwd") && ime_tr("joinfwd", f.name) && ime_tv_run("joinfwd", f) {
         changed = true;
@@ -4678,6 +4674,9 @@ pub fn ime_function_passes(f: &mut IrFunction) -> bool {
                 changed = true;
             }
         }
+    }
+    if IrFunction_validate_independent_loops(f) > 0 {
+        changed = true;
     }
     return changed;
 }
@@ -5918,7 +5917,9 @@ fn ime_vd_type(f: &IrFunction, v: i64) -> IrType {
     return ime_type(f, v);
 }
 
-/// Is `t` Vec<i64> (one word per element, element code 0)?
+/// Is `t` the historical Vec<i64> API accepted by vecdata? Its element
+/// width is checked at run time: Vec_new_bytes exposes code-1 storage through
+/// the same static type.
 fn ime_vd_words(t: IrType) -> bool {
     match t {
         IrType::Generic(n, targs) => {

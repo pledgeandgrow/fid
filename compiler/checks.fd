@@ -15,6 +15,7 @@ use string;
 use compiler::ast;
 use compiler::ir;
 use compiler::inc;
+use compiler::opt_range;
 /// A `--debug` build (SP13: no mid-end): the analysis that proves checks
 /// away (peir_unchecked_ops, a range analysis over each function) is skipped
 /// too; every check stays, which is always correct (main.fd cmd_build).
@@ -2636,7 +2637,15 @@ pub fn peir_guard_ops(f: &IrFunction, n: i64, succs: Vec<Vec<i64>>, preds: Vec<V
                                             idx_ok = peir_load_of(f, args.get(at + 1), slot);
                                         }
                                     }
-                                    if at >= 0 && idx_ok && peir_same_vec(f, args.get(at), vec_val, dvec, facts) && (out.get(args.get(at + 1)) & 2) != 0 {
+                                    var nonnegative: bool = false;
+                                    if at >= 0 {
+                                        nonnegative = (out.get(args.get(at + 1)) & 2) != 0
+                                            || opt_range_nonnegative(opt_value_range(f, args.get(at + 1)));
+                                    }
+                                    // Witness: this dominated guard edge proves index < len;
+                                    // the shared range lattice proves index >= 0; the region
+                                    // scan above proves that neither index nor Vec length changes.
+                                    if at >= 0 && idx_ok && peir_same_vec(f, args.get(at), vec_val, dvec, facts) && nonnegative {
                                         out.set(id, out.get(id) | 1);
                                     }
                                 }
@@ -5233,8 +5242,12 @@ fn peir_lf_update(f: &IrFunction, r: &PeirRanges, single: &Vec<i64>, preds: &Vec
 // peir_note_param_ranges, where neither the environment nor argv changes).
 // Bits: 1 rangejoin, 2 rangeset, 4 rangedom, 8 rangeloop, 16 rangerows
 // (each set when the pass is ON).
+// g_peir_rsw_global caches the switches across the whole process (they never
+// change during one `fid` invocation); g_peir_rsw_hold / g_peir_rsw kept for
+// the per-batch hold in peir_note_param_ranges, which now reads the global.
 var g_peir_rsw_hold: bool = false;
 var g_peir_rsw: i64 = -1;
+var g_peir_rsw_global: i64 = -2;  // -2 = not computed yet
 
 /// The off list as iro_named_off reads it (FID_IROPT_OFF, then --no-pass),
 /// wrapped in commas: `str_contains(list, ",name,")` is iro_named_off.
@@ -5248,7 +5261,11 @@ fn peir_off_list() -> str {
 }
 
 fn peir_range_switches() -> i64 {
+    if g_peir_rsw_global >= 0 {
+        return g_peir_rsw_global;
+    }
     if g_peir_rsw_hold && g_peir_rsw >= 0 {
+        g_peir_rsw_global = g_peir_rsw;
         return g_peir_rsw;
     }
     val list: str = peir_off_list();
@@ -5268,6 +5285,7 @@ fn peir_range_switches() -> i64 {
     if !str_contains(list, ",rangerows,") {
         m = m | 16;
     }
+    g_peir_rsw_global = m;
     if g_peir_rsw_hold {
         g_peir_rsw = m;
     }
@@ -8613,10 +8631,27 @@ pub fn iro_cli_off() -> str {
     return out;
 }
 
+/// The `--no-pass` / `--size` part of the off list, cached for the process.
+/// `iro_named_off` concatenates it with `FID_IROPT_OFF` (or `FID_NAT_OFF`).
+/// Safe because `iropt_native` (the only caller chain) runs only for code
+/// generation, never for `fid check`/`fid serve`; `FID_IROPT_OFF` is read
+/// fresh from the env each call.
+var g_iro_off_cli: str = "";
+var g_iro_off_cli_done: bool = false;
+
+fn iro_off_cli_cached() -> str {
+    if g_iro_off_cli_done {
+        return g_iro_off_cli;
+    }
+    g_iro_off_cli = iro_cli_off();
+    g_iro_off_cli_done = true;
+    return g_iro_off_cli;
+}
+
 /// Is pass `name` named by the off list `env` (a comma list, may be null or
 /// empty) or by `--no-pass`?
 pub fn iro_named_off(env: str, name: str) -> bool {
-    var off: str = iro_cli_off();
+    var off: str = iro_off_cli_cached();
     if (env as i64) != 0 && str_len(env) > 0 {
         off = env + off;
     }

@@ -1,0 +1,116 @@
+// OM207/OM208/OM212: central optimization barriers for security-annotated
+// code and panic observability. This module deliberately has no backend
+// dependencies; C and native passes can make the same legality decision
+// before attempting a transform.
+module compiler::opt_barriers;
+use core;
+
+pub enum OptPanicMode {
+    Full,
+    Compact,
+    Minimal,
+}
+
+/// Numeric mode used by the generated-C runtime and its command-line flag.
+pub fn opt_panic_mode_code(mode: OptPanicMode) -> i64 {
+    match mode {
+        OptPanicMode::Full => {
+            return 0;
+        }
+        OptPanicMode::Compact => {
+            return 1;
+        }
+        OptPanicMode::Minimal => {
+            return 2;
+        }
+    }
+    return 0;
+}
+
+pub fn opt_panic_mode_from_code(code: i64) -> OptPanicMode {
+    if code == 1 {
+        return OptPanicMode::Compact;
+    }
+    if code == 2 {
+        return OptPanicMode::Minimal;
+    }
+    return OptPanicMode::Full;
+}
+
+/// The panic's own source file/line is observable in every mode. Columns are
+/// not part of the runtime panic-location contract.
+pub fn opt_panic_location_observable(mode: OptPanicMode) -> bool {
+    return opt_panic_mode_code(mode) >= 0;
+}
+
+pub fn opt_panic_frames_observable(mode: OptPanicMode) -> bool {
+    return opt_panic_mode_code(mode) < 2;
+}
+
+pub fn opt_panic_call_sites_observable(mode: OptPanicMode) -> bool {
+    return opt_panic_mode_code(mode) == 0;
+}
+
+/// Motion must be legal under the strongest observable contract, not merely
+/// under the output mode selected for one build. A source-line boundary can
+/// affect the panic site or a caller's call-site line.
+pub fn opt_source_line_barrier_required() -> bool {
+    return opt_panic_location_observable(OptPanicMode::Minimal)
+        || opt_panic_call_sites_observable(OptPanicMode::Full);
+}
+
+/// Moving an operation across a potential panic changes which panic happens
+/// first, its message, location and stack. Proven nontrapping operations do
+/// not have that barrier; wrapping arithmetic is one way to prove it.
+pub fn opt_panic_motion_allowed(may_panic: bool) -> bool {
+    return !may_panic;
+}
+
+pub enum OptTransform {
+    InstructionSubstitute,
+    ControlFlowRewrite,
+    CodeCopy,
+    DeadStoreRemove,
+    Rematerialize,
+    MemoryRewrite,
+}
+
+pub fn opt_transform_allowed(constant_time: bool, has_secret: bool,
+        zeroize_count: i64, transform: OptTransform) -> bool {
+    match transform {
+        OptTransform::InstructionSubstitute => {
+            return !constant_time;
+        }
+        OptTransform::ControlFlowRewrite => {
+            return !constant_time;
+        }
+        OptTransform::MemoryRewrite => {
+            return !constant_time && !has_secret && zeroize_count == 0;
+        }
+        OptTransform::DeadStoreRemove => {
+            return !has_secret && zeroize_count == 0;
+        }
+        OptTransform::Rematerialize => {
+            return !has_secret && zeroize_count == 0;
+        }
+        OptTransform::CodeCopy => {
+            // Callsite-specific source/destination rules are below.
+            return true;
+        }
+    }
+    return false;
+}
+
+/// May a callee body be copied into this caller without escaping the frame
+/// or annotation domain that verifies/wipes it? Other inlining legality rules
+/// (drops, persistence, wrapping, effects) remain separate requirements.
+pub fn opt_code_copy_allowed(callee_constant_time: bool, caller_constant_time: bool,
+        callee_secret: bool, caller_secret: bool, callee_zeroize_count: i64) -> bool {
+    if callee_constant_time && !caller_constant_time {
+        return false;
+    }
+    if callee_secret && !caller_secret {
+        return false;
+    }
+    return callee_zeroize_count == 0;
+}

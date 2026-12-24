@@ -259,10 +259,17 @@ without a documented reason is also not done.
       filed). Left: the suite run on ccompile with it on once the two are
       built, and OM22's audit.
 
-- [ ] OM22. Mid-end passes are audited for C-backend assumptions (M).
+- [~] OM22. Mid-end passes are audited for C-backend assumptions (M).
       Today: several passes were written for native backends and may rely on
       native-only intrinsics, calling conventions, panic behavior or runtime
       names.
+      Dec 24: `iropt_pipeline_passes` now queries each policy with an explicit
+      backend-local `keep_c_env`, rather than depending on the global native
+      environment. This removed the concrete erroneous `licmcall` row from the
+      described C pipeline; `om22_c_policy_unit.fd` passes and checks that C
+      excludes it while native includes it. The integrated C fixture also
+      checks the safe-pass rows. Left: finish the per-pass safe/unsafe/unknown
+      documentation and its complete enforcement audit.
       Done when: every pass is classified safe/unsafe/unknown for C; unsafe
       passes are fixed or explicitly disabled on that path; the audit is in
       docs and enforced by the pass manager.
@@ -281,44 +288,73 @@ without a documented reason is also not done.
       full before/after C differential, wrapping/division corpus and NaN
       behavior; this batch is not evidence for those.
 
-- [ ] OM24. C-path inlining is safe and profitable (M).
+- [~] OM24. C-path inlining is safe and profitable (M).
       Today: the C compiler sees many small Fides helper calls but lacks
       Fides semantic facts; native iropt already inlines some of them.
+      Dec 24: `om24_om29_c_midend_unit.fd` passes its structural assertions,
+      including removal of the direct `om24_add` call and fewer indirect calls.
+      GCC-built unoptimized and optimized C both exited 0 within 10 seconds
+      with byte-equal expected stdout and empty stderr. Left: the size budget,
+      once-called closure coverage and OM8 logical panic-frame gates.
       Done when: safe small-call and once-called closure inlining run before C
       generation, reduce emitted IR/calls, do not increase size beyond the
       budget, and preserve panic frames according to OM8.
 
-- [ ] OM25. Constant and branch optimization work on the C path (M).
+- [~] OM25. Constant and branch optimization work on the C path (M).
       Today: folding, SCCP, branch folding and branch facts are native-only
       in practice.
+      Dec 24: the integrated unit passes and observes fewer branches after the
+      C pipeline; its GCC-built normal C differential preserves all eleven
+      output lines, stderr and status 0. Left: redundant-comparison coverage
+      and corpus evidence for smaller/simpler generated C.
       Done when: constants, unreachable branches and redundant comparisons are
       removed before C generation; corpus programs show smaller/simpler C and
       identical behavior.
 
-- [ ] OM26. IR dead code, dead stores and dead functions run before C generation (M).
+- [~] OM26. IR dead code, dead stores and dead functions run before C generation (M).
       Today: the C backend relies on clang and the linker rather than removing
       dead IR early.
+      Dec 24: the integrated unit passes: functions fall from 14 to 3 and
+      `om26_unused` is absent after the C pipeline. Whole-program IR count
+      grows from 207 to 302 because inlining and loop transforms expand IR,
+      so this is not evidence for the required instruction-count reduction.
+      Left: that reduction, emitted-function measurements and OM9's
+      dynamic/callback tests.
       Done when: DCE/DSE/deadf run with correct roots after other passes;
       emitted function count and IR instruction count drop; dynamic/callback
       tests of OM9 pass.
 
-- [ ] OM27. Closure and dynamic-call devirtualization benefit the C path (M).
+- [~] OM27. Closure and dynamic-call devirtualization benefit the C path (M).
       Today: closuredevirt, hofspec, dynspec and fielddevirt are effectively
       native-mid-end capabilities.
+      Dec 24: the integrated C unit passes with fewer indirect calls and the
+      same observed program output/status on GCC-built C. Left: direct-call
+      assertions in emitted C, unresolved-case coverage and binary-size data.
       Done when: proven closure/trait calls become direct calls in C output;
       indirect-call count and binary size drop; unresolved cases remain
       correct.
 
-- [ ] OM28. Effect-driven optimization is available to the C path (L).
+- [~] OM28. Effect-driven optimization is available to the C path (L).
       Today: pure/quiet/nowrite facts drive motion and merging mainly for
       native compilation.
+      Dec 24: the integrated unit passes its dead-pure-call and repeated-load
+      assertions. GCC-built optimized C preserves the `a`, `b` I/O order and
+      complete normal output; the checked-division fixture prints `before`,
+      then exits 1 with byte-identical unoptimized/optimized stdout and
+      stderr. Left: broader CSE/call-motion coverage and miscompile-corpus
+      integration.
       Done when: effect-safe CSE, call motion and load forwarding apply before
       C generation, with panic ordering and I/O observability preserved;
       failures are added to the miscompile log rather than hidden.
 
-- [ ] OM29. Loop optimizations are validated for C output (M).
+- [~] OM29. Loop optimizations are validated for C output (M).
       Today: LICM, loop versioning, unrolling and induction-variable work can
       duplicate checked operations or change compile-time/size tradeoffs.
+      Dec 24: the integrated C unit passes, and its checked-arithmetic loop
+      returns the expected final output line `50` in both GCC-built versions.
+      Both finished within the 10-second execution bound, so no optimized-loop
+      hang was observed in this fixture. Left: loop benchmarks and complete
+      per-pass positive/negative/off-switch semantic coverage.
       Done when: loop benchmarks show a measured win or no regression,
       checked arithmetic remains exact, and each pass has an off switch and
       positive/negative semantic test.
@@ -935,9 +971,18 @@ These goals come from the shape of `compiler/iropt.fd`, `compiler/ssa.fd`, `comp
       Today: checked overflow, wrapping operations, unchecked hints and removable pure arithmetic are encoded in several places.
       Done when: one representation distinguishes may-panic, wrapping, unchecked-proven and poison-free arithmetic; C, native and interpreter tests all agree on edge cases.
 
-- [ ] OM124. The IR interpreter is the optimization oracle (M).
+- [~] OM124. The IR interpreter is the optimization oracle (M).
       Today: backend differential tests are strong, but there is no fast oracle for comparing pre- and post-pass IR on directed inputs.
       Done when: a harness evaluates original and optimized IR on generated inputs, compares results, panics and allocation-visible behavior, and is wired into optimization tests.
+      Dec 24: tests/midend/om124_ir_oracle.fd and tests/tooling/om124-ir-oracle.py
+      evaluate original and optimized IR through the interpreter, compare
+      results, exit status, panic output and allocation counts, and generate
+      seeded programs; scripts/midend-check.sh includes the focused lane. A
+      clean generated run (`--count 4`) passed 25/25 cases with five nonzero
+      statuses and one memory-limit case; the directed run also passed all 13
+      cases, including retained-allocation detection at FID_MEM_LIMIT=32K
+      (exit 125). Left: broaden generated coverage and backend/allocation-
+      observation coverage.
 
 - [~] OM126. Optimization reaches deterministic fixed points (M).
       Dec 4, opt-tooling batch: tests/tooling/om126-fixedpoint-check.py hashes
@@ -960,6 +1005,15 @@ These goals come from the shape of `compiler/iropt.fd`, `compiler/ssa.fd`, `comp
       and cycle detection are not wanted, and the goal narrows to the three
       caps) or a pipeline run to a fixed point; then a `fid opt` byte
       comparison with another platform.
+      Dec 24: `iropt_fixedpoint` and `fid opt --fixpoint N` now iterate each
+      backend pipeline for 1-16 rounds using exact full-module IR states. They
+      distinguish fixed points, cycles to any earlier state and round-limit
+      exhaustion; ordinary builds retain the original schedule.
+      tests/tooling/om126_fixedpoint_unit.fd executed the real pipeline and
+      passed a two-round fixed point, deterministic repeated output, cycle
+      handling and bound/error statuses. The Python self-test passed exact
+      state-machine and source-wiring checks. Left: cross-platform byte
+      comparison and wider pipeline coverage.
 
 - [ ] OM127. Pass memory use is bounded by design (M).
       Today: large self-hosted modules already stress commit charge; some analyses clone whole functions or modules.
@@ -985,7 +1039,21 @@ These goals come from the shape of `compiler/iropt.fd`, `compiler/ssa.fd`, `comp
       Today: store forwarding is strongest inside a block; values stored on all simple predecessors are reloaded.
       Done when: loads are replaced by block parameters or selected values when every predecessor stores the same SSA value; conflicting predecessors remain memory-based.
 
-- [ ] OM137. Stores sink toward their last use-free interval (M).
+- [~] OM137. Stores sink toward their last use-free interval (M).
+      Dec 24: opt-in `storesink` (`compiler/opt_motion.fd`, after `forward`
+      and before `joinfwd`/SSA) sinks whole-value scalar stack stores within
+      one block. A fresh use proof admits only slots used by direct loads and
+      stores; derived/escaped addresses, drop/persist/debug/secret metadata,
+      zeroized or constant-time frames stay unchanged. Stores stop before a
+      same-slot access, call, potentially trapping operation, source-line or
+      region/CFG boundary; quiet prefixes and nontrapping word operations may
+      be crossed. `ime_store_sink_pass` retains validation, and C classifies
+      the pass as safe. `om137_store_sink_unit.fd` passed positive motion,
+      quiet-prefix, store-order and alias/call/panic/trap/region/branch/
+      ownership/security/debug negative cases; `check compiler/main.fd`
+      passed. Left: execute panic-path differential tests and the pass matrix
+      on C/native/Wasm, measure memory traffic, and consider default enabling.
+      Stores do not yet sink between blocks.
       Today: early stores can keep memory traffic alive across calls and branches even when the stored value is not yet observable.
       Done when: non-escaping scalar stores move closer to first reads without crossing panic-observable or debug-observable boundaries; differential tests cover panic paths.
 
@@ -1009,9 +1077,19 @@ These goals come from the shape of `compiler/iropt.fd`, `compiler/ssa.fd`, `comp
       Today: individual passes infer narrow facts locally, with no shared range lattice.
       Done when: ranges propagate through arithmetic, comparisons, casts and loop phis; overflow and wrap semantics are represented exactly; users include bounds, division and conversion optimization.
 
-- [ ] OM144. Division and remainder lowering is systematically optimized (M).
+- [~] OM144. Division and remainder lowering is systematically optimized (M).
       Today: some constant division is strength-reduced, but zero checks, sign correction and narrow cases remain backend-specific.
       Done when: division by constants uses correct multiply/shift sequences for every integer type and target; division-by-zero semantics remain exact through interpreter/C/native tests.
+      Dec 24: signed positive power-of-two division and remainder now lower in
+      `iro_simplify` at i8/i16/i32/i64 using a sign-biased shift/add sequence
+      at each type's own width; a division-specific constant reader accepts
+      narrow typed divisors without widening the other arithmetic folds.
+      tests/tooling/om144_divpow_unit.fd executed the real simplify function:
+      every signed power-of-two case fired and 3, -2 and 0 stayed unchanged.
+      tests/tooling/om144-divpow-oracle.py passed 4,487 model cases and all
+      panic/result comparisons. Left: arbitrary magic multipliers, negative
+      divisors, unsigned lowering and full C/native backend differential
+      coverage.
 
 - [ ] OM145. Zero-initialization elimination is control-flow aware (M).
       Today: clearing memory is locally conservative and can survive even when overwritten on every path.
@@ -1065,8 +1143,13 @@ Proposal 0004 and the in-progress owned-call work are central to Fides. These go
       Today: EV8-style `x = f(x)` adoption is partial, excludes defer cases and depends on exact shapes.
       Done when: all safe ownership-consuming call shapes are rewritten or classified; leak, use-after-free, aliasing and defer tests pass on every backend; missed cases are explainable.
 
-- [ ] OM158. Drops sink toward last use (M).
+- [~] OM158. Drops sink toward last use (M).
       Today: owners are commonly dropped at scope end even when the value is dead much earlier.
+      Dec 24: `om158_early_drop_unit.fd` passes with `FID_DROP_EARLY=0` and
+      `=1`. Opt-in lowering covers nested statement lists and ordinary
+      top-level bodies, with a zeroed-slot scope-exit fallback for early
+      exits; branch, loop and exclusion cases are checked. Left: peak-memory
+      benchmarks, leak gates and full backend validation.
       Done when: drops move after final uses without crossing observable panic, region-end, task or aliasing boundaries; peak-memory benchmarks improve and leak gates remain exact.
 
 - [ ] OM159. Adjacent drops are merged into bulk operations (M).
@@ -1359,7 +1442,21 @@ Optimization must not make the self-hosted compiler too slow or memory-hungry to
 
 Fides' differentiators are effects, capabilities, regions, constant-time/secret annotations and custom semantics. These goals make them optimization inputs rather than annotations that optimization must merely avoid breaking.
 
-- [ ] OM205. Purity inference is interprocedural and conservative-correct (M).
+- [~] OM205. Purity inference is interprocedural and conservative-correct (M).
+      Dec 24: `iro_effect_masks_in` now gives an instruction-free declaration
+      every effect instead of mistaking its empty entry block for a pure body.
+      New `iro_pure_fns` adds a deterministic least fixed point for motion
+      purity over the existing transitive masks: direct generic instances and
+      devirtualized closures propagate, while recursive SCCs, unknown/runtime
+      targets, bodyless declarations and unresolved indirect/dynamic calls do
+      not enter the guarded-call set. Panic remains distinct from quietness;
+      each motion consumer keeps its own panic rule. The existing guarded-loop
+      consumer now reads this stricter set. `om205_interprocedural_purity_unit.fd`
+      passed determinism, transitive direct/generic/closure, read/write,
+      absent-target, recursion, declaration, indirect/dynamic and panic cases;
+      `check compiler/main.fd` passed. Left: exercise the strengthened facts
+      through real C/native/Wasm loop-motion and removal matrices, and specify
+      the remaining effect/reordering rules for unresolved dispatch.
       Today: effects are declared or approximated, but pure/impure knowledge is not fully exploited across calls.
       Done when: purity and effect summaries propagate through direct, generic and closure calls; pure operations can reorder/remove only under explicit effect rules; dynamic dispatch stays conservative.
 
@@ -1383,12 +1480,29 @@ Fides' differentiators are effects, capabilities, regions, constant-time/secret 
       Today: task and async machinery uses runtime lookup, closures and heap state that obscure direct control flow.
       Done when: state-machine or explicit-frame lowering exposes local control/data flow where possible; dynamic lookup remains only for genuinely dynamic spawn-by-name cases.
 
-- [ ] OM211. Allocator observability is formally defined (M).
+- [~] OM211. Allocator observability is formally defined (M).
       Today: optimization must guess whether allocation order, reuse or failure can be observed by leak tools, statistics or custom allocators.
+      Dec 24: named allocators have identity distinct from their names, live
+      requested-byte accounting and defined null/foreign/repeated-free and
+      zero/negative/failure behavior in the interpreter, C and native runtime
+      paths. The memory-model documentation records synchronization and
+      no-`p_free`-mixing limits. `om211_allocator_observability_unit.fd` (20
+      calls) and `om211_allocator_native.fd` pass; optimizer-visible effect
+      annotations are in place. Left: allocation-order/reuse transformation
+      legality tests and the broader custom-allocator/backend gates.
       Done when: allocation operations carry observability/effect annotations; optimizing allocation order or reuse has precise legal conditions and tests for custom allocators.
 
-- [ ] OM212. Panic observability is formally defined (M).
+- [~] OM212. Panic observability is formally defined (M).
       Today: line stores, frames, panic messages and abort behavior constrain optimization through accumulated special cases.
+      Dec 24: `opt_barriers.fd` defines the shared full/compact/minimal policy;
+      store motion and C trace emission consume it. The focused unit passes
+      exact interpreter message/stack differentials for explicit panic,
+      checked overflow and division around store motion. GCC-built C probes
+      all exit 1 and retain `om212_contract.fd:21`; full includes the caller's
+      line 40, compact retains frames without call-site rows, and minimal has
+      no frames. Explicit C `Inst::Panic` now forwards its source line to
+      `p_panic_ln`. Left: line/stack/output/termination differentials for
+      every pass and relevant backend, plus the existing OM8 deviations.
       Done when: the exact observable panic contract is written per mode; line/column, stack, output and termination behavior have differential tests before and after each pass.
 
 - [~] OM213. Generated C is audited for undefined behavior (M).
@@ -1401,13 +1515,36 @@ Fides' differentiators are effects, capabilities, regions, constant-time/secret 
       Today: casts, aliasing, unaligned access, integer conversion and object lifetime are reviewed manually.
       Done when: generated C passes UBSan/ASan/strict-aliasing lanes on a directed corpus; exceptions are isolated behind documented implementation-defined boundaries.
 
-- [ ] OM215. Rewrite rules are mined from real missed optimizations (L).
+- [~] OM215. Rewrite rules are mined from real missed optimizations (L).
       Today: rewrite rules are hand-authored from known algebraic shapes.
       Done when: corpus mining finds repeated missed expressions; proposed rules are validated by the solver and differential tests before being enabled.
+      Dec 24: tests/tooling/om215-mine-gate.py turns residual-expression TSV
+      into candidate rewrites, emits SMT-LIB obligations, exhaustively decides
+      i8 proposals and runs generated Fides differential tests before accepting
+      one. An observed `fid opt` corpus produced two validated proposals and
+      rejected eight candidates; `(x & 3) & x = x & 3` and
+      `(x & 7) & x = x & 7` are enabled at stable indexes 37/38 with an i8-only
+      guard. tests/tooling/om215_mined_rules_unit.fd executed all 39 real rule
+      self-tests and the real IR matcher: both nested rules fired and the i16
+      guard did not. The self-test also covered i64 MIN and rejected an injected
+      wrong rewrite. A full modified-source corpus-miner invocation was also
+      attempted with rules 37/38 disabled; it timed out after 900 seconds in
+      type checking and emitted no TSV, so it supplies no additional mining
+      evidence. Left: a clean full-corpus run, wider-type execution proof and
+      additional enabled rule families.
 
-- [ ] OM216. Egraph optimization is terminating and measurable (L).
+- [~] OM216. Egraph optimization is terminating and measurable (L).
       Today: equality saturation/rewrite machinery exists but requires careful ordering, cost and blow-up control.
       Done when: eclass extraction has a written cost model, node/fuel limits, deterministic output and proof that exported expressions obey panic/effect ordering.
+      Dec 24: FID_EGRAPH_MAX_ROUNDS controls saturation (zero extracts the seed,
+      values above eight clamp, negative restores the default), and the round
+      ceiling participates in memoization. Extraction iterations and cap stops
+      are counted in `egraph_stats` and FID_EGRAPH_STATS output; source comments
+      specify cost, strict ties and finite-cost fallback.
+      tests/tooling/om216-egraph-termination.py and the source/static portion of
+      tests/tooling/egraph-cap-check.sh passed; `fid check compiler/egraph.fd`
+      passed. Left: execute the optional native zero/one-round and statistics
+      lanes, and prove exported panic/effect ordering.
 
 - [~] OM217. Solver-proven rewrite coverage expands beyond arithmetic (M).
       Today: solver validation focuses on selected arithmetic/bit rules.

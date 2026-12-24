@@ -1,0 +1,83 @@
+// OM123: one explicit arithmetic-semantics lattice for optimization clients.
+// The IR instruction stays compact; this value is derived from the function's
+// wrapping contract, the shared unchecked proof and the operation's own traps.
+module compiler::opt_semantics;
+use core;
+use compiler::ast;
+
+pub enum OptArithmeticMode {
+    Checked,
+    Wrapping,
+    UncheckedProven,
+    PoisonFree,
+}
+
+pub struct OptArithmeticSemantics {
+    pub mode: OptArithmeticMode,
+    pub may_panic: bool,
+    pub wrapping: bool,
+    pub unchecked_proven: bool,
+    pub poison_free: bool,
+}
+
+fn opt_semantics(mode: OptArithmeticMode, may_panic: bool, wrapping: bool,
+        unchecked: bool, poison_free: bool) -> OptArithmeticSemantics {
+    return OptArithmeticSemantics {
+        mode: mode, may_panic: may_panic, wrapping: wrapping,
+        unchecked_proven: unchecked, poison_free: poison_free
+    };
+}
+
+/// Overflow-free is deliberately weaker than panic-free: division and shifts
+/// keep their zero/amount traps even in wrapping or unchecked-proven code.
+pub fn opt_arithmetic_overflow_free(s: &OptArithmeticSemantics) -> bool {
+    return s.wrapping || s.unchecked_proven || s.poison_free;
+}
+
+pub fn opt_arithmetic_binop(op: BinOp, function_wrapping: bool, unchecked: bool) -> OptArithmeticSemantics {
+    if binop_eq(op, BinOp::Eq) || binop_eq(op, BinOp::Neq)
+            || binop_eq(op, BinOp::Lt) || binop_eq(op, BinOp::LtEq)
+            || binop_eq(op, BinOp::Gt) || binop_eq(op, BinOp::GtEq)
+            || binop_eq(op, BinOp::BitAnd) || binop_eq(op, BinOp::BitOr)
+            || binop_eq(op, BinOp::BitXor) || binop_eq(op, BinOp::And)
+            || binop_eq(op, BinOp::Or) {
+        return opt_semantics(OptArithmeticMode::PoisonFree, false, false, false, true);
+    }
+    if binop_eq(op, BinOp::Add) || binop_eq(op, BinOp::Sub)
+            || binop_eq(op, BinOp::Mul) {
+        if function_wrapping {
+            return opt_semantics(OptArithmeticMode::Wrapping, false, true, false, false);
+        }
+        if unchecked {
+            return opt_semantics(OptArithmeticMode::UncheckedProven, false, false, true, false);
+        }
+        return opt_semantics(OptArithmeticMode::Checked, true, false, false, false);
+    }
+    // Division/remainder by zero and invalid shift amounts remain observable.
+    if binop_eq(op, BinOp::Div) || binop_eq(op, BinOp::Mod)
+            || binop_eq(op, BinOp::Shl) || binop_eq(op, BinOp::Shr) {
+        if function_wrapping {
+            return opt_semantics(OptArithmeticMode::Wrapping, true, true, false, false);
+        }
+        if unchecked {
+            return opt_semantics(OptArithmeticMode::UncheckedProven, true, false, true, false);
+        }
+        return opt_semantics(OptArithmeticMode::Checked, true, false, false, false);
+    }
+    return opt_semantics(OptArithmeticMode::Checked, true, false, false, false);
+}
+
+pub fn opt_arithmetic_unary(op: UnaryOp, function_wrapping: bool, unchecked: bool) -> OptArithmeticSemantics {
+    if unaryop_eq(op, UnaryOp::BitNot) || unaryop_eq(op, UnaryOp::Not) {
+        return opt_semantics(OptArithmeticMode::PoisonFree, false, false, false, true);
+    }
+    if unaryop_eq(op, UnaryOp::Neg) {
+        if function_wrapping {
+            return opt_semantics(OptArithmeticMode::Wrapping, false, true, false, false);
+        }
+        if unchecked {
+            return opt_semantics(OptArithmeticMode::UncheckedProven, false, false, true, false);
+        }
+    }
+    return opt_semantics(OptArithmeticMode::Checked, true, false, false, false);
+}

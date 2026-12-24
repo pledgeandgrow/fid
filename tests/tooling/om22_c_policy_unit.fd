@@ -1,0 +1,72 @@
+// OM22/OM25/OM149/OM187: real C pipeline policy and shared target costs.
+use core;
+use compiler::ir;
+use compiler::iropt;
+use compiler::opt_policy;
+
+fn contains(rows: &Vec<str>, name: str) -> bool {
+    var i: i64 = 0;
+    while i < rows.len() {
+        if rows.get(i) == name {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    if opt_c_pass_class("fold") != "safe" || opt_c_pass_class("made_up_future_pass") != "unknown"
+            || opt_c_pass_allowed("envtrim") || opt_c_pass_allowed("tailcall") {
+        println("FAIL C pass classification/fallback");
+        failures = failures + 1;
+    }
+    var m: IrModule = IrModule_new();
+    var f: IrFunction = IrFunction_new("main", IrType::I64);
+    var zero: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    var _r: i64 = IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(zero)));
+    IrModule_add_function(&mut m, f);
+    var rows: Vec<str> = iropt_pipeline_passes(&m, "c");
+    if !contains(&rows, "simplify") || !contains(&rows, "branchfold") || contains(&rows, "envtrim")
+            || contains(&rows, "tailcall") || contains(&rows, "licmcall") {
+        println("FAIL C pipeline does not enforce its safe semantic subset: simplify="
+            + bool_to_str(contains(&rows, "simplify")) + " branchfold="
+            + bool_to_str(contains(&rows, "branchfold")) + " envtrim="
+            + bool_to_str(contains(&rows, "envtrim")) + " tailcall="
+            + bool_to_str(contains(&rows, "tailcall")) + " licmcall="
+            + bool_to_str(contains(&rows, "licmcall")));
+        failures = failures + 1;
+    }
+    var native_rows: Vec<str> = iropt_pipeline_passes(&m, "native");
+    if !contains(&native_rows, "licmcall") {
+        println("FAIL native pipeline lost its explicitly enabled call motion");
+        failures = failures + 1;
+    }
+    var dense: Vec<i64> = Vec::new();
+    dense.push(10);
+    dense.push(11);
+    dense.push(12);
+    dense.push(13);
+    var sparse: Vec<i64> = Vec::new();
+    sparse.push(0);
+    sparse.push(100);
+    sparse.push(200);
+    sparse.push(300);
+    if !opt_switch_worthwhile(&dense, "c") || opt_switch_worthwhile(&sparse, "c") {
+        println("FAIL switch density policy");
+        failures = failures + 1;
+    }
+    var c: OptTargetPolicy = opt_target_policy("c");
+    var wasm: OptTargetPolicy = opt_target_policy("wasm");
+    var arm: OptTargetPolicy = opt_target_policy("aarch64");
+    if c.word_bytes != 8 || wasm.word_bytes != 4 || arm.word_bytes != 8
+            || wasm.inline_base >= c.inline_base {
+        println("FAIL target policy widths/costs");
+        failures = failures + 1;
+    }
+    if failures == 0 {
+        println("om22 C/target policy unit: PASS");
+    }
+    return failures;
+}

@@ -1,0 +1,69 @@
+// OM156: execute the ownership transfer matrix used by the IR verifier.
+use core;
+use compiler::ownership;
+
+fn state_tag(s: OwnState) -> i64 {
+    match s {
+        OwnState::Owned => { return 0; }
+        OwnState::Shared => { return 1; }
+        OwnState::Borrowed => { return 2; }
+        OwnState::Raw => { return 3; }
+        OwnState::Moved => { return 4; }
+        OwnState::Dropped => { return 5; }
+    }
+    return -1;
+}
+
+fn expect(state: OwnState, transition: OwnTransition, ok: bool, next: i64) -> bool {
+    var r: OwnTransitionResult = own_transition(state, transition);
+    return r.ok == ok && state_tag(r.next) == next;
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    if !expect(OwnState::Owned, OwnTransition::Copy, true, 0)
+            || !expect(OwnState::Shared, OwnTransition::Copy, true, 1)
+            || !expect(OwnState::Borrowed, OwnTransition::Copy, true, 2)
+            || !expect(OwnState::Moved, OwnTransition::Copy, false, 4)
+            || !expect(OwnState::Owned, OwnTransition::Share, true, 1)
+            || !expect(OwnState::Shared, OwnTransition::Share, true, 1)
+            || !expect(OwnState::Borrowed, OwnTransition::Share, false, 2)
+            || !expect(OwnState::Owned, OwnTransition::Lend, true, 0)
+            || !expect(OwnState::Dropped, OwnTransition::Lend, false, 5)
+            || !expect(OwnState::Raw, OwnTransition::Adopt, true, 0)
+            || !expect(OwnState::Moved, OwnTransition::Adopt, true, 0)
+            || !expect(OwnState::Borrowed, OwnTransition::Adopt, false, 2)
+            || !expect(OwnState::Owned, OwnTransition::Move, true, 4)
+            || !expect(OwnState::Shared, OwnTransition::Move, true, 4)
+            || !expect(OwnState::Borrowed, OwnTransition::Move, false, 2)
+            || !expect(OwnState::Owned, OwnTransition::Drop, true, 5)
+            || !expect(OwnState::Shared, OwnTransition::Drop, true, 5)
+            || !expect(OwnState::Borrowed, OwnTransition::Drop, false, 2)
+            || !expect(OwnState::Moved, OwnTransition::Drop, false, 4)
+            || !expect(OwnState::Dropped, OwnTransition::Drop, false, 5) {
+        println("FAIL ownership transition matrix");
+        failures = failures + 1;
+    }
+    match own_call_transition("Str_drop") {
+        OptOwnTransition::Some(t) => {
+            match t {
+                OwnTransition::Drop => {}
+                _ => { failures = failures + 1; }
+            }
+        }
+        OptOwnTransition::None => { failures = failures + 1; }
+    }
+    match own_call_transition("Vec_share") {
+        OptOwnTransition::Some(t2) => {
+            match t2 {
+                OwnTransition::Share => {}
+                _ => { failures = failures + 1; }
+            }
+        }
+        OptOwnTransition::None => { failures = failures + 1; }
+    }
+    if failures == 0 {
+        println("om156 ownership transition unit: PASS");
+    }
+    return failures;
+}

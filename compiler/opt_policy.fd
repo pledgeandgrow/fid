@@ -1,0 +1,169 @@
+// Target-independent optimization policy shared by C and native drivers.
+// Unknown C passes are denied by the pass manager; a new pass must be
+// classified deliberately instead of inheriting native assumptions (OM22).
+module compiler::opt_policy;
+use core;
+
+pub struct OptTargetPolicy {
+    pub name: str,
+    pub word_bytes: i64,
+    // OM129: all inline size/profile inputs live in this one target model.
+    pub inline_base: i64,
+    pub inline_multi: i64,
+    pub inline_once: i64,
+    pub inline_caller: i64,
+    pub inline_sites: i64,
+    pub inline_flat: i64,
+    pub inline_bonus: i64,
+    pub inline_growth_pct: i64,
+    pub inline_growth_min: i64,
+    pub inline_caller_slack: i64,
+    pub inline_cold: i64,
+    pub inline_hot_calls: i64,
+    pub inline_very_hot_calls: i64,
+    pub switch_min: i64,
+    pub switch_density: i64,
+}
+
+pub fn opt_target_policy(backend: str) -> OptTargetPolicy {
+    if backend == "c" {
+        return OptTargetPolicy {
+            name: "c", word_bytes: 8,
+            inline_base: 32, inline_multi: 40, inline_once: 200,
+            inline_caller: 2000, inline_sites: 32, inline_flat: 24,
+            inline_bonus: 8, inline_growth_pct: 25, inline_growth_min: 400,
+            inline_caller_slack: 200, inline_cold: 8,
+            inline_hot_calls: 1000, inline_very_hot_calls: 10000,
+            switch_min: 4, switch_density: 25
+        };
+    }
+    if backend == "wasm" {
+        return OptTargetPolicy {
+            name: "wasm", word_bytes: 4,
+            inline_base: 24, inline_multi: 32, inline_once: 160,
+            inline_caller: 1600, inline_sites: 24, inline_flat: 20,
+            inline_bonus: 6, inline_growth_pct: 20, inline_growth_min: 320,
+            inline_caller_slack: 160, inline_cold: 6,
+            inline_hot_calls: 1000, inline_very_hot_calls: 10000,
+            switch_min: 4, switch_density: 35
+        };
+    }
+    if backend == "aarch64" || backend == "riscv64" {
+        return OptTargetPolicy {
+            name: backend, word_bytes: 8,
+            inline_base: 32, inline_multi: 40, inline_once: 200,
+            inline_caller: 2000, inline_sites: 32, inline_flat: 24,
+            inline_bonus: 8, inline_growth_pct: 25, inline_growth_min: 400,
+            inline_caller_slack: 200, inline_cold: 8,
+            inline_hot_calls: 1000, inline_very_hot_calls: 10000,
+            switch_min: 4, switch_density: 18
+        };
+    }
+    return OptTargetPolicy {
+        name: "native", word_bytes: 8,
+        inline_base: 32, inline_multi: 40, inline_once: 200,
+        inline_caller: 2000, inline_sites: 32, inline_flat: 24,
+        inline_bonus: 8, inline_growth_pct: 25, inline_growth_min: 400,
+        inline_caller_slack: 200, inline_cold: 8,
+        inline_hot_calls: 1000, inline_very_hot_calls: 10000,
+        switch_min: 4, switch_density: 18
+    };
+}
+
+pub struct OptInlineDecision {
+    pub limit: i64,
+    pub reason: str,
+}
+
+/// OM129: the common size/coldness/profile decision used by both inliners.
+/// `nominal` already includes callsite shape (loop, once and constant-args);
+/// summary is positive for a previously inlined callee and negative for one
+/// previously rejected for size. Panic/ownership legality remains a separate
+/// precondition: profitability must never make an illegal copy legal.
+pub fn opt_inline_decision(backend: str, nominal: i64, summary: i64, profile_enabled: bool, calls: i64) -> OptInlineDecision {
+    var target: OptTargetPolicy = opt_target_policy(backend);
+    if summary > 0 {
+        return OptInlineDecision { limit: nominal, reason: "summary-inlined" };
+    }
+    if summary < 0 {
+        return OptInlineDecision { limit: target.inline_cold, reason: "summary-cold" };
+    }
+    if !profile_enabled {
+        return OptInlineDecision { limit: nominal, reason: "unprofiled" };
+    }
+    if calls <= 0 {
+        return OptInlineDecision { limit: target.inline_cold, reason: "profile-cold" };
+    }
+    if calls >= target.inline_very_hot_calls {
+        return OptInlineDecision { limit: 3 * nominal, reason: "profile-very-hot" };
+    }
+    if calls >= target.inline_hot_calls {
+        return OptInlineDecision { limit: 2 * nominal, reason: "profile-hot" };
+    }
+    return OptInlineDecision { limit: nominal, reason: "profile-warm" };
+}
+
+pub fn opt_inline_limit(backend: str, nominal: i64, summary: i64, profile_enabled: bool, calls: i64) -> i64 {
+    var decision: OptInlineDecision = opt_inline_decision(backend, nominal, summary, profile_enabled, calls);
+    return decision.limit;
+}
+
+pub fn opt_c_pass_class(name: str) -> str {
+    // C must retain the synthetic environment word at its uniform ABI.
+    if name == "envtrim" {
+        return "unsafe:c-abi-environment";
+    }
+    // This is a native branch/return peephole, not a C semantic pass.
+    if name == "tailcall" || name == "mirfold" || name == "peephole" {
+        return "unsafe:target-specific";
+    }
+    val safe: str = ",midreach,midend,irocache,fold,simplify,branchfold,branchfacts,sccp,promote,dse,dce,dalloca,tagcse,gvn,deadf,icf,inline,inline2,inlineclo,closuredevirt,hofspec,dynspec,fielddevirt,devirt,gconst,ipcp,spec,quietcall,guardcall,nowritecall,callfacts,lendref,paramrange,licm,iv,version,rotate,vsafecall,loops,sra,loadhoist,forward,storesink,matchfacts,unroll,linear,placefwd,vecdata,soleown,vecsroa,ssa,ssaexit,licmguard,joinfwd,cfgcanon,jumpthread,";
+    if str_contains(safe, "," + name + ",") {
+        return "safe";
+    }
+    return "unknown";
+}
+
+pub fn opt_c_pass_allowed(name: str) -> bool {
+    return opt_c_pass_class(name) == "safe";
+}
+
+/// Density in percent, using endpoints without allowing max-min to overflow.
+pub fn opt_switch_density(keys: &Vec<i64>) -> i64 {
+    if keys.len() == 0 {
+        return 0;
+    }
+    var lo: i64 = keys.get(0);
+    var hi: i64 = keys.get(0);
+    var i: i64 = 1;
+    while i < keys.len() {
+        if keys.get(i) < lo { lo = keys.get(i); }
+        if keys.get(i) > hi { hi = keys.get(i); }
+        i = i + 1;
+    }
+    // An enormous sparse span has zero useful table density. Avoid signed
+    // overflow in hi-lo; this conservative answer can only reject a table.
+    if lo < 0 && hi > 9223372036854775807 + lo {
+        return 0;
+    }
+    var span: i64 = hi - lo + 1;
+    if span <= 0 {
+        return 0;
+    }
+    var count: i64 = keys.len();
+    if count > span {
+        return 100;
+    }
+    if count > 9223372036854775807 / 100 {
+        return if count == span { 100 } else { 1 };
+    }
+    return (count * 100) / span;
+}
+
+pub fn opt_switch_worthwhile(keys: &Vec<i64>, backend: str) -> bool {
+    var target: OptTargetPolicy = opt_target_policy(backend);
+    if keys.len() < target.switch_min {
+        return false;
+    }
+    return opt_switch_density(keys) >= target.switch_density;
+}

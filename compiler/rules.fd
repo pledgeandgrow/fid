@@ -59,6 +59,7 @@ const RU_MOD: i64 = 16;
 const RS_RIGHT: i64 = 0;  // x op c
 const RS_LEFT: i64 = 1;  // c op x
 const RS_SAME: i64 = 2;  // x op x
+const RS_NESTED_RIGHT: i64 = 3;  // (x op c) op x, result x op c
 
 // Results
 const RR_OTHER: i64 = 0;  // the operand that is not the constant (x)
@@ -78,6 +79,7 @@ const RP_SHIFT_LT_64: i64 = 4;  // a shift's amount < the width (64)
 const RP_DIV_NONZERO: i64 = 8;  // the divisor is not zero
 const RP_BITNOT_WORD: i64 = 16;  // -1 complements the whole stored word
 const RP_UNSIGNED: i64 = 32;  // both operands unsigned (comparison identities)
+const RP_I8: i64 = 64;  // only the exhaustively proved i8 instantiation fires
 
 /// Whether rule `r` fires on operand type `ty` with its constant `c`:
 /// every declared precondition must hold. The caller has already matched
@@ -116,6 +118,11 @@ pub fn ru_precond_ok(r: RuRule, ty: IrType, other_ty: IrType) -> bool {
     }
     if (r.precond & RP_UNSIGNED) != 0 {
         if !ru_is_unsigned(ty) || !ru_is_unsigned(other_ty) {
+            return false;
+        }
+    }
+    if (r.precond & RP_I8) != 0 {
+        if !ir_type_eq(ty, IrType::I8) || !ir_type_eq(other_ty, IrType::I8) {
             return false;
         }
     }
@@ -198,6 +205,15 @@ pub fn ru_rules() -> Vec<RuRule> {
         RP_INT | RP_SAME_TY | RP_UNSIGNED));
     v.push(ru("unsigned 0 <= x = true", RU_LE, RS_LEFT, 0, RR_TRUE, 0,
         RP_INT | RP_SAME_TY | RP_UNSIGNED));
+    // OM215: observed after the installed optimizer in the non-inlined
+    // om215_mining_corpus.fd functions. The exhaustive-bv8 gate and generated
+    // Fides differential tests prove these i8 instances before enablement.
+    // Wider SMT obligations are emitted, but RP_I8 keeps them non-firing until
+    // those widths have solver and differential evidence too.
+    v.push(ru("(x & 3) & x = x & 3", RU_AND, RS_NESTED_RIGHT, 3, RR_OTHER, 0,
+        RP_INT | RP_SAME_TY | RP_I8));
+    v.push(ru("(x & 7) & x = x & 7", RU_AND, RS_NESTED_RIGHT, 7, RR_OTHER, 0,
+        RP_INT | RP_SAME_TY | RP_I8));
     ru_mutate_rules(&mut v);
     return v;
 }
@@ -443,6 +459,29 @@ fn ru_rewrite(f: &mut IrFunction, rules: &Vec<RuRule>) -> i64 {
                             }
                             if r.shape == RS_SAME && a == b {
                                 other = a;
+                            }
+                            if r.shape == RS_NESTED_RIGHT {
+                                // Reuse the already computed inner `x op c`.
+                                // The outer and inner operations are identical
+                                // and bitwise, so this removes no panic/effect.
+                                match IrFunction_get_inst(f, a) {
+                                    OptInst::Some(inner) => {
+                                        match inner {
+                                            Inst::BinOp(inner_op, inner_x, inner_c, _inner_ty) => {
+                                                if inner_x == b && ru_op(inner_op) == r.op {
+                                                    val ic: Vec<i64> = ru_const(f, inner_c);
+                                                    if ic.get(0) == 1 && ic.get(1) == r.c {
+                                                        other = a;
+                                                    }
+                                                }
+                                            }
+                                            _ => {
+                                            }
+                                        }
+                                    }
+                                    OptInst::None => {
+                                    }
+                                }
                             }
                         }
                         if other >= 0 {
@@ -1002,6 +1041,149 @@ pub fn rules_run(module: &mut IrModule) -> Vec<i64> {
     return out;
 }
 
+// --- OM215: mine residual expressions from optimized IR -------------------
+
+/// A stable spelling for expression mining (distinct from the display code:
+/// these tokens are consumed by tests/tooling/om215-mine-gate.py).
+fn ru_mine_op(op: BinOp) -> str {
+    if binop_eq(op, BinOp::Add) { return "+"; }
+    if binop_eq(op, BinOp::Sub) { return "-"; }
+    if binop_eq(op, BinOp::Mul) { return "*"; }
+    if binop_eq(op, BinOp::Div) { return "/"; }
+    if binop_eq(op, BinOp::Mod) { return "%"; }
+    if binop_eq(op, BinOp::BitAnd) { return "&"; }
+    if binop_eq(op, BinOp::BitOr) { return "|"; }
+    if binop_eq(op, BinOp::BitXor) { return "^"; }
+    if binop_eq(op, BinOp::Shl) { return "<<"; }
+    if binop_eq(op, BinOp::Shr) { return ">>"; }
+    if binop_eq(op, BinOp::Eq) { return "=="; }
+    if binop_eq(op, BinOp::Neq) { return "!="; }
+    if binop_eq(op, BinOp::Lt) { return "<"; }
+    if binop_eq(op, BinOp::LtEq) { return "<="; }
+    if binop_eq(op, BinOp::Gt) { return ">"; }
+    if binop_eq(op, BinOp::GtEq) { return ">="; }
+    return "";
+}
+
+fn ru_mine_leaf(leaves: &mut Vec<i64>, id: i64) -> str {
+    var at: i64 = 0;
+    while at < leaves.len() && leaves.get(at) != id {
+        at = at + 1;
+    }
+    if at == leaves.len() {
+        leaves.push(id);
+    }
+    return "v" + int_to_str(at);
+}
+
+/// The actual operand graph, with non-constant leaves canonically named v0,
+/// v1 ... by first occurrence so equal and distinct operands remain distinct.
+/// Depth bounds output and work; constants retain their values. Unlike
+/// dump-ir text, operands are read from Inst::BinOp itself.
+fn ru_mine_expr(f: &IrFunction, id: i64, depth: i64, leaves: &mut Vec<i64>) -> str {
+    if depth <= 0 {
+        return ru_mine_leaf(leaves, id);
+    }
+    match IrFunction_get_inst(f, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::ConstInt(v, _) => {
+                    return int_to_str(v);
+                }
+                Inst::BinOp(op, a, b, _) => {
+                    var name: str = ru_mine_op(op);
+                    if str_len(name) > 0 {
+                        var left: str = ru_mine_expr(f, a, depth - 1, leaves);
+                        var right: str = ru_mine_expr(f, b, depth - 1, leaves);
+                        return "(" + left + " " + name + " " + right + ")";
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return ru_mine_leaf(leaves, id);
+}
+
+fn ru_mine_seen(functions: str, name: str) -> bool {
+    return str_contains("," + functions + ",", "," + name + ",");
+}
+
+/// Deterministic residual-expression records after the normal mid-end, rules
+/// and e-graph have run. Every row is explicitly `unvalidated`: mining never
+/// appends to ru_rules and cannot enable a rewrite. The solver/differential
+/// gate consumes this TSV and only then writes a separate validated proposal.
+pub fn rules_mine(module: &IrModule, min_count: i64) -> Vec<str> {
+    var keys: Vec<str> = Vec::new();
+    var counts: Vec<i64> = Vec::new();
+    var functions: Vec<str> = Vec::new();
+    var fi: i64 = 0;
+    while fi < module.functions.len() {
+        var f: IrFunction = module.functions.get(fi).func;
+        var bi: i64 = 0;
+        while bi < f.blocks.len() {
+            var ids: Vec<i64> = f.blocks.get(bi).instructions;
+            var ii: i64 = 0;
+            while ii < ids.len() {
+                var id: i64 = ids.get(ii);
+                match peir_inst_of(&f, id) {
+                    Inst::BinOp(op, _, _, ty) => {
+                        if str_len(ru_mine_op(op)) > 0 && ru_is_int(ty) {
+                            var leaves: Vec<i64> = Vec::new();
+                            var expr: str = ru_mine_expr(&f, id, 4, &mut leaves);
+                            var key: str = expr + "\t" + ir_type_to_str(ty);
+                            var at: i64 = 0;
+                            while at < keys.len() && keys.get(at) != key {
+                                at = at + 1;
+                            }
+                            if at == keys.len() {
+                                keys.push(key);
+                                counts.push(1);
+                                functions.push(f.name);
+                            } else {
+                                counts.set(at, counts.get(at) + 1);
+                                if !ru_mine_seen(functions.get(at), f.name) {
+                                    functions.set(at, functions.get(at) + "," + f.name);
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                    }
+                }
+                ii = ii + 1;
+            }
+            bi = bi + 1;
+        }
+        fi = fi + 1;
+    }
+    var ordered: Vec<str> = Vec::new();
+    var ki: i64 = 0;
+    while ki < keys.len() {
+        if counts.get(ki) >= min_count {
+            ordered.push(keys.get(ki));
+        }
+        ki = ki + 1;
+    }
+    ordered.sort();
+    var out: Vec<str> = Vec::new();
+    var oi: i64 = 0;
+    while oi < ordered.len() {
+        var key2: str = ordered.get(oi);
+        var at2: i64 = 0;
+        while at2 < keys.len() && keys.get(at2) != key2 {
+            at2 = at2 + 1;
+        }
+        out.push(key2 + "\t" + int_to_str(counts.get(at2)) + "\t"
+            + functions.get(at2) + "\tunvalidated");
+        oi = oi + 1;
+    }
+    return out;
+}
+
 // --- `fid test-rules` ---------------------------------------------------
 
 fn ru_eval(op: i64, x: i64, y: i64, unsigned: bool) -> i64 {
@@ -1134,10 +1316,16 @@ pub fn rules_selftest() -> i64 {
                 lhs = ru_eval(r.op, x, r.c, (r.precond & RP_UNSIGNED) != 0);
             } else if r.shape == RS_LEFT {
                 lhs = ru_eval(r.op, r.c, x, (r.precond & RP_UNSIGNED) != 0);
+            } else if r.shape == RS_NESTED_RIGHT {
+                lhs = ru_eval(r.op, ru_eval(r.op, x, r.c, (r.precond & RP_UNSIGNED) != 0), x,
+                    (r.precond & RP_UNSIGNED) != 0);
             } else {
                 lhs = ru_eval(r.op, x, x, (r.precond & RP_UNSIGNED) != 0);
             }
             var rhs: i64 = x;
+            if r.shape == RS_NESTED_RIGHT {
+                rhs = ru_eval(r.op, x, r.c, (r.precond & RP_UNSIGNED) != 0);
+            }
             if r.res == RR_CONST {
                 rhs = r.rc;
             }
@@ -1277,10 +1465,16 @@ pub fn rules_smt(dir: str) -> i64 {
                 lhs = ru_smt_term(r.op, "x", c, (r.precond & RP_UNSIGNED) != 0);
             } else if r.shape == RS_LEFT {
                 lhs = ru_smt_term(r.op, c, "x", (r.precond & RP_UNSIGNED) != 0);
+            } else if r.shape == RS_NESTED_RIGHT {
+                lhs = ru_smt_term(r.op, ru_smt_term(r.op, "x", c, (r.precond & RP_UNSIGNED) != 0),
+                    "x", (r.precond & RP_UNSIGNED) != 0);
             } else {
                 lhs = ru_smt_term(r.op, "x", "x", (r.precond & RP_UNSIGNED) != 0);
             }
             var rhs: str = "x";
+            if r.shape == RS_NESTED_RIGHT {
+                rhs = ru_smt_term(r.op, "x", c, (r.precond & RP_UNSIGNED) != 0);
+            }
             if r.res == RR_CONST {
                 rhs = ru_smt_const(r.rc, w);
             }

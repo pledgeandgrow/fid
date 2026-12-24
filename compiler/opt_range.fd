@@ -1,0 +1,284 @@
+// Shared, conservative integer ranges for mid-end passes (OM143).
+//
+// A known range is an inclusive interval of mathematical values. Unknown is
+// the top element; joins may include gaps but never exclude a possible value.
+// Arithmetic that overflows the mathematical host representation or crosses
+// the fixed-width result boundary returns top instead of guessing wrap or
+// panic behavior. This makes the lattice usable by checked and wrapping code.
+module compiler::opt_range;
+use core;
+use compiler::ast;
+use compiler::ir;
+
+pub struct OptRange {
+    pub lo: i64,
+    pub hi: i64,
+    pub bits: i64,
+    pub signed: bool,
+    pub known: bool,
+}
+
+pub fn opt_range_unknown(t: IrType) -> OptRange {
+    var bits: i64 = ir_type_size(t) * 8;
+    var signed: bool = ir_type_is_signed(t);
+    var known: bool = ir_type_is_int(t) && (signed || bits < 64);
+    var lo: i64 = 0;
+    var hi: i64 = 0;
+    if known && signed {
+        hi = 9223372036854775807;
+        lo = 0 - hi - 1;
+        if bits < 64 {
+            hi = (1 << (bits - 1)) - 1;
+            lo = 0 - (1 << (bits - 1));
+        }
+    } else if known {
+        if bits == 63 {
+            hi = 9223372036854775807;
+        } else {
+            hi = (1 << bits) - 1;
+        }
+    }
+    return OptRange { lo: lo, hi: hi, bits: bits, signed: signed, known: known };
+}
+
+pub fn opt_range_const(v: i64, t: IrType) -> OptRange {
+    var r: OptRange = opt_range_unknown(t);
+    if !r.known || v < r.lo || v > r.hi {
+        r.known = false;
+        return r;
+    }
+    r.lo = v;
+    r.hi = v;
+    return r;
+}
+
+pub fn opt_range_same_kind(a: &OptRange, b: &OptRange) -> bool {
+    return a.known && b.known && a.bits == b.bits && a.signed == b.signed;
+}
+
+pub fn opt_range_join(a: OptRange, b: OptRange) -> OptRange {
+    if !opt_range_same_kind(&a, &b) {
+        var out: OptRange = a;
+        out.known = false;
+        return out;
+    }
+    var out: OptRange = a;
+    if b.lo < out.lo {
+        out.lo = b.lo;
+    }
+    if b.hi > out.hi {
+        out.hi = b.hi;
+    }
+    return out;
+}
+
+fn opt_range_add_exact(a: i64, b: i64) -> OptI64 {
+    if (b > 0 && a > 9223372036854775807 - b)
+            || (b < 0 && a < (0 - 9223372036854775807 - 1) - b) {
+        return OptI64::None;
+    }
+    return OptI64::Some(a + b);
+}
+
+fn opt_range_sub_exact(a: i64, b: i64) -> OptI64 {
+    if (b > 0 && a < (0 - 9223372036854775807 - 1) + b)
+            || (b < 0 && a > 9223372036854775807 + b) {
+        return OptI64::None;
+    }
+    return OptI64::Some(a - b);
+}
+
+pub fn opt_range_add(a: OptRange, b: OptRange, t: IrType) -> OptRange {
+    var out: OptRange = opt_range_unknown(t);
+    if !out.known || !opt_range_same_kind(&a, &b) || a.bits != out.bits || a.signed != out.signed {
+        return out;
+    }
+    var lo: OptI64 = opt_range_add_exact(a.lo, b.lo);
+    var hi: OptI64 = opt_range_add_exact(a.hi, b.hi);
+    match lo {
+        OptI64::Some(l) => {
+            match hi {
+                OptI64::Some(h) => {
+                    if l >= out.lo && h <= out.hi {
+                        out.lo = l;
+                        out.hi = h;
+                        return out;
+                    }
+                }
+                OptI64::None => {
+                }
+            }
+        }
+        OptI64::None => {
+        }
+    }
+    out.known = false;
+    return out;
+}
+
+pub fn opt_range_sub(a: OptRange, b: OptRange, t: IrType) -> OptRange {
+    var out: OptRange = opt_range_unknown(t);
+    if !out.known || !opt_range_same_kind(&a, &b) || a.bits != out.bits || a.signed != out.signed {
+        return out;
+    }
+    var lo: OptI64 = opt_range_sub_exact(a.lo, b.hi);
+    var hi: OptI64 = opt_range_sub_exact(a.hi, b.lo);
+    match lo {
+        OptI64::Some(l) => {
+            match hi {
+                OptI64::Some(h) => {
+                    if l >= out.lo && h <= out.hi {
+                        out.lo = l;
+                        out.hi = h;
+                        return out;
+                    }
+                }
+                OptI64::None => {
+                }
+            }
+        }
+        OptI64::None => {
+        }
+    }
+    out.known = false;
+    return out;
+}
+
+pub fn opt_range_nonnegative(r: OptRange) -> bool {
+    return r.known && r.lo >= 0;
+}
+
+fn opt_range_value_type(f: &IrFunction, id: i64) -> IrType {
+    var i: i64 = 0;
+    while i < f.params.len() {
+        if f.params.get(i).id == id {
+            return f.params.get(i).ty;
+        }
+        i = i + 1;
+    }
+    match IrFunction_get_inst(f, id) {
+        OptInst::Some(inst) => {
+            return inst_result_type(inst);
+        }
+        OptInst::None => {
+        }
+    }
+    return IrType::I64;
+}
+
+pub fn opt_value_range(f: &IrFunction, id: i64) -> OptRange {
+    return opt_value_range_depth(f, id, 8);
+}
+
+fn opt_value_range_depth(f: &IrFunction, id: i64, depth: i64) -> OptRange {
+    var result_ty: IrType = opt_range_value_type(f, id);
+    if depth <= 0 {
+        return opt_range_unknown(result_ty);
+    }
+    match IrFunction_get_inst(f, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::ConstInt(v, t) => {
+                    return opt_range_const(v, t);
+                }
+                Inst::IntTrunc(x, _, to) => {
+                    var source: OptRange = opt_value_range_depth(f, x, depth - 1);
+                    var dest: OptRange = opt_range_unknown(to);
+                    if source.known && dest.known && source.lo >= dest.lo && source.hi <= dest.hi {
+                        dest.lo = source.lo;
+                        dest.hi = source.hi;
+                        return dest;
+                    }
+                    return dest;
+                }
+                Inst::IntExtend(x, _, to) => {
+                    var source: OptRange = opt_value_range_depth(f, x, depth - 1);
+                    var dest: OptRange = opt_range_unknown(to);
+                    if source.known && dest.known && source.signed == dest.signed
+                            && source.lo >= dest.lo && source.hi <= dest.hi {
+                        dest.lo = source.lo;
+                        dest.hi = source.hi;
+                        return dest;
+                    }
+                    return dest;
+                }
+                Inst::BitCast(x, from, to) => {
+                    var source: OptRange = opt_value_range_depth(f, x, depth - 1);
+                    if ir_type_size(from) == ir_type_size(to)
+                            && ir_type_is_signed(from) == ir_type_is_signed(to) {
+                        return source;
+                    }
+                    return opt_range_unknown(to);
+                }
+                Inst::UnaryOp(op, x, t) => {
+                    if unaryop_eq(op, UnaryOp::Neg) {
+                        var source: OptRange = opt_value_range_depth(f, x, depth - 1);
+                        var zero: OptRange = opt_range_const(0, t);
+                        return opt_range_sub(zero, source, t);
+                    }
+                    return opt_range_unknown(t);
+                }
+                Inst::BinOp(op, a, b, t) => {
+                    var left: OptRange = opt_value_range_depth(f, a, depth - 1);
+                    var right: OptRange = opt_value_range_depth(f, b, depth - 1);
+                    if binop_eq(op, BinOp::Add) {
+                        return opt_range_add(left, right, t);
+                    }
+                    if binop_eq(op, BinOp::Sub) {
+                        return opt_range_sub(left, right, t);
+                    }
+                    if binop_eq(op, BinOp::BitAnd) && left.bits == right.bits
+                            && left.signed == right.signed
+                            && (opt_range_nonnegative(left) || opt_range_nonnegative(right)) {
+                        var bounded: OptRange = if opt_range_nonnegative(left) { left } else { right };
+                        var other: OptRange = if opt_range_nonnegative(left) { right } else { left };
+                        bounded.lo = 0;
+                        if opt_range_nonnegative(other) && other.hi < bounded.hi {
+                            bounded.hi = other.hi;
+                        }
+                        return bounded;
+                    }
+                    return opt_range_unknown(t);
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return opt_range_unknown(result_ty);
+}
+
+/// 1 when the comparison is always true, 0 when always false, -1 when unknown.
+pub fn opt_range_compare(op: BinOp, a: OptRange, b: OptRange) -> i64 {
+    if !opt_range_same_kind(&a, &b) {
+        return -1;
+    }
+    if binop_eq(op, BinOp::Eq) || binop_eq(op, BinOp::Neq) {
+        if a.hi < b.lo || b.hi < a.lo {
+            return if binop_eq(op, BinOp::Eq) { 0 } else { 1 };
+        }
+        if a.lo == a.hi && b.lo == b.hi && a.lo == b.lo {
+            return if binop_eq(op, BinOp::Eq) { 1 } else { 0 };
+        }
+        return -1;
+    }
+    if binop_eq(op, BinOp::Lt) {
+        if a.hi < b.lo { return 1; }
+        if a.lo >= b.hi { return 0; }
+    }
+    if binop_eq(op, BinOp::LtEq) {
+        if a.hi <= b.lo { return 1; }
+        if a.lo > b.hi { return 0; }
+    }
+    if binop_eq(op, BinOp::Gt) {
+        if a.lo > b.hi { return 1; }
+        if a.hi <= b.lo { return 0; }
+    }
+    if binop_eq(op, BinOp::GtEq) {
+        if a.lo >= b.hi { return 1; }
+        if a.hi < b.lo { return 0; }
+    }
+    return -1;
+}

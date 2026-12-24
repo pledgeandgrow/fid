@@ -1,0 +1,153 @@
+// OM158: last-use drops are ordered correctly and conservative cases stay put.
+// Run in separate processes with FID_DROP_EARLY=0 and FID_DROP_EARLY=1.
+use core;
+use compiler::lexer;
+use compiler::token;
+use compiler::ast;
+use compiler::parser;
+use compiler::ir;
+use compiler::lower;
+
+fn parse_program(body: str) -> Program {
+    val source: str = "fn marker() {}\n" + "fn view(s: str) -> &str { return &s; }\n"
+        + "fn probe() {\n" + body + "\n}\n";
+    var lex: Lexer = Lexer::new(source);
+    var tokens: Vec<Token> = lex.tokenize();
+    if lex.errors.len() != 0 {
+        p_panic("OM158 source did not lex");
+    }
+    var p: Parser = Parser::new(tokens);
+    match p.parse() {
+        ParseResultProgram::Ok(program) => {
+            return program;
+        }
+        ParseResultProgram::Err(error) => {
+            p_panic("OM158 source did not parse: " + error);
+        }
+    }
+}
+
+fn lower_probe(body: str) -> IrFunction {
+    var lowerer: Lowerer = Lowerer_new();
+    Lowerer_register_runtime(&mut lowerer);
+    var module: IrModule = Lowerer_lower_program(&mut lowerer, parse_program(body));
+    match IrModule_get_function(&module, "probe") {
+        OptIrFunction::Some(f) => {
+            return f;
+        }
+        OptIrFunction::None => {
+            p_panic("lowered OM158 probe is missing");
+        }
+    }
+}
+
+fn call_position(f: &IrFunction, name: str, prefix: bool, occurrence: i64) -> i64 {
+    var seen: i64 = 0;
+    var i: i64 = 0;
+    while i < f.insts.len() {
+        match f.insts.get(i).inst {
+            Inst::Call(callee, _, _, _) => {
+                if (prefix && str_starts_with(callee, name)) || (!prefix && callee == name) {
+                    if seen == occurrence {
+                        return i;
+                    }
+                    seen = seen + 1;
+                }
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn drop_count(f: &IrFunction) -> i64 {
+    var count: i64 = 0;
+    var i: i64 = 0;
+    while i < f.insts.len() {
+        match f.insts.get(i).inst {
+            Inst::Call(callee, _, _, _) => {
+                if callee == "Str_drop" {
+                    count = count + 1;
+                }
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    return count;
+}
+
+fn check_case(label: str, body: str, early: bool, enabled: bool, failures: &mut i64) {
+    var f: IrFunction = lower_probe(body);
+    var marker: i64 = call_position(&f, "marker", false, 0);
+    var drop: i64 = call_position(&f, "Str_drop", false, 0);
+    var expected_drops: i64 = 1;
+    if early && enabled {
+        expected_drops = 2;
+    }
+    if marker < 0 || drop < 0 || drop_count(&f) != expected_drops {
+        println("FAIL " + label + ": wrong owner-drop or marker count (marker=" + int_to_str(marker)
+            + ", drop=" + int_to_str(drop) + ", drops=" + int_to_str(drop_count(&f)) + ", expected="
+            + int_to_str(expected_drops) + ")");
+        *failures = *failures + 1;
+        return;
+    }
+    if early && enabled {
+        var scope_drop: i64 = call_position(&f, "Str_drop", false, 1);
+        if drop >= marker || scope_drop <= marker {
+            println("FAIL " + label + ": early drop or scope-exit fallback is misplaced");
+            *failures = *failures + 1;
+        }
+    } else if drop <= marker {
+        println("FAIL " + label + ": owner drop escaped its conservative scope-end position");
+        *failures = *failures + 1;
+    }
+}
+
+fn main() -> i64 {
+    var enabled: bool = false;
+    match env_var("FID_DROP_EARLY") {
+        Option::Some(value) => {
+            enabled = value == "1";
+        }
+        Option::None => {
+        }
+    }
+    var failures: i64 = 0;
+    if lw_drop_early_on() != enabled {
+        println("FAIL cached early-drop policy disagrees with FID_DROP_EARLY");
+        failures = failures + 1;
+    }
+    check_case("last use", "    var s: str = \"owned\" + \"!\"; println(s); marker();", true,
+        enabled, &mut failures);
+    check_case("no use", "    var s: str = \"owned\" + \"!\"; marker();", true, enabled,
+        &mut failures);
+    check_case("branch last use",
+        "    var s: str = \"owned\" + \"!\"; if true { println(s); } marker();", true, enabled,
+        &mut failures);
+    check_case("loop last use",
+        "    var s: str = \"owned\" + \"!\"; for i in 0..2 { println(s); } marker();", true,
+        enabled, &mut failures);
+    check_case("reference", "    var s: str = \"owned\" + \"!\"; val r = &s; println(r); marker();",
+        false, enabled, &mut failures);
+    check_case("slice", "    var s: str = \"owned\" + \"!\"; println(s[0..1]); marker();", false,
+        enabled, &mut failures);
+    check_case("view call", "    var s: str = \"owned\" + \"!\"; println(view(s)); marker();",
+        false, enabled, &mut failures);
+    check_case("unknown method", "    var s: str = \"owned\" + \"!\"; s.unknown_view(); marker();",
+        false, enabled, &mut failures);
+    check_case("deferred use",
+        "    var s: str = \"owned\" + \"!\"; defer { println(s); } marker();", false, enabled,
+        &mut failures);
+    if failures == 0 {
+        if enabled {
+            println("om158 early-drop IR unit (on): PASS");
+        } else {
+            println("om158 early-drop IR unit (off): PASS");
+        }
+    }
+    return failures;
+}

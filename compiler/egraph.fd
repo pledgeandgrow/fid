@@ -45,8 +45,10 @@
 // Switches: FID_NAT_OFF=egraph, FID_NAT_OFF=forward; FID_EGRAPH_OFF=<rule
 // family>,... turns single rule families off (RL3, eg_rules_off_mask);
 // FID_NAT_MUTATE=eg<family> breaks one on purpose (RL11, eg_mutate_mask);
-// FID_EGRAPH_MAX_NODES=<n>, FID_EGRAPH_MAX_WORK=<n> are the run's ceilings of
-// a function's e-graph (SP14, docs/proposals/0011).
+// FID_EGRAPH_MAX_NODES=<n>, FID_EGRAPH_MAX_WORK=<n> and
+// FID_EGRAPH_MAX_ROUNDS=<n> are the run's ceilings of a function's e-graph
+// (SP14 / OM216, docs/proposals/0011). Zero rounds disables saturation but
+// retains extraction of the seeded graph.
 
 module compiler::egraph;
 use core;
@@ -148,19 +150,21 @@ const EG_WORK_PER_SEED: i64 = 400;
 const EG_WORK_BASE: i64 = 20000;
 const EG_MAX_WORK: i64 = 4000000;
 
-// SP14 / proposal 0011: a run's ceilings of the e-graph, from the environment
-// (FID_EGRAPH_MAX_NODES / FID_EGRAPH_MAX_WORK, read once per run in
-// egraph_run and cached here): the EG_MAX_* constants of the unset case. They
-// are the hard caps of a function's graph and of its work; a smaller value
-// stops the pass earlier (the last round keeps the best node of each class as
-// before, so the output is still valid).
+// SP14 / OM216: run ceilings from the environment
+// (FID_EGRAPH_MAX_NODES / FID_EGRAPH_MAX_WORK / FID_EGRAPH_MAX_ROUNDS, read
+// once per run in egraph_run and cached here): the EG_MAX_* constants of the
+// unset case. They are hard caps; a smaller value stops the pass earlier (the
+// last round keeps the best node of each class as before, so output remains
+// valid). Unlike nodes/work, zero rounds is meaningful: it skips saturation.
 var g_eg_max_nodes: i64 = EG_MAX_NODES;
 var g_eg_max_work: i64 = EG_MAX_WORK;
+var g_eg_max_rounds: i64 = EG_MAX_ROUNDS;
 
 // SP14: what the last egraph_run did, for FID_EGRAPH_STATS=1 (stderr) and
 // egraph_stats(): functions given an e-graph, seed nodes, nodes at the end,
 // rounds, work, and the functions stopped by each limit (rounds, nodes,
-// work) before nothing more changed.
+// work) before nothing more changed. Extraction iterations and functions
+// whose cost fixpoint reached its cap are counted separately.
 var g_eg_st_fns: i64 = 0;
 var g_eg_st_seed: i64 = 0;
 var g_eg_st_nodes: i64 = 0;
@@ -169,6 +173,8 @@ var g_eg_st_work: i64 = 0;
 var g_eg_st_cap_rounds: i64 = 0;
 var g_eg_st_cap_nodes: i64 = 0;
 var g_eg_st_cap_work: i64 = 0;
+var g_eg_st_extract_iters: i64 = 0;
+var g_eg_st_cap_extract: i64 = 0;
 
 // ME7: the side-effect skeleton (eg_skeleton, opt-in FID_IROPT_ON=egskel):
 // on for this run; what it changed in the function eg_function last saw;
@@ -224,7 +230,9 @@ fn eg_room(g: &EGraph) -> bool {
 }
 
 /// SP14: the counters of the last egraph_run: [functions, seed nodes,
-/// final nodes, rounds, work, stopped by rounds, by nodes, by work].
+/// final nodes, rounds, work, stopped by rounds, by nodes, by work,
+/// extraction iterations, stopped by the extraction cap]. New counters are
+/// appended so existing consumers of the first eight entries keep their meaning.
 pub fn egraph_stats() -> Vec<i64> {
     var out: Vec<i64> = Vec::new();
     out.push(g_eg_st_fns);
@@ -235,6 +243,8 @@ pub fn egraph_stats() -> Vec<i64> {
     out.push(g_eg_st_cap_rounds);
     out.push(g_eg_st_cap_nodes);
     out.push(g_eg_st_cap_work);
+    out.push(g_eg_st_extract_iters);
+    out.push(g_eg_st_cap_extract);
     return out;
 }
 
@@ -1660,12 +1670,12 @@ fn eg_function(f: &mut IrFunction, module: &IrModule) -> i64 {
         return 0;
     }
     // SP14: the budgets follow the function's size; the rounds stop at the
-    // first of EG_MAX_ROUNDS, the node limit and the work limit
+    // first of g_eg_max_rounds, the node limit and the work limit
     eg_budget(&mut g);
     var seed: i64 = g.nodes.len();
     var round: i64 = 0;
     var more: bool = true;
-    while more && round < EG_MAX_ROUNDS && eg_room(&g) {
+    while more && round < g_eg_max_rounds && eg_room(&g) {
         more = eg_round(&mut g);
         round = round + 1;
     }
@@ -1676,7 +1686,7 @@ fn eg_function(f: &mut IrFunction, module: &IrModule) -> i64 {
     g_eg_st_work = g_eg_st_work + g.work;
     if more {
         // stopped while the last round still joined classes
-        if round >= EG_MAX_ROUNDS {
+        if round >= g_eg_max_rounds {
             g_eg_st_cap_rounds = g_eg_st_cap_rounds + 1;
         } else if g.nodes.len() >= g.node_limit {
             g_eg_st_cap_nodes = g_eg_st_cap_nodes + 1;
@@ -1690,7 +1700,13 @@ fn eg_function(f: &mut IrFunction, module: &IrModule) -> i64 {
         return 0;
     }
 
-    // Best node per class (cost fixpoint)
+    // Best node per class (cost fixpoint). Leaves cost 0, constants 1,
+    // unary/cast nodes 1 + their operand, multiplication 3 + operands,
+    // division/remainder 20 + operands, and other binary nodes 1 + operands.
+    // Only a strictly lower finite cost replaces the incumbent, so equal-cost
+    // ties keep the lowest node index from the deterministic insertion order.
+    // A capped pass still exports only fully costed nodes; it never invents a
+    // partial expression when the fixpoint runs out of fuel.
     var nc: i64 = g.parent.len();
     var best: Vec<i64> = Vec::new();
     var bcost: Vec<i64> = Vec::new();
@@ -1749,6 +1765,10 @@ fn eg_function(f: &mut IrFunction, module: &IrModule) -> i64 {
             }
             i = i + 1;
         }
+    }
+    g_eg_st_extract_iters = g_eg_st_extract_iters + iters;
+    if changed {
+        g_eg_st_cap_extract = g_eg_st_cap_extract + 1;
     }
     // The values of each class, in dominance order (parameters first)
     var members: Vec<Vec<i64>> = Vec::new();
@@ -3431,6 +3451,19 @@ pub fn egraph_run(module: &mut IrModule) -> Vec<i64> {
     if g_eg_max_work > EG_MAX_WORK {
         g_eg_max_work = EG_MAX_WORK;
     }
+    // OM216: zero is a useful, deterministic no-saturation mode. Negative
+    // values retain the default, and values above the compiled cap are clamped.
+    g_eg_max_rounds = EG_MAX_ROUNDS;
+    var eg_r: str = env_or_empty("FID_EGRAPH_MAX_ROUNDS");
+    if str_len(eg_r) > 0 {
+        g_eg_max_rounds = str_parse_int(eg_r);
+        if g_eg_max_rounds < 0 {
+            g_eg_max_rounds = EG_MAX_ROUNDS;
+        }
+    }
+    if g_eg_max_rounds > EG_MAX_ROUNDS {
+        g_eg_max_rounds = EG_MAX_ROUNDS;
+    }
     // SP14: this run's counters (egraph_stats, FID_EGRAPH_STATS)
     g_eg_st_fns = 0;
     g_eg_st_seed = 0;
@@ -3440,6 +3473,8 @@ pub fn egraph_run(module: &mut IrModule) -> Vec<i64> {
     g_eg_st_cap_rounds = 0;
     g_eg_st_cap_nodes = 0;
     g_eg_st_cap_work = 0;
+    g_eg_st_extract_iters = 0;
+    g_eg_st_cap_extract = 0;
     // CS1: the memo of what this pass did to a function of the same IR
     // (ir_ser.fd mec_*), keyed by the function's hash and the switches
     // above; the hash comes from the rules just before when they left it
@@ -3459,6 +3494,7 @@ pub fn egraph_run(module: &mut IrModule) -> Vec<i64> {
         cfg_h = mec_mix(cfg_h, mec_b(g_eg_skel));
         cfg_h = mec_mix(cfg_h, g_eg_max_nodes);
         cfg_h = mec_mix(cfg_h, g_eg_max_work);
+        cfg_h = mec_mix(cfg_h, g_eg_max_rounds);
         chain = mec_chain_len() == module.functions.len();
     }
     // SP3: only the functions main reaches (iropt.fd iro_mid_reach; every
@@ -3530,7 +3566,7 @@ pub fn egraph_run(module: &mut IrModule) -> Vec<i64> {
     // stopped it (counts only: the same on every run, RL13)
     var st: str = p_getenv("FID_EGRAPH_STATS");
     if (st as i64) != 0 && str_len(st) > 0 && st != "0" {
-        p_eprint_str("[egraph] functions " + int_to_str(g_eg_st_fns) + ", seed nodes " + int_to_str(g_eg_st_seed) + ", nodes " + int_to_str(g_eg_st_nodes) + ", rounds " + int_to_str(g_eg_st_rounds) + ", work " + int_to_str(g_eg_st_work) + ", stopped by rounds " + int_to_str(g_eg_st_cap_rounds) + ", by nodes " + int_to_str(g_eg_st_cap_nodes) + ", by work " + int_to_str(g_eg_st_cap_work) + ", rewritten " + int_to_str(ne) + ", forwarded " + int_to_str(nf) + "\n");
+        p_eprint_str("[egraph] functions " + int_to_str(g_eg_st_fns) + ", seed nodes " + int_to_str(g_eg_st_seed) + ", nodes " + int_to_str(g_eg_st_nodes) + ", rounds " + int_to_str(g_eg_st_rounds) + ", work " + int_to_str(g_eg_st_work) + ", stopped by rounds " + int_to_str(g_eg_st_cap_rounds) + ", by nodes " + int_to_str(g_eg_st_cap_nodes) + ", by work " + int_to_str(g_eg_st_cap_work) + ", extraction iterations " + int_to_str(g_eg_st_extract_iters) + ", stopped by extraction " + int_to_str(g_eg_st_cap_extract) + ", rewritten " + int_to_str(ne) + ", forwarded " + int_to_str(nf) + "\n");
         if g_eg_skel {
             p_eprint_str("[egskel] functions " + int_to_str(g_eg_st_sk_fns) + ", floated " + int_to_str(g_eg_st_sk_float) + ", originals placed " + int_to_str(g_eg_st_sk_reused) + ", new " + int_to_str(g_eg_st_sk_fresh) + ", dead " + int_to_str(g_eg_st_sk_dead) + ", undone " + int_to_str(g_eg_st_sk_undone) + "\n");
         }

@@ -94,8 +94,9 @@ or to work around it; every backend reads them (they act before lowering).
 | `FID_OWN_MOVE_OFF=1` | EV8: `x = f(x)` calls an owned variant of f that adopts the caller's owner (lower.fd `lw_own_variants`); off: the plain call, which copies the buffer the first time f changes it |
 | `FID_OWN_PAYLOAD=0` | an enum whose type parameter holds a plain struct (`Option<P>`, `Result<P, E>`, `Option<i128>`) owns the heap copy its payload word points at and frees it (lower.fd `lw_own_payload_on`, `Lowerer_rc_boxed_payload`); this switch turns that off, and the copy is then never freed. On by default since Dec 18: `verify-selfhost.sh` fails the same tests with it on and off (29/36, 32/36, 32/36 on the tree of that day), and the leak gate and a self-build pass with it on |
 | `FID_MATCH_TAG_ONCE=0` | each arm of a `match` on an enum reads the tag again, as before OM141 (lower.fd `lw_match_tag_once`); default: the tag is read once for the match, so the arms compare one value and the chain can become a switch |
-| `FID_DROP_EARLY=1` | a local that owns a str, a Vec or a map is dropped after the statement of its block that uses it last, not at the block's end (OM158; lower.fd section "drops after the last use", which lists where it applies: no `&`, cast, closure, slice, `unsafe`, `defer` or region on the name). Opt-in: checked on the leak gate and a self-build only; the suites have not run with it |
+| `FID_DROP_EARLY=1` | a local that owns a str, a Vec or a map is dropped after the statement of its block that uses it last, not at the block's end (OM158; lower.fd section "drops after the last use", which lists where it applies: no `&`, cast, closure, slice, `unsafe`, `defer` or region on the name). The same lowering now covers ordinary top-level function bodies and nested statement lists; a zeroed-slot scope-exit fallback remains for early exits. Opt-in: `tests/tooling/om158_early_drop_unit.fd` checks on/off IR for last use, no use, branches, loops and each exclusion. Peak-memory benchmarks, leak gates and full backend suites have not run with it |
 | `FID_TC_LOOSE=1` | CN43/CN46: type parameters, associated types and `dyn` of another trait are compatible with anything again, as before Nov 29 (typechecker.fd `tc_strict_generics`) |
+| `FID_INFER_TIES=0` | 0018 (steps 0-2): by default the borrow checker takes the parameters a result borrows from from the escape check's fixpoint summaries (escape.fd `esc_publish_ties`, read by borrowck.fd `bc_sig_ties_keyed`) instead of assuming every reference parameter; this restores the elided rule. A signature with declared lifetimes keeps its declared ties; a signature without a body (a trait method) and a compilation without the escape check keep the coarse rule either way. On by default since the Dec 23 gate: `scripts/infer-ties-diff.sh` showed 0 of 4643 tests differing between the two rules |
 | `FID_UNSAFE_COMPILER=0` | CN55: the compiler's own modules (`compiler::*`) are exempt from the `unsafe` rule again, as before Dec 1 (typechecker.fd `tc_unsafe_compiler_mode`). `FID_UNSAFE_COMPILER=2` is the other way: in those modules an i64 no longer becomes a str without a cast either (the compiler's old "a str is a word" conversion), to count the sites that do it |
 
 ## Mid-end passes, on by default: `FID_IROPT_OFF`
@@ -159,6 +160,7 @@ lendref (since Nov 17). `FID_IROPT_OFF=<name>` still turns one off when
 | `FID_IROPT_ON=switch` | a chain of `x == k` tests lowered to a balanced tree (ME28) |
 | `FID_IROPT_ON=loadhoist` | loads moved out of loops that cannot change them (LF5). On by default since Nov 16 (`IME_DEFAULT_ON`): `FID_IROPT_OFF=loadhoist` |
 | `FID_IROPT_ON=forward` | store-to-load forwarding and repeated loads removed (LF6). On by default since Nov 16 (`IME_DEFAULT_ON`): `FID_IROPT_OFF=forward` |
+| `FID_IROPT_ON=storesink` | OM137: nonescaping scalar stores sink within their block toward the first read, without crossing slot accesses, calls, trapping/debug/region or CFG boundaries (`compiler/opt_motion.fd`; `ime_store_sink_pass`) |
 | `FID_IROPT_ON=matchfacts` | in a match arm, the scrutinee's tag is a constant (LF23). On by default since Nov 16 (`IME_DEFAULT_ON`): `FID_IROPT_OFF=matchfacts` |
 | `FID_IROPT_ON=ssa` | the SSA round trip (`compiler/ssa.fd`, ME3/ME15): locals become values with phis, dead phis and stores go, phis go back to slots before any backend reads the IR. On by default since Nov 16 (iropt_me.fd `IME_DEFAULT_ON`): `FID_IROPT_OFF=ssa` turns it off |
 | `FID_IROPT_ON=ssaexit` | with `ssa`: after a counted loop with constant bounds, its variable is a constant (ME23 exit values). On by default since Nov 16 (`IME_DEFAULT_ON`): `FID_IROPT_OFF=ssaexit` turns it off |
@@ -169,12 +171,12 @@ lendref (since Nov 17). `FID_IROPT_OFF=<name>` still turns one off when
 | `FID_IROPT_ON=placefwd` | forwarding (LF6) of a second read of the same element (`ime_same_elem`: another GetElemPtr of the same data and index). On by default since Nov 17 (`IME_DEFAULT_ON`): `FID_IROPT_OFF=placefwd` |
 | `FID_IROPT_ON=promote` | the old promotion of locals to values in every function, also where `ssa` runs (ME3: retired there, `iro_promote_here`; with `FID_IROPT_OFF=ssa` it runs everywhere anyway) |
 | `FID_IROPT_ON=rotate` | loop rotation on the IR (ME23, `ime_rotate`), last on each function |
-| `FID_IROPT_ON=soleown` | `vec_own` on a Vec nothing shares removed (LF16, `iro_vec_locals`), before inlining |
+| `FID_IROPT_ON=soleown` | `vec_own` on a Vec nothing shares removed (LF16, `iro_vec_locals`), before inlining. On by default (`IME_DEFAULT_ON`): `FID_IROPT_OFF=soleown` |
 | `FID_IROPT_ON=vecalias` | the alias rules of an owned Vec's elements (LF3: elements of two owners never overlap; a call writes a home slot's elements only when given something derived from it); `FID_IROPT_STATS` prints `iropt: vecalias N`; tests/tooling/vecalias-check.sh. On by default since Nov 17 (`IME_DEFAULT_ON`): `FID_IROPT_OFF=vecalias` |
-| `FID_IROPT_ON=vecdata` | the data pointer of a `Vec<i64>` a loop only reads moved out of the loop, its proven-in-bounds element reads become loads from it (OP9), then forwarding again (OP26) |
+| `FID_IROPT_ON=vecdata` | the data pointer and runtime element code of a `Vec<i64>` a loop only reads moved out of the loop; proven-in-bounds reads become `vec_ld` calls, preserving byte/word width and signedness (OP9), then forwarding again (OP26) |
 | `FID_IROPT_ON=vecloop` | counted `Vec<f64>` elementwise loops and eligible reductions replaced by packed `p_simd_*` calls, with a scalar remainder (OP26, `ime_vec_loop_try`). On by default (`IME_DEFAULT_ON`): `FID_IROPT_OFF=vecloop` |
 | `FID_IROPT_ON=slp` | groups of 2-4 independent same-operation f64 expressions packed into `p_simd_*` calls, then extracted back to their scalar uses (`ime_slp`). On by default (`IME_DEFAULT_ON`): `FID_IROPT_OFF=slp` |
-| `FID_IROPT_ON=vecsroa` | a small local Vec of words becomes stack slots (LF14, `iro_vec_locals`), before inlining |
+| `FID_IROPT_ON=vecsroa` | a small local Vec of words becomes stack slots (LF14, `iro_vec_locals`), before inlining. On by default (`IME_DEFAULT_ON`): `FID_IROPT_OFF=vecsroa` |
 | `FID_IROPT_ON=version` | loops versioned: a copy without the checks a counted loop proves, the original kept for the other case (ME25). On by default since Nov 17 (`IME_DEFAULT_ON`): `FID_IROPT_OFF=version` |
 
 ## Backend passes and rule groups: `FID_NAT_OFF`
@@ -481,6 +483,7 @@ Other run-time switches:
 
 | `FID_EGRAPH_MAX_NODES=<n>` | SP14 / proposal 0011: the ceiling of nodes a function's e-graph may make, over the `EG_MAX_NODES` constant (the default; an unset, unparsable or non-positive value keeps the constant, one above it keeps the constant). A run's ceiling, read once per run by `compiler/egraph.fd`, and mixed into the mid-end memo's key (CS1) because it changes what the e-graph rewrites |
 | `FID_EGRAPH_MAX_WORK=<n>` | SP14 / proposal 0011: the ceiling of work units a function's e-graph may spend, over the `EG_MAX_WORK` constant (the default; same default rule). A round stops at the first of the ceilings, as at the round limit |
+| `FID_EGRAPH_MAX_ROUNDS=<n>` | OM216: the ceiling of saturation rounds per function, over `EG_MAX_ROUNDS` (8). Zero skips saturation but still extracts the seeded graph; a negative value keeps the default and one above 8 is clamped. Read once per run and mixed into the mid-end memo key |
 
 ## Checks, not optimizations
 
@@ -492,6 +495,7 @@ Other run-time switches:
 | `FID_VERIFY_INJECT=<pass>` | FC24 test hook, read only under `FID_VERIFY=each` (iropt.fd `iro_inject_bad`): the first function the per-function pass `<pass>` leaves gets a bad rewrite, so the verifier must stop the build naming `<pass>` (tests/tooling/fc24-verify-inject-check.sh). Never set in a real build |
 | `FID_IROPT_STATS=order` | OM121 (Dec 4): the iropt statistics list the passes in the order they first ran, with how many times each ran (iropt.fd `iro_stats_order`) |
 | `FID_ITASK_QUIET=1` | FC74 (Dec 4): no note on stderr when the interpreter runs tasks eagerly (interp.fd `itask_eager_warn`) |
+| `FID_LOCKCHECK=off` | FC48 (Dec 24): skip the typed-AST lock-order analysis. This is now the only active analysis; `full` no longer forces a second IR pass, and the compatibility `c_lockcheck_errors` entry point returns no duplicate diagnostics |
 | `FID_C_DEF_DROP=<names>` | OM119 (Dec 4), a test hook: leaves those functions' definitions out of the C so the drift check (`cg_om119_check`) fires with `#error` |
 | `--fid-opt off\|fast\|size\|aggressive` | OM82 (Dec 4): the Fides optimization level of `ccompile`/`dump-c`; `off` keeps every function in the C (as `FID_C_PRUNE=0`) |
 | `FID_PE_RULES=1` | FC114 (Dec 4): the rewrite rules and the e-graph also run on the default Windows `emit` (pe_ir), after iropt. Off by default; part of the build key |
