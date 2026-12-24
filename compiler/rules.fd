@@ -3,10 +3,11 @@
 //
 // A rule matches an integer binary operation with a constant operand, or
 // with the same value on both sides, and gives the operation's result: the
-// other operand, a constant, or a boolean. Every rule here is exact under
-// the language's checked arithmetic: its left side never overflows, so
-// replacing it cannot remove or add a panic. A value replaced by another
-// becomes `BitCast(other, t, t)`, a move, so no use needs renaming.
+// other operand, a constant, a boolean, or its bitwise complement. Every
+// rule here is exact under the language's checked arithmetic: its left side
+// never overflows, so replacing it cannot remove or add a panic. A value
+// replaced by another operand becomes `BitCast(other, t, t)`, a move, so no
+// use needs renaming; a complement becomes unary `BitNot`.
 // `fid test-rules` checks each rule on edge and random values.
 //
 // Pure calls: two calls of the same program function with the same
@@ -63,6 +64,7 @@ const RR_OTHER: i64 = 0;  // the operand that is not the constant (x)
 const RR_CONST: i64 = 1;  // the integer constant `rc`
 const RR_TRUE: i64 = 2;
 const RR_FALSE: i64 = 3;
+const RR_BITNOT: i64 = 4;  // bitwise complement of the non-constant operand
 // TG2: what a rule needs of its operands beyond the shape match, as bit
 // flags checked before the rule fires. A rule with a precondition it does
 // not declare (or declares and the caller does not check) is a bug the
@@ -73,6 +75,7 @@ const RP_INT: i64 = 1;  // both operands integer (ru_is_int)
 const RP_SAME_TY: i64 = 2;  // both operands the same type
 const RP_SHIFT_LT_64: i64 = 4;  // a shift's amount < the width (64)
 const RP_DIV_NONZERO: i64 = 8;  // the divisor is not zero
+const RP_BITNOT_WORD: i64 = 16;  // -1 complements the whole stored word
 
 /// Whether rule `r` fires on operand type `ty` with its constant `c`:
 /// every declared precondition must hold. The caller has already matched
@@ -95,6 +98,17 @@ pub fn ru_precond_ok(r: RuRule, ty: IrType, other_ty: IrType) -> bool {
     }
     if (r.precond & RP_DIV_NONZERO) != 0 {
         if r.c == 0 {
+            return false;
+        }
+    }
+    if (r.precond & RP_BITNOT_WORD) != 0 {
+        // IR integers live in an i64 word. For a narrow unsigned type the
+        // all-ones mask of that type is positive (255, 65535, 4294967295):
+        // XOR with it changes only the low bits, unlike UnaryOp::BitNot.
+        // Signed narrow values and both 64-bit types do use the full word.
+        if !ir_type_eq(ty, IrType::I8) && !ir_type_eq(ty, IrType::I16)
+                && !ir_type_eq(ty, IrType::I32) && !ir_type_eq(ty, IrType::I64)
+                && !ir_type_eq(ty, IrType::U64) {
             return false;
         }
     }
@@ -139,14 +153,21 @@ pub fn ru_rules() -> Vec<RuRule> {
     v.push(ru("x ^ 0 = x", RU_XOR, RS_RIGHT, 0, RR_OTHER, 0, RP_INT | RP_SAME_TY));
     v.push(ru("0 ^ x = x", RU_XOR, RS_LEFT, 0, RR_OTHER, 0, RP_INT | RP_SAME_TY));
     v.push(ru("x ^ x = 0", RU_XOR, RS_SAME, 0, RR_CONST, 0, RP_INT | RP_SAME_TY));
-    v.push(ru("x << 0 = x", RU_SHL, RS_RIGHT, 0, RR_OTHER, 0, RP_INT | RP_SAME_TY | RP_SHIFT_LT_64));
-    v.push(ru("x >> 0 = x", RU_SHR, RS_RIGHT, 0, RR_OTHER, 0, RP_INT | RP_SAME_TY | RP_SHIFT_LT_64));
+    v.push(ru("x << 0 = x", RU_SHL, RS_RIGHT, 0, RR_OTHER, 0,
+        RP_INT | RP_SAME_TY | RP_SHIFT_LT_64));
+    v.push(ru("x >> 0 = x", RU_SHR, RS_RIGHT, 0, RR_OTHER, 0,
+        RP_INT | RP_SAME_TY | RP_SHIFT_LT_64));
     v.push(ru("x == x", RU_EQ, RS_SAME, 0, RR_TRUE, 0, RP_INT | RP_SAME_TY));
     v.push(ru("x != x", RU_NE, RS_SAME, 0, RR_FALSE, 0, RP_INT | RP_SAME_TY));
     v.push(ru("x < x", RU_LT, RS_SAME, 0, RR_FALSE, 0, RP_INT | RP_SAME_TY));
     v.push(ru("x <= x", RU_LE, RS_SAME, 0, RR_TRUE, 0, RP_INT | RP_SAME_TY));
     v.push(ru("x > x", RU_GT, RS_SAME, 0, RR_FALSE, 0, RP_INT | RP_SAME_TY));
     v.push(ru("x >= x", RU_GE, RS_SAME, 0, RR_TRUE, 0, RP_INT | RP_SAME_TY));
+    // Append-only: existing indexes are FID_RULES_OFF's stable spelling.
+    v.push(ru("x ^ -1 = ~x", RU_XOR, RS_RIGHT, 0 - 1, RR_BITNOT, 0,
+        RP_INT | RP_SAME_TY | RP_BITNOT_WORD));
+    v.push(ru("-1 ^ x = ~x", RU_XOR, RS_LEFT, 0 - 1, RR_BITNOT, 0,
+        RP_INT | RP_SAME_TY | RP_BITNOT_WORD));
     ru_mutate_rules(&mut v);
     return v;
 }
@@ -196,6 +217,8 @@ fn ru_mutated(v: &Vec<RuRule>, at: i64, shift: bool) -> RuRule {
         res = RR_OTHER;
     } else if r.res == RR_TRUE {
         res = RR_FALSE;
+    } else if r.res == RR_BITNOT {
+        res = RR_OTHER;
     } else {
         res = RR_TRUE;
     }
@@ -296,11 +319,14 @@ fn ru_op(op: BinOp) -> i64 {
 }
 
 fn ru_is_int(t: IrType) -> bool {
-    return ir_type_eq(t, IrType::I64) || ir_type_eq(t, IrType::U64) || ir_type_eq(t, IrType::I32) || ir_type_eq(t, IrType::U32) || ir_type_eq(t, IrType::I16) || ir_type_eq(t, IrType::U16) || ir_type_eq(t, IrType::I8) || ir_type_eq(t, IrType::U8);
+    return ir_type_eq(t, IrType::I64) || ir_type_eq(t, IrType::U64) || ir_type_eq(t, IrType::I32)
+        || ir_type_eq(t, IrType::U32) || ir_type_eq(t, IrType::I16) || ir_type_eq(t, IrType::U16)
+        || ir_type_eq(t, IrType::I8) || ir_type_eq(t, IrType::U8);
 }
 
 fn ru_is_scalar(t: IrType) -> bool {
-    return ru_is_int(t) || ir_type_eq(t, IrType::Bool) || ir_type_eq(t, IrType::F64) || ir_type_eq(t, IrType::F32);
+    return ru_is_int(t) || ir_type_eq(t, IrType::Bool) || ir_type_eq(t, IrType::F64)
+        || ir_type_eq(t, IrType::F32);
 }
 
 fn ru_meta_ty(f: &IrFunction, id: i64) -> IrType {
@@ -365,7 +391,8 @@ fn ru_rewrite(f: &mut IrFunction, rules: &Vec<RuRule>) -> i64 {
                     while ri < rules.len() && !done {
                         var r: RuRule = rules.get(ri);
                         var other: i64 = 0 - 1;
-                        if r.op == code && ru_precond_ok(r, aty, ru_meta_ty(f, if r.shape == RS_RIGHT {
+                        if r.op == code && ru_precond_ok(r, aty,
+                                ru_meta_ty(f, if r.shape == RS_RIGHT {
                             a
                         } else {
                             b
@@ -390,6 +417,12 @@ fn ru_rewrite(f: &mut IrFunction, rules: &Vec<RuRule>) -> i64 {
                             } else if r.res == RR_CONST {
                                 ru_set_inst(f, ve.id, Inst::ConstInt(r.rc, ty));
                                 done = true;
+                            } else if r.res == RR_BITNOT {
+                                if ir_type_eq(ru_meta_ty(f, other), ty) {
+                                    ru_set_inst(f, ve.id,
+                                        Inst::UnaryOp(UnaryOp::BitNot, other, ty));
+                                    done = true;
+                                }
                             } else {
                                 ru_set_inst(f, ve.id, Inst::ConstBool(r.res == RR_TRUE));
                                 done = true;
@@ -426,12 +459,14 @@ fn ru_rewrite(f: &mut IrFunction, rules: &Vec<RuRule>) -> i64 {
 /// Runtime and backend functions are never merged: the native backends
 /// give some of them meanings the IR does not show.
 fn ru_runtime_name(name: str) -> bool {
-    return str_starts_with(name, "p_") || str_starts_with(name, "pe_") || str_starts_with(name, "pert_") || str_starts_with(name, "nat_");
+    return str_starts_with(name, "p_") || str_starts_with(name, "pe_")
+        || str_starts_with(name, "pert_") || str_starts_with(name, "nat_");
 }
 
 /// A call whose second occurrence may reuse the first's result: the callee
 /// has no effects at all, transitively.
-fn ru_pure_call(module: &IrModule, masks: &Vec<i64>, name: str, effects: &EffectSet, ret: IrType) -> bool {
+fn ru_pure_call(module: &IrModule, masks: &Vec<i64>, name: str, effects: &EffectSet,
+        ret: IrType) -> bool {
     if !ru_is_scalar(ret) {
         return false;
     }
@@ -445,7 +480,8 @@ fn ru_pure_call(module: &IrModule, masks: &Vec<i64>, name: str, effects: &Effect
 
 /// A call that only reads (WP10): its second occurrence may reuse the
 /// first's result when no write lies on any path between them.
-fn ru_read_call(module: &IrModule, masks: &Vec<i64>, name: str, effects: &EffectSet, ret: IrType) -> bool {
+fn ru_read_call(module: &IrModule, masks: &Vec<i64>, name: str, effects: &EffectSet,
+        ret: IrType) -> bool {
     if !ru_is_scalar(ret) {
         return false;
     }
@@ -459,7 +495,8 @@ fn ru_read_call(module: &IrModule, masks: &Vec<i64>, name: str, effects: &Effect
 /// A store to a local whose address goes nowhere cannot (the callee cannot
 /// reach it), nor can a stack slot or a call that writes nothing; a call
 /// through a pointer or a `dyn` call may do anything.
-fn ru_inst_writes(module: &IrModule, masks: &Vec<i64>, f: &IrFunction, esc: &Vec<i64>, inst: Inst) -> bool {
+fn ru_inst_writes(module: &IrModule, masks: &Vec<i64>, f: &IrFunction, esc: &Vec<i64>,
+        inst: Inst) -> bool {
     match inst {
         Inst::Store(p, _v, _t) => {
             return !iro_local_addr(f, esc, p);
@@ -485,7 +522,8 @@ fn ru_inst_writes(module: &IrModule, masks: &Vec<i64>, f: &IrFunction, esc: &Vec
 
 /// Does any instruction at positions lo..hi-1 of block `bi` write what a
 /// read-only call could read (ru_inst_writes)?
-fn ru_block_barrier(module: &IrModule, masks: &Vec<i64>, f: &IrFunction, esc: &Vec<i64>, bi: i64, lo: i64, hi: i64) -> bool {
+fn ru_block_barrier(module: &IrModule, masks: &Vec<i64>, f: &IrFunction, esc: &Vec<i64>, bi: i64,
+        lo: i64, hi: i64) -> bool {
     var blk: BasicBlock = f.blocks.get(bi);
     var k: i64 = lo;
     while k < hi && k < blk.instructions.len() {
@@ -511,7 +549,8 @@ fn ru_block_barrier(module: &IrModule, masks: &Vec<i64>, f: &IrFunction, esc: &V
 /// back to it (a loop around `bi` that `pb` is outside of, or that `pb`
 /// heads): then `bi`'s part after the call lies on it too (WP10 missed that
 /// write on any loop longer than one block).
-fn ru_read_reuse(module: &IrModule, masks: &Vec<i64>, f: &IrFunction, cfg: &IroCfg, esc: &Vec<i64>, pb: i64, pk: i64, bi: i64, bk: i64) -> bool {
+fn ru_read_reuse(module: &IrModule, masks: &Vec<i64>, f: &IrFunction, cfg: &IroCfg, esc: &Vec<i64>,
+        pb: i64, pk: i64, bi: i64, bk: i64) -> bool {
     if pb != bi && !iro_dominates(cfg, pb, bi) {
         return false;
     }
@@ -658,7 +697,8 @@ fn ru_pure_cse(module: &IrModule, masks: &Vec<i64>, f: &mut IrFunction) -> i64 {
                                     nv.push(id);
                                     seen_v.set(kvi, nv);
                                 }
-                            } else if g_ru_readcse && ru_read_call(module, masks, name, &effects, ret) {
+                            } else if g_ru_readcse && ru_read_call(module, masks, name, &effects,
+                                    ret) {
                                 var key2: str = name;
                                 var ai2: i64 = 0;
                                 while ai2 < args.len() {
@@ -672,7 +712,8 @@ fn ru_pure_cse(module: &IrModule, masks: &Vec<i64>, f: &mut IrFunction) -> i64 {
                                     var t: i64 = sites2.len();
                                     while t >= 3 && hit2 < 0 {
                                         t = t - 3;
-                                        if ru_read_reuse(module, masks, f, &cfg, &esc, sites2.get(t), sites2.get(t + 1), bi, k) {
+                                        if ru_read_reuse(module, masks, f, &cfg, &esc,
+                                                sites2.get(t), sites2.get(t + 1), bi, k) {
                                             hit2 = sites2.get(t + 2);
                                         }
                                     }
@@ -730,7 +771,8 @@ fn ru_on(name: str) -> bool {
 
 /// The rules and the call merging on one function: [operations rewritten,
 /// calls merged].
-fn ru_one(module: &IrModule, masks: &Vec<i64>, rules: &Vec<RuRule>, f: &mut IrFunction, on_rules: bool, on_cse: bool) -> Vec<i64> {
+fn ru_one(module: &IrModule, masks: &Vec<i64>, rules: &Vec<RuRule>, f: &mut IrFunction,
+        on_rules: bool, on_cse: bool) -> Vec<i64> {
     var a: i64 = 0;
     var b: i64 = 0;
     if on_rules {
@@ -825,7 +867,8 @@ pub fn rules_run(module: &mut IrModule) -> Vec<i64> {
     if on_cse {
         masks = iro_effect_masks_in(module, reach);
     }
-    g_ru_readcse = on_cse && ru_on("readcse") && !iro_named_off(p_getenv("FID_IROPT_OFF"), "readcse");
+    g_ru_readcse = on_cse && ru_on("readcse")
+        && !iro_named_off(p_getenv("FID_IROPT_OFF"), "readcse");
     // CS1: the memo of what this pass did to a function of the same IR
     // (ir_ser.fd mec_*): keyed by the function's hash, the switches above
     // and the masks of what it calls; FID_RULE_STATS counts every rewrite,
@@ -836,7 +879,8 @@ pub fn rules_run(module: &mut IrModule) -> Vec<i64> {
     var cfg_h: i64 = 0;
     if memo {
         mec_pass_begin();
-        cfg_h = mec_mix(mec_mix(mec_mix(MEC_RULES, mec_b(on_rules)), mec_b(on_cse)), mec_b(g_ru_readcse));
+        cfg_h = mec_mix(mec_mix(mec_mix(MEC_RULES, mec_b(on_rules)), mec_b(on_cse)),
+            mec_b(g_ru_readcse));
         cfg_h = mec_mix(cfg_h, hash_source(env_or_empty("FID_NAT_MUTATE")));
         // RL3: the memo is on disk; an entry made with every rule on must
         // not be replayed with some turned off
@@ -882,7 +926,8 @@ pub fn rules_run(module: &mut IrModule) -> Vec<i64> {
                 mec_log_end();
                 changed = cs.get(0) + cs.get(1);
                 n_calls = n_calls + cs.get(1);
-                var post_h: i64 = mec_note(key, pre, pre_h, f, changed > 0, cs.get(0), cs.get(1), g_ru_readcse_n - rd0);
+                var post_h: i64 = mec_note(key, pre, pre_h, f, changed > 0, cs.get(0), cs.get(1),
+                    g_ru_readcse_n - rd0);
                 mec_chain_push(f.name, f.insts.len(), post_h);
             }
         } else {
@@ -1037,6 +1082,9 @@ pub fn rules_selftest() -> i64 {
             if r.res == RR_FALSE {
                 rhs = 0;
             }
+            if r.res == RR_BITNOT {
+                rhs = x ^ (0 - 1);
+            }
             if lhs != rhs {
                 bad = bad + 1;
             }
@@ -1162,7 +1210,12 @@ pub fn rules_smt(dir: str) -> i64 {
             if r.res == RR_FALSE {
                 rhs = "false";
             }
-            var text: str = "; " + r.name + " at " + int_to_str(w) + " bits: unsat proves it\n" + "(set-logic QF_BV)\n(declare-const x (_ BitVec " + int_to_str(w) + "))\n" + "(assert (not (= " + lhs + " " + rhs + ")))\n(check-sat)\n";
+            if r.res == RR_BITNOT {
+                rhs = "(bvnot x)";
+            }
+            var text: str = "; " + r.name + " at " + int_to_str(w) + " bits: unsat proves it\n"
+                + "(set-logic QF_BV)\n(declare-const x (_ BitVec " + int_to_str(w) + "))\n"
+                + "(assert (not (= " + lhs + " " + rhs + ")))\n(check-sat)\n";
             var path: str = dir + "/rule" + int_to_str(ri) + "_" + int_to_str(w) + ".smt2";
             p_file_write(path, text);
             if c_file_exists(path) {

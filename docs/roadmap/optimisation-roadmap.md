@@ -1393,6 +1393,19 @@ Fides' differentiators are effects, capabilities, regions, constant-time/secret 
 
 - [ ] OM217. Solver-proven rewrite coverage expands beyond arithmetic (M).
       Today: solver validation focuses on selected arithmetic/bit rules.
+      Dec 24, XOR-complement batch: `compiler/rules.fd` appends
+      `x ^ -1 = ~x` and `-1 ^ x = ~x` at stable rule indexes 27/28 for
+      i8/i16/i32/i64/u64. `tests/midend/rules_bitnot.fd` covers both directions
+      and the u8/u16/u32 non-firing guard: narrow unsigned all-ones masks are
+      positive low-bit masks, not a whole-word -1. Modified source
+      `test-rules --smt` printed 29 rules, 0 failed and wrote all 116 rule
+      obligations; z3 5.5.0 proved all 129 available obligations unsat,
+      including the eight new ones and 13 e-graph obligations. The command
+      exited 127 during later e-graph generation, so this is focused proof
+      evidence, not a clean full SMT gate. Directed interpreter output matched
+      expected semantics. Source `opt` produced no IR (the verified attempt
+      timed out and the retry exited 127), so firing assertions and modified
+      source-backend validation remain unrun. No performance claim.
       Done when: integer conversions, comparisons, memory-offset arithmetic and selected ownership-neutral rewrite rules have machine-checked proofs or documented counterexamples.
 
 - [ ] OM218. Speculative optimization uses guards deliberately (L).
