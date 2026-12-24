@@ -1,11 +1,13 @@
 // OP9 (compiler/iropt_me.fd ime_vec_data, opt-in FID_IROPT_ON=vecdata):
-// in a loop that cannot move a Vec<i64>'s buffer, its data pointer is
-// loaded once before the loop and each read the counted-loop proof found
-// in bounds becomes a load from it. The program prints the same with the
+// in a loop that cannot move a Vec<i64>'s buffer, its data pointer and
+// runtime element code are loaded once before the loop and each read the
+// counted-loop proof found in bounds becomes vec_ld with those facts. The program prints the same with the
 // pass on and off; tests/tooling/licmguard-check.sh also checks that the
 // pass rewrote reads (FID_IROPT_STATS=1: "vecdata N reads", N > 0).
 // - sum_len: `while i < v.len()`, v a parameter.
 // - sum_n: the bound is a local set to `v.len()` before the loop.
+// - byte and signed compact vectors exposed as Vec<i64>: vecdata must use
+//   their runtime element width and signedness, not an eight-byte load.
 // - doubled: reads v, sets w (another local, sharing v's buffer until
 //   its first set copies it): v's data pointer does not move, and v keeps
 //   its elements.
@@ -24,6 +26,8 @@
 // 45
 // 10
 // 0
+// 256
+// -6
 // 9223372036854775807
 
 fn sum_len(v: Vec<i64>) -> i64 {
@@ -134,6 +138,21 @@ fn main() {
     println(grow(v));
     var e: Vec<i64> = Vec::new();
     println(sum_len(e));
+    var bytes: Vec<i64> = Vec_new_bytes(3);
+    bytes.push(0);
+    bytes.push(1);
+    bytes.push(255);
+    println(sum_len(bytes));
+    var signed: Vec<i64> = Vec::new();
+    // SAFETY: Vec_new_sized returns a Vec handle; this regression exercises
+    // signed compact storage through the historical Vec<i64> API.
+    unsafe {
+        signed = Vec_new_sized(-1) as Vec<i64>;
+    }
+    signed.push(-1);
+    signed.push(-2);
+    signed.push(-3);
+    println(sum_n(signed));
     var big: Vec<i64> = Vec::new();
     big.push(9223372036854775806);
     big.push(1);

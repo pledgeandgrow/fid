@@ -5885,14 +5885,16 @@ fn ime_guard_reaches(f: &IrFunction, cfg: &IroCfg, body: &Vec<i64>, h: i64, from
 // the element code, load the data pointer, then the element. The data
 // pointer is the same on every pass of a loop that cannot move v's
 // buffer, so this pass exposes it in the IR, before the loop:
-//   P: ... hp = BitCast(v); d = Load(hp)            (header word 0)
-//   loop: x = Vec_get(env, v, i)   becomes   e = GetElemPtr(d, i); x = Load(e)
+//   P: ... hp = BitCast(v); d = Load(hp); code = vec_code(v)
+//   loop: x = Vec_get(v, i)         becomes   x = vec_ld(d, i, code)
 // For a read that checks.fd's counted-loop proof (peir_unchecked_ops, bit
-// 1) already found in bounds, of a Vec<i64> (element code 0: lowering's
-// lw_vec_elem_code gives 0 for i64 and holds only structs inline, so
-// element i is the word at d + 8 i). The loop may call nothing but
-// Vec_get, Vec_len, the print runtime and Vec_set of a Vec in another
-// local (a set may copy its own Vec's buffer, vec_own, but never another
+// 1) already found in bounds. Vec<i64> normally has element code 0, but the
+// byte-file API deliberately exposes compact code-1 storage as Vec<i64>.
+// Keep the runtime element code in the rewritten read: an unconditional
+// word load would combine adjacent bytes and ignore signed compact types.
+// The loop may call nothing but Vec_get, Vec_len, the print runtime and
+// Vec_set of a Vec in another local (a set may copy its own Vec's buffer,
+// vec_own, but never another
 // header's: every local Vec owns its header, `let w = v` shares into a new
 // one), no store of the loop may write v's header (LF4: stores to
 // unescaped locals write nothing else), and v is a value from before the
@@ -6122,7 +6124,6 @@ fn ime_vec_data_loop(f: &mut IrFunction, cfg: &IroCfg, lt: &IroLoops, hs: &Vec<i
     var writes: Vec<i64> = Vec::new();
     var set_slots: Vec<i64> = Vec::new();
     var acc: Vec<i64> = Vec::new();
-    var acc_b: Vec<i64> = Vec::new();
     b = 0;
     while b < cfg.n {
         if body.get(b) == 1 {
@@ -6144,7 +6145,6 @@ fn ime_vec_data_loop(f: &mut IrFunction, cfg: &IroCfg, lt: &IroLoops, hs: &Vec<i
                         if cn == "Vec_get" || cn == "p_vec_get" {
                             if cargs.len() >= 2 && id >= 0 && id < flags.len() && (flags.get(id) & 1) != 0 && ir_type_eq(crt, IrType::I64) && !ime_vd_nested(lt, hs, h, &body, b) {
                                 acc.push(id);
-                                acc_b.push(b);
                             }
                         } else if cn == "Vec_set" || cn == "p_vec_set" {
                             if cargs.len() < 3 {
@@ -6211,6 +6211,7 @@ fn ime_vec_data_loop(f: &mut IrFunction, cfg: &IroCfg, lt: &IroLoops, hs: &Vec<i
     var hslot: Vec<i64> = Vec::new();
     var hval: Vec<i64> = Vec::new();
     var datas: Vec<i64> = Vec::new();
+    var codes: Vec<i64> = Vec::new();
     var padd: Vec<i64> = Vec::new();
     var n: i64 = 0;
     var ai: i64 = 0;
@@ -6260,10 +6261,12 @@ fn ime_vec_data_loop(f: &mut IrFunction, cfg: &IroCfg, lt: &IroLoops, hs: &Vec<i
         }
         if ok {
             var d: i64 = 0 - 1;
+            var code: i64 = 0 - 1;
             var hk: i64 = 0;
             while hk < datas.len() {
                 if (vslot >= 0 && hslot.get(hk) == vslot) || (vslot < 0 && hslot.get(hk) < 0 && hval.get(hk) == vh) {
                     d = datas.get(hk);
+                    code = codes.get(hk);
                 }
                 hk = hk + 1;
             }
@@ -6277,14 +6280,23 @@ fn ime_vec_data_loop(f: &mut IrFunction, cfg: &IroCfg, lt: &IroLoops, hs: &Vec<i
                 padd.push(hp);
                 d = ime_detached(f, Inst::Load(hp, IrType::I64));
                 padd.push(d);
+                var code_args: Vec<i64> = Vec::new();
+                code_args.push(hv);
+                code = ime_detached(f, Inst::Call("vec_code", code_args, IrType::I64, EffectSet_new()));
+                padd.push(code);
                 hslot.push(vslot);
                 hval.push(vh);
                 datas.push(d);
+                codes.push(code);
             }
-            // in the loop: the element's address, then the word there
-            var ep: i64 = ime_detached(f, Inst::GetElemPtr(d, ix, IrType::I64));
-            ime_vd_insert_before(f, acc_b.get(ai), aid, ep);
-            IrFunction_set_inst(f, aid, Inst::Load(ep, IrType::I64));
+            // Keep Vec_get's compact-element semantics. vec_ld selects the
+            // width and signedness from the code hoisted with the buffer;
+            // code 0 is the former direct word load.
+            var load_args: Vec<i64> = Vec::new();
+            load_args.push(d);
+            load_args.push(ix);
+            load_args.push(code);
+            IrFunction_set_inst(f, aid, Inst::Call("vec_ld", load_args, IrType::I64, EffectSet_new()));
             n = n + 1;
         }
         ai = ai + 1;
