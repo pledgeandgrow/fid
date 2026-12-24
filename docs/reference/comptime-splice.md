@@ -45,7 +45,9 @@ fn main() -> i64 {
   `comptime <expr>`, a splice never falls back to running when the program
   does: there is nothing to run.
 - The generated tokens count lines from the splice's line, so a type error
-  inside the generated expression points at the splice.
+  inside the generated expression points at the splice. Generated tokens use
+  the program's stated edition (or its default when none is stated), including
+  CN57 precedence/cast grouping and CN71 edition keywords.
 
 ### The call form: `comptime splice make(args)`
 
@@ -79,7 +81,7 @@ Implementation: `parser.fd` `parse_comptime_expr` makes the call
 `parser_saw_splice()`; `comptime_eval.fd` `process_gen` then runs
 `ct_expand_splices` (only when a splice was parsed, and only on bodies that
 hold comptime nodes), `ct_expand_splice` evaluates the block and parses the
-text with `parser.fd` `parse_expression_source`.
+text with `parser.fd` `parse_expression_source_edition`.
 
 ## Hygiene: `gensym(prefix)`
 

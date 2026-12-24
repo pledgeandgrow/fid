@@ -1,0 +1,67 @@
+// EV31: checked integer intervals with an exact i64 representation. The
+// private fields keep safe callers from constructing an invalid value. This
+// library slice does not claim source-level `i64 in lo..hi` types or automatic
+// optimizer fact propagation.
+module ranged;
+
+pub struct RangedI64 {
+    value: i64,
+    low: i64,
+    high: i64, // inclusive, canonical internal form
+}
+
+pub fn RangedI64_new(low: i64, high: i64, value: i64) -> RangedI64 {
+    if low > high {
+        panic("empty integer range");
+    }
+    if value < low || value > high {
+        panic("integer " + int_to_str(value) + " outside " + int_to_str(low) + ".." + int_to_str(high));
+    }
+    return RangedI64 { value: value, low: low, high: high };
+}
+
+/// Half-open construction [low, high). The stored upper bound is inclusive.
+pub fn RangedI64_half_open(low: i64, high: i64, value: i64) -> RangedI64 {
+    if low >= high {
+        panic("empty half-open integer range");
+    }
+    return RangedI64_new(low, high - 1, value);
+}
+
+pub fn RangedI64_value(r: RangedI64) -> i64 {
+    return r.value;
+}
+
+pub fn RangedI64_low(r: RangedI64) -> i64 {
+    return r.low;
+}
+
+pub fn RangedI64_high(r: RangedI64) -> i64 {
+    return r.high;
+}
+
+/// Widening is exact and has no dynamic value check; bounds are still checked.
+pub fn RangedI64_widen(r: RangedI64, low: i64, high: i64) -> RangedI64 {
+    if low > r.low || high < r.high {
+        panic("range widening narrows the source interval");
+    }
+    return RangedI64 { value: r.value, low: low, high: high };
+}
+
+pub fn RangedI64_narrow(r: RangedI64, low: i64, high: i64) -> RangedI64 {
+    return RangedI64_new(low, high, r.value);
+}
+
+/// Arithmetic deliberately falls back to the base integer (proposal 0025).
+pub fn RangedI64_add(a: RangedI64, b: RangedI64) -> i64 {
+    return a.value + b.value;
+}
+
+/// The range proves the lower bound; the actual Vec length is still required
+/// before any bounds check can be removed. This library performs that check.
+pub fn RangedI64_index(v: Vec<i64>, index: RangedI64) -> i64 {
+    if index.value < 0 || index.value >= v.len() {
+        panic("ranged index outside this Vec");
+    }
+    return v.get(index.value);
+}

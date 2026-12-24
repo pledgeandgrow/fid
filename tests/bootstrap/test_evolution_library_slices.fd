@@ -1,0 +1,80 @@
+// Focused EV9/EV11/EV14/EV31 library slices.
+use soa;
+use generation;
+use packed_enum;
+use ranged;
+
+fn main() -> i64 {
+    var s: Soa3<i64, f64, str> = Soa3_new();
+    Soa3_push(&mut s, 1, 2.5, "a");
+    Soa3_push(&mut s, 2, 3.5, "b");
+    Soa3_push(&mut s, 3, 4.5, "c");
+    Soa3_swap_remove(&mut s, 1);
+    if Soa3_len(&s) != 2 || s.first.get(1) != 3 || s.second.get(1) != 4.5 || s.third.get(1) != "c" {
+        println("soa failed");
+        return 1;
+    }
+
+    var a: GenArena<str> = GenArena_new();
+    val h1: GenHandle = GenArena_insert(&mut a, "first");
+    if GenArena_get(&a, h1).unwrap() != "first" {
+        println("generation initial read failed");
+        return 1;
+    }
+    if !GenArena_set(&mut a, h1, "changed") || !GenArena_remove(&mut a, h1) {
+        println("generation live operations failed");
+        return 1;
+    }
+    match GenArena_get(&a, h1) {
+        Option::Some(_) => {
+            println("stale generation handle read a value");
+            return 1;
+        }
+        Option::None => {
+        }
+    }
+    val h2: GenHandle = GenArena_insert(&mut a, "second");
+    if h2.index != h1.index || h2.generation == h1.generation || GenArena_get(&a, h2).unwrap() != "second" || GenArena_len(&a) != 1 {
+        println("generation reuse failed");
+        return 1;
+    }
+
+    var p: PackedEnums = PackedEnums_new();
+    var small: Vec<i64> = Vec::new();
+    small.push(7);
+    var large: Vec<i64> = Vec::new();
+    large.push(1);
+    large.push(2);
+    large.push(3);
+    PackedEnums_push(&mut p, 10, small);
+    PackedEnums_push(&mut p, 20, large);
+    if PackedEnums_len(&p) != 2 || PackedEnums_bytes(&p) != 64 {
+        println("packed size failed");
+        return 1;
+    }
+    var it: PackedIter = PackedEnums_iter(&p);
+    val v1: PackedValue = PackedIter_next(&mut it).unwrap();
+    val v2: PackedValue = PackedIter_next(&mut it).unwrap();
+    if v1.tag != 10 || v1.payload.len() != 1 || v2.tag != 20 || v2.payload.get(2) != 3 {
+        println("packed iteration failed");
+        return 1;
+    }
+
+    val percent: RangedI64 = RangedI64_new(0, 100, 40);
+    val widened: RangedI64 = RangedI64_widen(percent, -100, 200);
+    val narrowed: RangedI64 = RangedI64_narrow(widened, 30, 50);
+    val half: RangedI64 = RangedI64_half_open(0, 16, 15);
+    if RangedI64_value(narrowed) != 40 || RangedI64_high(half) != 15 || RangedI64_add(percent, half) != 55 {
+        println("range operations failed");
+        return 1;
+    }
+    var values: Vec<i64> = Vec::new();
+    values.push(11);
+    values.push(22);
+    if RangedI64_index(values, RangedI64_new(0, 1, 1)) != 22 {
+        println("ranged index failed");
+        return 1;
+    }
+    println("ev9/11/14/31 library slices: ok");
+    return 0;
+}

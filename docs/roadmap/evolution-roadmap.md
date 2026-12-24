@@ -47,10 +47,24 @@ Two costs come on top of every entry:
       at each `yield`. The risk is ownership of values that live across a
       `yield` point.
       First version: about a week. Solid: 2-3 weeks.
+      Dec 24 disposition: CN68 deliberately rejected generators. Edition 2026
+      rejects `yield` with a Vec/channel/`task_yield` fix; edition 2027 makes
+      it an ordinary name. This is not a generator implementation: reopening
+      the feature requires a new proposal that reverses CN68 and designs
+      ownership across suspension points.
 
 ## Phase 2 — the security niche (about two months)
 
-- [ ] EV5. Proved contracts (M, then L). From Dafny, Liquid Haskell, SPARK.
+- [~] EV5. Proved contracts (M, then L). From Dafny, Liquid Haskell, SPARK.
+      Dec 24 correction: run-time `given`/`ensure` and meaningful
+      `@crashfree` proofs already exist. Focused `release/fid.exe run` checks:
+      test_crashfree_bounds printed `crashfree bounds OK`;
+      s2_1_given_checked_at_run_time printed `2` before its expected failed
+      `given n % 2 == 0` panic; s2_1_ensure_result printed `7`. Focused
+      negative checks rejected crashfree division/unwrap and indexing. Step 1
+      is therefore present; general SMT-proved contracts, loop invariants and
+      the solver/dependency decision remain open.
+      Original investigation (stale where it says ensure is unchecked):
       `given e` is checked only for constant arguments and `ensure e` is
       parsed and not checked (reference §2.1).
       Step 1 (M, 1-2 weeks): prove `@crashfree`'s "no division by zero"
@@ -121,8 +135,19 @@ Two costs come on top of every entry:
       run correct on it — before, they panicked on the first unheadered
       string. The same fast path is not yet in the self-hosted
       interpreter (compiler/interp.fd), which still walks the byte loops.
+      Dec 24 focused audit: test_ev6_static_unique and test_ev6_struct_spawn
+      pass, so compile-time uniqueness and aggregate channel support now exist
+      and the "Left" paragraph above is partly stale. The generic f64 receive
+      bug is fixed: Chan<T>.recv now calls the typed p_chan_take builtin rather
+      than numerically converting its raw word, so Lowerer_lower_chan_take
+      performs the intended f64/f32 bit reinterpretation and aggregate move.
+      test_ev6_chan_typed prints `float 2.5` on run, pe_ir and nat (the two
+      executables were emitted with an explicit x86_64-windows target); the
+      static-uniqueness and struct-spawn regressions still pass, and an
+      untyped channel receive remains rejected by E079. The remaining stdlib
+      audit keeps this partial.
 
-- [ ] EV29. Sandboxed FFI: native libraries in a memory sandbox (L).
+- [~] EV29. Sandboxed FFI: native libraries in a memory sandbox (L).
       From RLBox/wasm2c (Firefox's isolation of image and font parsers).
       Capabilities (CD1, now per-symbol `ffi:name` grants) answer "may this
       dependency link native code"; they cannot answer "what can that code
@@ -152,10 +177,21 @@ Two costs come on top of every entry:
       process-isolation pattern: a helper binary behind a narrow IPC
       protocol, which ark could generate from the same extern blocks).
       First version: 3-4 weeks. Solid: 2-3 months.
+      Dec 24 implementation slice: scripts/evolution_sandbox.py validates a
+      versioned extern-declaration input and emits a linear-memory sandbox plan
+      plus C thunk glue for scalar parameters/results and input buffers/strings.
+      The glue allocates in sandbox memory, checks ranges, copies bytes and NUL
+      terminators, and frees allocations on success and failure; raw pointers,
+      callbacks, output buffers and unsupported types are rejected. Focused
+      malformed-input and generation tests pass in evolution-static-tools-test.py.
+      No C compiler was available for a generated-glue compile leg. Extern AST
+      extraction, wasm2c/native compilation and linking, actual sandbox execution,
+      struct/callback support, `fid audit`, thread/syscall policy and overhead
+      measurement remain unmet, so no sandboxed binary is claimed.
 
 ## Phase 3 — the biggest friction (about three months)
 
-- [ ] EV7. Projections (L). From Hylo (`subscript` with `yield`).
+- [~] EV7. Projections (L). From Hylo (`subscript` with `yield`).
       References cannot be returned freely: a returned borrow must be tied
       to an input (reference §8.4), which can make projections awkward. A
       projection lends access to the caller without returning a reference,
@@ -165,18 +201,34 @@ Two costs come on top of every entry:
       and lowering. Write a design proposal first, as for generics (0002)
       and ownership (0004).
       First version: 3-4 weeks. Solid: 2-3 months.
+      Dec 24: required design proposal [0019-projections.md](../proposals/0019-projections.md)
+      added. compiler/projection.fd now validates a narrow declaration component:
+      one receiver-rooted index/field tail place, pure local/bounds-panic preamble,
+      non-reference element type, receiver exclusivity and caller access context.
+      projection_lower returns ordinary preamble statements plus the typed place;
+      return/store/task/closure escapes are rejected. ev7_projection_unit passes
+      positive read/write/immediate-borrow plans and all negative cases. This is
+      not invoked by the main parser/typechecker/borrow/escape/mono pipelines.
+      Contextual syntax and AST serialization, generic/f64/inline-struct backend
+      lowering, Slice.get_mut adoption, LSP/formatting and four-backend/leak
+      conformance remain unmet.
 
 ## Later, if users ask for them
 
-- [ ] EV9. Struct-of-arrays layout (M-L). From Jai, Odin, Zig's
+- [~] EV9. Struct-of-arrays layout (M-L). From Jai, Odin, Zig's
       `MultiArrayList`.
       `@soa` on a `Vec<Particle>` stores each field as its own array: good
       for SIMD and caches, and for stdlib/ecs.fd and physics3d.fd. A second
       Vec layout across core, the C runtime's PVec and pe_ir's inlined Vec
       paths (fragile: BG7 broke them for f32).
       First version: 2-3 weeks. Solid: 1-2 months.
+      Dec 24 library slice: stdlib/soa.fd implements generic Soa3<A,B,C> with
+      three parallel Vec columns, push/get/set/swap_remove and length invariants.
+      test_evolution_library_slices passes mutation/removal checks. This is an
+      explicit container only: no `@soa`, automatic Vec<Particle> representation,
+      arbitrary-field generation, core/C/pe_ir layout change or SIMD/backend test.
 
-- [ ] EV10. Supervised tasks (L). From Erlang, Gleam.
+- [~] EV10. Supervised tasks (L). From Erlang, Gleam.
       Today a panic in any task ends the whole program (from-go.md). A
       supervisor restarts a failed task instead. The hard part is
       recovering from a panic the same way on four backends: a dead task
@@ -198,8 +250,15 @@ Two costs come on top of every entry:
       task that observes and re-spawns). The design is proposal
       [0012-task-panic-containment.md](../proposals/0012-task-panic-containment.md),
       the CN74 decision record.
+      Dec 24 implementation slice: stdlib/supervise.fd provides supervise_run,
+      a bounded restart policy using task_go/task_run/task_panicked. It consumes
+      only successful results and reports result, restart count and exhaustion.
+      test_ev10_supervise passes two transient failures followed by success and
+      permanent-failure exhaustion on `run` (the five panic traces are expected).
+      No supervision tree, child specification, backoff, sibling cancellation,
+      arena/lock teardown or C/pe_ir/native containment leg is claimed.
 
-- [ ] EV11. Generational references (L). From Vale.
+- [~] EV11. Generational references (L). From Vale.
       A reference that can be stored, checked cheaply on each use: an
       escape hatch for graphs, where Fides uses indices today. Needs a new
       pointer representation and allocator header in three runtimes
@@ -207,6 +266,13 @@ Two costs come on top of every entry:
       use. Unlike a lifetime-tied view struct, it would support long-lived
       graph edges without borrow lifetimes: last priority.
       First version: 1-2 months. Solid: 3+ months.
+      Dec 24 library slice: stdlib/generation.fd implements generic GenArena<T>
+      and GenHandle{index,generation}, insertion/read/update/removal, free-slot
+      reuse and generation increments. Stale handles return Option::None;
+      test_evolution_library_slices passes stale-access and slot-reuse checks.
+      This is an index/handle container, not a generational pointer representation:
+      allocator headers, ordinary-reference syntax, runtime integration, concurrency
+      guarantees and the three-runtime ABI work remain unmet.
 
 ## From Goose
 
@@ -215,7 +281,7 @@ compiler-assigned bump stacks freed at scope exit: no allocator, no GC, no
 reference counting. Adopting that model would replace Fides' ownership
 model, so it is not proposed. These parts fit on their own:
 
-- [ ] EV12. Slices (S-M). `T[:]`, a view of part of a Vec or array that
+- [~] EV12. Slices (S-M). `T[:]`, a view of part of a Vec or array that
       cannot outlive it. Fides has no slice type (reference §3.1); the
       rule that references cannot escape already gives the safety.
       Nov 28, stopped by request before verification: stdlib/slice.fd and
@@ -352,15 +418,45 @@ model, so it is not proposed. These parts fit on their own:
         Do NOT attempt the heap-boxing shortcut: it allocates, violates
         the not-storable requirement backwards, and would have to be
         ripped out.
+        Dec 24 focused verification on the current source: test_ev12_slices now
+        prints all expected values including `2.5`; test_slice_elements passes
+        for f64/f32, small integers, strings, structs, enums, Option and nested
+        Vec; test_ev12_slice_after_use prints `3`, `4`; the new
+        s3_1_slice_typed_elements passes, including retained string data after
+        clearing the source Vec. All five focused compile-time failure tests
+        rejected with their expected diagnostics, and the bounds case panicked
+        with `Slice index out of bounds: 2 of length 2`.
+        Still partial: this is the four-word library `Slice`/`T[:]` design, not
+        CN65's two-word `&[T]`; `v[a..b]`, string slices and every-backend legs
+        are not all implemented. Nested-block `Slice__get__str` remains BG508,
+        covered by test_slice_in_block. No claim is made for those open legs.
 
-- [ ] EV14. Variable-size enums (M-L). Each value takes the size of its
+- [~] EV14. Variable-size enums (M-L). Each value takes the size of its
       own variant instead of `(1 + max payload)` words; Goose reports 4x
       less memory than a Rust `enum` on its benchmark. An array of them
       can be iterated, not indexed.
+      Dec 24 library slice: stdlib/packed_enum.fd stores tag, payload length and
+      exact payload words sequentially, exposes PackedIter and reports actual
+      bytes including per-value headers. test_evolution_library_slices passes
+      variable-size iteration and an exact 64-byte storage check. This is not an
+      ordinary enum ABI/layout: no enum syntax integration, constant-time indexing
+      (deliberately absent), automatic array representation, backend support or
+      comparative memory benchmark is claimed.
 
-- [ ] EV15. Returning an error several frames up (M). `return err from
+- [~] EV15. Returning an error several frames up (M). `return err from
       load` leaves a function any number of frames up the stack, checked
       statically, with no `Result` or `?` on each call.
+      Dec 24: required design proposal
+      [0020-multiframe-error-return.md](../proposals/0020-multiframe-error-return.md)
+      added. compiler/multiframe.fd now implements a narrow machine-neutral IR:
+      it validates the complete target-rooted direct graph, result/error contract,
+      acyclicity and absence of external interior entry, indirect/FFI/task/async
+      boundaries. Lowering emits explicit RaiseChecked and CallChecked cleanup
+      branches, reversing cleanup order and distinguishing propagate from
+      return_err. ev15_multiframe_unit passes three-frame plans and every negative
+      case. Main AST/parser/typechecker/lowering are not wired; conditional defers,
+      real drop ownership, generic instances, semantic hashes/API checks and all
+      four backend/leak tests remain unmet.
 
 ## Only possible with an own toolchain
 
@@ -377,7 +473,7 @@ done, some are half there.
       definition beside cases). Reference section 2.1 describes case
       functions.
 
-- [ ] EV17. The compiler writes the OS sandbox (M-L).
+- [~] EV17. The compiler writes the OS sandbox (M-L).
       The effects of everything `main` reaches (reference §9.1) become a
       kernel filter installed at start: seccomp-BPF and Landlock on Linux,
       a job object / AppContainer on Windows, pledge/unveil on OpenBSD. A
@@ -390,12 +486,17 @@ done, some are half there.
       calls (allocator mmap, threads, the signal stack).
       First version (Linux, stdlib/linux_runtime and the C runtime): 1-2
       weeks. Solid (every OS, `sandbox { }` blocks too): 1-2 months.
+      Dec 24: test_std_os_sandbox passes, including byte-matched BPF, seccomp
+      verdicts, Landlock policy and AppContainer policy data. stdlib/os_sandbox.fd
+      is therefore real policy-generation progress, but compiler-driven kernel
+      enforcement and a forbidden-call enforcement test are absent; XT57 stays
+      partial rather than complete.
       Alias XT57 (target-roadmap.md, was [ ]), merged here Dec 4 2026. Its entry, as it was:
         XT57. `pledge` and `unveil` from capabilities (M): the program's
         effects (EV17) become a `pledge` promise string at start; a test that
         a forbidden call is killed.
 
-- [ ] EV18. Diverse redundancy (M, then L).
+- [~] EV18. Diverse redundancy (M, then L).
       `@redundant` already makes two channels and a voter
       (compiler/mono.fd, safety-rules.md SR-19), but both are compiled
       the same way, so one compiler bug breaks both identically. Compile
@@ -407,8 +508,21 @@ done, some are half there.
       off in one channel, the greedy allocator in the other).
       Step 2 (L, 2-3 months): different backends (pe_ir and nat) in one
       image.
+      Dec 24: scripts/evolution_diverse.py remains an independent planning
+      checker. The compiler slice is now wired: monomorphization privately marks
+      only @redundant channel B, lowering records IrFunction.skip_function_passes,
+      and iropt_native preserves that function through its per-function passes and
+      their memo while channel A receives the ordinary pipeline. The IR function
+      codec and semantic hash retain the flag; IR_FILE_VERSION is 8.
+      ev18_redundant_pipeline passes the real no-std frontend, monomorphization,
+      lowering, codec/hash round trip and actual iropt_native: equivalent channel A
+      IR changes while channel B remains byte-for-byte unchanged. Earlier module-
+      level passes and the selected backend still run on both channels. Allocator
+      diversity, cross-backend one-image linking, native execution of this new
+      marker, a real miscompile caught by the voter and full-gate evidence remain
+      unmet; the passing integration test is current-source interpreter/IR evidence.
 
-- [ ] EV19. Proof-carrying binaries (L).
+- [~] EV19. Proof-carrying binaries (L).
       The executable carries a section with what was proved per function
       (effects, `@constant_time`, `@no-alloc`, the stack bound), and a
       small independent checker, `fid verify-bin`, re-checks those facts on
@@ -419,8 +533,18 @@ done, some are half there.
       code with the compiler, or it proves nothing.
       First version (effects and constant time): 3-4 weeks. Solid: 2-3
       months.
+      Dec 24 independent-tool slice: scripts/evolution_verify_proof.py is a
+      standalone Python checker sharing no compiler code. It verifies artifact
+      SHA-256 identity, exact function coverage, ordered machine-instruction
+      records, observed-effect subsets, and public branch/address provenance for
+      constant-time claims. Tests cover valid proofs, hash/effect/coverage failure
+      and secret or unknown control/address rejection. A hash alone is not treated
+      as a semantic proof. The instruction listing is an explicit external input,
+      not yet independently disassembled from the artifact; executable proof
+      sections, no-alloc/stack claims, native disassembly, `fid verify-bin` and
+      real PE/nat end-to-end verification remain unmet.
 
-- [ ] EV20. Exact stack and time bounds from the machine code (M, then L).
+- [~] EV20. Exact stack and time bounds from the machine code (M, then L).
       `@bounded-stack(N)` counts call frames (reference §11). The
       backends know every frame's size, so the bound can be exact bytes:
       `fid bounds main` gives the deepest stack in bytes, and
@@ -430,10 +554,32 @@ done, some are half there.
       StackAnalyzer, standalone commercial tools.
       Stack bytes: 1-2 weeks. Cycle bounds on Cortex-M: 2-3 months (needs
       loop bounds).
+      Dec 24 analyzer/PE slice: scripts/evolution_bounds.py computes deepest stack
+      bytes over versioned final-code frame/direct-call metadata, checks declared
+      byte bounds and i64 overflow, and rejects recursion, indirect calls, unknown
+      callees and malformed/negative frames in the entry's reachable graph. With
+      inherited FID_PE_FRAME_METADATA=<path>, the Windows x86-64 PE backend writes
+      fides-machine-frames-v1 sidecars from the actual final prologue allocation
+      plus return address/saved RBP, with ABI/frame-convention provenance and real
+      emitted direct-call edges. Tail jumps are not calls. Function-cache replay is
+      bypassed while metadata is requested, and the path joins the incremental/IR
+      cache key so a cache hit cannot skip the sidecar; bare/UEFI requests and
+      sidecar write failures are errors. Interrupts, indirect/dynamic calls, inline assembly and
+      temporary-stack builtin paths are marked unsupported; unknown runtime callees
+      remain explicit analyzer errors rather than being assumed away.
+      ev20_pe_frames.fd exercises current pe_ir source with hand-built IR: leaf,
+      main and tail each produce 80-byte frames, main's two direct edges are kept,
+      tail's return-call becomes a jump with no edge, and evolution_bounds.py
+      reports 160 bytes for main. Unrelated runtime rows do not block that closed
+      entry subgraph. Static-tool tests cover deepest-byte summation, recursion,
+      indirect/unsupported/unknown rejection, entry scoping and declared bounds.
+      This is not a whole-process bound: startup and unknown/runtime/temporary-stack
+      behavior remain outside exact results. nat extraction, dynamic-stack support,
+      the `fid bounds` command, annotation wiring and Cortex-M WCET remain unmet.
 
 ## The pieces exist already
 
-- [ ] EV23. Verified secret wiping (M).
+- [~] EV23. Verified secret wiping (M).
       Secret functions zero their scratch registers at each return
       (LF20). Next: check on the final code that no copy of a `@secret`
       value is left in a stack slot or a spill after the function
@@ -446,8 +592,16 @@ done, some are half there.
       purpose is not checked. Not run by the parent; the compiler changes are
       not in any built fid (the tree type-checks: `check compiler/main.fd` no
       errors).
+      Dec 24 checker slice: scripts/evolution_wiping.py performs final-code
+      stack/spill dataflow over a versioned linear instruction input. It tracks
+      secret entry values, writes and copies, requires full-width zeroing and no
+      live secret at return, and rejects unknown ops, branches/calls and partial
+      wipes. Valid copy/wipe and live/partial/re-secret/control-flow negative tests
+      pass. pe_ir/nat extraction and validation, branches/calls/multiple returns,
+      register-plus-stack composition and real secret-function binaries remain
+      unmet; the C path stays outside this check by design.
 
-- [ ] EV24. Deterministic simulation of whole systems (M).
+- [~] EV24. Deterministic simulation of whole systems (M).
       The pieces exist: fakes for files, the clock and HTTP (stdlib/
       world.fd, `@hermetic`, docs/reference/testing.md), the
       random scheduler (`FIDES_SCHED_RANDOM`) and record/replay (`fid run
@@ -469,6 +623,11 @@ done, some are half there.
       (same seeds, same counts) as run and emit, so every leg has run. Left
       open by decision (Nov 29): OS threads and sockets are not driven by the
       seed yet.
+      Dec 24 focused run: test_ev24_simulation passes with `seeds 1..20: 5 lose
+      an update, 9 lose an audit`; seed 6 replay matched exactly, `same trace:
+      true`, and `another seed differs: true`. stdlib/world.fd now includes
+      seeded fake sockets and simulated tasks. Real OS scheduling remains
+      explicitly outside the implemented slice, so this stays partial.
 
 Picks: EV17 and EV19 fit the security niche best and are the clearest "no
 other language does this"; EV18 turns four backends from a maintenance
@@ -487,7 +646,7 @@ Fides depend on a managed runtime or cloud, not just a compiler;
 unrestricted multi-shot continuations fight stack ownership and
 predictable native code. These parts fit Fides:
 
-- [ ] EV25. Typed user-defined abilities (L). From Unison; closest also
+- [~] EV25. Typed user-defined abilities (L). From Unison; closest also
       Koka and Frank.
       Today reference §9.1 infers a fixed set of runtime effects, while
       §9.4's handlers are local, carry only `i64`, and `do` cannot return
@@ -507,6 +666,23 @@ predictable native code. These parts fit Fides:
       uncovered `do` is an error and `resume` runs at most once (checked).
       Left here: declared abilities, effect sets losing the handled
       ability, polymorphism through generics and function values.
+      Dec 24: required design proposal
+      [0021-declared-abilities.md](../proposals/0021-declared-abilities.md)
+      added. compiler/abilities.fd now implements a concrete registry and an
+      analysis over the existing do/handle AST: declaration/duplicate/type checks,
+      typed do statements and do-values, typed handlers, direct-call propagation
+      to a fixpoint (including recursive graphs), subtraction only when every
+      operation of one ability instance is handled, and entry-point signature
+      errors. ev25_abilities_unit passes all positive and negative cases. Contextual
+      top-level `ability` declarations now reuse the trait-signature parser and live
+      in private TraitDef nodes; TypeChecker_check_bodies runs the declared-ability
+      analysis once before ordinary body errors are placed. ev25_ability_pipeline
+      passes a declared Counter/handler through the real no-std frontend and checks
+      argument mismatch, generic-operation and default-body diagnostics. This is
+      current-source frontend evidence, not a rebuilt CLI or an executed handler
+      result. Generic instance inference, effect rows/function values, edition
+      migration, formatter/LSP support, continuation IR/lowering, affine-escape
+      integration and four-backend/leak tests remain unmet.
 
 - [~] EV26. Hash-addressed semantic artifacts (M-L). From Unison.
       Keep files and Git, but hash a normalized AST/typechecked module so
@@ -541,12 +717,40 @@ predictable native code. These parts fit Fides:
       `release/fid.exe run` and `emit --target x86_64-windows` on
       tests/bootstrap/test_ev26_semantic_ast_hash.fd (both print `ev26
       semantic AST hash: ok`); the existing test_ast_ser_words and
-      mm_type_unit regression tests also pass on `run`. Not wired into stamps
-      or the pure-test cache yet. Typechecked/import/@cfg/comptime identity and
-      canonicalization of parser-generated fresh names (such as `no_grad`)
-      remain open.
+      mm_type_unit regression tests also pass on `run`.
+      Dec 24 stamp integration: the hosted front end now records parsed-AST
+      identity for the main file, core, parsed runtime files and Fides imports.
+      IncStamp writes optional `parsed-ast sha256:<64 hex> <path>` rows beside
+      mandatory exact-byte dependencies. Its reader remains compatible with old
+      stamps and rejects malformed, truncated, duplicate, orphaned and
+      unknown-algorithm rows. ev26_semantic_stamp passes round-trip, legacy,
+      formatting-only-byte-miss and malformed-input checks. inc_up_to_date is
+      intentionally unchanged as the ordinary byte-keyed check. Runtime artifact
+      hits may retain only their byte dependency. The independent no-std loader
+      now records its main file and successful disk imports too;
+      ev26_no_std_pipeline passes through the real no-std
+      build/typecheck/borrowcheck/mono entry.
+      Dec 24 semantic-reuse slice: compiler/semantic_cache.fd wraps that check
+      for hosted ccompile and Windows emit. FID_SEMANTIC_CACHE=1 permits a byte
+      miss to become a hit only after every stamped file reparses independently
+      and its complete transitive parsed identity matches; output integrity,
+      build key and absent paths remain mandatory. Legacy byte-only stamps keep
+      ordinary hits but cannot be promoted. ev26_semantic_reuse passes through
+      current source, covering formatting-only main/dependency hits, semantic
+      edits, opt-in gating, wrong keys, output tampering, newly present absent
+      paths, malformed rows and legacy behavior. The old release executable
+      interprets the test's imports; no rebuilt CLI has exercised either callsite.
+      Typechecked/import/@cfg/comptime identity and canonicalization of parser-
+      generated fresh names (such as `no_grad`) remain open. The pure-test cache
+      is blocked: !Pure alone does not identify mutable globals, clocks,
+      environment, scheduler or fake-world state. No cache was added for it.
+      [0022-semantic-artifact-identity.md](../proposals/0022-semantic-artifact-identity.md)
+      continues to separate parsed-AST identity from configured/expanded/
+      typechecked identity and specifies cache-poisoning rejection. The Decision
+      remains pending; only the narrower transitive parsed-AST reuse path above
+      is claimed, not contextual semantic identity.
 
-- [ ] EV28. Typed service boundaries (M-L). From Unison's typed service
+- [~] EV28. Typed service boundaries (M-L). From Unison's typed service
       calls, without mobile computation.
       A declaration describes the functions a service exposes; the
       compiler writes the schema, server dispatch and client stub, so a
@@ -564,6 +768,33 @@ predictable native code. These parts fit Fides:
       First version (unary calls over HTTP/JSON): 2-3 weeks. Solid
       (schema versions, streaming, errors, generated-code tests): 1-2
       months.
+      Dec 24: design proposal
+      [0023-typed-service-boundaries.md](../proposals/0023-typed-service-boundaries.md)
+      added. compiler/service.fd now validates closed unary declarations and
+      generates deterministic canonical JSON schemas (sorted operations/effects/
+      capabilities, stable FNV-1a schema identity) plus native Fides HTTP/JSON
+      client and server source for i64/bool/str values and explicit str application
+      errors. Requests/responses carry version and schema; client outcomes separate
+      application, transport, version and malformed-response failures.
+      ev28_service_unit passes canonicalization, malformed declaration and current-
+      frontend parsing of both generated sources. Contextual top-level `service`
+      declarations now reuse the trait-signature parser and validate immediately;
+      the implemented surface fixes schema version 1 and admits no effect or
+      capability clauses. `fid service <file> --schema/--client/--server` is wired
+      through compiler/main.fd and compiler/cli.fd. ev28_service_pipeline passes
+      real parsing, no-std frontend acceptance, actual schema/client/server file
+      writes and declaration/output diagnostics; ev28_service_cli_syntax parses the
+      two current CLI source files. The old release executable did not execute the
+      new service command. ev28_service_semantics now writes generated client/server
+      artifacts with supplied find/ping implementations; the client passes
+      release/fid.exe check, and the server passes both run and explicit
+      x86_64-windows emit/execution. Those checks decode a successful value and a
+      wrong-method error, covering the corrected json_get_safe/json_type_safe
+      arities and raw JSON fields instead of nested json_pair objects. A rebuilt
+      `fid service` CLI, real network round trips, general implementation
+      signature/effect/capability checks, formatter/LSP support, structs/enums/Vecs
+      and wider integer types, schema differ/migration, streaming,
+      authentication/TLS and cancellation/timeout tests remain unmet.
 
 Not proposed: moving arbitrary computations between machines, typed durable
 storage of closures, or a managed cloud. Those are Unison's own central
@@ -577,7 +808,7 @@ These two were picked into batch 1 of
 analysis lives. Both exploit analysis the compiler already does rather
 than adding machinery.
 
-- [ ] EV30. A loop-independence contract (surface S, vectorizer M-L).
+- [~] EV30. A loop-independence contract (surface S, vectorizer M-L).
       From Fortran's `do concurrent`.
       The measured problem: `nbody` loses about 7x and `spectral` 3.8x to
       Rust on the native backends (benchmarks.md, known weak spots), and
@@ -600,8 +831,28 @@ than adding machinery.
       shapes the lost benchmarks use): 2-3 weeks. Solid (vectorized
       checked arithmetic on pe_ir and nat, conformance tests): 2-3
       months. Write a design proposal first.
+      Dec 24 implementation slice: compiler/independent.fd verifies a deliberately
+      narrow subset and parser.fd recognizes contextual `independent for` in current
+      source. Accepted loops are direct counted `lo..hi` or `lo..=hi` loops with
+      literal/name endpoints and exactly one `out[i] = literal-or-i` statement.
+      Compound assignment, arithmetic, calls, reads, wrong indexes, extra statements
+      or control flow, slice/indexed loops and effectful bounds reject. A verified
+      loop now carries a private, unforgeable parser marker into lowering; lowering
+      consumes it without a runtime call and records a versioned IrIndependentLoop
+      fact with the actual condition/body/increment/exit CFG blocks. IR serialization,
+      semantic hashing, function cloning and translation-validation snapshots retain
+      the facts. IrFunction_validate_independent_loops resolves the block IDs again
+      and drops a fact whose required branch/jump shape no longer holds; the
+      mid-end invokes this validation at pass-pipeline entry and exit. It does not
+      yet move code, remove bounds/overflow checks or vectorize the loop.
+      ev30_independent_unit and ev30_independent_ir pass through current source,
+      including marker-forgery rejection, ordinary-loop controls, codec/hash
+      round-trips and terminator-tamper invalidation. The old release executable
+      interprets that source; no rebuilt CLI is claimed. Still open: affine
+      arithmetic, bounds/overflow proofs, formatter/LSP/review switch,
+      differential run/C/pe_ir/nat tests, and a vectorizer consumer.
 
-- [ ] EV31. Range types (M). From Ada (`type Percent is range 0..100`).
+- [~] EV31. Range types (M). From Ada (`type Percent is range 0..100`).
       The compiler already computes value ranges: compiler/checks.fd's
       range analysis is what drops dead bounds and overflow checks
       (EV5 step 1 uses it for `@crashfree`). Range types expose the same
@@ -622,6 +873,16 @@ than adding machinery.
       First version (typechecker surface, conversions, check elimination
       through checks.fd): about a month. Solid: 2-3 months. Write a
       design proposal first.
+      Dec 24: [0025-range-types.md](../proposals/0025-range-types.md) added,
+      settling inclusive/half-open checked integer ranges, widening/narrowing
+      and base-type arithmetic fallback. stdlib/ranged.fd now supplies the
+      library-only fallback: private-field checked `RangedI64`, inclusive and
+      half-open constructors, widening/narrowing, base-i64 arithmetic fallback
+      and checked Vec indexing. test_evolution_library_slices passes. No
+      `i64 in lo..hi` syntax or typechecker integration is claimed. Still open:
+      conversions and constant compile-time failures, operators/ergonomics,
+      bounds/overflow-check elimination and optimizer range propagation,
+      serialization/formatter/LSP/review switch, and run/C/pe_ir/nat coverage.
 
 ## Totals
 
@@ -640,7 +901,7 @@ than adding machinery.
 
 ### F. The language surface: warts, dead constructs, size (CN57–CN72) (cons)
 
-- [ ] CN57. Operator precedence as everywhere else, in edition 2027 (M).
+- [~] CN57. Operator precedence as everywhere else, in edition 2027 (M).
       Today: the chain is `parse_or`, `parse_bit_or`, `parse_bit_xor`,
       `parse_bit_and`, `parse_shift`, `parse_and`, `parse_equality`,
       `parse_comparison`, `parse_addition`, … (parser.fd:6950–7297). So
@@ -665,7 +926,60 @@ than adding machinery.
       rejected, s4_1_comparison_of_bitand_rejected,
       s4_1_shift_of_comparison_rejected, s4_1_bitand_parenthesized. Left:
       the edition-2027 levels, `-x as i32`, `fid fix --edition=2027`.
-- [ ] CN71. Every keyword earns its place (M).
+      Dec 24 focused implementation: Parser records the file edition before
+      parsing expressions; pd_binop_level_2027 supplies the requested order,
+      pd_prefix_cast_2027 makes `-x as i32` into `(-x) as i32` while preserving
+      `-(x as i32)`, and the edition-2026 ambiguity errors remain edition-local.
+      Reference §4.1 documents both tables. test_cn57_precedence parses the
+      current frontend source and passes semantic-AST comparisons at every one
+      of the nine binary boundaries plus both cast groupings, 2026 controls,
+      default-edition selection and a file attribute overriding that default.
+      Dec 24 migration slice: compiler/lsp.fd adds FixEditionSyntax and
+      fix_prefix_casts_2027; main.fd applies it before fix_set_edition for
+      edition 2027 and later and includes it in the applied-fix count. The
+      token-aware rewrite is deliberately narrow: prefix `-`, `!` or `~` on a
+      single identifier/integer/float followed by `as` and a builtin or simple
+      named type is parenthesized. Binary operators, explicit parentheses,
+      comments, strings, chained/compound operands and generic types are
+      untouched. cn57_prefix_fix_unit passes rewrites, idempotence, controls and
+      equal semantic AST hashes for original-under-2026 versus fixed-under-2027.
+      Dec 24 generated-code propagation: Lexer now accepts an instance-local
+      source edition, and parser.fd passes the enclosing edition through
+      f-string subexpressions. comptime_eval.fd passes the program's stated
+      edition (or default) to both generated declarations and spliced
+      expressions, covering CN71 keyword selection as well as CN57 grouping.
+      test_cn57_precedence now checks explicit generated expressions against
+      ordinary semantic ASTs under opposite process defaults, plus f-strings;
+      cn57_generated_pipeline passes the real parser -> process_gen expansion
+      for both comptime gen and comptime splice in 2026 and 2027.
+      Dec 24 imported-definition editions: the merged program now registers
+      each free function, inherent/trait method and constant under its defining
+      module's edition before comptime expansion. Generation and splicing use
+      the enclosing definition's edition, including generated declarations;
+      unregistered callers retain the main/default fallback and dynamically
+      scoped state is restored on every path. cn57_generated_pipeline passes
+      both directions (2027 definition under a 2026 main and vice versa) through
+      the real parser/process_gen path for free functions, methods, constants
+      and all supported splice locations.
+      Still open: per-level conformance files, broader precedence-preserving
+      and keyword rewrites, complex/manual prefix-cast cases, the 20-program
+      result-equivalence check, and a built-compiler suite. main.fd is
+      source-wired only; the old release executable has not exercised the new
+      CLI.
+- [~] CN71. Every keyword earns its place (M).
+      Dec 24 correction and slice: `where` is not unused; it introduces trait
+      bounds and stays reserved. Edition 2027 now lexes unused `move` as an
+      ordinary identifier, beside CN68's `yield`; edition 2026 keeps both.
+      Reference §1.4 now has one row and a reason for each of the 78 words,
+      with 76 keywords in 2027. test_cn71_keywords passes direct 2026/2027
+      token checks and s1_4_move_name_in_2027 prints `42`. Generated and
+      f-string expressions now receive the same instance-local edition;
+      test_cn57_precedence checks a generated 2027 `move` identifier against
+      its ordinary semantic AST rather than the process default.
+      Still open: the ten domain words remain keywords rather than completed
+      contextual declarations (several statement forms are call-ambiguous),
+      no library demotion is claimed, and the post-`fid fix` whole suite was
+      not run. Original entry:
       Today: 78 reserved words, 15 of them type names; `move` and `where`
       are unused; the domain words `layer model grad backward kernel
       component system query state on` are keywords of the grammar; word
@@ -676,7 +990,23 @@ than adding machinery.
       go in edition 2027; the domain words become contextual; this entry
       gives the count after and the reason for each kept keyword; the
       whole suite passes after `fid fix`.
-- [ ] CN72. `fid fix` carries a 2026 program to 2027 (M).
+- [~] CN72. `fid fix` carries a 2026 program to 2027 (M).
+      Dec 24 correction: the Today paragraph is stale. cmd_fix,
+      fix_set_edition/fix_restore_edition and deprecated-call replacement exist.
+      Focused `FID=release/fid.exe bash tests/tooling/fix-edition-check.sh`
+      passes all cases: plain/stated upgrades, function and method replacement,
+      dry-run non-writing, idempotence, unchanged output, rollback with an
+      unfixable deprecated call, and unknown-edition rejection.
+      Dec 24 migration advance: CN57's narrow prefix-cast rewrite is now
+      source-wired into cmd_fix through FixEditionSyntax before the edition
+      update. cn57_prefix_fix_unit passes rewrite, idempotence, control and
+      semantic-AST equivalence checks. This exercises current source through
+      the interpreter, not a rebuilt fid executable.
+      Still open: other precedence-preserving and keyword rewrites for
+      CN57/CN71, complex/manual prefix-cast cases, a complete file:line manual
+      remainder, the 20-program equivalence check, a migrated
+      compiler/stdlib/tools/examples/tests suite and built-compiler validation.
+      This is not a complete 2026 to 2027 migration. Original entry:
       Finishes TL3's leftover.
       Today: `fid fix` applies suggested fixes; a call of a deprecated
       function is reported by `fid lint` only (CU3); `fid fix` neither
@@ -710,11 +1040,14 @@ than adding machinery.
       the deadlock detector stays fatal; verified on `fid run` by
       test_task_panic_contained/two_hops/detached/await_propagates
       (backends: run) and s8_2_panic_confined_to_task. Reference §8.2
-      states the rule. Still open: the C runtime leg (the design is in
-      0012: `__p_panic_do` intercepts, settles the task like normal
-      completion and leaves it; threads record and `pthread_exit`;
-      propagation in `p_future_poll`), the two native runtimes, the
-      `spawn scope` sibling-cancellation, `task_panic_message`'s typed
-      ABI (the interpreter has the raw builtin; the word-to-str
-      ownership question belongs with the C leg), and widening the
-      tests' `//@ backends:` as the legs land.
+      states the rule. Dec 24 focused PE validation: all four task-panic tests
+      also emit for explicit x86_64-windows and execute with the expected output;
+      contained, detached and two-hop observation exit 0, while main awaiting a
+      panicked task exits 1 after `start`. This is old-release CLI/native-runtime
+      evidence, not a rebuilt compiler claim. Still open: the C runtime leg (the
+      design is in 0012: `__p_panic_do` intercepts, settles the task like normal
+      completion and leaves it; threads record and `pthread_exit`; propagation in
+      `p_future_poll`), the non-PE native runtime legs, `spawn scope`
+      sibling-cancellation, and `task_panic_message`'s typed ABI (the interpreter
+      has the raw builtin; the word-to-str ownership question belongs with the C
+      leg). CN74 stays partial.

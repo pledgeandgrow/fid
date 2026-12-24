@@ -1,0 +1,65 @@
+// EV14: variable-size tagged values in one packed word buffer. Each value
+// occupies tag + payload length + exactly its payload, never the maximum
+// variant payload. The iterator is sequential; there is no O(1) row indexing.
+module packed_enum;
+use vec;
+
+pub struct PackedEnums {
+    words: Vec<i64>,
+    count: i64,
+}
+
+pub struct PackedValue {
+    pub tag: i64,
+    pub payload: Vec<i64>,
+}
+
+pub struct PackedIter {
+    words: Vec<i64>,
+    at: i64,
+}
+
+pub fn PackedEnums_new() -> PackedEnums {
+    return PackedEnums { words: Vec::new(), count: 0 };
+}
+
+pub fn PackedEnums_push(p: &mut PackedEnums, tag: i64, payload: Vec<i64>) {
+    p.words.push(tag);
+    p.words.push(payload.len());
+    var i: i64 = 0;
+    while i < payload.len() {
+        p.words.push(payload.get(i));
+        i = i + 1;
+    }
+    p.count = p.count + 1;
+}
+
+pub fn PackedEnums_len(p: &PackedEnums) -> i64 {
+    return p.count;
+}
+
+/// Actual payload storage in bytes, including each value's two header words.
+pub fn PackedEnums_bytes(p: &PackedEnums) -> i64 {
+    return p.words.len() * 8;
+}
+
+pub fn PackedEnums_iter(p: &PackedEnums) -> PackedIter {
+    return PackedIter { words: p.words, at: 0 };
+}
+
+pub fn PackedIter_next(it: &mut PackedIter) -> Option<PackedValue> {
+    if it.at >= it.words.len() {
+        return Option::None;
+    }
+    val tag: i64 = it.words.get(it.at);
+    val n: i64 = it.words.get(it.at + 1);
+    it.at = it.at + 2;
+    var payload: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        payload.push(it.words.get(it.at + i));
+        i = i + 1;
+    }
+    it.at = it.at + n;
+    return Option::Some(PackedValue { tag: tag, payload: payload });
+}

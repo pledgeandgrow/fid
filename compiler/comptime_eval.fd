@@ -16,6 +16,7 @@ use compiler::lexer;
 use compiler::parser;
 use compiler::ir;
 use compiler::lower;
+use compiler::comptime_budget;
 // --- Box helpers ---------------------------------------------------------
 // Each module defines its own box_expr_unbox because Fides has no trait-based
 // generic unbox. This mirrors the pattern in lower.fd, typechecker.fd, etc.
@@ -379,6 +380,37 @@ fn ct_out_of_fuel() -> ResultExpr {
     return ResultExpr::Err("comptime evaluation ran past its fuel budget of " + int_to_str(g_ct_fuel) + " steps (FID_CT_FUEL raises it; compute less at compile time)");
 }
 
+// OM201: evaluator activations, string payloads and materialized Vec nodes
+// charge the shared logical-byte budget, separately from step fuel.
+pub fn comptime_memory_used() -> i64 {
+    return ctb_used();
+}
+
+pub fn comptime_memory_limit() -> i64 {
+    return ctb_limit();
+}
+
+fn ct_expr_memory(expr: &Expr) -> i64 {
+    var bytes: i64 = 32;
+    match expr {
+        Expr::StringLit(s) => {
+            if str_len(s) < 9223372036854775807 - 33 {
+                bytes = bytes + str_len(s) + 1;
+            } else {
+                return 9223372036854775807;
+            }
+        }
+        _ => {}
+    }
+    return bytes;
+}
+
+fn ct_out_of_memory() -> ResultExpr {
+    return ResultExpr::Err("comptime evaluation ran past its logical memory budget of "
+        + int_to_str(comptime_memory_limit()) + " bytes (used "
+        + int_to_str(ctb_used()) + "; FID_CT_MEMORY raises it; compute less at compile time)");
+}
+
 // The comptime call stack, for error traces: one frame per comptime fn call
 // being evaluated, the innermost source line reached, and the statement of
 // the program whose expression is being substituted.
@@ -615,6 +647,7 @@ pub fn process_gen(program: Program) -> Program {
     // A fresh fuel budget and call stack for this pass's evaluations
     // (substitute, which runs later, resets both again).
     g_ct_steps = 0;
+    ctb_reset();
     g_ct_call_stack = Vec::new();
     g_ct_memo_keys = Vec::new();
     g_ct_memo_vals = Vec::new();
@@ -933,6 +966,7 @@ fn substitute_comptime_gen_blocks(funcs: &mut Vec<Func>, idx: i64, original: &Pr
 
 fn process_comptime_gen_in_func(funcs: &mut Vec<Func>, idx: i64, original: &Program, generated_funcs: &mut Vec<Func>, generated_structs: &mut Vec<StructDef>, gen_rest: &mut Program, errs: &mut Vec<str>) {
     var func: Func = funcs.get(idx);
+    val generation_edition: i64 = ct_definition_edition("fn:" + func.name, original);
     var new_body: Vec<Stmt> = Vec::new();
     var si: i64 = 0;
     while si < func.body.len() {
@@ -943,9 +977,10 @@ fn process_comptime_gen_in_func(funcs: &mut Vec<Func>, idx: i64, original: &Prog
                     ResultExpr::Ok(v) => {
                         match v {
                             Expr::StringLit(source) => {
-                                var parse_result: OptProgram = parse_generated_code(source);
+                                var parse_result: OptProgram = parse_generated_code(source, generation_edition);
                                 match parse_result {
                                     OptProgram::Some(gen_prog) => {
+                                        definition_edition_register(gen_prog, generation_edition);
                                         // LG9: a generated name never silently
                                         // replaces or shadows one the program (or
                                         // an earlier generation) declares
@@ -1315,7 +1350,7 @@ fn ct_annotations_call(callee: str, a: Vec<Expr>, original: &Program) -> ResultE
                     ns.push(sfields.get(fi1).name);
                     fi1 = fi1 + 1;
                 }
-                return ResultExpr::Ok(ct_str_vec(ns));
+                return ct_str_vec_result(ns);
             }
             _ => {
             }
@@ -1339,7 +1374,7 @@ fn ct_annotations_call(callee: str, a: Vec<Expr>, original: &Program) -> ResultE
                     names.push(anns.get(ai).name);
                     ai = ai + 1;
                 }
-                return ResultExpr::Ok(ct_str_vec(names));
+                return ct_str_vec_result(names);
             }
             _ => {
             }
@@ -1383,7 +1418,7 @@ fn ct_annotations_call(callee: str, a: Vec<Expr>, original: &Program) -> ResultE
                 names2.push(fld.annotations.get(ai2).name);
                 ai2 = ai2 + 1;
             }
-            return ResultExpr::Ok(ct_str_vec(names2));
+            return ct_str_vec_result(names2);
         }
         fi = fi + 1;
     }
@@ -1426,7 +1461,7 @@ fn ct_embed_call(a: Vec<Expr>) -> ResultExpr {
         els.push(Expr::IntLit(bytes.get(bi)));
         bi = bi + 1;
     }
-    return ResultExpr::Ok(ct_vec_of(Type::I64, els));
+    return ct_vec_result(Type::I64, els);
 }
 
 /// `gensym(prefix)` with its argument already evaluated.
@@ -1761,6 +1796,30 @@ fn ct_str_vec(items: Vec<str>) -> Expr {
     return ct_vec_of(Type::Str, els);
 }
 
+fn ct_vec_result(elem_ty: Type, elements: Vec<Expr>) -> ResultExpr {
+    if !ctb_sequence_charge(40, elements.len(), 16) {
+        return ct_out_of_memory();
+    }
+    return ResultExpr::Ok(ct_vec_of(elem_ty, elements));
+}
+
+fn ct_str_vec_result(items: Vec<str>) -> ResultExpr {
+    var bytes: i64 = 40;
+    var i: i64 = 0;
+    while i < items.len() {
+        var add: i64 = 16 + str_len(items.get(i)) + 1;
+        if bytes > 9223372036854775807 - add {
+            return ct_out_of_memory();
+        }
+        bytes = bytes + add;
+        i = i + 1;
+    }
+    if !ctb_charge(bytes) {
+        return ct_out_of_memory();
+    }
+    return ResultExpr::Ok(ct_str_vec(items));
+}
+
 /// Pure builtin `name` on evaluated arguments `a`.
 fn ct_pure_call(name: str, a: Vec<Expr>) -> ResultExpr {
     val bad: ResultExpr = ResultExpr::Err("comptime: '" + name + "()' takes other arguments than these literals");
@@ -1930,19 +1989,19 @@ fn ct_pure_call(name: str, a: Vec<Expr>) -> ResultExpr {
     }
     if name == "str_split" {
         if ct_sig(a, "ss") {
-            return ResultExpr::Ok(ct_str_vec(str_split(ct_str(a.get(0)), ct_str(a.get(1)))));
+            return ct_str_vec_result(str_split(ct_str(a.get(0)), ct_str(a.get(1))));
         }
         return bad;
     }
     if name == "str_split_char" {
         if ct_sig(a, "si") {
-            return ResultExpr::Ok(ct_str_vec(str_split_char(ct_str(a.get(0)), ct_int(a.get(1)))));
+            return ct_str_vec_result(str_split_char(ct_str(a.get(0)), ct_int(a.get(1))));
         }
         return bad;
     }
     if name == "str_lines" {
         if ct_sig(a, "s") {
-            return ResultExpr::Ok(ct_str_vec(str_lines(ct_str(a.get(0)))));
+            return ct_str_vec_result(str_lines(ct_str(a.get(0))));
         }
         return bad;
     }
@@ -1955,7 +2014,7 @@ fn ct_pure_call(name: str, a: Vec<Expr>) -> ResultExpr {
                 els.push(Expr::IntLit(bs.get(bi)));
                 bi = bi + 1;
             }
-            return ResultExpr::Ok(ct_vec_of(Type::I64, els));
+            return ct_vec_result(Type::I64, els);
         }
         return bad;
     }
@@ -2048,10 +2107,28 @@ fn ct_plain_fn(original: &Program, name: str) -> i64 {
 // evaluation error, not a stack overflow of the compiler.
 var g_ct_call_depth: i64 = 0;
 
-fn parse_generated_code(source: str) -> OptProgram {
+/// The edition generated declarations and expressions inherit from the
+/// program being expanded. Its explicit attribute wins over the default.
+fn ct_program_edition(original: &Program) -> i64 {
+    val stated: i64 = program_edition(*original);
+    if stated > 0 {
+        return stated;
+    }
+    return default_edition();
+}
+
+/// A merged definition's own file edition, with the main program's edition as
+/// the compatibility fallback for callers that did not register imports.
+fn ct_definition_edition(key: str, original: &Program) -> i64 {
+    return definition_edition_of(key, ct_program_edition(original));
+}
+
+fn parse_generated_code(source: str, edition: i64) -> OptProgram {
     var lex: Lexer = Lexer::new(source);
+    lex.edition = edition;
     var tokens: Vec<Token> = lex.tokenize();
     var parser_obj: Parser = Parser_new(tokens);
+    parser_obj.pd_edition = edition;
     var result: ParseResultProgram = parser_obj.parse();
     match result {
         ParseResultProgram::Ok(prog) => {
@@ -2075,6 +2152,7 @@ pub fn substitute(program: Program) -> Program {
     // the fallback kill switch (FID_CT_FALLBACK=1: warn and run at runtime,
     // as before the hardening).
     g_ct_steps = 0;
+    ctb_reset();
     g_ct_subst_errors = Vec::new();
     g_ct_memo_keys = Vec::new();
     g_ct_memo_vals = Vec::new();
@@ -3074,6 +3152,10 @@ var g_ct_splice_only: bool = false;
 /// How many splices the one being expanded came out of.
 var g_ct_splice_depth: i64 = 0;
 
+// Dynamically scoped to one definition by ct_splice_func / the constant walk.
+// Nested splices inherit it; every definition restores the previous value.
+var g_ct_splice_edition: i64 = 0;
+
 /// The splice `__comptime_splice(ComptimeBlock(block), line)` (parser.fd
 /// parse_comptime_expr) replaced by the expression its block generates.
 /// What it gives is expanded too (generated text may hold a splice), to a
@@ -3149,7 +3231,11 @@ fn ct_expand_splice(args: Vec<Expr>, original: &Program, errs: &mut Vec<str>) ->
         enames.push(original.enums.get(ei).name);
         ei = ei + 1;
     }
-    match parse_expression_source(src, line, snames, enames) {
+    var splice_edition: i64 = g_ct_splice_edition;
+    if splice_edition == 0 {
+        splice_edition = ct_program_edition(original);
+    }
+    match parse_expression_source_edition(src, line, snames, enames, splice_edition) {
         ParseResultExpr::Ok(e) => {
             var out: Expr = e;
             if ct_scan_expr_sub(out) {
@@ -3168,14 +3254,18 @@ fn ct_expand_splice(args: Vec<Expr>, original: &Program, errs: &mut Vec<str>) ->
 
 /// Expands the splices of `f`'s body (process_gen, splice-only walk).
 /// A body without comptime nodes (ct_scan_stmts_sub, which sees the splice's
-/// block) is left as it is.
-fn ct_splice_func(f: &mut Func, original: &Program, errs: &mut Vec<str>) {
+/// block) is left as it is. The edition scope is always restored, including
+/// when nested generated expressions contain more splices.
+fn ct_splice_func(f: &mut Func, original: &Program, edition: i64, errs: &mut Vec<str>) {
     if !ct_scan_stmts_sub(f.body) {
         return;
     }
+    val previous_edition: i64 = g_ct_splice_edition;
+    g_ct_splice_edition = edition;
     var body: Vec<Stmt> = f.body;
     substitute_stmts(&mut body, original, errs);
     f.body = body;
+    g_ct_splice_edition = previous_edition;
 }
 
 /// LG9: every `comptime splice` of the program expanded in place: the
@@ -3185,10 +3275,11 @@ fn ct_splice_func(f: &mut Func, original: &Program, errs: &mut Vec<str>) {
 fn ct_expand_splices(program: Program, errs: &mut Vec<str>) -> Program {
     var prog: Program = program;
     g_ct_splice_only = true;
+    val fallback_edition: i64 = ct_program_edition(&prog);
     var fi: i64 = 0;
     while fi < prog.funcs.len() {
         var f: Func = prog.funcs.get(fi);
-        ct_splice_func(&mut f, &prog, errs);
+        ct_splice_func(&mut f, &prog, definition_edition_of("fn:" + f.name, fallback_edition), errs);
         prog.funcs.set(fi, f);
         fi = fi + 1;
     }
@@ -3198,7 +3289,7 @@ fn ct_expand_splices(program: Program, errs: &mut Vec<str>) -> Program {
         var mi: i64 = 0;
         while mi < im.methods.len() {
             var m: Func = im.methods.get(mi);
-            ct_splice_func(&mut m, &prog, errs);
+            ct_splice_func(&mut m, &prog, definition_edition_of("fn:" + im.struct_name + "_" + m.name, fallback_edition), errs);
             im.methods.set(mi, m);
             mi = mi + 1;
         }
@@ -3211,7 +3302,7 @@ fn ct_expand_splices(program: Program, errs: &mut Vec<str>) -> Program {
         var tmi: i64 = 0;
         while tmi < tim.methods.len() {
             var tm: Func = tim.methods.get(tmi);
-            ct_splice_func(&mut tm, &prog, errs);
+            ct_splice_func(&mut tm, &prog, definition_edition_of("fn:" + tim.type_name + "_" + tm.name, fallback_edition), errs);
             tim.methods.set(tmi, tm);
             tmi = tmi + 1;
         }
@@ -3222,7 +3313,10 @@ fn ct_expand_splices(program: Program, errs: &mut Vec<str>) -> Program {
     while ci < prog.consts.len() {
         var cd: ConstDef = prog.consts.get(ci);
         if ct_scan_expr_sub(cd.expr) {
+            val previous_edition: i64 = g_ct_splice_edition;
+            g_ct_splice_edition = definition_edition_of("const:" + cd.name, fallback_edition);
             substitute_expr(&mut cd.expr, &prog, errs);
+            g_ct_splice_edition = previous_edition;
             prog.consts.set(ci, cd);
         }
         ci = ci + 1;
@@ -4259,6 +4353,9 @@ pub fn evaluate(expr: &Expr, original: &Program) -> ResultExpr {
     if !ct_fuel_left() {
         return ct_out_of_fuel();
     }
+    if !ctb_charge(ct_expr_memory(expr)) {
+        return ct_out_of_memory();
+    }
     // A method on a comptime table (.len, .get on a reflect result) needs
     // the env-aware evaluator's table handling; an empty env serves (the
     // tables arrive as values, not names)
@@ -4894,7 +4991,7 @@ fn evaluate_block_rt_body(stmts: Vec<Stmt>, original: &Program, env: &mut Compti
                     }
                     ResultExpr::Ok(iv) => {
                         match iv {
-                            Expr::Range(start_box, end_box, _) => {
+                            Expr::Range(start_box, end_box, inclusive) => {
                                 var start_e: Expr = ct_box_expr_unbox(start_box);
                                 var end_e: Expr = ct_box_expr_unbox(end_box);
                                 var sr: ResultExpr = evaluate_with_env(&start_e, &local_env, original);
@@ -4914,7 +5011,7 @@ fn evaluate_block_rt_body(stmts: Vec<Stmt>, original: &Program, env: &mut Compti
                                                         match ct_untag(e) {
                                                             Expr::IntLit(b) => {
                                                                 var i: i64 = a;
-                                                                while i < b {
+                                                                while i < b || (inclusive && i == b) {
                                                                     ComptimeEnv_declare(&mut local_env, loop_var, Expr::IntLit(i), n_outer);
                                                                     var br: ResultExpr = evaluate_block_rt(body, original, &mut local_env, returned);
                                                                     var fflow: i64 = ce_loop_flow(returned);
@@ -4931,6 +5028,10 @@ fn evaluate_block_rt_body(stmts: Vec<Stmt>, original: &Program, env: &mut Compti
                                                                         ResultExpr::Err(msg) => {
                                                                             return ResultExpr::Err(msg);
                                                                         }
+                                                                    }
+                                                                    if inclusive && i == b {
+                                                                        // Do not increment past i64::MAX.
+                                                                        break;
                                                                     }
                                                                     i = i + 1;
                                                                 }
@@ -5052,6 +5153,9 @@ fn evaluate_with_env(expr: &Expr, env: &ComptimeEnv, original: &Program) -> Resu
     if !ct_fuel_left() {
         return ct_out_of_fuel();
     }
+    if !ctb_charge(ct_expr_memory(expr)) {
+        return ct_out_of_memory();
+    }
     match expr {
         Expr::Ident(name) => {
             var v: OptExpr = ComptimeEnv_get(env, name);
@@ -5144,7 +5248,7 @@ fn evaluate_with_env(expr: &Expr, env: &ComptimeEnv, original: &Program) -> Resu
             match rcv {
                 Expr::Ident(rn) => {
                     if rn == "Vec" && (mname == "new" || mname == "with_capacity") {
-                        return ResultExpr::Ok(ct_vec_of(Type::I64, Vec::new()));
+                        return ct_vec_result(Type::I64, Vec::new());
                     }
                 }
                 _ => {
@@ -5191,7 +5295,7 @@ fn evaluate_with_env(expr: &Expr, env: &ComptimeEnv, original: &Program) -> Resu
         }
         Expr::Call(callee, args) => {
             if callee == "Vec_new" && args.len() == 0 {
-                return ResultExpr::Ok(ct_vec_of(Type::I64, Vec::new()));
+                return ct_vec_result(Type::I64, Vec::new());
             }
             if callee == "gensym" && !ct_has_comptime_fn(original, callee) {
                 var gs_args: Vec<Expr> = Vec::new();
@@ -5635,6 +5739,9 @@ fn evaluate_with_env(expr: &Expr, env: &ComptimeEnv, original: &Program) -> Resu
                 OptStr::None => {
                 }
             }
+            if !ctb_sequence_charge(24, tvals.len(), 16) {
+                return ct_out_of_memory();
+            }
             return ResultExpr::Ok(Expr::TupleLit(tvals));
         }
         Expr::ArrayLit(aty, aelems) => {
@@ -5657,6 +5764,9 @@ fn evaluate_with_env(expr: &Expr, env: &ComptimeEnv, original: &Program) -> Resu
                 OptStr::None => {
                 }
             }
+            if !ctb_sequence_charge(40, avals.len(), 16) {
+                return ct_out_of_memory();
+            }
             return ResultExpr::Ok(Expr::ArrayLit(aty, avals));
         }
         Expr::EnumLit(ename, evariant, eargs) => {
@@ -5667,6 +5777,9 @@ fn evaluate_with_env(expr: &Expr, env: &ComptimeEnv, original: &Program) -> Resu
                 }
                 OptStr::None => {
                 }
+            }
+            if !ctb_sequence_charge(24, evals.len(), 16) {
+                return ct_out_of_memory();
             }
             return ResultExpr::Ok(Expr::EnumLit(ename, evariant, evals));
         }
@@ -7317,6 +7430,7 @@ pub fn expand_comptime(program: Program) -> Program {
     var prog: Program = program;
     g_ct_expand_errors = Vec::new();
     g_ct_steps = 0;
+    ctb_reset();
     g_ct_call_stack = Vec::new();
     g_ct_line = 0;
     g_ct_subst_line = 0;

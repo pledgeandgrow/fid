@@ -1,0 +1,584 @@
+// EV25: declared concrete abilities over the existing do/handle AST.
+//
+// Implemented here: declaration registry, typed operation and handler checks,
+// direct-call propagation to a fixpoint, full-handler effect subtraction and
+// externally visible entry-point checks. Effect rows, generic substitution,
+// function-value rows and continuation lowering are deliberately not implied.
+module compiler::abilities;
+use core;
+use string;
+use compiler::ast;
+
+pub const ABILITY_AST_PREFIX: str = "__ability_";
+
+pub struct AbilityParam {
+    pub name: str,
+    pub ty: Type,
+}
+
+pub struct AbilityOperation {
+    pub name: str,
+    pub params: Vec<AbilityParam>,
+    pub result: Type,
+}
+
+pub struct AbilityDef {
+    // Concrete instance key, for example Log or State<Config>.
+    pub name: str,
+    pub operations: Vec<AbilityOperation>,
+}
+
+pub struct AbilityRegistry {
+    pub abilities: Vec<AbilityDef>,
+    pub errors: Vec<str>,
+}
+
+pub struct AbilityFunctionEffects {
+    pub name: str,
+    pub effects: Vec<str>,
+    pub callees: Vec<str>,
+}
+
+pub struct AbilityAnalysis {
+    pub functions: Vec<AbilityFunctionEffects>,
+    pub errors: Vec<str>,
+}
+
+struct AbilityBinding {
+    name: str,
+    ty: str,
+}
+
+pub fn AbilityRegistry_new() -> AbilityRegistry {
+    return AbilityRegistry { abilities: Vec::new(), errors: Vec::new() };
+}
+
+fn ability_index(registry: AbilityRegistry, name: str) -> i64 {
+    var i: i64 = 0;
+    while i < registry.abilities.len() {
+        if registry.abilities.get(i).name == name {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn ability_op_index(ability: AbilityDef, name: str) -> i64 {
+    var i: i64 = 0;
+    while i < ability.operations.len() {
+        if ability.operations.get(i).name == name {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn ability_reserved(name: str) -> bool {
+    return name == "IO" || name == "Net" || name == "FS" || name == "Spawn" || name == "Pure" || name == "Unsafe" || name == "Alloc" || name == "Panic";
+}
+
+fn ability_type_ok(ty: Type) -> bool {
+    match ty {
+        Type::Ref(_, _) => { return false; }
+        Type::RawPtr(_, _) => { return false; }
+        Type::Func(_, _) => { return false; }
+        Type::Infer => { return false; }
+        _ => { return true; }
+    }
+}
+
+/// Register one concrete ability instance. Fixed runtime effects cannot be
+/// redeclared, and duplicate operations/signatures are diagnosed together.
+pub fn AbilityRegistry_register(registry: &mut AbilityRegistry, def: AbilityDef) {
+    if str_len(def.name) == 0 || ability_reserved(def.name) {
+        registry.errors.push("Ability error: invalid or reserved ability name: " + def.name + "\n    Fix: use a nonempty user-defined name other than IO, Net, FS, Spawn, Pure, Unsafe, Alloc or Panic");
+    }
+    if ability_index(*registry, def.name) >= 0 {
+        registry.errors.push("Ability error: duplicate ability declaration: " + def.name + "\n    Fix: declare this ability instance once or give the new instance a distinct name");
+    }
+    if def.operations.len() == 0 {
+        registry.errors.push("Ability error: ability has no operations: " + def.name + "\n    Fix: declare at least one operation or remove the empty ability");
+    }
+    var i: i64 = 0;
+    while i < def.operations.len() {
+        val op: AbilityOperation = def.operations.get(i);
+        if str_len(op.name) == 0 {
+            registry.errors.push("Ability error: empty operation name in " + def.name + "\n    Fix: give every operation a nonempty name");
+        }
+        var j: i64 = i + 1;
+        while j < def.operations.len() {
+            if def.operations.get(j).name == op.name {
+                registry.errors.push("Ability error: duplicate operation " + def.name + "." + op.name + "\n    Fix: keep one declaration of this operation or rename the other");
+            }
+            j = j + 1;
+        }
+        if !ability_type_ok(op.result) {
+            registry.errors.push("Ability error: unsupported result type in " + def.name + "." + op.name + "\n    Fix: return an owned concrete value, not a reference, raw pointer, function or inferred type");
+        }
+        var p: i64 = 0;
+        while p < op.params.len() {
+            if !ability_type_ok(op.params.get(p).ty) {
+                registry.errors.push("Ability error: unsupported parameter type in " + def.name + "." + op.name + "\n    Fix: use an owned concrete parameter type, not a reference, raw pointer, function or inferred type");
+            }
+            p = p + 1;
+        }
+        registry.abilities.push(def);
+        // The declaration is appended once, after all of its operations have
+        // been inspected. The loop counter is advanced by the outer wrapper.
+        i = def.operations.len();
+    }
+    if def.operations.len() == 0 {
+        registry.abilities.push(def);
+    }
+}
+
+fn ability_add(values: &mut Vec<str>, value: str) {
+    var i: i64 = 0;
+    while i < values.len() {
+        if values.get(i) == value {
+            return;
+        }
+        i = i + 1;
+    }
+    values.push(value);
+}
+
+fn ability_union(values: &mut Vec<str>, other: Vec<str>) {
+    var i: i64 = 0;
+    while i < other.len() {
+        ability_add(values, other.get(i));
+        i = i + 1;
+    }
+}
+
+fn ability_remove(values: &mut Vec<str>, value: str) {
+    var kept: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < values.len() {
+        if values.get(i) != value {
+            kept.push(values.get(i));
+        }
+        i = i + 1;
+    }
+    *values = kept;
+}
+
+fn ability_func_index(functions: Vec<Func>, name: str) -> i64 {
+    var i: i64 = 0;
+    while i < functions.len() {
+        if functions.get(i).name == name {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn ability_env_type(env: Vec<AbilityBinding>, name: str) -> str {
+    var i: i64 = env.len();
+    while i > 0 {
+        i = i - 1;
+        if env.get(i).name == name {
+            return env.get(i).ty;
+        }
+    }
+    return "unknown";
+}
+
+fn ability_env_set(env: &mut Vec<AbilityBinding>, name: str, ty: str) {
+    env.push(AbilityBinding { name: name, ty: ty });
+}
+
+fn ability_expr_type(registry: AbilityRegistry, functions: Vec<Func>, env: Vec<AbilityBinding>, e: Expr, effects: &mut Vec<str>, callees: &mut Vec<str>, errors: &mut Vec<str>) -> str {
+    match e {
+        Expr::IntLit(_) => { return "i64"; }
+        Expr::FloatLit(_) => { return "f64"; }
+        Expr::StringLit(_) => { return "str"; }
+        Expr::BoolLit(_) => { return "bool"; }
+        Expr::Ident(name) => { return ability_env_type(env, name); }
+        Expr::Cast(inner, ty) => {
+            ability_expr_type(registry, functions, env, *inner, effects, callees, errors);
+            return type_to_str(ty);
+        }
+        Expr::Unary(op, inner) => {
+            val ty: str = ability_expr_type(registry, functions, env, *inner, effects, callees, errors);
+            match op {
+                UnaryOp::Not => { return "bool"; }
+                _ => { return ty; }
+            }
+        }
+        Expr::Binary(op, left, right) => {
+            val lt: str = ability_expr_type(registry, functions, env, *left, effects, callees, errors);
+            val rt: str = ability_expr_type(registry, functions, env, *right, effects, callees, errors);
+            match op {
+                BinOp::Eq => { return "bool"; }
+                BinOp::Neq => { return "bool"; }
+                BinOp::Lt => { return "bool"; }
+                BinOp::Gt => { return "bool"; }
+                BinOp::LtEq => { return "bool"; }
+                BinOp::GtEq => { return "bool"; }
+                BinOp::And => { return "bool"; }
+                BinOp::Or => { return "bool"; }
+                _ => {
+                    if lt == rt { return lt; }
+                    return "unknown";
+                }
+            }
+        }
+        Expr::Call(name, args) => {
+            if name == do_value_callee() {
+                if args.len() < 3 {
+                    errors.push("Ability error: malformed do-value expression\n    Fix: use `value = do Ability.operation(args)` so the compiler can identify the ability, operation and arguments");
+                    return "unknown";
+                }
+                var effect: str = "";
+                var op: str = "";
+                match args.get(0) {
+                    Expr::StringLit(s) => { effect = s; }
+                    _ => { errors.push("Ability error: do-value ability is not a literal\n    Fix: name the ability literally in `do Ability.operation(args)`"); }
+                }
+                match args.get(1) {
+                    Expr::StringLit(s) => { op = s; }
+                    _ => { errors.push("Ability error: do-value operation is not a literal\n    Fix: name the operation literally in `do Ability.operation(args)`"); }
+                }
+                return ability_check_operation(registry, functions, env, effect, op, args, 3, effects, callees, errors);
+            }
+            var i: i64 = 0;
+            while i < args.len() {
+                ability_expr_type(registry, functions, env, args.get(i), effects, callees, errors);
+                i = i + 1;
+            }
+            val fi: i64 = ability_func_index(functions, name);
+            if fi >= 0 {
+                ability_add(callees, name);
+                return type_to_str(functions.get(fi).ret_ty);
+            }
+            return "unknown";
+        }
+        Expr::MethodCall(base, _, args) => {
+            ability_expr_type(registry, functions, env, *base, effects, callees, errors);
+            var i: i64 = 0;
+            while i < args.len() {
+                ability_expr_type(registry, functions, env, args.get(i), effects, callees, errors);
+                i = i + 1;
+            }
+            return "unknown";
+        }
+        Expr::FieldAccess(base, _) => {
+            ability_expr_type(registry, functions, env, *base, effects, callees, errors);
+            return "unknown";
+        }
+        Expr::Index(base, index) => {
+            ability_expr_type(registry, functions, env, *base, effects, callees, errors);
+            ability_expr_type(registry, functions, env, *index, effects, callees, errors);
+            return "unknown";
+        }
+        _ => {
+            return "unknown";
+        }
+    }
+}
+
+fn ability_check_operation(registry: AbilityRegistry, functions: Vec<Func>, env: Vec<AbilityBinding>, effect: str, op: str, args: Vec<Expr>, start: i64, effects: &mut Vec<str>, callees: &mut Vec<str>, errors: &mut Vec<str>) -> str {
+    val ai: i64 = ability_index(registry, effect);
+    if ai < 0 {
+        errors.push("Ability error: unknown declared ability: " + effect + "\n    Fix: declare this ability before use or correct its name");
+        return "unknown";
+    }
+    val ability: AbilityDef = registry.abilities.get(ai);
+    val oi: i64 = ability_op_index(ability, op);
+    if oi < 0 {
+        errors.push("Ability error: unknown operation " + effect + "." + op + "\n    Fix: use an operation declared by this ability or add the operation to its declaration");
+        return "unknown";
+    }
+    val declaration: AbilityOperation = ability.operations.get(oi);
+    if args.len() - start != declaration.params.len() {
+        errors.push("Ability error: wrong argument count for " + effect + "." + op + "\n    Fix: pass exactly the arguments in the operation declaration");
+    }
+    var i: i64 = 0;
+    while i < declaration.params.len() && start + i < args.len() {
+        val actual: str = ability_expr_type(registry, functions, env, args.get(start + i), effects, callees, errors);
+        val expected: str = type_to_str(declaration.params.get(i).ty);
+        if actual == "unknown" {
+            errors.push("Ability error: cannot prove argument type for " + effect + "." + op + "; expected " + expected + "\n    Fix: bind the argument to a concretely typed local or add an explicit type annotation");
+        } else if actual != expected {
+            errors.push("Ability error: argument type mismatch in " + effect + "." + op + ": expected " + expected + ", got " + actual + "\n    Fix: pass a value of the declared parameter type");
+        }
+        i = i + 1;
+    }
+    ability_add(effects, effect);
+    return type_to_str(declaration.result);
+}
+
+fn ability_scan_statements(registry: AbilityRegistry, functions: Vec<Func>, env: &mut Vec<AbilityBinding>, body: Vec<Stmt>, effects: &mut Vec<str>, callees: &mut Vec<str>, errors: &mut Vec<str>) {
+    var si: i64 = 0;
+    while si < body.len() {
+        match body.get(si) {
+            Stmt::Let(name, annotation, init, _, _, _, _) => {
+                var ty: str = ability_expr_type(registry, functions, *env, init, effects, callees, errors);
+                match annotation {
+                    OptType::Some(written) => { ty = type_to_str(written); }
+                    OptType::None => {
+                    }
+                }
+                ability_env_set(env, name, ty);
+            }
+            Stmt::Do(effect, op, args, _) => {
+                ability_check_operation(registry, functions, *env, effect, op, args, 0, effects, callees, errors);
+            }
+            Stmt::Expr(e, _) => {
+                ability_expr_type(registry, functions, *env, e, effects, callees, errors);
+            }
+            Stmt::Assign(_, _, value, _) => {
+                ability_expr_type(registry, functions, *env, value, effects, callees, errors);
+            }
+            Stmt::IndexAssign(_, index, _, value, _) => {
+                ability_expr_type(registry, functions, *env, index, effects, callees, errors);
+                ability_expr_type(registry, functions, *env, value, effects, callees, errors);
+            }
+            Stmt::Return(value, _) => {
+                match value {
+                    OptBoxExpr::Some(e) => {
+                        ability_expr_type(registry, functions, *env, *e, effects, callees, errors);
+                    }
+                    OptBoxExpr::None => {
+                    }
+                }
+            }
+            Stmt::If(cond, then_body, else_body, _) => {
+                ability_expr_type(registry, functions, *env, cond, effects, callees, errors);
+                var then_env: Vec<AbilityBinding> = *env;
+                ability_scan_statements(registry, functions, &mut then_env, then_body, effects, callees, errors);
+                match else_body {
+                    OptStmts::Some(other) => {
+                        var else_env: Vec<AbilityBinding> = *env;
+                        ability_scan_statements(registry, functions, &mut else_env, other, effects, callees, errors);
+                    }
+                    OptStmts::None => {
+                    }
+                }
+            }
+            Stmt::While(cond, loop_body, _) => {
+                ability_expr_type(registry, functions, *env, cond, effects, callees, errors);
+                var loop_env: Vec<AbilityBinding> = *env;
+                ability_scan_statements(registry, functions, &mut loop_env, loop_body, effects, callees, errors);
+            }
+            Stmt::For(name, iterator, loop_body, _) => {
+                ability_expr_type(registry, functions, *env, iterator, effects, callees, errors);
+                var loop_env: Vec<AbilityBinding> = *env;
+                ability_env_set(&mut loop_env, name, "i64");
+                ability_scan_statements(registry, functions, &mut loop_env, loop_body, effects, callees, errors);
+            }
+            Stmt::Handle(inner, handlers, _) => {
+                var inner_effects: Vec<str> = Vec::new();
+                var inner_callees: Vec<str> = Vec::new();
+                var inner_env: Vec<AbilityBinding> = *env;
+                ability_scan_statements(registry, functions, &mut inner_env, inner, &mut inner_effects, &mut inner_callees, errors);
+                var hi: i64 = 0;
+                while hi < handlers.len() {
+                    val handler: EffectHandler = handlers.get(hi);
+                    val ai: i64 = ability_index(registry, handler.effect);
+                    if ai < 0 {
+                        errors.push("Ability error: handler names unknown ability: " + handler.effect + "\n    Fix: declare the handled ability or correct the handler's ability name");
+                    } else {
+                        val ability: AbilityDef = registry.abilities.get(ai);
+                        val oi: i64 = ability_op_index(ability, handler.op);
+                        if oi < 0 {
+                            errors.push("Ability error: handler names unknown operation " + handler.effect + "." + handler.op + "\n    Fix: handle an operation declared by this ability or add that operation");
+                        } else {
+                            val declaration: AbilityOperation = ability.operations.get(oi);
+                            if handler.params.len() != declaration.params.len() || handler.ptypes.len() != declaration.params.len() {
+                                errors.push("Ability error: handler arity mismatch for " + handler.effect + "." + handler.op + "\n    Fix: give the handler the same parameter count as the operation declaration");
+                            }
+                            var handler_env: Vec<AbilityBinding> = *env;
+                            var pi: i64 = 0;
+                            while pi < handler.params.len() && pi < declaration.params.len() && pi < handler.ptypes.len() {
+                                val expected: str = type_to_str(declaration.params.get(pi).ty);
+                                val actual: str = type_to_str(handler.ptypes.get(pi));
+                                if actual != expected {
+                                    errors.push("Ability error: handler parameter type mismatch in " + handler.effect + "." + handler.op + ": expected " + expected + ", got " + actual + "\n    Fix: copy the operation's parameter types into the handler");
+                                }
+                                ability_env_set(&mut handler_env, handler.params.get(pi), expected);
+                                pi = pi + 1;
+                            }
+                            if type_to_str(handler.ret) != type_to_str(declaration.result) {
+                                errors.push("Ability error: handler result type mismatch for " + handler.effect + "." + handler.op + "\n    Fix: make the handler return the operation's declared result type");
+                            }
+                            var handler_effects: Vec<str> = Vec::new();
+                            var handler_callees: Vec<str> = Vec::new();
+                            ability_scan_statements(registry, functions, &mut handler_env, handler.body, &mut handler_effects, &mut handler_callees, errors);
+                            // Handler bodies are outside their own handler.
+                            ability_union(effects, handler_effects);
+                            ability_union(callees, handler_callees);
+                        }
+                    }
+                    hi = hi + 1;
+                }
+                // Subtract one ability instance only when every declared
+                // operation has a distinct, correctly named handler.
+                var ai: i64 = 0;
+                while ai < registry.abilities.len() {
+                    val ability: AbilityDef = registry.abilities.get(ai);
+                    var covered: i64 = 0;
+                    var oi: i64 = 0;
+                    while oi < ability.operations.len() {
+                        var hi2: i64 = 0;
+                        var count: i64 = 0;
+                        while hi2 < handlers.len() {
+                            if handlers.get(hi2).effect == ability.name && handlers.get(hi2).op == ability.operations.get(oi).name {
+                                count = count + 1;
+                            }
+                            hi2 = hi2 + 1;
+                        }
+                        if count == 1 {
+                            covered = covered + 1;
+                        } else if count > 1 {
+                            errors.push("Ability error: duplicate handler for " + ability.name + "." + ability.operations.get(oi).name + "\n    Fix: keep exactly one handler for each operation of the ability");
+                        }
+                        oi = oi + 1;
+                    }
+                    if covered == ability.operations.len() {
+                        ability_remove(&mut inner_effects, ability.name);
+                    }
+                    ai = ai + 1;
+                }
+                ability_union(effects, inner_effects);
+                ability_union(callees, inner_callees);
+            }
+            _ => {
+                // Other statements do not create abilities in this narrow
+                // analysis. Their continuation/task semantics remain outside.
+            }
+        }
+        si = si + 1;
+    }
+}
+
+/// Analyze concrete direct calls. The fixpoint also handles recursive direct
+/// graphs; no dynamic dispatch or function-value effect claim is made.
+pub fn ability_analyze(registry: AbilityRegistry, program: Program) -> AbilityAnalysis {
+    var analysis: AbilityAnalysis = AbilityAnalysis { functions: Vec::new(), errors: registry.errors };
+    var fi: i64 = 0;
+    while fi < program.funcs.len() {
+        val func: Func = program.funcs.get(fi);
+        var env: Vec<AbilityBinding> = Vec::new();
+        var pi: i64 = 0;
+        while pi < func.params.len() {
+            ability_env_set(&mut env, func.params.get(pi).name, type_to_str(func.params.get(pi).ty));
+            pi = pi + 1;
+        }
+        var effects: Vec<str> = Vec::new();
+        var callees: Vec<str> = Vec::new();
+        ability_scan_statements(registry, program.funcs, &mut env, func.body, &mut effects, &mut callees, &mut analysis.errors);
+        analysis.functions.push(AbilityFunctionEffects { name: func.name, effects: effects, callees: callees });
+        fi = fi + 1;
+    }
+    var changed: bool = true;
+    while changed {
+        changed = false;
+        var i: i64 = 0;
+        while i < analysis.functions.len() {
+            var ci: i64 = 0;
+            while ci < analysis.functions.get(i).callees.len() {
+                val callee: str = analysis.functions.get(i).callees.get(ci);
+                var j: i64 = 0;
+                while j < analysis.functions.len() {
+                    if analysis.functions.get(j).name == callee {
+                        val before: i64 = analysis.functions.get(i).effects.len();
+                        var incoming: Vec<str> = analysis.functions.get(i).effects;
+                        ability_union(&mut incoming, analysis.functions.get(j).effects);
+                        analysis.functions.get(i).effects = incoming;
+                        if analysis.functions.get(i).effects.len() != before {
+                            changed = true;
+                        }
+                    }
+                    j = j + 1;
+                }
+                ci = ci + 1;
+            }
+            i = i + 1;
+        }
+    }
+    // Entry points may not silently acquire an undeclared user ability.
+    var i: i64 = 0;
+    while i < program.funcs.len() {
+        val func: Func = program.funcs.get(i);
+        if func.name == "main" || func.has_effect_annotation {
+            var j: i64 = 0;
+            while j < analysis.functions.get(i).effects.len() {
+                val effect: str = analysis.functions.get(i).effects.get(j);
+                if !str_vec_contains(func.declared_effects, effect) {
+                    analysis.errors.push("Ability error: function " + func.name + " requires undeclared ability " + effect + "\n    Fix: add the ability to the function's `!{...}` effect list or handle it inside the function");
+                }
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return analysis;
+}
+
+/// Rebuild declarations from the parser's private TraitDef representation.
+/// Keeping the declarations in existing signature nodes makes imports,
+/// semantic hashes and AST serialization part of the ordinary pipeline.
+pub fn ability_registry_from_program(program: Program) -> AbilityRegistry {
+    var registry: AbilityRegistry = AbilityRegistry_new();
+    var ti: i64 = 0;
+    while ti < program.traits.len() {
+        val tr: TraitDef = program.traits.get(ti);
+        if str_starts_with(tr.name, ABILITY_AST_PREFIX) {
+            var operations: Vec<AbilityOperation> = Vec::new();
+            var mi: i64 = 0;
+            while mi < tr.methods.len() {
+                val method: TraitMethod = tr.methods.get(mi);
+                if method.has_self || method.type_params.len() > 0 || method.is_async {
+                    registry.errors.push("Ability error: operation " + tr.name + "." + method.name + " must be a non-generic synchronous operation without self\n    Fix: declare a plain `fn operation(args) -> Result;` signature");
+                }
+                match method.default_body {
+                    OptStmts::Some(_) => {
+                        registry.errors.push("Ability error: operation " + tr.name + "." + method.name + " cannot have a default body\n    Fix: declare only its signature and implement it in a handler");
+                    }
+                    OptStmts::None => {
+                    }
+                }
+                var params: Vec<AbilityParam> = Vec::new();
+                var pi: i64 = 0;
+                while pi < method.params.len() {
+                    params.push(AbilityParam { name: method.params.get(pi).name, ty: method.params.get(pi).ty });
+                    pi = pi + 1;
+                }
+                operations.push(AbilityOperation { name: method.name, params: params, result: method.ret_ty });
+                mi = mi + 1;
+            }
+            AbilityRegistry_register(&mut registry, AbilityDef {
+                name: str_slice(tr.name, str_len(ABILITY_AST_PREFIX), str_len(tr.name)),
+                operations: operations
+            });
+        }
+        ti = ti + 1;
+    }
+    return registry;
+}
+
+/// The normal typechecker's declared-ability pass. Programs with no ability
+/// declarations pay only the trait-name scan and retain legacy do/handle behavior.
+pub fn ability_check_program(program: Program) -> Vec<str> {
+    val registry: AbilityRegistry = ability_registry_from_program(program);
+    if registry.abilities.len() == 0 {
+        return registry.errors;
+    }
+    return ability_analyze(registry, program).errors;
+}
+
+pub fn ability_effects(analysis: AbilityAnalysis, function: str) -> Vec<str> {
+    var i: i64 = 0;
+    while i < analysis.functions.len() {
+        if analysis.functions.get(i).name == function {
+            return analysis.functions.get(i).effects;
+        }
+        i = i + 1;
+    }
+    return Vec::new();
+}

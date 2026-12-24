@@ -1,0 +1,214 @@
+// EV25: concrete declared abilities on the current do/handle AST.
+// Expected output: ev25 declared abilities: PASS
+// expect-error: Ability error: invalid or reserved ability name
+// expect-error: Ability error: duplicate ability declaration
+// expect-error: Ability error: ability has no operations
+// expect-error: Ability error: empty operation name
+// expect-error: Ability error: duplicate operation
+// expect-error: Ability error: unsupported result type
+// expect-error: Ability error: unsupported parameter type
+// expect-error: Ability error: malformed do-value expression
+// expect-error: Ability error: do-value ability is not a literal
+// expect-error: Ability error: do-value operation is not a literal
+// expect-error: Ability error: unknown declared ability
+// expect-error: Ability error: unknown operation
+// expect-error: Ability error: wrong argument count
+// expect-error: Ability error: cannot prove argument type
+// expect-error: Ability error: argument type mismatch
+// expect-error: Ability error: handler names unknown ability
+// expect-error: Ability error: handler names unknown operation
+// expect-error: Ability error: handler arity mismatch
+// expect-error: Ability error: handler parameter type mismatch
+// expect-error: Ability error: handler result type mismatch
+// expect-error: Ability error: duplicate handler
+// expect-error: Ability error: function main requires undeclared ability Log
+use core;
+use compiler::lexer;
+use compiler::token;
+use compiler::ast;
+use compiler::parser;
+use compiler::abilities;
+
+fn parse_program(source: str) -> Program {
+    var lex: Lexer = Lexer::new(source);
+    var tokens: Vec<Token> = lex.tokenize();
+    var p: Parser = Parser::new(tokens);
+    match p.parse() {
+        ParseResultProgram::Ok(program) => { return program; }
+        ParseResultProgram::Err(e) => { p_panic(e); }
+    }
+    return program_new();
+}
+
+fn operation(name: str, param_name: str, param_type: Type, result: Type) -> AbilityOperation {
+    var params: Vec<AbilityParam> = Vec::new();
+    if str_len(param_name) > 0 {
+        params.push(AbilityParam { name: param_name, ty: param_type });
+    }
+    return AbilityOperation { name: name, params: params, result: result };
+}
+
+fn registry() -> AbilityRegistry {
+    var reg: AbilityRegistry = AbilityRegistry_new();
+    var log_ops: Vec<AbilityOperation> = Vec::new();
+    log_ops.push(operation("write", "message", Type::Str, Type::Void));
+    AbilityRegistry_register(&mut reg, AbilityDef { name: "Log", operations: log_ops });
+    var state_ops: Vec<AbilityOperation> = Vec::new();
+    state_ops.push(operation("get", "", Type::Void, Type::I64));
+    state_ops.push(operation("put", "next", Type::I64, Type::Void));
+    AbilityRegistry_register(&mut reg, AbilityDef { name: "State", operations: state_ops });
+    var counter_ops: Vec<AbilityOperation> = Vec::new();
+    counter_ops.push(operation("next", "by", Type::I64, Type::I64));
+    AbilityRegistry_register(&mut reg, AbilityDef { name: "Counter", operations: counter_ops });
+    return reg;
+}
+
+fn has(values: Vec<str>, value: str) -> bool {
+    var i: i64 = 0;
+    while i < values.len() {
+        if values.get(i) == value { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn expect_error(errors: Vec<str>, expected: str) {
+    var i: i64 = 0;
+    while i < errors.len() {
+        if str_contains(errors.get(i), expected) { return; }
+        i = i + 1;
+    }
+    i = 0;
+    while i < errors.len() { println(errors.get(i)); i = i + 1; }
+    p_panic("missing ability diagnostic: " + expected);
+}
+
+fn main() -> i64 {
+    val reg: AbilityRegistry = registry();
+    if reg.errors.len() != 0 { p_panic("valid ability registry rejected"); }
+
+    val source: str = "fn leaf(x: i64) -> i64 { do Log.write(\"leaf\"); return x; }\n" +
+        "fn middle(x: i64) -> i64 { return leaf(x); }\n" +
+        "fn handled() -> i64 { handle { do Log.write(\"local\"); } with { Log.write(message: str) -> void => { } } return 1; }\n" +
+        "fn partial() -> i64 { handle { val n: i64 = do State.get(); } with { State.get() -> i64 => { resume(cont, 1); } } return 0; }\n" +
+        "fn valued() -> i64 { val n: i64 = do Counter.next(2); return n; }\n" +
+        "fn main() -> i64 !{Log, State, Counter} { handled(); partial(); valued(); return middle(4); }\n";
+    val analysis: AbilityAnalysis = ability_analyze(reg, parse_program(source));
+    if analysis.errors.len() != 0 {
+        var i: i64 = 0;
+        while i < analysis.errors.len() { println(analysis.errors.get(i)); i = i + 1; }
+        p_panic("valid ability program rejected");
+    }
+    if !has(ability_effects(analysis, "leaf"), "Log") || !has(ability_effects(analysis, "middle"), "Log") || !has(ability_effects(analysis, "main"), "Log") {
+        p_panic("direct-call ability propagation failed");
+    }
+    if ability_effects(analysis, "handled").len() != 0 {
+        p_panic("full handler did not subtract its ability");
+    }
+    if !has(ability_effects(analysis, "partial"), "State") {
+        p_panic("partial handler erased an unhandled ability");
+    }
+    if !has(ability_effects(analysis, "valued"), "Counter") {
+        p_panic("do-value ability was not inferred");
+    }
+
+    let_bad_type(reg);
+    let_bad_handler(reg);
+    let_entry(reg);
+    let_recursive(reg);
+    let_bad_operations(reg);
+    let_bad_do_values(reg);
+    let_bad_handlers(reg);
+
+    var duplicate: AbilityRegistry = AbilityRegistry_new();
+    var ops: Vec<AbilityOperation> = Vec::new();
+    ops.push(operation("read", "", Type::Void, Type::I64));
+    ops.push(operation("read", "", Type::Void, Type::I64));
+    AbilityRegistry_register(&mut duplicate, AbilityDef { name: "IO", operations: ops });
+    AbilityRegistry_register(&mut duplicate, AbilityDef { name: "IO", operations: ops });
+    expect_error(duplicate.errors, "reserved ability");
+    expect_error(duplicate.errors, "duplicate ability declaration");
+    expect_error(duplicate.errors, "duplicate operation");
+    var empty: AbilityRegistry = AbilityRegistry_new();
+    AbilityRegistry_register(&mut empty, AbilityDef { name: "Empty", operations: Vec::new() });
+    expect_error(empty.errors, "ability has no operations");
+    var malformed: AbilityRegistry = AbilityRegistry_new();
+    var malformed_ops: Vec<AbilityOperation> = Vec::new();
+    malformed_ops.push(operation("", "value", Type::Infer, Type::Infer));
+    AbilityRegistry_register(&mut malformed, AbilityDef { name: "Broken", operations: malformed_ops });
+    expect_error(malformed.errors, "empty operation name");
+    expect_error(malformed.errors, "unsupported result type");
+    expect_error(malformed.errors, "unsupported parameter type");
+    println("ev25 declared abilities: PASS");
+    return 0;
+}
+
+fn let_bad_type(reg: AbilityRegistry) {
+    val program: Program = parse_program("fn main() -> i64 !{Log} { do Log.write(1); return 0; }");
+    val analysis: AbilityAnalysis = ability_analyze(reg, program);
+    expect_error(analysis.errors, "expected str, got i64");
+}
+
+fn let_bad_handler(reg: AbilityRegistry) {
+    val program: Program = parse_program("fn f() -> i64 { handle { do Log.write(\"x\"); } with { Log.write(message: i64) -> i64 => { } } return 0; }");
+    val analysis: AbilityAnalysis = ability_analyze(reg, program);
+    expect_error(analysis.errors, "handler parameter type mismatch");
+    expect_error(analysis.errors, "handler result type mismatch");
+}
+
+fn let_entry(reg: AbilityRegistry) {
+    val program: Program = parse_program("fn helper() { do Log.write(\"x\"); }\nfn main() -> i64 { helper(); return 0; }");
+    val analysis: AbilityAnalysis = ability_analyze(reg, program);
+    expect_error(analysis.errors, "requires undeclared ability Log");
+}
+
+fn let_recursive(reg: AbilityRegistry) {
+    val program: Program = parse_program("fn a() { b(); }\nfn b() { a(); do Log.write(\"cycle\"); }");
+    val analysis: AbilityAnalysis = ability_analyze(reg, program);
+    if !has(ability_effects(analysis, "a"), "Log") || !has(ability_effects(analysis, "b"), "Log") {
+        p_panic("recursive direct-call fixpoint lost an ability");
+    }
+}
+
+fn let_bad_operations(reg: AbilityRegistry) {
+    var analysis: AbilityAnalysis = ability_analyze(reg, parse_program("fn main() -> i64 !{Missing} { do Missing.read(); return 0; }"));
+    expect_error(analysis.errors, "unknown declared ability");
+    analysis = ability_analyze(reg, parse_program("fn main() -> i64 !{Log} { do Log.read(\"x\"); return 0; }"));
+    expect_error(analysis.errors, "unknown operation Log.read");
+    analysis = ability_analyze(reg, parse_program("fn main() -> i64 !{Log} { do Log.write(); return 0; }"));
+    expect_error(analysis.errors, "wrong argument count");
+    analysis = ability_analyze(reg, parse_program("fn main() -> i64 !{Log} { do Log.write(unknown()); return 0; }"));
+    expect_error(analysis.errors, "cannot prove argument type");
+}
+
+fn raw_do_value(reg: AbilityRegistry, args: Vec<Expr>, expected: str) {
+    var program: Program = parse_program("fn main() -> i64 !{Log} { return 0; }");
+    program.funcs.get(0).body.set(0, Stmt::Expr(Expr::Call(do_value_callee(), args), 1));
+    val analysis: AbilityAnalysis = ability_analyze(reg, program);
+    expect_error(analysis.errors, expected);
+}
+
+fn let_bad_do_values(reg: AbilityRegistry) {
+    raw_do_value(reg, Vec::new(), "malformed do-value expression");
+    var bad_ability: Vec<Expr> = Vec::new();
+    bad_ability.push(Expr::IntLit(1));
+    bad_ability.push(Expr::StringLit("write"));
+    bad_ability.push(Expr::StringLit("x"));
+    raw_do_value(reg, bad_ability, "do-value ability is not a literal");
+    var bad_operation: Vec<Expr> = Vec::new();
+    bad_operation.push(Expr::StringLit("Log"));
+    bad_operation.push(Expr::IntLit(1));
+    bad_operation.push(Expr::StringLit("x"));
+    raw_do_value(reg, bad_operation, "do-value operation is not a literal");
+}
+
+fn let_bad_handlers(reg: AbilityRegistry) {
+    var analysis: AbilityAnalysis = ability_analyze(reg, parse_program("fn main() -> i64 { handle { } with { Missing.read() -> void => { } } return 0; }"));
+    expect_error(analysis.errors, "handler names unknown ability");
+    analysis = ability_analyze(reg, parse_program("fn main() -> i64 { handle { } with { Log.read() -> void => { } } return 0; }"));
+    expect_error(analysis.errors, "handler names unknown operation");
+    analysis = ability_analyze(reg, parse_program("fn main() -> i64 { handle { } with { Log.write() -> void => { } } return 0; }"));
+    expect_error(analysis.errors, "handler arity mismatch");
+    analysis = ability_analyze(reg, parse_program("fn main() -> i64 { handle { do Log.write(\"x\"); } with { Log.write(message: str) -> void => { }, Log.write(message: str) -> void => { } } return 0; }"));
+    expect_error(analysis.errors, "duplicate handler");
+}

@@ -1,0 +1,142 @@
+// EV28: canonical schemas and generated client/server frontend validation.
+// Expected output: ev28 service generator: PASS
+// expect-error: Service error: service name is not a Fides identifier
+// expect-error: Service error: service version must be positive
+// expect-error: Service error: service must expose at least one operation
+// expect-error: Service error: operation name is not a Fides identifier
+// expect-error: Service error: duplicate operation
+// expect-error: Service error: unsupported result wire type
+// expect-error: Service error: the EV28 slice requires an explicit str application error
+// expect-error: Service error: parameter name is not a Fides identifier
+// expect-error: Service error: duplicate parameter
+// expect-error: Service error: unsupported parameter wire type
+// expect-error: Service error: invalid effect name
+// expect-error: Service error: invalid capability name
+use core;
+use json;
+use compiler::lexer;
+use compiler::token;
+use compiler::ast;
+use compiler::parser;
+use compiler::service;
+
+fn generated_parses(source: str, label: str) {
+    var lex: Lexer = Lexer::new(source);
+    var tokens: Vec<Token> = lex.tokenize();
+    if lex.errors.len() != 0 {
+        println(source);
+        p_panic(label + ": generated source did not lex");
+    }
+    var p: Parser = Parser::new(tokens);
+    match p.parse() {
+        ParseResultProgram::Ok(_) => {
+        }
+        ParseResultProgram::Err(e) => {
+            println(source);
+            p_panic(label + ": " + e);
+        }
+    }
+}
+
+fn sample(reverse: bool) -> ServiceDef {
+    var effects: Vec<str> = Vec::new();
+    effects.push("Net");
+    effects.push("IO");
+    var caps: Vec<str> = Vec::new();
+    caps.push("Net");
+    var params: Vec<ServiceParam> = Vec::new();
+    params.push(ServiceParam { name: "id", ty: "i64" });
+    params.push(ServiceParam { name: "label", ty: "str" });
+    val find: ServiceOperation = ServiceOperation { name: "find", params: params, result: "str", error: "str", effects: effects, capabilities: caps };
+    val ping: ServiceOperation = ServiceOperation { name: "ping", params: Vec::new(), result: "bool", error: "str", effects: Vec::new(), capabilities: Vec::new() };
+    var ops: Vec<ServiceOperation> = Vec::new();
+    if reverse {
+        ops.push(ping);
+        ops.push(find);
+    } else {
+        ops.push(find);
+        ops.push(ping);
+    }
+    return ServiceDef { name: "Shop", version: 3, operations: ops };
+}
+
+fn main() -> i64 {
+    val service: ServiceDef = sample(false);
+    if service_validate(service).len() != 0 {
+        var errs: Vec<str> = service_validate(service);
+        var i: i64 = 0;
+        while i < errs.len() {
+            println(errs.get(i));
+            i = i + 1;
+        }
+        p_panic("valid service rejected");
+    }
+    val canonical: str = service_schema(service);
+    if canonical != service_schema(sample(true)) {
+        p_panic("operation order changed the canonical schema");
+    }
+    if !json_is_valid(canonical) || !str_contains(canonical, "\"effects\":[\"IO\",\"Net\"]") || !str_contains(canonical, "\"capabilities\":[\"Net\"]") {
+        println(canonical);
+        p_panic("schema metadata is missing or not canonical JSON");
+    }
+    var changed: ServiceDef = sample(false);
+    changed.version = 4;
+    if service_schema_hash(service) == service_schema_hash(changed) {
+        p_panic("service version did not change schema identity");
+    }
+
+    val client: str = service_client_source(service);
+    val server: str = service_server_source(service);
+    generated_parses(client, "client");
+    generated_parses(server, "server");
+    if !str_contains(client, "ShopClientResult::Transport") || !str_contains(client, "ShopClientResult::Application") || !str_contains(client, "ShopClientResult::Version") || !str_contains(client, "ShopClientResult::Malformed") {
+        p_panic("client outcomes are not separated");
+    }
+    if !str_contains(server, "match find(id, label)") || !str_contains(server, "Result::Err(error)") {
+        p_panic("server dispatch does not call typed implementations");
+    }
+
+    var bad: ServiceDef = sample(false);
+    bad.name = "9bad";
+    bad.version = 0;
+    bad.operations.get(0).name = "bad-op";
+    bad.operations.get(0).params.get(0).name = "bad-name";
+    bad.operations.get(0).params.get(0).ty = "&str";
+    bad.operations.get(0).params.get(1).name = "bad-name";
+    bad.operations.get(0).result = "f64";
+    bad.operations.get(0).error = "";
+    bad.operations.get(0).effects.push("bad-effect");
+    bad.operations.get(0).capabilities.push("bad-cap");
+    bad.operations.push(bad.operations.get(0));
+    val errors: Vec<str> = service_validate(bad);
+    expect_service_error(errors, "service name is not a Fides identifier");
+    expect_service_error(errors, "service version must be positive");
+    expect_service_error(errors, "operation name is not a Fides identifier");
+    expect_service_error(errors, "duplicate operation");
+    expect_service_error(errors, "unsupported result wire type");
+    expect_service_error(errors, "explicit str application error");
+    expect_service_error(errors, "parameter name is not a Fides identifier");
+    expect_service_error(errors, "duplicate parameter");
+    expect_service_error(errors, "unsupported parameter wire type");
+    expect_service_error(errors, "invalid effect name");
+    expect_service_error(errors, "invalid capability name");
+    var empty: ServiceDef = sample(false);
+    empty.operations = Vec::new();
+    expect_service_error(service_validate(empty), "service must expose at least one operation");
+    println("ev28 service generator: PASS");
+    return 0;
+}
+
+fn expect_service_error(errors: Vec<str>, expected: str) {
+    var i: i64 = 0;
+    while i < errors.len() {
+        if str_contains(errors.get(i), expected) { return; }
+        i = i + 1;
+    }
+    i = 0;
+    while i < errors.len() {
+        println(errors.get(i));
+        i = i + 1;
+    }
+    p_panic("missing service diagnostic: " + expected);
+}

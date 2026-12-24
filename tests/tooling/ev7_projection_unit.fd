@@ -1,0 +1,104 @@
+// EV7: receiver-rooted places and non-escaping projection access checks.
+// Expected output: ev7 projection plans: PASS
+use core;
+use compiler::ast;
+use compiler::projection;
+
+fn element_def() -> ProjectionDef {
+    var args: Vec<Expr> = Vec::new();
+    args.push(Expr::StringLit("out of bounds"));
+    var guarded: Vec<Stmt> = Vec::new();
+    guarded.push(Stmt::Expr(Expr::Call("panic", args), 2));
+    var preamble: Vec<Stmt> = Vec::new();
+    preamble.push(Stmt::Let("n", OptType::None, Expr::IntLit(4), false, false, Vec::new(), 1));
+    preamble.push(Stmt::If(Expr::Binary(BinOp::GtEq, Box::new(Expr::Ident("i")), Box::new(Expr::Ident("n"))), guarded, OptStmts::None, 2));
+    return ProjectionDef {
+        name: "get_mut", receiver: "self", element: Type::I64, mutable_receiver: true,
+        preamble: preamble,
+        place: Expr::Index(Box::new(Expr::Ident("self")), Box::new(Expr::Ident("i")))
+    };
+}
+
+fn expect_error(def: ProjectionDef, access: ProjectionAccess, expected: str) {
+    match projection_lower(def, access) {
+        ProjectionResult::Ok(_) => {
+            p_panic("projection should have been rejected: " + expected);
+        }
+        ProjectionResult::Err(e) => {
+            if !str_contains(e, expected) {
+                println(e);
+                p_panic("missing projection diagnostic: " + expected);
+            }
+        }
+    }
+}
+
+fn main() -> i64 {
+    val def: ProjectionDef = element_def();
+    match projection_lower(def, ProjectionAccess::Read) {
+        ProjectionResult::Ok(plan) => {
+            if plan.preamble.len() != 2 || plan.exclusive || type_to_str(plan.element) != "i64" {
+                p_panic("bad projection read plan");
+            }
+            match plan.place {
+                Expr::Index(base, index) => {
+                    match *base {
+                        Expr::Ident(name) => {
+                            if name != "self" { p_panic("projection root changed"); }
+                        }
+                        _ => { p_panic("projection base changed"); }
+                    }
+                    match *index {
+                        Expr::Ident(name) => {
+                            if name != "i" { p_panic("projection index changed"); }
+                        }
+                        _ => { p_panic("projection index kind changed"); }
+                    }
+                }
+                _ => { p_panic("projection did not lower to an index place"); }
+            }
+        }
+        ProjectionResult::Err(e) => { p_panic(e); }
+    }
+    match projection_lower(def, ProjectionAccess::Write) {
+        ProjectionResult::Ok(plan) => {
+            if !plan.exclusive { p_panic("write did not keep exclusive access"); }
+        }
+        ProjectionResult::Err(e) => { p_panic(e); }
+    }
+    match projection_lower(def, ProjectionAccess::ImmediateMutableBorrow) {
+        ProjectionResult::Ok(plan) => {
+            if !plan.exclusive { p_panic("mutable borrow was not exclusive"); }
+        }
+        ProjectionResult::Err(e) => { p_panic(e); }
+    }
+    expect_error(def, ProjectionAccess::ReturnValue, "cannot be returned");
+    expect_error(def, ProjectionAccess::StoreValue, "cannot be stored");
+    expect_error(def, ProjectionAccess::TaskOrClosure, "cannot cross a task or closure");
+
+    var shared: ProjectionDef = element_def();
+    shared.mutable_receiver = false;
+    expect_error(shared, ProjectionAccess::Write, "requires an exclusive receiver");
+
+    var alien: ProjectionDef = element_def();
+    alien.place = Expr::Index(Box::new(Expr::Ident("other")), Box::new(Expr::Ident("i")));
+    expect_error(alien, ProjectionAccess::Read, "receiver-rooted");
+
+    var dynamic: ProjectionDef = element_def();
+    dynamic.place = Expr::Index(Box::new(Expr::Ident("self")), Box::new(Expr::Call("index", Vec::new())));
+    expect_error(dynamic, ProjectionAccess::Read, "pure index");
+
+    var looping: ProjectionDef = element_def();
+    looping.preamble.push(Stmt::Loop(Vec::new(), 9));
+    expect_error(looping, ProjectionAccess::Read, "unsupported preamble");
+
+    var deferred: ProjectionDef = element_def();
+    deferred.preamble.push(Stmt::Defer(Vec::new(), 9));
+    expect_error(deferred, ProjectionAccess::Read, "unsupported preamble");
+
+    var reference: ProjectionDef = element_def();
+    reference.element = Type::Ref(Box::new(Type::I64), true);
+    expect_error(reference, ProjectionAccess::Read, "must lend an element place");
+    println("ev7 projection plans: PASS");
+    return 0;
+}

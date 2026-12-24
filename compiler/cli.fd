@@ -35,17 +35,17 @@ use compiler::interp;
 /// watch, ...). flags: the command's own flags, for `fid help <command>`.
 pub fn cli_commands() -> Vec<str> {
     var t: Vec<str> = Vec::new();
-    t.push("ccompile,compile|<file.fd> -o <output>|A|Compile via C (zig cc, cl, gcc, clang or tcc)|-o --debug --release --cc-opt --target --no-cache --inc --seed-store --lib --leaks --mem --checked-alloc --max-mem --cpu-limit --profile --coverage --time --remarks --dev-deps --no-fncache --pie --no-pie --size --iropt --fid-opt --panic -g");
+    t.push("ccompile,compile|<file.fd> -o <output>|A|Compile via C (zig cc, cl, gcc, clang or tcc)|-o --debug --release --cc-opt --target --no-cache --inc --seed-store --lib --leaks --mem --checked-alloc --max-mem --cpu-limit --profile --coverage --time --remarks --dev-deps --no-fncache --pie --no-pie --size --iropt --fid-opt --fdo-profile --icf --panic -g");
     t.push("build,emit|<file.fd> -o <output>|A|Native executable (no C compiler or linker; --via-c: through C)|-o --target --nat --elf --bare --boot --uefi --load --debug -g --release --cpu --size --fast-alloc --pie --no-pie --save-ir --profile-use --remarks --time --validate --stats --obj --relink --no-cache --no-fncache --no-irocache --via-c --lto --no-opt --mid-end --emit-only");
-    t.push("build-x86|<file.fd> [-o <out>]|A|Linux ELF via the x86 stack-machine backend|-o");
-    t.push("run|<file.fd> [args]|P|Compile and execute (flags before or after the file)|-v --verbose --time --release --max-recursion --max-steps --max-memory --timeout --trace --trace-spans --crash-file --record --leaks --mem --checked-alloc --max-mem --cpu-limit --profile --no-timeout --real-clock");
-    t.push("check|<file.fd>|A|Type, borrow and effect checks only|--time --json --explain --strict");
+    t.push("build-x86|<file.fd> [-o <out>]|A|Compatibility alias for emit --target x86_64-linux|-o");
+    t.push("run|<file.fd> [args]|P|Compile and execute (flags before or after the file)|-v --verbose --time --release --deterministic --max-recursion --max-steps --max-memory --timeout --trace --trace-spans --crash-file --record --leaks --mem --checked-alloc --max-mem --cpu-limit --profile --heap --no-timeout --real-clock");
+    t.push("check|<file.fd>|A|Type, borrow and effect checks only|--time --json --error-format --explain --strict");
     t.push("tokens,dump-tokens|<file.fd>|A|Show tokens|");
     t.push("ast,dump-ast,dump-ast-raw,dump-ast-flat|<file.fd> [--json]|A|Show the file's AST (one node per line, or JSON)|--json");
     t.push("ir,dump-ir|<file.fd>|A|Show IR|");
     t.push("dump-c|<file.fd>|A|Show generated C source|--time --release --debug");
     t.push("split-c|<in.c> <prefix> <n>|A|Split generated C into n units and a header|");
-    t.push("opt|<file.fd> [--fn <name>]|A|Show the IR after the IR optimizer (iropt)|--fn --target --generics");
+    t.push("opt|<file.fd> [--fn <name>]|A|Show the IR after the IR optimizer (iropt)|--fn --target --generics --pipeline --fixpoint");
     t.push("pir,dump-pir|<file.fd>|A|Removed (MI18): says where its views went|");
     t.push("dump-mir|<file.fd> [--target <t>] [--fn <name>]|A|Machine IR after allocation (stderr)|--target --fn");
     t.push("disasm|<file.fd|exe> [--target <t>] [--fn <name>]|A|The machine code as instructions|--target --fn --raw");
@@ -55,6 +55,7 @@ pub fn cli_commands() -> Vec<str> {
     t.push("wasm|<file.fd> [-o <out>] [--wat]|A|Compile to WASM/WAT|-o --wat");
     t.push("gpu|<file.fd> --target spirv|ptx [-o <out>]|A|Generate GPU code|--target -o --text");
     t.push("fmt|<file.fd> [--check] [-w]|A|Format source code|--check -w --write");
+    t.push("service|<file.fd> [--schema out.json] [--client out.fd] [--server out.fd]|A|Generate a typed unary service schema/client/server|--schema --client --server");
     t.push("test|[<file.fd>] [-run <test>/<row>]|A|Run the tests of a file, or the whole suite in tests/bootstrap/|-run --run --coverage --fail --jobs -j --row --update --real-clock --backends");
     t.push("fuzz|<file.fd> [--seeds <n>]|A|Run its fn fuzz_*(data: Vec<u8>) on n inputs (1000)|--seeds");
     t.push("bench|<file.fd> [-n <count>]|P|Benchmark: run N times|-n --cc-opt");
@@ -68,7 +69,8 @@ pub fn cli_commands() -> Vec<str> {
     t.push("explain|<file.fd> [<fn>]|A|Runtime checks the optimizer removed, and why|--alloc --stages --target --reach --reach-all --missed");
     t.push("explain-error|<code>|A|An error code (E044): meaning, example, fix|");
     t.push("verify|<file.fd>|A|Verify IR correctness|");
-    t.push("audit|<file.fd> [--stdlib] [--strict]|A|List the unsafe code it can reach|--stdlib --strict");
+    t.push("audit|[<file.fd>] [--stdlib] [--strict] | [--model FILE]|A|List unsafe code, or audit a model without running it|--stdlib --strict --model --device --ctx --batch --json");
+    t.push("onnx2fd|<MODEL.onnx> <OUT.fd> [OUT.safetensors]|N|Convert ONNX to checked Fides source and safetensors|--name --lib --weights-path --ref");
     t.push("privacy-report|<file.fd> [-o <file>]|A|Where its @sensitive data goes (GDPR Art. 30)|-o");
     t.push("qualify|<file.fd> [-o out.json]|A|Safety evidence: rules, their tests, the program's annotations|-o");
     t.push("sourcemap|<file.fd>|A|Show IR-to-source mapping|");
@@ -145,7 +147,7 @@ pub fn cli_command_entry(cmd: str) -> str {
 /// compiler/*.fd; keep it in step (fc69-cli-flags-check.sh).
 pub fn cli_known_flags() -> Vec<str> {
     var f: Vec<str> = Vec::new();
-    val s: str = "--against --all --alloc --allow-untranslated --arch --author --backends --bare --base --bin --binary --boot --borrowck --branch --caps --cc-opt --check --checked-alloc --cmd --coff --coverage --cpu --cpu-limit --crash-file --crash-report --debug --description --dap --dev --dev-deps --dry-run --dump-mir --echo --edition --elf --emit --emit-only --entry --expect --explain --export --fail --fail-under --fails --fast --fast-alloc --feature --features --fid-opt --files --filter --fn --format --from --fuzz --fuzz-cov --fuzz-cov-std --fuzz-maxlen --fuzz-seed --fuzz-std --generics --git --help --inc --interval --ir-cache --iropt --jobs --json --leaks --lib --license --link --load --locked --lto --macho --match --max-mem --max-memory --max-recursion --max-steps --mem --mid-end --missed --nat --native --native-only --no-cache --no-dev --no-fncache --no-irocache --no-opt --no-pass --no-pie --no-timeout --no-workspace --obj --output --package --panic --path --perf --pid --pipeline --pie --port --profile --profile-use --raw --reach --reach-all --real-clock --record --reduce --release --relink --remarks --row --run --save-ir --seconds --seed-store --seeds --server --shared --size --smt --source --stages --stats --stdlib --steps --strict --tag --target --text --time --timeout --trace --trace-spans --uefi --undo --until --update --validate --verbose --version --via-c --wat --write";
+    val s: str = "--against --all --alloc --allow-untranslated --arch --author --backends --bare --base --batch --bin --binary --boot --borrowck --branch --caps --cc-opt --check --checked-alloc --client --cmd --coff --coverage --ctx --cpu --cpu-limit --crash-file --crash-report --debug --description --dap --deterministic --dev --dev-deps --device --dry-run --dump-mir --echo --edition --elf --emit --emit-only --entry --expect --explain --error-format --export --fail --fail-under --fails --fast --fast-alloc --fdo-profile --feature --features --fid-inline-limits --fid-opt --files --filter --fixpoint --fn --format --from --fuzz --fuzz-cov --fuzz-cov-std --fuzz-maxlen --fuzz-seed --fuzz-std --generics --git --help --heap --icf --inc --interval --ir-cache --iropt --jobs --json --leaks --lib --license --link --load --locked --lto --macho --match --max-mem --max-memory --max-recursion --max-steps --mem --mid-end --min-count --mine --missed --model --name --nat --native --native-only --no-cache --no-dev --no-fncache --no-irocache --no-iropt --no-opt --no-pass --no-pie --no-timeout --no-workspace --obj --output --package --panic --path --perf --pid --pipeline --pie --port --profile --profile-use --raw --reach --reach-all --real-clock --record --reduce --ref --release --relink --remarks --row --run --save-ir --schema --seconds --seed-store --seeds --server --shared --size --smt --source --stages --stats --stdlib --steps --strict --tag --target --text --time --timeout --trace --trace-spans --uefi --undo --until --update --validate --verbose --version --via-c --watch --watch-interval --wat --weights-path --write";
     cli_split_words(s, &mut f);
     return f;
 }
@@ -156,7 +158,7 @@ pub fn cli_known_flags() -> Vec<str> {
 /// `.fd`.
 fn cli_value_flags() -> Vec<str> {
     var f: Vec<str> = Vec::new();
-    val s: str = "-o -n -j -f -p -run --arch --against --author --backends --base --bin --branch --caps --cc-opt --cmd --coff --cpu --cpu-limit --crash-file --description --dump-mir --edition --elf --emit --entry --expect --explain --export --fail-under --fails --feature --features --fid-opt --panic --reach --files --filter --fn --format --from --fuzz-maxlen --fuzz-seed --git --interval --jobs --lib --license --link --load --macho --match --max-mem --max-memory --max-recursion --max-steps --no-pass --output --package --path --pid --pipeline --port --profile --profile-use --record --row --run --save-ir --seconds --seed-store --seeds --server --smt --stages --tag --target --timeout --trace --until";
+    val s: str = "-o -n -j -f -p -run --arch --against --author --backends --base --batch --bin --branch --caps --cc-opt --client --cmd --coff --cpu --cpu-limit --crash-file --ctx --description --device --dump-mir --edition --elf --emit --entry --expect --explain --error-format --export --fail-under --fails --feature --features --fdo-profile --fid-inline-limits --fid-opt --fixpoint --panic --reach --files --filter --fn --format --from --fuzz-maxlen --fuzz-seed --git --heap --interval --jobs --lib --license --link --load --macho --match --max-mem --max-memory --max-recursion --max-steps --min-count --model --name --no-pass --output --package --path --pid --pipeline --port --profile --profile-use --record --row --run --save-ir --schema --seconds --seed-store --seeds --server --smt --stages --tag --target --timeout --trace --until --watch-interval --weights-path";
     cli_split_words(s, &mut f);
     return f;
 }

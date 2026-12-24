@@ -1,0 +1,515 @@
+// EV28: deterministic unary service schema and native Fides source generation.
+//
+// Top-level contextual `service` declarations reuse TraitDef signature nodes;
+// this module validates those nodes and is also the CLI generation backend.
+// The first wire subset is deliberately closed: schema version 1, i64, bool
+// and str values, an explicit str application error, unary HTTP/JSON only.
+module compiler::service;
+use core;
+use compiler::json;
+use compiler::ast;
+
+/// Inside compiler/, a plain `use json` selects the sibling compiler::json
+/// module. Generated programs still import stdlib json and its json_string;
+/// compiler-side schema and source generation use the sibling's equivalent.
+pub fn json_string(s: str) -> str {
+    return json_escape_string(s);
+}
+
+pub const SERVICE_AST_PREFIX: str = "__service_";
+
+pub struct ServiceParam {
+    pub name: str,
+    pub ty: str,
+}
+
+pub struct ServiceOperation {
+    pub name: str,
+    pub params: Vec<ServiceParam>,
+    pub result: str,
+    pub error: str,
+    pub effects: Vec<str>,
+    pub capabilities: Vec<str>,
+}
+
+pub struct ServiceDef {
+    pub name: str,
+    pub version: i64,
+    pub operations: Vec<ServiceOperation>,
+}
+
+pub struct ServiceConversion {
+    pub service: ServiceDef,
+    pub errors: Vec<str>,
+}
+
+pub struct ServiceProgram {
+    pub services: Vec<ServiceDef>,
+    pub errors: Vec<str>,
+}
+
+fn service_shape_error(errors: &mut Vec<str>, service: str, operation: str, requirement: str, fix: str) {
+    errors.push("Service error: operation " + service + "." + operation + " " + requirement + "\n    Fix: " + fix);
+}
+
+/// Convert the parser's private signature node. Version 1 has no inherited
+/// declarations, associated types, generic/async methods, self or bodies.
+pub fn service_from_trait(declaration: TraitDef) -> ServiceConversion {
+    val name: str = str_slice(declaration.name, str_len(SERVICE_AST_PREFIX), str_len(declaration.name));
+    var errors: Vec<str> = Vec::new();
+    if declaration.supertraits.len() > 0 {
+        errors.push("Service error: service " + name + " cannot inherit declarations\n    Fix: declare every exported operation directly in this service");
+    }
+    if declaration.associated_types.len() > 0 {
+        errors.push("Service error: service " + name + " cannot declare associated types\n    Fix: use the closed wire types i64, bool and str in this schema version");
+    }
+    var operations: Vec<ServiceOperation> = Vec::new();
+    var mi: i64 = 0;
+    while mi < declaration.methods.len() {
+        val method: TraitMethod = declaration.methods.get(mi);
+        if method.has_self {
+            service_shape_error(&mut errors, name, method.name, "cannot have a self parameter", "declare a unary operation with named wire-value parameters");
+        }
+        if method.type_params.len() > 0 {
+            service_shape_error(&mut errors, name, method.name, "cannot be generic", "declare concrete i64, bool or str parameter and result types");
+        }
+        if method.is_async {
+            service_shape_error(&mut errors, name, method.name, "cannot be async in schema version 1", "declare a synchronous unary Result<T, str> operation");
+        }
+        match method.default_body {
+            OptStmts::Some(_) => {
+                service_shape_error(&mut errors, name, method.name, "cannot have a default body", "declare only its signature and provide an ordinary server implementation function");
+            }
+            OptStmts::None => {
+            }
+        }
+        var params: Vec<ServiceParam> = Vec::new();
+        var pi: i64 = 0;
+        while pi < method.params.len() {
+            if !(method.has_self && pi == 0) {
+                val param: Param = method.params.get(pi);
+                params.push(ServiceParam { name: param.name, ty: type_to_str(param.ty) });
+            }
+            pi = pi + 1;
+        }
+        var result: str = "";
+        var error: str = "";
+        var result_shape: bool = false;
+        match method.ret_ty {
+            Type::Generic(generic_name, args) => {
+                if generic_name == "Result" && args.len() == 2 {
+                    result = type_to_str(args.get(0));
+                    error = type_to_str(args.get(1));
+                    result_shape = true;
+                }
+            }
+            _ => {
+            }
+        }
+        if !result_shape {
+            errors.push("Service error: operation " + name + "." + method.name + " must return Result<T, str>\n    Fix: declare an explicit wire result and str application error");
+        }
+        operations.push(ServiceOperation {
+            name: method.name, params: params, result: result, error: error,
+            effects: Vec::new(), capabilities: Vec::new()
+        });
+        mi = mi + 1;
+    }
+    return ServiceConversion {
+        service: ServiceDef { name: name, version: 1, operations: operations },
+        errors: errors
+    };
+}
+
+/// All conversion and closed-wire validation errors of one declaration.
+pub fn service_declaration_errors(declaration: TraitDef) -> Vec<str> {
+    val converted: ServiceConversion = service_from_trait(declaration);
+    var errors: Vec<str> = converted.errors;
+    val validation: Vec<str> = service_validate(converted.service);
+    var i: i64 = 0;
+    while i < validation.len() {
+        errors.push(validation.get(i));
+        i = i + 1;
+    }
+    return errors;
+}
+
+/// Collect services after ordinary parsing/import merging. No generator is
+/// called until every declaration has passed the same validation as the parser.
+pub fn service_program_from_ast(program: Program) -> ServiceProgram {
+    var out: ServiceProgram = ServiceProgram { services: Vec::new(), errors: Vec::new() };
+    var ti: i64 = 0;
+    while ti < program.traits.len() {
+        val declaration: TraitDef = program.traits.get(ti);
+        if str_starts_with(declaration.name, SERVICE_AST_PREFIX) {
+            val converted: ServiceConversion = service_from_trait(declaration);
+            var ei: i64 = 0;
+            while ei < converted.errors.len() {
+                out.errors.push(converted.errors.get(ei));
+                ei = ei + 1;
+            }
+            val validation: Vec<str> = service_validate(converted.service);
+            ei = 0;
+            while ei < validation.len() {
+                out.errors.push(validation.get(ei));
+                ei = ei + 1;
+            }
+            out.services.push(converted.service);
+        }
+        ti = ti + 1;
+    }
+    return out;
+}
+
+/// CLI backend shared with current-source integration tests. Exactly one
+/// service per invocation keeps each explicitly named artifact unambiguous.
+pub fn service_write_outputs(program: Program, schema_path: str, client_path: str, server_path: str) -> Vec<str> {
+    val collected: ServiceProgram = service_program_from_ast(program);
+    var errors: Vec<str> = collected.errors;
+    if str_len(schema_path) == 0 && str_len(client_path) == 0 && str_len(server_path) == 0 {
+        errors.push("Service error: no generated output was requested\n    Fix: pass at least one of --schema, --client or --server with an output path");
+    }
+    if collected.services.len() != 1 {
+        errors.push("Service error: generation requires exactly one service declaration\n    Fix: invoke fid service separately for each source file containing one service");
+        return errors;
+    }
+    if errors.len() > 0 {
+        return errors;
+    }
+    val service: ServiceDef = collected.services.get(0);
+    if str_len(schema_path) > 0 && p_file_write(schema_path, service_schema(service)) < 0 {
+        errors.push("Service error: output could not be written: " + schema_path + "\n    Fix: choose a writable output path whose parent directory exists");
+    }
+    if str_len(client_path) > 0 && p_file_write(client_path, service_client_source(service)) < 0 {
+        errors.push("Service error: output could not be written: " + client_path + "\n    Fix: choose a writable output path whose parent directory exists");
+    }
+    if str_len(server_path) > 0 && p_file_write(server_path, service_server_source(service)) < 0 {
+        errors.push("Service error: output could not be written: " + server_path + "\n    Fix: choose a writable output path whose parent directory exists");
+    }
+    return errors;
+}
+
+fn service_ident(s: str) -> bool {
+    if str_len(s) == 0 {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < str_len(s) {
+        val c: i64 = str_byte_at(s, i);
+        val alpha: bool = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+        val digit: bool = c >= 48 && c <= 57;
+        if !alpha && (i == 0 || !digit) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn service_wire_type(ty: str) -> bool {
+    return ty == "i64" || ty == "bool" || ty == "str";
+}
+
+fn service_has(names: Vec<str>, name: str) -> bool {
+    var i: i64 = 0;
+    while i < names.len() {
+        if names.get(i) == name {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn service_sorted(names: Vec<str>) -> Vec<str> {
+    var out: Vec<str> = names;
+    var i: i64 = 0;
+    while i < out.len() {
+        var j: i64 = i + 1;
+        while j < out.len() {
+            if str_compare(out.get(j), out.get(i)) < 0 {
+                val tmp: str = out.get(i);
+                out.set(i, out.get(j));
+                out.set(j, tmp);
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn service_sorted_ops(operations: Vec<ServiceOperation>) -> Vec<ServiceOperation> {
+    var out: Vec<ServiceOperation> = operations;
+    var i: i64 = 0;
+    while i < out.len() {
+        var j: i64 = i + 1;
+        while j < out.len() {
+            if str_compare(out.get(j).name, out.get(i).name) < 0 {
+                val tmp: ServiceOperation = out.get(i);
+                out.set(i, out.get(j));
+                out.set(j, tmp);
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Return every declaration error. Generators are intended to be called only
+/// when this list is empty; no unsupported declaration is silently truncated.
+pub fn service_validate(service: ServiceDef) -> Vec<str> {
+    var errors: Vec<str> = Vec::new();
+    if !service_ident(service.name) {
+        errors.push("Service error: service name is not a Fides identifier\n    Fix: use a letter or underscore followed by letters, digits or underscores");
+    }
+    if service.version <= 0 {
+        errors.push("Service error: service version must be positive\n    Fix: use a schema version of 1 or greater");
+    }
+    if service.operations.len() == 0 {
+        errors.push("Service error: service must expose at least one operation\n    Fix: declare an operation or remove the empty service");
+    }
+    var seen: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < service.operations.len() {
+        val op: ServiceOperation = service.operations.get(i);
+        if !service_ident(op.name) {
+            errors.push("Service error: operation name is not a Fides identifier: " + op.name + "\n    Fix: use a letter or underscore followed by letters, digits or underscores");
+        }
+        if service_has(seen, op.name) {
+            errors.push("Service error: duplicate operation: " + op.name + "\n    Fix: expose each operation name once or rename the duplicate");
+        }
+        seen.push(op.name);
+        if !service_wire_type(op.result) {
+            errors.push("Service error: unsupported result wire type in " + op.name + ": " + op.result + "\n    Fix: use i64, bool or str as the result wire type");
+        }
+        if op.error != "str" {
+            errors.push("Service error: the EV28 slice requires an explicit str application error in " + op.name + "\n    Fix: declare the application error type as str");
+        }
+        var params: Vec<str> = Vec::new();
+        var j: i64 = 0;
+        while j < op.params.len() {
+            val p: ServiceParam = op.params.get(j);
+            if !service_ident(p.name) {
+                errors.push("Service error: parameter name is not a Fides identifier in " + op.name + ": " + p.name + "\n    Fix: use a letter or underscore followed by letters, digits or underscores");
+            }
+            if service_has(params, p.name) {
+                errors.push("Service error: duplicate parameter " + p.name + " in " + op.name + "\n    Fix: give each parameter of the operation a distinct name");
+            }
+            params.push(p.name);
+            if !service_wire_type(p.ty) {
+                errors.push("Service error: unsupported parameter wire type in " + op.name + ": " + p.ty + "\n    Fix: use i64, bool or str as the parameter wire type");
+            }
+            j = j + 1;
+        }
+        var ei: i64 = 0;
+        while ei < op.effects.len() {
+            if !service_ident(op.effects.get(ei)) {
+                errors.push("Service error: invalid effect name in " + op.name + "\n    Fix: name effects with Fides identifiers such as IO or Net");
+            }
+            ei = ei + 1;
+        }
+        var ci: i64 = 0;
+        while ci < op.capabilities.len() {
+            if !service_ident(op.capabilities.get(ci)) {
+                errors.push("Service error: invalid capability name in " + op.name + "\n    Fix: name capabilities with Fides identifiers such as IO or Net");
+            }
+            ci = ci + 1;
+        }
+        i = i + 1;
+    }
+    return errors;
+}
+
+fn service_string_array(values: Vec<str>) -> str {
+    val sorted: Vec<str> = service_sorted(values);
+    var out: str = "[";
+    var i: i64 = 0;
+    while i < sorted.len() {
+        if i > 0 {
+            out = out + ",";
+        }
+        out = out + json_string(sorted.get(i));
+        i = i + 1;
+    }
+    return out + "]";
+}
+
+/// Canonical schema without its hash. Operation, effect and capability order
+/// cannot change the bytes; parameter order remains part of the signature.
+pub fn service_schema_payload(service: ServiceDef) -> str {
+    var out: str = "{\"format\":" + json_string("fides-service-v1") + ",\"name\":" + json_string(service.name) + ",\"version\":" + int_to_str(service.version) + ",\"operations\":[";
+    val ops: Vec<ServiceOperation> = service_sorted_ops(service.operations);
+    var i: i64 = 0;
+    while i < ops.len() {
+        val op: ServiceOperation = ops.get(i);
+        if i > 0 {
+            out = out + ",";
+        }
+        out = out + "{\"name\":" + json_string(op.name) + ",\"params\":[";
+        var j: i64 = 0;
+        while j < op.params.len() {
+            val p: ServiceParam = op.params.get(j);
+            if j > 0 {
+                out = out + ",";
+            }
+            out = out + "{\"name\":" + json_string(p.name) + ",\"type\":" + json_string(p.ty) + "}";
+            j = j + 1;
+        }
+        out = out + "],\"result\":" + json_string(op.result) + ",\"error\":" + json_string(op.error);
+        out = out + ",\"effects\":" + service_string_array(op.effects) + ",\"capabilities\":" + service_string_array(op.capabilities) + "}";
+        i = i + 1;
+    }
+    return out + "]}";
+}
+
+@wrapping
+fn service_fnv1a(text: str) -> i64 {
+    var hash: i64 = -3750763034362895579; // FNV offset basis modulo 2^64
+    var i: i64 = 0;
+    while i < str_len(text) {
+        hash = (hash ^ (str_byte_at(text, i) & 255)) * 1099511628211;
+        i = i + 1;
+    }
+    return hash;
+}
+
+pub fn service_schema_hash(service: ServiceDef) -> str {
+    return "fnv1a64:" + int_to_str(service_fnv1a(service_schema_payload(service)));
+}
+
+pub fn service_schema(service: ServiceDef) -> str {
+    return "{\"hash\":" + json_string(service_schema_hash(service)) + ",\"payload\":" + service_schema_payload(service) + "}";
+}
+
+fn service_json_type(ty: str) -> str {
+    if ty == "str" {
+        return "string";
+    }
+    if ty == "bool" {
+        return "boolean";
+    }
+    return "number";
+}
+
+fn service_encode(ty: str, value: str) -> str {
+    if ty == "str" {
+        return "json_string(" + value + ")";
+    }
+    if ty == "bool" {
+        return "json_bool(" + value + ")";
+    }
+    return "int_to_str(" + value + ")";
+}
+
+fn service_decode(object: str, key: str, ty: str) -> str {
+    if ty == "str" {
+        return "json_get_str(" + object + ", " + json_string(key) + ")";
+    }
+    if ty == "bool" {
+        return "json_get_bool(" + object + ", " + json_string(key) + ", false)";
+    }
+    return "json_get_int(" + object + ", " + json_string(key) + ", 0)";
+}
+
+/// A generated response call with one raw JSON error field. `message` is a
+/// Fides expression of type str (a quoted literal or a local variable).
+fn service_error_call(service: ServiceDef, message: str) -> str {
+    return service.name + "_response(" + int_to_str(service.version)
+        + ", false, \",\\\"error\\\":\" + json_string(" + message + "))";
+}
+
+/// A generated response call with one raw JSON value field.
+fn service_value_call(service: ServiceDef, ty: str) -> str {
+    return service.name + "_response(" + int_to_str(service.version)
+        + ", true, \",\\\"value\\\":\" + " + service_encode(ty, "value") + ")";
+}
+
+/// Generate typed client functions and an explicit outcome enum. Server
+/// application errors never share a variant with transport/version/decoding
+/// failures. No network call is made by the generator itself.
+pub fn service_client_source(service: ServiceDef) -> str {
+    val prefix: str = service.name + "Client";
+    var out: str = "// Generated by compiler::service; unary HTTP/JSON EV28 slice.\nuse json;\nuse http_client;\n\n";
+    out = out + "pub enum " + prefix + "Result<T> {\n    Value(T),\n    Application(str),\n    Transport(str),\n    Version(str),\n    Malformed(str),\n}\n\n";
+    val ops: Vec<ServiceOperation> = service_sorted_ops(service.operations);
+    var i: i64 = 0;
+    while i < ops.len() {
+        val op: ServiceOperation = ops.get(i);
+        out = out + "pub fn " + prefix + "_" + op.name + "(host: str, port: i64";
+        var j: i64 = 0;
+        while j < op.params.len() {
+            out = out + ", " + op.params.get(j).name + ": " + op.params.get(j).ty;
+            j = j + 1;
+        }
+        out = out + ") -> " + prefix + "Result<" + op.result + "> {\n";
+        out = out + "    var args: str = \"{\";\n";
+        j = 0;
+        while j < op.params.len() {
+            val p: ServiceParam = op.params.get(j);
+            if j > 0 {
+                out = out + "    args = args + \",\";\n";
+            }
+            out = out + "    args = args + " + json_string(p.name) + " + \":\" + " + service_encode(p.ty, p.name) + ";\n";
+            j = j + 1;
+        }
+        out = out + "    args = args + \"}\";\n";
+        out = out + "    val request: str = \"{\\\"version\\\":\" + int_to_str(" + int_to_str(service.version) + ") + \",\\\"schema\\\":\" + json_string(" + json_string(service_schema_hash(service)) + ") + \",\\\"args\\\":\" + args + \"}\";\n";
+        out = out + "    val response: HttpResponse = http_post(host, port, " + json_string("/" + service.name + "/" + op.name) + ", \"application/json\", request);\n";
+        out = out + "    if response.status == 0 { return " + prefix + "Result::Transport(\"connection failed\"); }\n";
+        out = out + "    if response.status != 200 { return " + prefix + "Result::Transport(\"HTTP status \" + int_to_str(response.status)); }\n";
+        out = out + "    if !json_is_valid(response.body) { return " + prefix + "Result::Malformed(\"response is not JSON\"); }\n";
+        out = out + "    if !json_has(response.body, \"version\") || !json_has(response.body, \"schema\") || !json_has(response.body, \"ok\") { return " + prefix + "Result::Malformed(\"response envelope is incomplete\"); }\n";
+        out = out + "    if json_get_int(response.body, \"version\", 0) != " + int_to_str(service.version) + " || json_get_str(response.body, \"schema\") != " + json_string(service_schema_hash(service)) + " { return " + prefix + "Result::Version(\"service version or schema mismatch\"); }\n";
+        out = out + "    if !json_get_bool(response.body, \"ok\", false) { return " + prefix + "Result::Application(json_get_str(response.body, \"error\")); }\n";
+        out = out + "    if !json_has(response.body, \"value\") || json_type_safe(json_get_safe(response.body, \"value\")) != " + json_string(service_json_type(op.result)) + " { return " + prefix + "Result::Malformed(\"result has the wrong wire type\"); }\n";
+        out = out + "    return " + prefix + "Result::Value(" + service_decode("response.body", "value", op.result) + ");\n}\n\n";
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Generate a native `HttpRequest -> str` dispatcher. Implementations are
+/// ordinary functions named by the operation and return Result<T, str>.
+pub fn service_server_source(service: ServiceDef) -> str {
+    var out: str = "// Generated by compiler::service; unary HTTP/JSON EV28 slice.\nuse json;\nuse http;\n\n";
+    out = out + "fn " + service.name + "_response(version: i64, ok: bool, payload: str) -> str {\n";
+    out = out + "    return \"{\\\"version\\\":\" + int_to_str(version) + \",\\\"schema\\\":\" + json_string(" + json_string(service_schema_hash(service)) + ") + \",\\\"ok\\\":\" + json_bool(ok) + payload + \"}\";\n}\n\n";
+    out = out + "pub fn " + service.name + "_dispatch(req: HttpRequest) -> str {\n";
+    out = out + "    if req.method != \"POST\" { return " + service_error_call(service, json_string("POST required")) + "; }\n";
+    out = out + "    if !json_is_valid(req.body) { return " + service_error_call(service, json_string("request is not JSON")) + "; }\n";
+    out = out + "    if !json_has(req.body, \"version\") || !json_has(req.body, \"schema\") { return " + service_error_call(service, json_string("request envelope is incomplete")) + "; }\n";
+    out = out + "    if json_get_int(req.body, \"version\", 0) != " + int_to_str(service.version) + " || json_get_str(req.body, \"schema\") != " + json_string(service_schema_hash(service)) + " { return " + service_error_call(service, json_string("service version or schema mismatch")) + "; }\n";
+    out = out + "    if !json_has(req.body, \"args\") || json_type_safe(json_get_safe(req.body, \"args\")) != \"object\" { return " + service_error_call(service, json_string("request arguments are missing")) + "; }\n";
+    out = out + "    val args: str = json_get(req.body, \"args\");\n";
+    val ops: Vec<ServiceOperation> = service_sorted_ops(service.operations);
+    var i: i64 = 0;
+    while i < ops.len() {
+        val op: ServiceOperation = ops.get(i);
+        out = out + "    if req.path == " + json_string("/" + service.name + "/" + op.name) + " {\n";
+        var j: i64 = 0;
+        while j < op.params.len() {
+            val p: ServiceParam = op.params.get(j);
+            out = out + "        if !json_has(args, " + json_string(p.name) + ") || json_type_safe(json_get_safe(args, " + json_string(p.name) + ")) != " + json_string(service_json_type(p.ty)) + " { return " + service_error_call(service, json_string("invalid parameter: " + p.name)) + "; }\n";
+            out = out + "        val " + p.name + ": " + p.ty + " = " + service_decode("args", p.name, p.ty) + ";\n";
+            j = j + 1;
+        }
+        out = out + "        match " + op.name + "(";
+        j = 0;
+        while j < op.params.len() {
+            if j > 0 {
+                out = out + ", ";
+            }
+            out = out + op.params.get(j).name;
+            j = j + 1;
+        }
+        out = out + ") {\n";
+        out = out + "            Result::Ok(value) => { return " + service_value_call(service, op.result) + "; }\n";
+        out = out + "            Result::Err(error) => { return " + service_error_call(service, "error") + "; }\n";
+        out = out + "        }\n    }\n";
+        i = i + 1;
+    }
+    out = out + "    return " + service_error_call(service, json_string("unknown operation")) + ";\n}\n";
+    return out;
+}

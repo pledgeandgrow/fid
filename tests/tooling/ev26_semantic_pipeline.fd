@@ -1,0 +1,50 @@
+// EV26: the real build_program front end records parsed identity without the
+// test calling inc_record_parsed_ast itself. Expected: ev26 pipeline stamp: PASS
+use core;
+use compiler::ast;
+use compiler::compiler;
+use compiler::inc;
+
+fn main() -> i64 {
+    val base: str = "build/agent20/ev26-pipeline-" + int_to_str(p_getpid());
+    val source_path: str = base + ".fd";
+    val output_path: str = base + ".exe";
+    val stamp_path: str = output_path + ".fides-stamp";
+    val source: str = "fn main() -> i64 {\n    return 42;\n}\n";
+    p_file_write(source_path, source);
+    p_file_write(output_path, "pipeline output\n");
+    inc_deps_reset();
+    match build_program_with_path(source, OptStr::Some(source_path)) {
+        ResultProgram::Ok(_) => {
+        }
+        ResultProgram::Err(errors) => {
+            var i: i64 = 0;
+            while i < errors.len() {
+                println(errors.get(i));
+                i = i + 1;
+            }
+            p_panic("real front end rejected EV26 pipeline probe");
+        }
+    }
+    // The normal CLI commit consumes the dependencies recorded above.
+    inc_stamp_commit(stamp_path, 7, 0, source_path, output_path);
+    val stamp: IncStamp = inc_stamp_read(stamp_path);
+    var found: bool = false;
+    var i: i64 = 0;
+    while i < stamp.parsed_files.len() {
+        if stamp.parsed_files.get(i) == source_path
+                && str_len(stamp.parsed_hashes.get(i)) == 71
+                && str_starts_with(stamp.parsed_hashes.get(i), "sha256:") {
+            found = true;
+        }
+        i = i + 1;
+    }
+    if !stamp.ok || !found || !inc_up_to_date(stamp, 7, output_path) {
+        p_panic("real front end did not feed the incremental stamp");
+    }
+    p_file_delete(stamp_path);
+    p_file_delete(output_path);
+    p_file_delete(source_path);
+    println("ev26 pipeline stamp: PASS");
+    return 0;
+}

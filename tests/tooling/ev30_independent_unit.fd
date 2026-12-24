@@ -1,0 +1,69 @@
+// EV30: exercise the current self-hosted parser without rebuilding fid.
+// Expected output: ev30 independent-loop verifier: PASS
+// expect-error: `independent for` range bounds must be side-effect-free integer literals or names
+// expect-error: `independent for` requires a counted `lo..hi` range
+// expect-error: this `independent for` slice requires exactly one plain Vec element assignment
+// expect-error: `independent for` rejects compound assignment and reductions
+// expect-error: `independent for` writes must use the induction variable directly as the index
+// expect-error: `independent for` accepts only a literal or the induction variable as the assigned value in this slice
+// expect-error: `independent for` requires one plain `out[i] = value` statement
+// expect-error: `independent for` requires a direct counted range, not an indexed or slice loop
+// expect-error: `__independent_loop_verified_v1` is a private compiler marker, not a callable function
+use core;
+use compiler::lexer;
+use compiler::token;
+use compiler::ast;
+use compiler::parser;
+use compiler::independent;
+
+fn parse_case(body: str, expected: str) {
+    val source: str = "fn main() -> i64 {\n    var out: Vec<i64> = Vec::new();\n" + body + "\n    return 0;\n}\n";
+    var lex: Lexer = Lexer::new(source);
+    var tokens: Vec<Token> = lex.tokenize();
+    if lex.errors.len() != 0 {
+        p_panic("lexer rejected EV30 source");
+    }
+    var p: Parser = Parser::new(tokens);
+    match p.parse() {
+        ParseResultProgram::Ok(program) => {
+            if expected != "" {
+                p_panic("independent loop should have been rejected: " + expected);
+            }
+            if program.funcs.len() != 1 {
+                p_panic("EV30 parse did not return the input program");
+            }
+        }
+        ParseResultProgram::Err(e) => {
+            if expected == "" {
+                println(e);
+                p_panic("independent loop should have parsed");
+            }
+            if !str_contains(e, expected) {
+                println(e);
+                p_panic("missing EV30 diagnostic: " + expected);
+            }
+        }
+    }
+}
+
+fn main() -> i64 {
+    parse_case("    independent for i in 0..4 { out[i] = 7; }", "");
+    parse_case("    independent for i in 0..=4 { out[i] = i; }", "");
+    parse_case("    val n = 4;\n    independent for i in 0..n { out[i] = i; }", "");
+    parse_case("    independent = 3;", "");
+    parse_case("    __independent_loop_verified_v1(1, 2);", "private compiler marker");
+
+    parse_case("    independent for i in 0..4 { out[i] = i + 1; }", "checked arithmetic need additional proofs");
+    parse_case("    independent for i in 0..4 { out[i] = out.get(i); }", "calls, reads and checked arithmetic");
+    parse_case("    independent for i in 0..4 { out[i] = foo(i); }", "calls, reads and checked arithmetic");
+    parse_case("    independent for i in 0..4 { out[i] += 1; }", "rejects compound assignment and reductions");
+    parse_case("    independent for i in 0..4 { out[i + 1] = i; }", "induction variable directly");
+    parse_case("    independent for i in 0..4 { out[i] = i; out[i] = 2; }", "exactly one plain Vec element assignment");
+    parse_case("    independent for i in 0..4 { break; }", "requires one plain `out[i] = value`");
+    parse_case("    independent for i in out { out[i] = i; }", "requires a counted `lo..hi` range");
+    parse_case("    independent for i in 0..foo() { out[i] = i; }", "range bounds must be side-effect-free");
+    parse_case("    independent for i, x in 0..4 { out[i] = x; }", "not an indexed or slice loop");
+    parse_case("    for i in 0..4 { out[i] = i + 1; }", "");
+    println("ev30 independent-loop verifier: PASS");
+    return 0;
+}

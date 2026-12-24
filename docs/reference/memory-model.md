@@ -169,6 +169,40 @@ would matter on AArch64 and RISC-V; they are not done.
 The native sequences are nat_ir.fd's `nat_atomic_*` primitives
 (`ng_gen_primitives2`).
 
+## Named allocators and observable accounting
+
+`create_allocator(name)` returns an opaque allocator handle. Every creation
+returns a distinct handle, including when two names are equal: the name is a
+diagnostic label, not a key that merges allocators. The handle and its
+accounting state live until process exit; there is no allocator-destroy
+operation.
+
+`allocator_alloc(&a, n)` allocates from exactly `a`. For a positive `n`, it
+returns a nonzero block address or `0` when the size/accounting arithmetic
+overflows or allocation fails. A negative `n` or an invalid handle returns
+`0`. A zero-size request may return a nonzero block handle, but contributes
+zero requested bytes and provides no usable payload byte. The raw block must
+not be freed with general `p_free` or passed to a different allocator.
+
+`allocator_bytes_used(&a)` is the sum of the **requested** sizes of blocks
+currently live in `a`. It excludes allocator headers, alignment and allocator
+state, and returns `0` for an invalid handle. `allocator_free(&a, p)` removes
+that requested size only when `p` is a currently live block owned by `a`.
+Null, unknown, foreign-owner and repeated frees have no accounting effect and
+do not dereference the supplied address. Blocks and accounting still live at
+process exit are reclaimed by the operating system.
+
+These operations are observable: allocation and free are `Alloc + Write`,
+and statistics are `Read`. Consequently an optimizer cannot merge, reorder or
+delete them merely because their returned pointer or statistics value appears
+unused. The current state tables are not internally synchronized; concurrent
+use requires external synchronization and the ordinary data-race rules.
+
+Focused contracts are executed by
+`tests/tooling/om211_allocator_observability_unit.fd` (interpreter and
+generated C before/after the C mid-end) and
+`tests/tooling/om211_allocator_native.fd` (native runtime).
+
 ## The `str` ABI: one word
 
 A `str` is one machine word: the address of its first byte. The two words in

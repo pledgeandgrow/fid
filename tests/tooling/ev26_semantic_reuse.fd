@@ -1,0 +1,150 @@
+// EV26: opt-in transitive parsed-AST reuse through the production cache policy.
+// Expected output: ev26 semantic reuse: PASS
+use core;
+use vec;
+use string;
+use compiler::token;
+use compiler::lexer;
+use compiler::ast;
+use compiler::parser;
+use compiler::ast_hash;
+use compiler::inc;
+use compiler::semantic_cache;
+
+fn parse_program(source: str) -> Program {
+    var lex: Lexer = Lexer::new(source);
+    var tokens: Vec<Token> = lex.tokenize();
+    var p: Parser = Parser_with_names(tokens, Vec::new(), Vec::new());
+    match p.parse() {
+        ParseResultProgram::Ok(program) => {
+            return program;
+        }
+        ParseResultProgram::Err(e) => {
+            p_panic("EV26 reuse source did not parse: " + e);
+        }
+    }
+}
+
+fn main() -> i64 {
+    val base: str = "build/agent20/ev26-reuse-" + int_to_str(p_getpid());
+    val main_path: str = base + ".fd";
+    val dep_path: str = base + "-dep.fd";
+    val absent_path: str = base + "-absent.fd";
+    val output_path: str = base + ".exe";
+    val stamp_path: str = output_path + ".fides-stamp";
+    val main_source: str = "fn main() -> i64 {\n    val x: i64 = (40 + 2);\n    return x;\n}\n";
+    val main_formatted: str = "// formatting only\nfn main() -> i64 { val x: i64 = 40 + 2;\n\n return (x); }\n";
+    val main_changed: str = "fn main() -> i64 {\n    val x: i64 = 40 + 3;\n    return x;\n}\n";
+    val dep_source: str = "pub fn answer() -> i64 {\n    return (42);\n}\n";
+    val dep_formatted: str = "// dependency formatting\npub fn answer() -> i64 { return 42; }\n";
+    val dep_changed: str = "pub fn answer() -> i64 {\n    return 43;\n}\n";
+    val main_digest: str = ast_semantic_hash(parse_program(main_source));
+    val dep_digest: str = ast_semantic_hash(parse_program(dep_source));
+    if main_digest != ast_semantic_hash(parse_program(main_formatted))
+            || dep_digest != ast_semantic_hash(parse_program(dep_formatted))
+            || main_digest == ast_semantic_hash(parse_program(main_changed))
+            || dep_digest == ast_semantic_hash(parse_program(dep_changed)) {
+        p_panic("parsed-AST reuse precondition failed");
+    }
+
+    p_file_write(main_path, main_source);
+    p_file_write(dep_path, dep_source);
+    p_file_write(output_path, "ev26 semantic output\n");
+    inc_deps_reset();
+    inc_record_parsed_ast(main_path, main_digest);
+    inc_record_parsed_ast(dep_path, dep_digest);
+    inc_record_absent(absent_path);
+    inc_stamp_commit(stamp_path, 99, 123, main_path, output_path);
+    val stamp: IncStamp = inc_stamp_read(stamp_path);
+    if !stamp.ok || stamp.files.len() != 2 || stamp.parsed_files.len() != 2 {
+        p_panic("semantic reuse stamp did not retain both dependencies");
+    }
+
+    // Exact-byte hits retain their existing behavior without opting in.
+    env_override_set("FID_SEMANTIC_CACHE", "");
+    if !semantic_cache_up_to_date(stamp, 99, output_path) {
+        p_panic("unchanged byte stamp was rejected");
+    }
+    p_file_write(main_path, main_formatted);
+    if semantic_cache_up_to_date(stamp, 99, output_path) {
+        p_panic("formatting bypassed bytes without the explicit opt-in");
+    }
+    env_override_set("FID_SEMANTIC_CACHE", "1");
+    if !semantic_cache_up_to_date(stamp, 99, output_path) {
+        p_panic("formatting-only main edit was not promoted");
+    }
+
+    // Every transitive file participates, not just the main source.
+    p_file_write(dep_path, dep_formatted);
+    if !semantic_cache_up_to_date(stamp, 99, output_path) {
+        p_panic("formatting-only dependency edit was not promoted");
+    }
+    p_file_write(main_path, main_changed);
+    if semantic_cache_up_to_date(stamp, 99, output_path) {
+        p_panic("semantic main edit was reused");
+    }
+    p_file_write(main_path, main_formatted);
+    p_file_write(dep_path, dep_changed);
+    if semantic_cache_up_to_date(stamp, 99, output_path) {
+        p_panic("semantic dependency edit was reused");
+    }
+    p_file_write(dep_path, dep_formatted);
+
+    // Output, command identity and import-resolution absence remain mandatory.
+    if semantic_cache_up_to_date(stamp, 100, output_path) {
+        p_panic("wrong build key was reused");
+    }
+    p_file_write(output_path, "tampered\n");
+    if semantic_cache_up_to_date(stamp, 99, output_path) {
+        p_panic("tampered output was reused");
+    }
+    p_file_write(output_path, "ev26 semantic output\n");
+    p_file_write(absent_path, "pub fn now_present() -> i64 { return 0; }\n");
+    if semantic_cache_up_to_date(stamp, 99, output_path) {
+        p_panic("newly present import candidate was reused");
+    }
+    p_file_delete(absent_path);
+
+    // A poisoned semantic row invalidates the stamp even after a byte hit.
+    var good_text: str = "";
+    match read_file(stamp_path) {
+        Option::Some(text) => {
+            good_text = text;
+        }
+        Option::None => {
+            p_panic("cannot read semantic reuse stamp");
+        }
+    }
+    p_file_write(stamp_path, str_replace(good_text, main_digest, "sha256:abc"));
+    val malformed: IncStamp = inc_stamp_read(stamp_path);
+    p_file_write(main_path, main_source);
+    p_file_write(dep_path, dep_source);
+    if semantic_cache_up_to_date(malformed, 99, output_path) {
+        p_panic("truncated semantic row was reused");
+    }
+
+    // Legacy stamps retain byte hits but cannot opt into semantic promotion.
+    val old_text: str = "fides-stamp-fd 2\nkey 99\nc 123\nout "
+        + int_to_str(p_file_hash(output_path)) + "\nfile "
+        + int_to_str(p_file_hash(main_path)) + " " + main_path + "\nfile "
+        + int_to_str(p_file_hash(dep_path)) + " " + dep_path + "\nabsent "
+        + absent_path + "\n";
+    p_file_write(stamp_path, old_text);
+    val old: IncStamp = inc_stamp_read(stamp_path);
+    if !old.ok || old.parsed_files.len() != 0
+            || !semantic_cache_up_to_date(old, 99, output_path) {
+        p_panic("legacy unchanged byte stamp was rejected");
+    }
+    p_file_write(main_path, main_formatted);
+    if semantic_cache_up_to_date(old, 99, output_path) {
+        p_panic("legacy stamp gained semantic promotion without complete rows");
+    }
+
+    env_override_clear();
+    p_file_delete(stamp_path);
+    p_file_delete(output_path);
+    p_file_delete(dep_path);
+    p_file_delete(main_path);
+    println("ev26 semantic reuse: PASS");
+    return 0;
+}

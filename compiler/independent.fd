@@ -1,0 +1,164 @@
+// EV30: conservative verification for contextual `independent for` loops.
+//
+// This pass deliberately proves a tiny structural subset. Success adds a
+// private AST marker; lowering consumes it and records the loop's CFG shape
+// in IrFunction.independent_loops. Unknown shapes are errors, never assertions.
+module compiler::independent;
+use core;
+use compiler::ast;
+
+pub enum IndependentResult {
+    Ok,
+    Err(str),
+}
+
+fn independent_pure_atom(e: Expr, loop_var: str, allow_induction: bool) -> bool {
+    match e {
+        Expr::IntLit(_) => {
+            return true;
+        }
+        Expr::BoolLit(_) => {
+            return true;
+        }
+        Expr::Ident(name) => {
+            return allow_induction && name == loop_var;
+        }
+        _ => {
+            return false;
+        }
+    }
+}
+
+fn independent_range_endpoint(e: Expr) -> bool {
+    match e {
+        Expr::IntLit(_) => {
+            return true;
+        }
+        Expr::Ident(_) => {
+            // Range endpoints are evaluated once before the loop. The parser
+            // subset has no calls, dereferences, indexing or arithmetic here.
+            return true;
+        }
+        _ => {
+            return false;
+        }
+    }
+}
+
+/// Verify the source shape before any slice/indexed-loop desugaring.
+///
+/// Accepted: `independent for i in lo..hi { out[i] = atom; }`, where `atom`
+/// is an integer/boolean literal or `i`. Inclusive ranges are accepted too.
+/// Rejected: every other expression or statement, including arithmetic whose
+/// overflow/trap order has not been proved. The returned marker carries only
+/// this proof version and source line; the IR CFG must still validate.
+pub const INDEPENDENT_PROOF_VERSION: i64 = 1;
+pub const INDEPENDENT_MARKER: str = "__independent_loop_verified_v1";
+
+pub fn independent_mark(body: Vec<Stmt>, line: i64) -> Vec<Stmt> {
+    var args: Vec<Expr> = Vec::new();
+    args.push(Expr::IntLit(INDEPENDENT_PROOF_VERSION));
+    args.push(Expr::IntLit(line));
+    var marked: Vec<Stmt> = Vec::new();
+    marked.push(Stmt::Expr(Expr::Call(INDEPENDENT_MARKER, args), line));
+    var i: i64 = 0;
+    while i < body.len() {
+        marked.push(body.get(i));
+        i = i + 1;
+    }
+    return marked;
+}
+
+/// The source line in the private marker, or -1 when this is an ordinary loop.
+pub fn independent_marker_line(body: &Vec<Stmt>) -> i64 {
+    if body.len() == 0 {
+        return -1;
+    }
+    match body.get(0) {
+        Stmt::Expr(e, _) => {
+            match e {
+                Expr::Call(callee, args) => {
+                    if callee == INDEPENDENT_MARKER && args.len() == 2 {
+                        match args.get(0) {
+                            Expr::IntLit(version) => {
+                                if version != INDEPENDENT_PROOF_VERSION {
+                                    return -1;
+                                }
+                            }
+                            _ => {
+                                return -1;
+                            }
+                        }
+                        match args.get(1) {
+                            Expr::IntLit(line) => {
+                                return line;
+                            }
+                            _ => {
+                            }
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    return -1;
+}
+
+/// Remove a marker already recognized by independent_marker_line.
+pub fn independent_unmark(body: Vec<Stmt>) -> Vec<Stmt> {
+    var plain: Vec<Stmt> = Vec::new();
+    var i: i64 = 1;
+    while i < body.len() {
+        plain.push(body.get(i));
+        i = i + 1;
+    }
+    return plain;
+}
+
+pub fn independent_verify(loop_var: str, iterator: Expr, body: Vec<Stmt>, line: i64) -> IndependentResult {
+    match iterator {
+        Expr::Range(lo, hi, _) => {
+            if !independent_range_endpoint(*lo) || !independent_range_endpoint(*hi) {
+                return IndependentResult::Err("Parse error at line " + int_to_str(line) + ": `independent for` range bounds must be side-effect-free integer literals or names\n    Fix: remove `independent` or hoist a pure bound into a local name");
+            }
+        }
+        _ => {
+            return IndependentResult::Err("Parse error at line " + int_to_str(line) + ": `independent for` requires a counted `lo..hi` range\n    Fix: use a counted integer range or remove `independent`");
+        }
+    }
+    if body.len() != 1 {
+        return IndependentResult::Err("Parse error at line " + int_to_str(line) + ": this `independent for` slice requires exactly one plain Vec element assignment\n    Fix: remove `independent`; multiple statements and control flow are not proved by this verifier");
+    }
+    match body.get(0) {
+        Stmt::IndexAssign(_, index, op, value, _) => {
+            match op {
+                AssignOp::Assign => {
+                }
+                _ => {
+                    return IndependentResult::Err("Parse error at line " + int_to_str(line) + ": `independent for` rejects compound assignment and reductions\n    Fix: use plain `=` or remove `independent`");
+                }
+            }
+            match index {
+                Expr::Ident(index_name) => {
+                    if index_name != loop_var {
+                        return IndependentResult::Err("Parse error at line " + int_to_str(line) + ": `independent for` writes must use the induction variable directly as the index\n    Fix: use `out[" + loop_var + "]` or remove `independent`");
+                    }
+                }
+                _ => {
+                    return IndependentResult::Err("Parse error at line " + int_to_str(line) + ": `independent for` writes must use the induction variable directly as the index\n    Fix: use `out[" + loop_var + "]` or remove `independent`");
+                }
+            }
+            if !independent_pure_atom(value, loop_var, true) {
+                return IndependentResult::Err("Parse error at line " + int_to_str(line) + ": `independent for` accepts only a literal or the induction variable as the assigned value in this slice\n    Fix: remove `independent`; calls, reads and checked arithmetic need additional proofs");
+            }
+        }
+        _ => {
+            return IndependentResult::Err("Parse error at line " + int_to_str(line) + ": `independent for` requires one plain `out[i] = value` statement\n    Fix: remove `independent`; this verifier rejects control flow, calls and other writes");
+        }
+    }
+    return IndependentResult::Ok;
+}

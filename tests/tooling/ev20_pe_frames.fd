@@ -1,0 +1,94 @@
+// EV20: actual PE prologue frames and emitted direct-call edges -> JSON sidecar.
+// Expected output: ev20 PE frame metadata: PASS
+use core;
+use compiler::ast;
+use compiler::ir;
+use compiler::compiler;
+use compiler::pe_ir;
+
+const PATH: str = "build/agent20_ev20/frames.json";
+
+fn constant_function(name: str, value: i64) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    val result: i64 = IrFunction_emit(&mut f, Inst::ConstInt(value, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(result)));
+    return f;
+}
+
+fn tail_function() -> IrFunction {
+    var f: IrFunction = IrFunction_new("tail", IrType::I64);
+    val result: i64 = IrFunction_emit(&mut f,
+        Inst::Call("leaf", Vec::new(), IrType::I64, EffectSet_new()));
+    // This must become a tail jump, not a main -> tail -> leaf stack edge.
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(result)));
+    return f;
+}
+
+fn main_function() -> IrFunction {
+    var f: IrFunction = IrFunction_new("main", IrType::I64);
+    val direct: i64 = IrFunction_emit(&mut f,
+        Inst::Call("leaf", Vec::new(), IrType::I64, EffectSet_new()));
+    val tail: i64 = IrFunction_emit(&mut f,
+        Inst::Call("tail", Vec::new(), IrType::I64, EffectSet_new()));
+    // The bitwise operation keeps both calls from becoming tail jumps.
+    val result: i64 = IrFunction_emit(&mut f,
+        Inst::BinOp(BinOp::BitXor, direct, tail, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(result)));
+    return f;
+}
+
+fn require_row(text: str, row: str) {
+    if !str_contains(text, row) {
+        println(text);
+        p_panic("missing or incorrect EV20 frame row: " + row);
+    }
+}
+
+fn main() -> i64 {
+    p_mkdir("build/agent20_ev20");
+    set_pe_runtime_merge(false);
+    var module: IrModule = IrModule_new();
+    // A hand-built module has no stdlib/pe_runtime merge. These inert labels
+    // satisfy the machine runtime's PE reachability checks; the test does not
+    // execute startup or claim bounds for them. The analyzed application graph
+    // below is ordinary generated machine code.
+    IrModule_add_function(&mut module, constant_function("pert_alloc_chunk", 0));
+    IrModule_add_function(&mut module, constant_function("pert_alloc_recommit", 0));
+    IrModule_add_function(&mut module, constant_function("pert_alloc_trim", 0));
+    IrModule_add_function(&mut module, constant_function("pert_thread_main", 0));
+    IrModule_add_function(&mut module, constant_function("leaf", 7));
+    IrModule_add_function(&mut module, tail_function());
+    IrModule_add_function(&mut module, main_function());
+    match pe_ir_generate_pe(module) {
+        ResultBytes::Err(errors) => {
+            var i: i64 = 0;
+            while i < errors.len() {
+                println(errors.get(i));
+                i = i + 1;
+            }
+            p_panic("PE generation failed");
+        }
+        ResultBytes::Ok(bytes) => {
+            if bytes.len() == 0 {
+                p_panic("PE generation returned an empty image");
+            }
+        }
+    }
+    match read_file(PATH) {
+        Option::Some(text) => {
+            if !str_contains(text, "\"format\":\"fides-machine-frames-v1\"")
+                    || !str_contains(text, "\"abi\":\"windows-x86_64\"")
+                    || !str_contains(text, "\"frame_convention\":") {
+                p_panic("sidecar provenance is incomplete");
+            }
+            require_row(text, "\"name\":\"leaf\",\"frame_bytes\":80,\"calls\":[],\"supported\":true,\"indirect\":false");
+            require_row(text, "\"name\":\"main\",\"frame_bytes\":80,\"calls\":[\"leaf\",\"tail\"],\"supported\":true,\"indirect\":false");
+            require_row(text, "\"name\":\"tail\",\"frame_bytes\":80,\"calls\":[],\"supported\":true,\"indirect\":false");
+        }
+        Option::None => {
+            p_panic("PE generation did not write the requested sidecar");
+        }
+    }
+    println("ev20 PE frame metadata: PASS");
+    return 0;
+}

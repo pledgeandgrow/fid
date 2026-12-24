@@ -26,6 +26,7 @@ use compiler::image_writer;
 use compiler::mir;
 use compiler::compiler;
 use compiler::inc;
+use compiler::semantic_cache;
 use compiler::pe_ir;
 use compiler::pe_ir_stubs;
 use compiler::fmt;
@@ -60,6 +61,7 @@ use compiler::pdb;
 use compiler::secrecy;
 use compiler::flat_ast;
 use compiler::cli;
+use compiler::service;
 // --- Global flag state ---------------------------------------------------
 // Parsed from --borrowck= and --timeout flags before command dispatch.
 // Fides does not support module-level mutable vars, so these are passed
@@ -286,7 +288,7 @@ pub fn main() -> i64 {
         return cmd_build(n, start, g_borrowck, g_timeout);
     }
     if command == "build-x86" {
-        return cmd_build_x86(n, start);
+        return cmd_build_x86(n, start, g_borrowck, g_timeout);
     }
     if command == "run" {
         return cmd_run(n, start, g_borrowck, g_timeout);
@@ -333,6 +335,9 @@ pub fn main() -> i64 {
     if command == "fmt" {
         return cmd_fmt(n, start);
     }
+    if command == "service" {
+        return cmd_service(n, start);
+    }
     if command == "version" || command == "-V" {
         return cmd_version();
     }
@@ -367,8 +372,11 @@ pub fn main() -> i64 {
         return cmd_explain_error(n, start);
     }
     if command == "test-rules" {
-        // fid test-rules [--smt <dir>]: the rules on values; with --smt, an
-        // SMT-LIB proof obligation per rule and width as well
+        // fid test-rules [--smt <dir>] [--mine <file.fd> [--min-count N]]:
+        // value tests, SMT obligations, or residual IR expression mining.
+        if start + 2 <= n && argv_at(start + 1) == "--mine" {
+            return cmd_rules_mine(n, start);
+        }
         if start + 3 <= n && argv_at(start + 1) == "--smt" {
             return rules_selftest() + rules_smt(p_argv(start + 2));
         }
@@ -429,6 +437,9 @@ pub fn main() -> i64 {
     }
     if command == "audit" {
         return cmd_audit(n, start);
+    }
+    if command == "onnx2fd" {
+        return cmd_onnx2fd(n, start);
     }
     // EV22: where personal data goes (a GDPR Article 30 record)
     if command == "privacy-report" {
@@ -660,7 +671,7 @@ fn c_mode_check(n: i64, start: i64) {
 /// tests/tooling/fc69-flag-table-check.sh fails when a flag read in
 /// compiler/*.fd is missing here: add it when adding a flag.
 fn fid_known_flags() -> str {
-    val flags: str = "," + "--against,--all,--alloc,--allow-untranslated,--arch,--author," + "--backends,--bare,--base,--bin,--binary,--boot,--borrowck,--branch," + "--caps,--cc-opt,--check,--checked-alloc,--cmd,--coff,--coverage," + "--cpu,--cpu-limit,--crash-file,--crash-report,--dap,--debug,--description," + "--dev,--dev-deps,--dry-run,--dump-mir,--echo,--edition,--elf,--emit," + "--emit-only,--entry,--expect,--explain,--export,--fail,--fail-under," + "--fails,--fast,--fast-alloc,--feature,--features,--files,--filter," + "--flag,--fn,--format,--from,--fdo-profile,--fid-inline-limits,--fuzz,--fuzz-cov,--fuzz-cov-std," + "--fuzz-maxlen,--fuzz-seed,--fuzz-std,--generics,--git,--help,--icf,--inc,--interval," + "--ir-cache,--iropt,--jobs,--json,--leaks,--lib,--license,--link," + "--load,--locked,--lto,--macho,--match,--max-mem,--max-memory," + "--max-recursion,--max-steps,--mem,--mid-end,--nat,--native," + "--native-only,--no-cache,--no-dev,--no-fncache,--no-irocache," + "--no-opt,--no-pass,--no-pie,--no-timeout,--no-workspace,--obj," + "--output,--package,--path,--perf,--pid,--pipeline,--pie,--port,--profile," + "--profile-use,--raw,--real-clock,--record,--reduce,--release," + "--relink,--remarks,--row,--run,--save-ir,--seconds,--seed-store," + "--seeds,--server,--shared,--size,--smt,--source,--stages,--stats,--stdlib," + "--steps,--strict,--tag,--target,--text,--time,--timeout,--trace," + "--trace-spans,--uefi,--undo,--until,--update,--validate,--verbose," + "--version,--via-c,--wat,--write," + "--fid-opt,--panic,--reach,--reach-all,--missed,";
+    val flags: str = "," + "--against,--all,--alloc,--allow-untranslated,--arch,--author," + "--backends,--bare,--base,--batch,--bin,--binary,--boot,--borrowck,--branch," + "--caps,--cc-opt,--check,--checked-alloc,--client,--cmd,--coff,--coverage,--ctx," + "--cpu,--cpu-limit,--crash-file,--crash-report,--dap,--debug,--description," + "--deterministic,--dev,--dev-deps,--device,--dry-run,--dump-mir,--echo,--edition,--error-format,--elf,--emit," + "--emit-only,--entry,--expect,--explain,--export,--fail,--fail-under," + "--fails,--fast,--fast-alloc,--feature,--features,--files,--filter," + "--flag,--fn,--format,--from,--fdo-profile,--fid-inline-limits,--fixpoint,--fuzz,--fuzz-cov,--fuzz-cov-std," + "--fuzz-maxlen,--fuzz-seed,--fuzz-std,--generics,--git,--heap,--help,--icf,--inc,--interval," + "--ir-cache,--iropt,--jobs,--json,--leaks,--lib,--license,--link," + "--load,--locked,--lto,--macho,--match,--max-mem,--max-memory," + "--max-recursion,--max-steps,--mem,--mid-end,--min-count,--mine,--model,--name,--nat,--native," + "--native-only,--no-cache,--no-dev,--no-fncache,--no-irocache," + "--no-opt,--no-iropt,--no-pass,--no-pie,--no-timeout,--no-workspace,--obj," + "--output,--package,--path,--perf,--pid,--pipeline,--pie,--port,--profile," + "--profile-use,--raw,--real-clock,--record,--reduce,--ref,--release," + "--relink,--remarks,--row,--run,--save-ir,--schema,--seconds,--seed-store," + "--seeds,--server,--shared,--size,--smt,--source,--stages,--stats,--stdlib," + "--steps,--strict,--tag,--target,--text,--time,--timeout,--trace," + "--trace-spans,--uefi,--undo,--until,--update,--validate,--verbose," + "--version,--via-c,--watch,--watch-interval,--wat,--weights-path,--write," + "--fid-opt,--panic,--reach,--reach-all,--missed,";
     return flags;
 }
 
@@ -964,7 +975,7 @@ fn normalize_target(target: str) -> str {
     if ndk_at > 0 {
         return normalize_target(str_slice(target, 0, ndk_at) + "-android" + str_slice(target, ndk_at + 14, str_len(target)));
     }
-    if first == "linux" || first == "macos" || first == "darwin" || first == "windows" || first == "wasi" || first == "freebsd" || first == "openbsd" || first == "android" {
+    if first == "linux" || first == "macos" || first == "darwin" || first == "windows" || first == "wasi" || first == "freebsd" || first == "openbsd" || first == "netbsd" || first == "android" {
         var arch: str = target_arch_name(rest);
         if str_len(arch) == 0 {
             return target;
@@ -1008,6 +1019,10 @@ fn cross_target_os(target: str) -> str {
     // XT54: OpenBSD (machine layer only: images, no runtime yet)
     if str_contains(target, "openbsd") {
         return "openbsd";
+    }
+    // XT59: NetBSD (the machine layer over linux_runtime/netbsd.fd)
+    if str_contains(target, "netbsd") {
+        return "netbsd";
     }
     return "";
 }
@@ -1056,6 +1071,9 @@ fn cross_zig_triple(target: str) -> str {
     // NDK, OpenBSD's libc its own system), so the C route stops in zig
     if os == "openbsd" {
         return arch + "-openbsd";
+    }
+    if os == "netbsd" {
+        return arch + "-netbsd";
     }
     if os == "android" {
         return arch + "-linux-android";
@@ -1187,37 +1205,28 @@ fn ios_target_error(target: str) -> str {
     return "";
 }
 
-// --- XT22: Windows on ARM64 ------------------------------------------------
-/// XT22: the error for `--target aarch64-windows` on the no-toolchain path.
-/// The machine layer is where an ARM64 PE will come from (nat_ir's
-/// AArch64 code in nat_enc.fd's PE writer), but that writer has x86-64
-/// only (machine 0x8664): the ARM64 headers are target roadmap XT14, the
-/// Windows ARM64 convention, unwind data, imports and runtime XT15-XT18.
-/// Until then the build stops here instead of writing an x86-64 PE.
-fn aarch64_windows_error(target: str) -> str {
-    return "Error: --target " + target + ": the machine layer has no ARM64 PE writer yet (target roadmap XT14: PE/COFF machine 0xAA64; XT15-XT18: the Windows ARM64 calling convention, unwind data, imports, runtime), and pe_ir is x86-64 only. Use `fid ccompile <file> --target aarch64-windows` (the C route, zig cc), or --target x86_64-windows (runs under Windows on ARM's x64 emulation)";
-}
+// --- XT15-XT22: Windows on ARM64 --------------------------------------------
+// `aarch64-windows` uses the machine layer's AArch64 register allocator,
+// Windows primitives and the architecture-parameterized PE32+ writer. The
+// older pe_ir backend remains x86-64 only and is never a fallback for it.
 
 // --- XT44/XT50/XT54/XT64: FreeBSD, OpenBSD and Android ELF targets ---------
 // `fid build|emit --target x86_64-freebsd|aarch64-freebsd|x86_64-openbsd|
 // aarch64-openbsd|aarch64-android[<api>]` go to the machine layer (nat_ir,
 // no zig cc), which writes the ELF with the system's branding (nat_enc.fd
 // g_nat_elf_os: EI_OSABI, the identification note, OpenBSD's PT_OPENBSD_*).
-// Android is the Linux kernel: the Linux runtime's system calls run there,
-// so an Android build is a static PIE (ET_DYN, no PT_INTERP: the kernel
-// maps it and _start relocates itself, TG14) over stdlib/linux_runtime.
+// Android is the Linux kernel; a build with C imports is a bionic PIE over
+// /system/bin/linker64, while a syscall-only build remains a static PIE.
 // FreeBSD (XT43/XT49) runs the Linux runtime over its FreeBSD layer
-// (stdlib/linux_runtime/freebsd.fd: FreeBSD's system calls, carry-flag
-// errors and structures). OpenBSD has no runtime yet (it takes system calls
-// only from libc: XT53/XT55), so its builds stop with an error;
-// FID_IMAGE_ONLY=1 writes the image over the Linux runtime anyway, to check
-// its headers (it does not run there).
+// (stdlib/linux_runtime/freebsd.fd). OpenBSD (XT53/XT55/XT56/XT58) uses the
+// same runtime over openbsd.fd and dynamically linked libc, because its
+// pinsyscalls policy rejects system-call instructions outside libc.
 
 /// XT44/XT54/XT64: the system of a branded ELF target ("freebsd",
 /// "openbsd", "android"), "" for any other target.
 fn nat_elf_target_os(target: str) -> str {
     var os: str = cross_target_os(target);
-    if os == "freebsd" || os == "openbsd" || os == "android" {
+    if os == "freebsd" || os == "openbsd" || os == "netbsd" || os == "android" {
         return os;
     }
     return "";
@@ -1260,6 +1269,8 @@ fn android_api_level(target: str) -> i64 {
 
 /// XT44: the __FreeBSD_version the ABI note carries: 1400097 (14.0-RELEASE).
 const XT_FREEBSD_VERSION: i64 = 1400097;
+/// XT59: __NetBSD_Version__ for NetBSD 10.0 in the identification note.
+const XT_NETBSD_VERSION: i64 = 1000000000;
 
 /// XT44/XT50/XT54/XT64: "" when the machine layer builds `target` (a
 /// branded ELF target, system `os`) now, else the error that stops the
@@ -1278,11 +1289,11 @@ fn nat_elf_target_error(target: str, os: str) -> str {
     if env_or_empty("FID_IMAGE_ONLY") == "1" {
         return "";
     }
-    // XT43/XT49: FreeBSD has its runtime (stdlib/linux_runtime/freebsd.fd)
-    if os == "freebsd" {
+    // XT43/XT49/XT53/XT55/XT59: the BSD runtime layers.
+    if os == "freebsd" || os == "openbsd" || os == "netbsd" {
         return "";
     }
-    return "Error: --target " + target + ": there is no OpenBSD runtime yet: OpenBSD takes system calls only from libc (pinsyscalls; static raw system calls are refused since 7.5), which needs the dynamic libc link of target roadmap XT53 and the runtime of XT55; the ELF notes are done (XT54). FID_IMAGE_ONLY=1 writes the image over the Linux runtime for checking its headers (it does not run on OpenBSD)";
+    return "Error: --target " + target + ": unsupported machine-layer ELF target";
 }
 
 // --- Helpers: the host system -----------------------------------------------
@@ -1290,7 +1301,7 @@ fn nat_elf_target_error(target: str, os: str) -> str {
 /// without /proc was taken for Windows, so `fid` on a Mac named executables
 /// .exe and linked ws2_32).
 fn host_os() -> str {
-    if p_getenv("OS") == "Windows_NT" {
+    if host_is_windows() {
         return "windows";
     }
     if c_file_exists("/proc/self/exe") {
@@ -1810,7 +1821,8 @@ fn cmd_pir_removed(command: str) -> i64 {
 }
 
 // --- opt -----------------------------------------------------------------
-/// MI18: fid opt <file.fd> [--fn <name>] [--pipeline native|pe|c|wasm] [--generics]:
+/// MI18: fid opt <file.fd> [--fn <name>] [--pipeline native|pe|c|wasm] [--generics]
+/// [--fixpoint N]:
 /// the program's IR after the selected backend's IR optimizer (iropt.fd;
 /// FID_IROPT_OFF=<passes> turns passes off, FID_IROPT_ON=<passes> turns
 /// opt-in ones on, FID_IROPT_STATS=1 counts what they did), the whole module
@@ -1820,7 +1832,7 @@ fn cmd_pir_removed(command: str) -> i64 {
 /// either backend merges or links its distinct runtime.
 fn cmd_opt(n: i64, start: i64) -> i64 {
     if start + 2 > n {
-        eprint_str("Usage: fid opt <file.fd> [--fn <name>] [--pipeline native|pe|c|wasm] [--generics]\n");
+        eprint_str("Usage: fid opt <file.fd> [--fn <name>] [--pipeline native|pe|c|wasm] [--generics] [--fixpoint N]\n");
         eprint_str("       the IR after the selected IR optimizer (iropt); FID_IROPT_OFF=<passes>, FID_IROPT_ON=<passes>|all, FID_IROPT_STATS=1\n");
         return 1;
     }
@@ -1835,6 +1847,8 @@ fn cmd_opt(n: i64, start: i64) -> i64 {
     var only_fn: str = get_flag_value(n, start, "--fn", "");
     var show_generics: bool = has_flag(n, start, "--generics");
     var backend: str = get_flag_value(n, start, "--pipeline", "native");
+    var fixpoint_requested: bool = has_flag(n, start, "--fixpoint");
+    var fixpoint_rounds: i64 = get_flag_int(n, start, "--fixpoint", 0);
     if backend == "pe_ir" || backend == "windows" {
         backend = "pe";
     }
@@ -1845,6 +1859,10 @@ fn cmd_opt(n: i64, start: i64) -> i64 {
         eprint_str("fid opt --pipeline: expected native, pe, c or wasm, got '" + backend + "'\n");
         return 1;
     }
+    if fixpoint_requested && (fixpoint_rounds <= 0 || fixpoint_rounds > 16) {
+        eprint_str("fid opt --fixpoint: expected a round limit in 1..16\n");
+        return 1;
+    }
     var result: ResultIrModule = lower_to_ir_module_with_path(source, input, "on");
     match result {
         ResultIrModule::Ok(ir_mod) => {
@@ -1853,7 +1871,13 @@ fn cmd_opt(n: i64, start: i64) -> i64 {
                 generic_before = iro_generic_costs(&ir_mod);
             }
             var opt_mod: IrModule = ir_mod;
-            if backend == "c" {
+            if fixpoint_rounds > 0 {
+                var fp: Vec<str> = iropt_fixedpoint(&mut opt_mod, backend, fixpoint_rounds);
+                eprint_str("fid opt: " + fp.get(0) + "\n");
+                if !str_starts_with(fp.get(0), "fixedpoint") {
+                    return 1;
+                }
+            } else if backend == "c" {
                 iropt_native_c(&mut opt_mod);
             } else if backend == "wasm" {
                 iropt_native_wasm(&mut opt_mod);
@@ -1885,6 +1909,94 @@ fn cmd_opt(n: i64, start: i64) -> i64 {
         }
         ResultIrModule::Err(errs) => {
             print_errors(errs);
+            return 1;
+        }
+    }
+    return 1;
+}
+
+/// OM215: run the real native mid-end and residual rewrites, then mine their
+/// actual IR operand graphs. The output is data for the external proof gate;
+/// this command never modifies the enabled rule table.
+fn cmd_rules_mine(n: i64, start: i64) -> i64 {
+    if start + 3 > n {
+        eprint_str("Usage: fid test-rules --mine <file.fd> [--min-count N]\n");
+        return 1;
+    }
+    var input: str = argv_at(start + 2);
+    var source: str = c_file_read(input);
+    if str_len(source) == 0 {
+        eprint_str("Error: could not read file: " + input + "\n");
+        return 1;
+    }
+    var min_count: i64 = get_flag_int(n, start, "--min-count", 2);
+    if min_count < 1 {
+        eprint_str("fid test-rules --mine: --min-count must be positive\n");
+        return 1;
+    }
+    var result: ResultIrModule = lower_to_ir_module_with_path(source, input, "on");
+    match result {
+        ResultIrModule::Ok(ir_mod) => {
+            var mined: IrModule = ir_mod;
+            iropt_native(&mut mined);
+            var rr: Vec<i64> = rules_run(&mut mined);
+            var eg: Vec<i64> = egraph_run(&mut mined);
+            var rows: Vec<str> = rules_mine(&mined, min_count);
+            print("expression\ttype\tcount\tfunctions\tstatus\n");
+            var i: i64 = 0;
+            while i < rows.len() {
+                print(rows.get(i) + "\n");
+                i = i + 1;
+            }
+            eprint_str("mined " + int_to_str(rows.len()) + " unvalidated expressions from "
+                + input + " (rule events " + int_to_str(rr.get(0) + rr.get(1))
+                + ", egraph changes " + int_to_str(eg.get(0)) + ")\n");
+            return 0;
+        }
+        ResultIrModule::Err(errs) => {
+            print_errors(errs);
+            return 1;
+        }
+    }
+    return 1;
+}
+
+// --- service schema/client/server generation (EV28) ----------------------
+fn cmd_service(n: i64, start: i64) -> i64 {
+    if start + 2 > n {
+        eprint_str("Usage: fid service <file.fd> [--schema <out.json>] [--client <out.fd>] [--server <out.fd>]\n");
+        return 1;
+    }
+    val input: str = argv_at(start + 1);
+    val schema_path: str = get_flag_value(n, start, "--schema", "");
+    val client_path: str = get_flag_value(n, start, "--client", "");
+    val server_path: str = get_flag_value(n, start, "--server", "");
+    val source: str = c_file_read(input);
+    if str_len(source) == 0 {
+        eprint_str("Error: could not read file: " + input + "\n");
+        return 1;
+    }
+    var lx: Lexer = Lexer::new(source);
+    val tokens: Vec<Token> = lx.tokenize();
+    if lx.errors.len() > 0 {
+        print_errors(lx.errors);
+        return 1;
+    }
+    var ps: Parser = Parser_new(tokens);
+    match ps.parse() {
+        ParseResultProgram::Ok(program) => {
+            val errors: Vec<str> = service_write_outputs(program, schema_path, client_path, server_path);
+            if errors.len() > 0 {
+                print_errors(errors);
+                return 1;
+            }
+            if str_len(schema_path) > 0 { print("service: wrote schema " + schema_path + "\n"); }
+            if str_len(client_path) > 0 { print("service: wrote client " + client_path + "\n"); }
+            if str_len(server_path) > 0 { print("service: wrote server " + server_path + "\n"); }
+            return 0;
+        }
+        ParseResultProgram::Err(error) => {
+            eprint_str(error + "\n");
             return 1;
         }
     }
@@ -2022,7 +2134,7 @@ fn run_mem_prog_args(n: i64, start: i64) -> str {
     var k: i64 = start + 2;
     while k < n {
         val a: str = argv_at(k);
-        if a == "--max-mem" || a == "--cpu-limit" {
+        if a == "--max-mem" || a == "--cpu-limit" || a == "--heap" {
             k = k + 2;
             continue;
         }
@@ -2040,7 +2152,7 @@ fn run_mem_prog_args(n: i64, start: i64) -> str {
 //        --max-memory N, --timeout N, --trace
 fn cmd_run(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
     if start + 2 > n {
-        eprint_str("Usage: fid run <file.fd> [-v] [--time] [--release] [--fast] [--watch] [--watch-interval N] [--max-recursion N] [--max-steps N] [--max-memory N] [--timeout N] [--trace <fn>[,<fn>...]] [--crash-file <file>] [--record <trace>] [--leaks] [--mem] [--checked-alloc] [--max-mem <bytes[K|M|G]>] [--cpu-limit <seconds>]\n");
+        eprint_str("Usage: fid run <file.fd> [-v] [--time] [--release] [--fast] [--deterministic] [--watch] [--watch-interval N] [--max-recursion N] [--max-steps N] [--max-memory N] [--heap MB] [--timeout N] [--trace <fn>[,<fn>...]] [--crash-file <file>] [--record <trace>] [--leaks] [--mem] [--checked-alloc] [--max-mem <bytes[K|M|G]>] [--cpu-limit <seconds>]\n");
         return 1;
     }
     var input: str = argv_at(start + 1);
@@ -2105,6 +2217,11 @@ fn cmd_run(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
     if has_flag(n, start, "--trace-spans") {
         run_set_env("FIDES_TRACE", "1");
     }
+    // AI64: select the fixed-order kernels and deterministic libm paths for
+    // the interpreted program without changing the caller's environment.
+    if has_flag(n, start, "--deterministic") {
+        run_set_env("FIDES_DETERMINISTIC", "1");
+    }
     // Performance: --fast disables heavy iropt passes for quick dev builds.
     if has_flag(n, start, "--fast") {
         run_set_env("FID_IROPT_OFF", "inline,fold,dce,tailcall,gvn,licm,iv,promote,sccp,spec,devirt,gconst,dse,dalloca,tagcse,simplify,branchfold,branchfacts,ipcp,closuredevirt,hofspec,dynspec,fielddevirt,soleown,vecsroa");
@@ -2157,6 +2274,20 @@ fn cmd_run(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
     var max_steps: i64 = get_flag_int(n, start, "--max-steps", 0);
     // --max-memory N (in MB, default 0 = unlimited)
     var max_memory: i64 = get_flag_int(n, start, "--max-memory", 0);
+    // CN92: --heap N changes the interpreter's simulated address-space
+    // ceiling (in MB). Keep the historical default until the suite has been
+    // measured; this flag makes large programs testable without a rebuild.
+    var heap_arg: str = get_flag_value(n, start, "--heap", "");
+    var heap_mb: i64 = 0;
+    if str_len(heap_arg) > 0 {
+        heap_mb = c_str_parse_i64(heap_arg);
+        if heap_mb <= 0 || heap_mb > 1048576 {
+            print("Invalid --heap '" + heap_arg + "': use a positive number of MiB (at most 1048576)\n");
+            return 1;
+        }
+    }
+    var heap_bytes: i64 = heap_mb * 1048576;
+    run_heap_limit(heap_bytes);
     // --timeout N (execution timeout in seconds)
     var run_timeout: i64 = get_flag_int(n, start, "--timeout", g_timeout);
 
@@ -5027,9 +5158,15 @@ fn cmd_check(n: i64, start: i64) -> i64 {
         set_time_on();
     }
     if start + 2 > n {
-        eprint_str("Usage: fid check <file.fd>\n");
+        eprint_str("Usage: fid check <file.fd> [--error-format text|json]\n");
         return 1;
     }
+    val error_format: str = get_flag_value(n, start, "--error-format", "text");
+    if error_format != "text" && error_format != "json" {
+        eprint_str("fid check --error-format: expected text or json, got '" + error_format + "'\n");
+        return 1;
+    }
+    val as_json: bool = error_format == "json";
     var input: str = argv_at(start + 1);
     var source: str = c_file_read(input);
     if str_len(source) == 0 {
@@ -5047,38 +5184,42 @@ fn cmd_check(n: i64, start: i64) -> i64 {
     if sport > 0 && !has_flag(n, start, "--time") {
         var sans: ServeAnswer = serve_client_ask(sport, "check " + input, "");
         if sans.ok && sans.status == 0 {
-            eprint_str(input + ": no errors (fid serve on port " + int_to_str(sport) + ")\n");
+            if as_json {
+                print("[]\n");
+            } else {
+                eprint_str(input + ": no errors (fid serve on port " + int_to_str(sport) + ")\n");
+            }
             return 0;
         }
         if sans.ok && sans.status == 1 && sans.errors.len() > 0 && !str_starts_with(sans.errors.get(0), "could not read file") {
-            print_errors(sans.errors);
+            if as_json {
+                print(diagnostics_to_json(diagnostics_from_rendered(sans.errors), input) + "\n");
+            } else {
+                print_errors(sans.errors);
+            }
             return 1;
         }
     }
     var t0: i64 = p_clock_now_ms();
     match build_program_with_path_borrowck(source, OptStr::Some(input), "on") {
-        ResultProgram::Ok(program) => {
-            // CA4: lock-order analysis on the lowered IR. CN34: only a
-            // program that mentions a lock acquire can have a lock-order
-            // cycle (reach.fd reach_mentions_lock); any other is not
-            // lowered. FID_LOCKCHECK=full lowers and checks every program.
-            var lc_off: str = env_or_empty("FID_LOCKCHECK");
-            if lc_off != "off" && (lc_off == "full" || reach_mentions_lock(program)) {
-                var lm: IrModule = lower(program);
-                var lcr: LockCheckResult = lockcheck_module(&lm);
-                if lcr.cycle {
-                    eprint_str("error: " + lcr.cycle_desc + "
-");
-                    return 1;
-                }
-            }
+        ResultProgram::Ok(_) => {
+            // FC48: build_program ran the single source-level lock-order
+            // analysis; do not lower every locking program a second time.
             time_mark("total", t_start);
             time_report();
-            eprint_str(input + ": no errors (" + int_to_str(p_clock_now_ms() - t0) + " ms)\n");
+            if as_json {
+                print("[]\n");
+            } else {
+                eprint_str(input + ": no errors (" + int_to_str(p_clock_now_ms() - t0) + " ms)\n");
+            }
             return 0;
         }
         ResultProgram::Err(errs) => {
-            print_errors(errs);
+            if as_json {
+                print(diagnostics_to_json(diagnostics_from_rendered(errs), input) + "\n");
+            } else {
+                print_errors(errs);
+            }
             return 1;
         }
     }
@@ -5140,14 +5281,23 @@ fn cmd_fix(n: i64, start: i64) -> i64 {
         eai = eai + 1;
     }
     var orig_source: str = str_clone(source);
+    var syntax_fixes: i64 = 0;
     if ed_target != 0 {
         if !edition_known(ed_target) {
             eprint_str("Error: unknown edition " + int_to_str(ed_target) + " (this compiler knows editions 2026 and 2027)\n");
             return 1;
         }
+        if ed_target >= 2027 {
+            val syntax: FixEditionSyntax = fix_prefix_casts_2027(source);
+            if syntax.fixes > 0 {
+                print("fixed  " + input + ": preserved " + int_to_str(syntax.fixes) + " edition-2026 prefix-cast grouping(s)\n");
+                source = syntax.source;
+                syntax_fixes = syntax.fixes;
+            }
+        }
         source = fix_set_edition(source, ed_target);
     }
-    var applied: i64 = 0;
+    var applied: i64 = syntax_fixes;
     // CB2: each candidate is checked again; the imported modules, which
     // a fix does not change, are parsed once (compiler.fd modcache_get)
     modcache_enable();
@@ -6019,13 +6169,14 @@ fn cmd_explain(n: i64, start: i64) -> i64 {
 // G8.5: Compile a Fides source file to WASM binary (or WAT text with --wat).
 fn cmd_wasm(n: i64, start: i64, g_borrowck: str) -> i64 {
     if start + 2 > n {
-        eprint_str("Usage: fid wasm <file.fd> [-o output.wasm] [--wat] [-g]\n");
+        eprint_str("Usage: fid wasm <file.fd> [-o output.wasm] [--target wasm32-wasi|wasm32-browser|wasm32-wasi-threads|wasm32-browser-threads] [--wat] [-g]\n");
         return 1;
     }
     var input: str = argv_at(start + 1);
     var wat_mode: bool = false;
     var wasm_dbg: bool = false;
     var output: str = "";
+    var wasm_target: str = "wasm32-wasi";
     var i: i64 = start + 2;
     while i < n {
         var arg: str = argv_at(i);
@@ -6033,6 +6184,14 @@ fn cmd_wasm(n: i64, start: i64, g_borrowck: str) -> i64 {
             wat_mode = true;
         } else if arg == "-g" || arg == "--debug" {
             wasm_dbg = true;
+        } else if arg == "--target" {
+            if i + 1 < n {
+                wasm_target = argv_at(i + 1);
+                i = i + 1;
+            } else {
+                eprint_str("Error: --target requires an argument\n");
+                return 1;
+            }
         } else if arg == "-o" {
             if i + 1 < n {
                 output = argv_at(i + 1);
@@ -6043,6 +6202,11 @@ fn cmd_wasm(n: i64, start: i64, g_borrowck: str) -> i64 {
             }
         }
         i = i + 1;
+    }
+    var wasm_target_err: str = wasm_set_target(wasm_target);
+    if str_len(wasm_target_err) > 0 {
+        eprint_str("Error: " + wasm_target_err + "\n");
+        return 1;
     }
     if str_len(output) == 0 {
         // Derive default output from input filename
@@ -6086,7 +6250,7 @@ fn cmd_wasm(n: i64, start: i64, g_borrowck: str) -> i64 {
             result = ResultBytes::Err(werrs);
         }
         ResultProgram::Ok(wprogram) => {
-            g_lower_keep = lw_keep_set(wprogram);
+            g_lower_keep = lw_keep_set(&wprogram);
             var wmod: IrModule = lower(wprogram);
             g_lower_keep = 0;
             // XT38: the IR optimizer emit also runs, so the vector loops'
@@ -6124,6 +6288,25 @@ fn cmd_wasm(n: i64, start: i64, g_borrowck: str) -> i64 {
         ResultBytes::Ok(bytes) => {
             if !write_output_vec(output, bytes) {
                 return 1;
+            }
+            if g_wasm_browser && !wat_mode {
+                var loader: str = c_file_read(c_path_join(stdlib_dir(), "wasm_browser_loader.mjs"));
+                if str_len(loader) == 0 {
+                    eprint_str("Error: missing browser loader template stdlib/wasm_browser_loader.mjs\n");
+                    return 1;
+                }
+                var base: str = str_replace(output, "\\", "/");
+                var slash: i64 = str_rfind(base, "/");
+                if slash >= 0 {
+                    base = str_slice(base, slash + 1, str_len(base));
+                }
+                base = str_replace(base, "\"", "\\\"");
+                loader = str_replace(loader, "__WASM_FILE__", base);
+                if p_file_write(output + ".mjs", loader) < 0 {
+                    eprint_str("Error: could not write browser loader " + output + ".mjs\n");
+                    return 1;
+                }
+                print("Emitted browser loader: " + output + ".mjs\n");
             }
             if wat_mode {
                 print("Emitted WAT text: ");
@@ -6605,6 +6788,14 @@ fn link_error_report(text: str, source: str, input: str) -> str {
     return out;
 }
 
+fn fc70_collections_source() -> str {
+    return str_from_bytes(comptime embed("runtime/c/collections.c"));
+}
+
+fn fc70_collections_prelude() -> str {
+    return str_from_bytes(comptime embed("runtime/c/collections_prelude.h"));
+}
+
 fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
     // SP2: `--time`, the per-stage table, with the C compiler as a row
     var t_start: i64 = p_clock_now_ms();
@@ -6642,7 +6833,7 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
         return 1;
     }
     if str_len(target) > 0 && tgt_os == "" {
-        print("Unknown --target '" + target + "': use <arch>-<os>, e.g. aarch64-linux, riscv64-linux, x86_64-macos, aarch64-macos, x86_64-windows, aarch64-windows, x86_64-freebsd, wasm32-wasi\n");
+        print("Unknown --target '" + target + "': use <arch>-<os>, e.g. aarch64-linux, riscv64-linux, x86_64-macos, aarch64-macos, x86_64-windows, aarch64-windows, x86_64-freebsd, x86_64-netbsd, wasm32-wasi\n");
         return 1;
     }
     if tgt_os == "" {
@@ -6732,7 +6923,7 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
     if no_cache {
         stamp.ok = false;
     }
-    if inc_up_to_date(stamp, build_key, output) {
+    if semantic_cache_up_to_date(stamp, build_key, output) {
         print(output + " is up to date\n");
         return 0;
     }
@@ -7154,7 +7345,7 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
             // touched. FID_C_GC=0: the flags as before (only --size).
             val c_gc_off: bool = env_or_empty("FID_C_GC") == "0";
             val gc_zig: bool = str_contains(cc, "zig");
-            val gc_elf: bool = tgt_os == "linux" || tgt_os == "freebsd" || tgt_os == "openbsd" || tgt_os == "android";
+            val gc_elf: bool = tgt_os == "linux" || tgt_os == "freebsd" || tgt_os == "openbsd" || tgt_os == "netbsd" || tgt_os == "android";
             val gc_gnu_pe: bool = tgt_os == "windows" && !gc_zig && !str_contains(cc, "clang");
             val gc_msvc_link: bool = tgt_os == "windows" && !gc_zig && str_contains(cc, "clang") && !str_contains(cc, "mingw") && !str_contains(cc, "gnu");
             var want_gc: bool = size_mode || (!c_gc_off && (gc_elf || tgt_os == "windows" || tgt_os == "macos" || tgt_os == "wasi"));
@@ -7291,6 +7482,11 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
                     art_cpu = art_cpu + " repro=0";
                 }
                 art_cpu = art_cpu + " epoch=" + env_or_empty("SOURCE_DATE_EPOCH");
+                if env_or_empty("FIDES_COLLECTIONS_CACHE") == "1" {
+                    art_cpu = art_cpu + " collections=external-v1";
+                } else {
+                    art_cpu = art_cpu + " collections=embedded";
+                }
                 // LTO changes the C compiler and linker flags; keep it in
                 // the cache key so LTO and non-LTO builds don't collide.
                 if has_flag(n, start, "--lto") {
@@ -7311,6 +7507,11 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
                 }
             }
 
+            // FC70: an opt-in standalone object for the extracted Vec/map C.
+            // The default remains the self-contained monolithic translation
+            // unit; --inc returned above and therefore never gets duplicate
+            // external definitions in its split units.
+            var collections_obj: str = "";
             var cc_cmd: str = "";
             if is_cl {
                 // cl.exe: /O2 /Fe:output file.c
@@ -7374,10 +7575,48 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
                         link_mode = "";
                         hardening = " -fstack-protector-strong";
                     }
-                    var cc_flags: str = " " + gcc_opt + " -w -Wno-int-conversion -Wno-incompatible-pointer-types" + hardening + " -fno-strict-overflow -fno-strict-aliasing -fno-delete-null-pointer-checks" + c_trace_cflags() + " -o " + shell_word(output) + " " + shell_word(c_file) + link_mode;
                     // FIDES_CFLAGS: extra C compiler flags, e.g. the
                     // sanitizers of scripts/sanitize.sh (release M8)
                     var user_cflags: str = env_or_empty("FIDES_CFLAGS");
+                    // FC70: cache the exact extracted collections source as
+                    // one object. The adapters in the generated C resolve its
+                    // private Vec element access without changing --inc ABI.
+                    if env_or_empty("FIDES_COLLECTIONS_CACHE") == "1" && !no_cache {
+                        var collections_source: str = fc70_collections_source();
+                        var collections_prelude: str = fc70_collections_prelude();
+                        var collections_key: i64 = hash_source("fc70-source-v1 " + int_to_str(str_len(collections_source)) + " " + collections_source + " " + int_to_str(str_len(collections_prelude)) + " " + collections_prelude);
+                        var collections_flags: str = "object-v1 target=" + target + " os=" + tgt_os + " gcc=" + gcc_opt + " hardening=" + hardening + " trace=" + c_trace_cflags() + " debug=" + c_debug_cflags() + " user=" + user_cflags + " repro=" + repro_env_prefix();
+                        var collections_art: str = inc_artifact_path(output, collections_key, cc, collections_flags);
+                        collections_obj = output + ".collections.o";
+                        if inc_artifact_get(collections_art, collections_obj) {
+                            eprint_str("Reused cached collections object\n");
+                        } else {
+                            var collections_c: str = c_file + ".collections.c";
+                            var collections_h: str = c_file + ".collections.h";
+                            if p_file_write(collections_c, collections_source) < 0 || p_file_write(collections_h, collections_prelude) < 0 {
+                                eprint_str("FC70: could not write the standalone collections source\n");
+                                return 1;
+                            }
+                            var collections_err: str = collections_c + ".err";
+                            var collections_cmd: str = repro_env_prefix() + cc + " " + user_cflags + " " + gcc_opt + " -w -Wno-int-conversion -Wno-incompatible-pointer-types" + hardening + " -fno-strict-overflow -fno-strict-aliasing -fno-delete-null-pointer-checks" + c_trace_cflags() + c_debug_cflags() + " -DFIDES_COLLECTIONS_STANDALONE=1 -include " + shell_word(collections_h) + " -c " + shell_word(collections_c) + " -o " + shell_word(collections_obj) + " 2> " + shell_word(collections_err);
+                            var collections_ret: i64 = p_system(collections_cmd);
+                            if collections_ret != 0 {
+                                match read_file(collections_err) {
+                                    Option::Some(text) => { eprint_str(text); }
+                                    Option::None => {}
+                                }
+                                eprint_str("FC70: standalone collections compilation failed; source left at: " + collections_c + "\n");
+                                return 1;
+                            }
+                            p_file_delete(collections_err);
+                            inc_artifact_put(collections_art, collections_obj);
+                            eprint_str("Built standalone collections object\n");
+                        }
+                    }
+                    var cc_flags: str = " " + gcc_opt + " -w -Wno-int-conversion -Wno-incompatible-pointer-types" + hardening + " -fno-strict-overflow -fno-strict-aliasing -fno-delete-null-pointer-checks" + c_trace_cflags() + " -o " + shell_word(output) + " " + shell_word(c_file) + link_mode;
+                    if str_len(collections_obj) > 0 {
+                        cc_flags = " -DFIDES_COLLECTIONS_EXTERNAL=1" + cc_flags + " " + shell_word(collections_obj);
+                    }
                     if str_len(user_cflags) > 0 {
                         cc_flags = " " + user_cflags + cc_flags;
                     }
@@ -7391,7 +7630,7 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
                         cc_flags = " -fno-sanitize=undefined" + cc_flags;
                     }
                     // The -z options are ELF-only
-                    if tgt_os == "linux" || tgt_os == "freebsd" || tgt_os == "openbsd" || tgt_os == "android" {
+                    if tgt_os == "linux" || tgt_os == "freebsd" || tgt_os == "openbsd" || tgt_os == "netbsd" || tgt_os == "android" {
                         cc_flags = cc_flags + " -Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack";
                     }
                     if tgt_os == "linux" {
@@ -7508,39 +7747,11 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
 // Reference: src/main.rs:151
 // Flags: -o <output>, --target <triple>, --no-opt, --lto, --caps <list>
 // --- cmd_build_x86 -------------------------------------------------------
-// Build a Linux ELF via the x86.rs stack-machine backend (no PIR/regalloc).
-fn cmd_build_x86(n: i64, start: i64) -> i64 {
-    if start + 2 > n {
-        eprint_str("Usage: fid build-x86 <file.fd> [-o output]\n");
-        eprint_str("       Builds a Linux ELF executable using the x86 stack-machine backend (AT&T syntax)\n");
-        return 1;
-    }
-    var input: str = argv_at(start + 1);
-    var output: str = find_output_arg(n, start, "a.out");
-    var source: str = c_file_read(input);
-    if str_len(source) == 0 {
-        print("Error: could not read file: ");
-        print(input);
-        print("\n");
-        return 1;
-    }
-    var result: ResultBytes = build_x86_linux(source, input);
-    match result {
-        ResultBytes::Ok(exe_bytes) => {
-            if !write_output_vec(output, exe_bytes) {
-                return 1;
-            }
-            eprint_str("Built native executable: ");
-            eprint_str(output);
-            eprint_str(" (x86 backend)\n");
-            return 0;
-        }
-        ResultBytes::Err(errors) => {
-            print_errors(errors);
-            return 1;
-        }
-    }
-    return 1;
+// FC103: compatibility spelling of the maintained machine-layer emitter.
+fn cmd_build_x86(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
+    eprint_str("note: `fid build-x86` is `fid emit --target x86_64-linux`; using the machine layer\n");
+    g_main_codegen_target = "x86_64-linux";
+    return cmd_build(n, start, g_borrowck, g_timeout);
 }
 
 // --- cmd_codegen ---------------------------------------------------------
@@ -8265,7 +8476,78 @@ fn cmd_privacy_report(n: i64, start: i64) -> i64 {
     return 0;
 }
 
+// AI30/AI58: keep the model tools in their own programs. In particular,
+// stdlib/json.fd and compiler/json.fd have different public contracts, so
+// importing model_audit here would merge two incompatible JSON modules.
+// The tools ship beside stdlib in both the source and installed layouts.
+fn fid_tool_path(name: str) -> str {
+    val root: str = c_path_dirname(stdlib_dir());
+    val path: str = c_path_join(c_path_join(root, "tools"), name);
+    if c_file_exists(path) {
+        return path;
+    }
+    eprint_str("Error: fid tool is not installed: " + path + "\n");
+    return "";
+}
+
+fn fid_tool_run(name: str, n: i64, start: i64, first: i64) -> i64 {
+    val tool: str = fid_tool_path(name);
+    if str_len(tool) == 0 {
+        return 1;
+    }
+    var cmd: str = self_command() + " run " + shell_word(tool);
+    var i: i64 = first;
+    while i < n {
+        cmd = cmd + " " + shell_word(argv_at(i));
+        i = i + 1;
+    }
+    // project_run inherits stdout and stderr; returning this status keeps
+    // audit_model's 0/1/2/3 contract visible to scripts and server launchers.
+    return run_quoted_cmd(cmd);
+}
+
+fn cmd_onnx2fd(n: i64, start: i64) -> i64 {
+    if start + 2 > n {
+        eprint_str("Usage: fid onnx2fd MODEL.onnx OUT.fd [OUT.safetensors] [--name NAME] [--lib] [--weights-path PATH]\n");
+        eprint_str("       fid onnx2fd --ref MODEL.onnx\n");
+        return 2;
+    }
+    return fid_tool_run("onnx2fd.fd", n, start, start + 1);
+}
+
+fn cmd_audit_model(n: i64, start: i64) -> i64 {
+    val model: str = get_flag_value(n, start, "--model", "");
+    if str_len(model) == 0 {
+        eprint_str("Usage: fid audit --model FILE [--device cpu|gpu] [--ctx N] [--batch N] [--json]\n");
+        return 2;
+    }
+    val tool: str = fid_tool_path("audit_model.fd");
+    if str_len(tool) == 0 {
+        return 1;
+    }
+    var cmd: str = self_command() + " run " + shell_word(tool) + " " + shell_word(model);
+    val device: str = get_flag_value(n, start, "--device", "");
+    val ctx: str = get_flag_value(n, start, "--ctx", "");
+    val batch: str = get_flag_value(n, start, "--batch", "");
+    if str_len(device) > 0 {
+        cmd = cmd + " --device " + shell_word(device);
+    }
+    if str_len(ctx) > 0 {
+        cmd = cmd + " --ctx " + shell_word(ctx);
+    }
+    if str_len(batch) > 0 {
+        cmd = cmd + " --batch " + shell_word(batch);
+    }
+    if has_flag(n, start, "--json") {
+        cmd = cmd + " --json";
+    }
+    return run_quoted_cmd(cmd);
+}
+
 fn cmd_audit(n: i64, start: i64) -> i64 {
+    if has_flag(n, start, "--model") {
+        return cmd_audit_model(n, start);
+    }
     if start + 2 > n {
         eprint_str("Usage: fid audit <file.fd> [--stdlib] [--strict]\n");
         return 1;
@@ -8525,7 +8807,7 @@ fn cmd_parse_header(n: i64, start: i64) -> i64 {
 /// The functions `lower` needs for a native build (compiler/reach.fd): every
 /// core function is a root (lowering and the runtimes call them by name).
 /// 0 (lower everything) without a parsed core.
-fn lw_keep_set(program: Program) -> i64 {
+fn lw_keep_set(program: &Program) -> i64 {
     // WP20: a program without `main` is a library build (nat_ir.fd
     // ng_lib_roots): its own functions are the roots, so lower everything
     var has_main: bool = false;
@@ -8731,6 +9013,11 @@ fn pe88_mark(seen: i64, work: &mut Vec<str>, name: str) {
     if str_len(name) > 0 && !HashMap_contains(seen, name) {
         HashMap_insert(seen, name, 1);
         work.push(name);
+        // CA9/CN74: only machine code (pe_ir's p_panic stub) calls this one,
+        // in a program that starts tasks or threads
+        if name == "pe_co_new_block" || name == "pe_co_new" || name == "pert_thread_spawn_v" {
+            pe88_mark(seen, work, "pert_task_chain");
+        }
     }
 }
 
@@ -10005,18 +10292,11 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
     if has_flag(n, start, "--trace-spans") {
         eprint_str("note: --trace-spans: run the program with FIDES_TRACE=1 to print its trace spans\n");
     }
-    // TL6: a Windows executable from any host comes from pe_ir (machine
-    // code and the PE writer are Fides: no C compiler, no download)
+    // TL6: a Windows executable from any host comes from pe_ir on x86-64;
+    // XT15 routes ARM64 through the machine layer below (never pe_ir).
     var cross_windows: bool = cross_target_os(target) == "windows";
-    // XT22: Windows on ARM64 belongs to the machine layer (never pe_ir,
-    // never C here), which has no ARM64 PE writer yet (XT14): a clear
-    // error, not an x86-64 PE
-    if cross_windows && cross_target_arch(target) == "aarch64" {
-        print(aarch64_windows_error(target) + "\n");
-        return 1;
-    }
-    if cross_windows && cross_target_arch(target) != "" && cross_target_arch(target) != "x86_64" {
-        print("Unknown --target '" + target + "': Windows executables are x86-64 (x86_64-windows)\n");
+    if cross_windows && cross_target_arch(target) != "" && cross_target_arch(target) != "x86_64" && cross_target_arch(target) != "aarch64" {
+        print("Unknown --target '" + target + "': Windows executables are x86_64-windows or aarch64-windows\n");
         return 1;
     }
     // XT77: an iOS target is a Mach-O of the machine layer (below, with
@@ -10415,7 +10695,7 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
     var nat_arch: i64 = 0;
     // XT93/XT94: `<arch>-none` is bare metal through the machine layer
     var target_none: bool = str_ends_with(target, "-none") && !str_starts_with(target, "thumb");
-    if str_contains(target, "linux") || str_contains(target, "macos") || str_starts_with(target, "thumb") || target_none || use_native || target_uefi {
+    if str_contains(target, "linux") || str_contains(target, "macos") || str_starts_with(target, "thumb") || target_none || use_native || target_uefi || (cross_windows && cross_target_arch(target) == "aarch64") {
         nat_arch = nat_target_arch(target);
     }
     // XT44/XT50/XT54/XT64: FreeBSD, OpenBSD and Android ELFs come from the
@@ -10424,6 +10704,8 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
     // a Windows PE
     var nat_bos: str = nat_elf_target_os(target);
     g_nat_elf_os = "";
+    g_nat_ios = false;
+    g_nat_bare_rpi4 = target == "aarch64-rpi4-none";
     g_nat_elf_os_ver = 0;
     if str_len(nat_bos) > 0 && !bare_mode && !boot_mode {
         var nat_berr: str = nat_elf_target_error(target, nat_bos);
@@ -10435,20 +10717,28 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
         g_nat_elf_os = nat_bos;
         if nat_bos == "freebsd" {
             g_nat_elf_os_ver = XT_FREEBSD_VERSION;
+        } else if nat_bos == "netbsd" {
+            g_nat_elf_os_ver = XT_NETBSD_VERSION;
         } else if nat_bos == "android" {
             g_nat_elf_os_ver = android_api_level(target);
         }
         if nat_bos == "freebsd" {
             blog_str("[build] Target: FreeBSD (machine layer, the Linux runtime over its FreeBSD layer)\n");
+        } else if nat_bos == "netbsd" {
+            blog_str("[build] Target: NetBSD (machine layer, the Linux runtime over its NetBSD layer)\n");
         } else if nat_bos != "android" {
             blog_str("[build] FID_IMAGE_ONLY=1: a " + nat_bos + " image over the Linux runtime, for its headers only (it does not run on " + nat_bos + ")\n");
         }
     }
-    // `--nat`: Windows x64 through the same layer (a PE; the Linux runtime
-    // over kernel32, stdlib/linux_runtime/win.fd). pe_ir stays the default.
-    var nat_win: bool = (has_flag(n, start, "--nat") || g_main_codegen_nat) && (target == "" || str_contains(target, "windows") || (!is_posix_host() && !str_contains(target, "linux"))) && str_len(nat_bos) == 0;
+    // Windows through the machine layer: explicit ARM64 targets always take
+    // this path; --nat retains the x86-64 host/default behavior.
+    var nat_win: bool = ((cross_windows && cross_target_arch(target) == "aarch64") || has_flag(n, start, "--nat") || g_main_codegen_nat) && (target == "" || str_contains(target, "windows") || (!is_posix_host() && !str_contains(target, "linux"))) && str_len(nat_bos) == 0;
     if nat_win {
-        nat_arch = nat_target_arch("x86_64");
+        if cross_windows {
+            nat_arch = nat_target_arch(target);
+        } else {
+            nat_arch = nat_target_arch("x86_64");
+        }
     }
     // `--target aarch64-macos|x86_64-macos` (F7): a Mach-O; the Linux
     // runtime over libSystem (stdlib/linux_runtime/darwin.fd).
@@ -10513,6 +10803,9 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
             }
             var sh_file: str = str_replace(nat_out, "\\", "/");
             g_nat_soname = str_slice(sh_file, str_rfind(sh_file, "/") + 1, str_len(sh_file));
+        }
+        // XT84: --export also adds C entry points to a relocatable object.
+        if g_nat_shared || obj_mode {
             var sh_names: Vec<str> = str_split(get_flag_value(n, start, "--export", ""), ",");
             var shi: i64 = 0;
             while shi < sh_names.len() {
@@ -10520,7 +10813,7 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                 if str_len(sh_nm) > 0 && !str_contains(g_ir_exports, "," + sh_nm + ",") {
                     g_ir_exports = g_ir_exports + sh_nm + ",";
                 }
-                // a name that is no function is an error (ng_shared_roots)
+                // a name that is no function is an error (ng_export_roots)
                 g_nat_export_names = g_nat_export_names + sh_nm + ",";
                 shi = shi + 1;
             }
@@ -10534,8 +10827,7 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
         if debug_mode || has_flag(n, start, "--fast-alloc") || has_flag(n, start, "--fast") {
             g_nat_fast = true;
         }
-        // CT6: a `--nat` Windows debug build carries DWARF for gdb / lldb
-        // (nat_ir.fd ng_dbg_win_dwarf, nat_enc.fd nat_pe_debug)
+        // CT6/XT25: Windows x64 and ARM64 debug builds carry DWARF.
         if nat_win && (debug_mode || has_flag(n, start, "-g")) {
             g_nat_win_dwarf = true;
         }
@@ -10572,15 +10864,21 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
         }
         set_native_runtime("linux_runtime");
         g_native_rt_win = nat_win;
-        g_native_rt_mac = nat_mac;
+        g_native_rt_mac = nat_mac && nat_ios == 0;
+        g_native_rt_ios = nat_ios != 0;
+        g_nat_ios = nat_ios != 0;
         // XT43: FreeBSD's layer (stdlib/linux_runtime/freebsd.fd)
         g_native_rt_fbsd = nat_bos == "freebsd";
+        // XT59: NetBSD's layer (stdlib/linux_runtime/netbsd.fd)
+        g_native_rt_nbsd = nat_bos == "netbsd";
+        // XT53/XT55/XT56/XT58: OpenBSD's libc-only layer.
+        g_native_rt_obsd = nat_bos == "openbsd";
         // XT77: the Mach-O's platform: iOS device (2) or simulator (7)
         // with its minimum version; 0 puts back macOS 11.0
         if nat_ios != 0 {
             var ios_min: i64 = ios_target_minos(target);
             nat_macho_set_platform(nat_ios, ios_min, ios_target_sdk(ios_min));
-            blog_str("[build] Target: iOS " + ios_version_text(ios_min) + ios_platform_note(nat_ios) + " (Mach-O, machine layer, darwin runtime)\n");
+            blog_str("[build] Target: iOS " + ios_version_text(ios_min) + ios_platform_note(nat_ios) + " (Mach-O, machine layer, public iOS runtime)\n");
         } else {
             nat_macho_set_platform(0, 0, 0);
         }
@@ -10592,9 +10890,12 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
         if nat_mac {
             g_cfg_os = "macos";
         }
-        // XT44/XT54: @cfg sees FreeBSD / OpenBSD; Android stays "linux"
-        // (its kernel, and the runtime the image carries)
-        if nat_bos == "freebsd" || nat_bos == "openbsd" {
+        if nat_ios != 0 {
+            g_cfg_os = "ios";
+        }
+        // XT44/XT54/XT59: @cfg sees FreeBSD / OpenBSD / NetBSD; Android stays
+        // "linux" (its kernel, and the runtime the image carries)
+        if nat_bos == "freebsd" || nat_bos == "openbsd" || nat_bos == "netbsd" {
             g_cfg_os = nat_bos;
         }
         // XT93/XT94: `<arch>-none` — bare metal. No OS layer of the
@@ -10605,18 +10906,30 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
             g_nat_bare = true;
             g_nat_pie_req = 0 - 1;
             if nat_arch == nat_target_arch("aarch64") {
-                g_nat_bare_base = 0x40080000;
-                g_nat_bare_heap = 0x44000000;
-                g_nat_bare_scratch = 0x43FFF000;
-                g_nat_bare_stack = 0x47FFF000;
+                if g_nat_bare_rpi4 {
+                    // XT98: BCM2711 firmware loads at 0x80000. Keep the
+                    // complete fixture within the first 64 MiB of RAM.
+                    g_nat_bare_base = 0x00080000;
+                    g_nat_bare_heap = 0x01000000;
+                    g_nat_bare_scratch = 0x00FFF000;
+                    g_nat_bare_stack = 0x03FFF000;
+                } else {
+                    g_nat_bare_base = 0x40080000;
+                    g_nat_bare_heap = 0x44000000;
+                    g_nat_bare_scratch = 0x43FFF000;
+                    g_nat_bare_stack = 0x47FFF000;
+                }
             } else {
                 g_nat_bare_base = 0x80200000;
                 g_nat_bare_heap = 0x84000000;
                 g_nat_bare_scratch = 0x83FFF000;
                 g_nat_bare_stack = 0x87FFF000;
             }
-            blog_str("[build] Target: " + target + " (bare metal, machine layer; no OS)
-");
+            if g_nat_bare_rpi4 {
+                blog_str("[build] Target: Raspberry Pi 4 (BCM2711, EL2->EL1, PL011 0xFE201000, machine layer; no OS)\n");
+            } else {
+                blog_str("[build] Target: " + target + " (bare metal, machine layer; no OS)\n");
+            }
         }
         // XT89-XT91: a UEFI application: the runtime's UEFI layer, linked
         // at the PE's ImageBase (the firmware relocates it), never a PIE
@@ -10698,7 +11011,9 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                         ir_value_files_reset();
                         // DB3: `--nat -g` writes <out>.pdb (only nat_enc.fd
                         // nat_pe_debug, Windows, calls pdb_attach)
-                        pdb_setup(nat_out);
+                        if nat_arch == nat_target_arch("x86_64") {
+                            pdb_setup(nat_out);
+                        }
                         // DB1: the input file's methods too (imports were
                         // recorded by the import loops)
                         ir_note_program_files(&nl_prog, input);
@@ -10709,9 +11024,10 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                 t_run = time_mark("line-table reparse", t_run);
                 blog_str("[build] Lowering to IR...\n");
                 crash_stage("lowering");
-                g_lower_keep = lw_keep_set(nprogram);
-                if g_nat_shared {
-                    // XT69: a library's functions are entered from outside
+                g_lower_keep = lw_keep_set(&nprogram);
+                if g_nat_shared || (obj_mode && str_len(g_nat_export_names) > 0) {
+                    // XT69/XT84: functions entered from outside stay reachable
+                    // (an unannotated --export name is not a reach.fd root).
                     g_lower_keep = 0;
                 }
                 var nat_mod: IrModule = lower(nprogram);
@@ -10719,6 +11035,9 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                 if g_nat_shared {
                     // XT69: the exported functions stay, in the form C calls
                     nat_shared_pin(&mut nat_mod);
+                } else if obj_mode {
+                    // XT84: exports only; do not invent an object init entry.
+                    nat_object_pin(&mut nat_mod);
                 }
                 t_run = time_mark("lower", t_run);
                 var nat_lc_errs: Vec<str> = c_lockcheck_errors(&nat_mod);
@@ -10849,7 +11168,7 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                 var save_ir: str = get_flag_value(n, start, "--save-ir", "");
                 if str_len(save_ir) > 0 {
                     var ir_target: str = target;
-                    if nat_win {
+                    if nat_win && str_len(ir_target) == 0 {
                         ir_target = "x86_64-windows";
                     }
                     if !ir_module_save(save_ir, &nat_mod, ir_target) {
@@ -10877,7 +11196,7 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                 }
                 var nat_res: ResultBytes = ResultBytes::Err(Vec::new());
                 if nat_win {
-                    nat_res = nat_generate_pe(nat_mod);
+                    nat_res = nat_generate_pe_arch(nat_mod, nat_arch);
                 } else if nat_mac {
                     nat_res = nat_generate_macho(nat_mod, nat_arch);
                 } else if g_cfg_arch == "cuda" {
@@ -10908,7 +11227,7 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                         nat_eg = egraph_run(&mut nat_mod);
                     }
                     if nat_win {
-                        nat_res = nat_generate_pe(nat_mod);
+                        nat_res = nat_generate_pe_arch(nat_mod, nat_arch);
                     } else if nat_mac {
                         nat_res = nat_generate_macho(nat_mod, nat_arch);
                     } else {
@@ -10977,17 +11296,15 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                             print(dlist);
                             return 0;
                         }
-                        // XT53/XT65: a program calling C functions is linked
-                        // against glibc's loader (CI2: PT_INTERP, DT_NEEDED);
-                        // bionic's linker64 and the BSDs' libc are not done
-                        if str_len(nat_bos) > 0 && g_nat_ldyn_dyn >= 0 {
-                            var xt_goal: str = "XT65 (bionic: /system/bin/linker64, libc.so)";
+                        // XT53/XT65: OpenBSD and Android now select their own
+                        // loader/libc in ng_ldyn_*. FreeBSD and NetBSD still
+                        // use direct kernel layers and have no libc link here.
+                        if (nat_bos == "freebsd" || nat_bos == "netbsd") && g_nat_ldyn_dyn >= 0 {
+                            var xt_goal: str = "XT59 (NetBSD's libc.so, /usr/libexec/ld.elf_so)";
                             if nat_bos == "freebsd" {
                                 xt_goal = "XT43-XT45 (FreeBSD's libc, /libexec/ld-elf.so.1)";
-                            } else if nat_bos == "openbsd" {
-                                xt_goal = "XT53 (OpenBSD's libc.so, /usr/libexec/ld.so)";
                             }
-                            print("Error: --target " + target + ": this program calls C functions (extern \"C\"), and the machine layer links those for glibc only; dynamic linking for " + nat_bos + " is target roadmap " + xt_goal + "\n");
+                            print("Error: --target " + target + ": this program calls C functions (extern \"C\"), and the machine layer has no dynamic libc link for " + nat_bos + "; target roadmap " + xt_goal + "\n");
                             return 1;
                         }
                         if !write_output_vec(nat_out, nat_bytes) {
@@ -11024,7 +11341,7 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
     // Windows default: emit a PE .exe directly via the pe_ir backend
     // (native, no C compiler). The pe_runtime sources must be merged into
     // the program, so the flag is set before build_program below.
-    var windows_pe: bool = (!is_posix_host() || cross_windows) && !bare_mode && !boot_mode && !use_native && target != "arm64" && target != "aarch64" && target != "riscv64";
+    var windows_pe: bool = (!is_posix_host() || cross_windows) && !bare_mode && !boot_mode && !use_native && target != "arm64" && target != "aarch64" && target != "riscv64" && !(cross_windows && cross_target_arch(target) == "aarch64");
     // TG12: objects come from the machine layer's writer only
     if obj_mode {
         print("Error: --obj: object files come from the machine layer: add --nat (Windows) or a --target such as x86_64-linux, aarch64-linux, aarch64-macos\n");
@@ -11063,7 +11380,7 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
     if windows_pe {
         build_key = inc_build_key("emit", n, start);
         var stamp: IncStamp = inc_stamp_read(stamp_path);
-        if !has_flag(n, start, "--no-cache") && str_len(env_or_empty("FIDES_NO_CACHE")) == 0 && inc_up_to_date(stamp, build_key, output) {
+        if !has_flag(n, start, "--no-cache") && str_len(env_or_empty("FIDES_NO_CACHE")) == 0 && semantic_cache_up_to_date(stamp, build_key, output) {
             time_mark("total", t_start);
             time_report();
             print(output + " is up to date\n");
@@ -11092,7 +11409,7 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
             var t_lw: i64 = p_clock_now_ms();
             // pe_ir lowers only what the program can reach (compiler/reach.fd)
             if windows_pe {
-                g_lower_keep = lw_keep_set(program);
+                g_lower_keep = lw_keep_set(&program);
             }
             crash_stage("lowering");
             var ir_mod: IrModule = lower(program);
@@ -12100,18 +12417,15 @@ fn cmd_emit_ir(n: i64, start: i64) -> i64 {
             return 1;
         }
         tos = "macos";
+        g_nat_ios = true;
         var eir_min: i64 = ios_target_minos(target);
         nat_macho_set_platform(eir_ios, eir_min, ios_target_sdk(eir_min));
     } else {
+        g_nat_ios = false;
         nat_macho_set_platform(0, 0, 0);
     }
-    // XT22: nat_generate_pe writes x86-64 only
-    if tos == "windows" && cross_target_arch(target) == "aarch64" {
-        print(aarch64_windows_error(target) + "\n");
-        return 1;
-    }
     if arch == 0 || (tos != "linux" && tos != "windows" && tos != "macos") {
-        print("Error: emit-ir: no machine-layer target '" + target + "' (x86_64-linux, aarch64-linux, riscv64-linux, x86_64-macos, aarch64-macos, aarch64-ios, aarch64-ios-simulator, x86_64-windows)\n");
+        print("Error: emit-ir: no machine-layer target '" + target + "' (x86_64-linux, aarch64-linux, riscv64-linux, x86_64-macos, aarch64-macos, aarch64-ios, aarch64-ios-simulator, x86_64-windows, aarch64-windows)\n");
         return 1;
     }
     var m: IrModule = ld.module;
@@ -12159,7 +12473,7 @@ fn cmd_emit_ir(n: i64, start: i64) -> i64 {
     var out: str = find_output_arg(n, start, "a.out");
     if tos == "windows" {
         out = ensure_exe_extension(find_output_arg(n, start, "a.exe"));
-        res = nat_generate_pe(m);
+        res = nat_generate_pe_arch(m, arch);
     } else if tos == "macos" {
         res = nat_generate_macho(m, arch);
     } else {

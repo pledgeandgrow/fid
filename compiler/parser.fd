@@ -25,6 +25,9 @@ use core;
 use compiler::token;
 use compiler::ast;
 use compiler::lexer;
+use compiler::independent;
+use compiler::abilities;
+use compiler::service;
 // --- ParseResult ---------------------------------------------------------
 // Custom Result enum for parse functions. Fides has no `?` operator, so
 // callers must pattern-match to extract the value or propagate the error.
@@ -495,6 +498,8 @@ pub var g_pd_sequential_vars: Vec<str> = Vec::new();
 pub struct Parser {
     pub tokens: Vec<Token>,
     pub pos: i64,
+    // CN57: the file's edition, known before its first expression is parsed.
+    pub pd_edition: i64,
     pub struct_names: Vec<str>,
     pub enum_names: Vec<str>,
     pub struct_name_set: i64,
@@ -614,9 +619,42 @@ pub fn parse_error_list(p: &Parser, joined: str) -> Vec<str> {
 /// and en_set: the same names as HashMaps), every other field as a new
 /// parse starts. Parser_new, Parser::new and Parser_with_names all make
 /// theirs here.
+
+/// The edition stated by a file's `#[edition(N)]`, or the compiler default.
+/// The parser needs this before parse() has added the attribute to Program:
+/// CN57 changes expression trees, not just a check that runs afterwards.
+fn pd_source_edition(tokens: &Vec<Token>) -> i64 {
+    // lex_default_edition's unsafe read is ordered before parse workers start.
+    var ed: i64 = lex_default_edition();
+    var i: i64 = 0;
+    while i + 6 < tokens.len() {
+        if token_kind_eq(tokens.get(i).kind, TokenKind::Hash) && token_kind_eq(tokens.get(i + 1).kind, TokenKind::LBracket) && token_kind_eq(tokens.get(i + 3).kind, TokenKind::LParen) && token_kind_eq(tokens.get(i + 5).kind, TokenKind::RParen) {
+            match tokens.get(i + 2).kind {
+                TokenKind::Ident(an: str) => {
+                    if an == "edition" {
+                        match tokens.get(i + 4).kind {
+                            TokenKind::IntLit(ev: i64) => {
+                                ed = ev;
+                            }
+                            _ => {
+                            }
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return ed;
+}
+
+/// Construct a Parser with the known struct/enum names and a fresh parse state.
 pub fn pd_parser_make(tokens: Vec<Token>, sn: Vec<str>, en: Vec<str>, sn_set: i64, en_set: i64) -> Parser {
+    val source_edition: i64 = pd_source_edition(&tokens);
     return Parser {
-        tokens: tokens, pos: 0, struct_names: sn, enum_names: en, struct_name_set: sn_set, enum_name_set: en_set, alias_set: HashMap_new(), errors: Vec::new(), expr_depth: 0, max_expr_depth: 256, nest_depth: 0, nest_hit: false, pd_labels: Vec::new(), lt_seen: Vec::new(), p_ct_type_params: Vec::new(), g_sequential_type: false, pd_last_impl_self: Vec::new(), pd_impl_selfs: Vec::new(), pd_last_timpl_self: Vec::new(), pd_timpl_selfs: Vec::new(), pd_impl_lts: Vec::new(), own_side: false, own_kw: 0, side_imports: 0, side_import_adds: Vec::new(), side_qcalls: Vec::new(), side_at_paths: Vec::new(), side_at_flags: Vec::new(), side_turbofish: Vec::new(), side_pcalls: 0, side_secret: false, side_splice: false, pd_slice_used: false, pd_wide_used: false, pd_grad_names: Vec::new(), pd_grad_idx: Vec::new(), pd_closure_names: Vec::new(), pd_closure_params: Vec::new(), pd_slice_names: ",", pd_ref_names: ",", pd_unit_structs: HashMap_new(), pd_tuple_structs: HashMap_new(), pd_any_tuple_struct: false, pd_sv_keys: Vec::new(), pd_sv_fields: Vec::new(), pd_disc_consts: Vec::new(), pd_cn67_pending: false, pd_aborts: 0,
+        tokens: tokens, pos: 0, pd_edition: source_edition, struct_names: sn, enum_names: en, struct_name_set: sn_set, enum_name_set: en_set, alias_set: HashMap_new(), errors: Vec::new(), expr_depth: 0, max_expr_depth: 256, nest_depth: 0, nest_hit: false, pd_labels: Vec::new(), lt_seen: Vec::new(), p_ct_type_params: Vec::new(), g_sequential_type: false, pd_last_impl_self: Vec::new(), pd_impl_selfs: Vec::new(), pd_last_timpl_self: Vec::new(), pd_timpl_selfs: Vec::new(), pd_impl_lts: Vec::new(), own_side: false, own_kw: 0, side_imports: 0, side_import_adds: Vec::new(), side_qcalls: Vec::new(), side_at_paths: Vec::new(), side_at_flags: Vec::new(), side_turbofish: Vec::new(), side_pcalls: 0, side_secret: false, side_splice: false, pd_slice_used: false, pd_wide_used: false, pd_grad_names: Vec::new(), pd_grad_idx: Vec::new(), pd_closure_names: Vec::new(), pd_closure_params: Vec::new(), pd_slice_names: ",", pd_ref_names: ",", pd_unit_structs: HashMap_new(), pd_tuple_structs: HashMap_new(), pd_any_tuple_struct: false, pd_sv_keys: Vec::new(), pd_sv_fields: Vec::new(), pd_disc_consts: Vec::new(), pd_cn67_pending: false, pd_aborts: 0,
     };
 }
 
@@ -1192,6 +1230,66 @@ impl Parser {
 
     fn parse_top_level_item(self: &mut Parser, program: &mut Program, is_pub: bool) -> ParseResultUnit {
         var k: TokenKind = self.peek();
+
+        // EV25: contextual top-level `ability Name { fn op(..) -> T; }`.
+        // Reuse the checked trait-signature grammar, then tag the AST node so
+        // the ordinary typechecker can construct the declared-ability registry.
+        var ability_decl: bool = false;
+        match k {
+            TokenKind::Ident(word) => {
+                ability_decl = word == "ability";
+            }
+            _ => {
+            }
+        }
+        if ability_decl {
+            val ability_token: Token = self.peek_token();
+            self.tokens.set(self.pos, token_new(TokenKind::Cap, ability_token.line, ability_token.col));
+            match self.parse_trait() {
+                ParseResultTraitDef::Ok(t) => {
+                    var declaration: TraitDef = t;
+                    declaration.name = ABILITY_AST_PREFIX + declaration.name;
+                    declaration.is_pub = is_pub;
+                    program.traits.push(declaration);
+                    return ParseResultUnit::Ok;
+                }
+                ParseResultTraitDef::Err(e) => {
+                    return ParseResultUnit::Err(e);
+                }
+            }
+        }
+
+        // EV28: contextual `service Name { fn op(..) -> Result<T, str>; }`.
+        // Validate the closed schema-v1 declaration during ordinary parsing;
+        // later CLI generation consumes the same private AST signature node.
+        var service_decl: bool = false;
+        match k {
+            TokenKind::Ident(word) => {
+                service_decl = word == "service";
+            }
+            _ => {
+            }
+        }
+        if service_decl {
+            val service_token: Token = self.peek_token();
+            self.tokens.set(self.pos, token_new(TokenKind::Cap, service_token.line, service_token.col));
+            match self.parse_trait() {
+                ParseResultTraitDef::Ok(t) => {
+                    var declaration: TraitDef = t;
+                    declaration.name = SERVICE_AST_PREFIX + declaration.name;
+                    declaration.is_pub = is_pub;
+                    val errors: Vec<str> = service_declaration_errors(declaration);
+                    if errors.len() > 0 {
+                        return ParseResultUnit::Err(vec_str_join(errors, "\n"));
+                    }
+                    program.traits.push(declaration);
+                    return ParseResultUnit::Ok;
+                }
+                ParseResultTraitDef::Err(e) => {
+                    return ParseResultUnit::Err(e);
+                }
+            }
+        }
 
         if token_kind_eq(k, TokenKind::Module) {
             self.advance();
@@ -5617,10 +5715,14 @@ impl Parser {
         // `comptime`, which the expand pass (comptime_eval.fd) rewrites into
         // the unrolled statements with the loop variable a literal per copy.
         var inline_for: bool = false;
+        var independent_for: bool = false;
         match k {
             TokenKind::Ident(w: str) => {
                 if w == "inline" {
                     inline_for = true;
+                }
+                if w == "independent" {
+                    independent_for = true;
                 }
             }
             _ => {
@@ -5636,6 +5738,35 @@ impl Parser {
                         }
                         other => {
                             return ParseResultStmt::Ok(other);
+                        }
+                    }
+                }
+                ParseResultStmt::Err(e) => {
+                    return ParseResultStmt::Err(e);
+                }
+            }
+        }
+        // EV30: `independent for` is a checked contextual marker. The
+        // verifier accepts only compiler/independent.fd's narrow source
+        // subset. Its private marker is consumed by lowering, which records
+        // the actual CFG blocks as metadata rather than a new instruction.
+        if independent_for && self.pos + 1 < self.tokens.len() && token_kind_eq(self.tokens.get(self.pos + 1).kind, TokenKind::For) {
+            self.advance();
+            match self.parse_for() {
+                ParseResultStmt::Ok(s) => {
+                    match s {
+                        Stmt::For(v, it, body, ln) => {
+                            match independent_verify(v, it, body, ln) {
+                                IndependentResult::Ok => {
+                                    return ParseResultStmt::Ok(Stmt::For(v, it, independent_mark(body, ln), ln));
+                                }
+                                IndependentResult::Err(e) => {
+                                    return ParseResultStmt::Err(e);
+                                }
+                            }
+                        }
+                        _ => {
+                            return ParseResultStmt::Err("Parse error: `independent for` requires a direct counted range, not an indexed or slice loop\n    Fix: remove `independent` or use `independent for i in lo..hi { out[i] = value; }`");
                         }
                     }
                 }
@@ -9123,7 +9254,7 @@ impl Parser {
         return depth == 0;
     }
 
-    // The binary operators, lowest level first (reference 4.1): 1 `||`,
+    // Edition 2026 binary operators, lowest level first (reference 4.1): 1 `||`,
     // 2 `|`, 3 `^`, 4 `&`, 5 `<<` `>>`, 6 `&&`, 7 `==` `!=`, 8 `<` `>` `<=`
     // `>=` `is`, 9 `+` `-`, 10 `*` `/` `%`; each level associates to the
     // left. One precedence-climbing loop parses them (pd_binary): an operand
@@ -9198,6 +9329,102 @@ impl Parser {
             }
         }
         return 0;
+    }
+
+    /// CN57, edition 2027: the precedence shared by C, Rust, Go and Zig.
+    /// Kept beside, rather than mixed into, the edition-2026 table above.
+    fn pd_binop_level_2027(self: &Parser, k: TokenKind) -> i64 {
+        match k {
+            TokenKind::Or => {
+                return 1;
+            }
+            TokenKind::And => {
+                return 2;
+            }
+            TokenKind::Pipe => {
+                return 3;
+            }
+            TokenKind::Caret => {
+                return 4;
+            }
+            TokenKind::Ampersand => {
+                return 5;
+            }
+            TokenKind::EqEq => {
+                return 6;
+            }
+            TokenKind::BangEq => {
+                return 6;
+            }
+            TokenKind::Lt => {
+                return 7;
+            }
+            TokenKind::Gt => {
+                return 7;
+            }
+            TokenKind::LtEq => {
+                return 7;
+            }
+            TokenKind::GtEq => {
+                return 7;
+            }
+            TokenKind::Is => {
+                return 7;
+            }
+            TokenKind::Shl => {
+                return 8;
+            }
+            TokenKind::Shr => {
+                return 8;
+            }
+            TokenKind::Plus => {
+                return 9;
+            }
+            TokenKind::Minus => {
+                return 9;
+            }
+            TokenKind::Star => {
+                return 10;
+            }
+            TokenKind::Slash => {
+                return 10;
+            }
+            TokenKind::Percent => {
+                return 10;
+            }
+            _ => {
+            }
+        }
+        return 0;
+    }
+
+    /// Move a cast out through prefix operators in edition 2027. The legacy
+    /// postfix parser has already made `-x as i32` into `-(x as i32)`; this
+    /// rotates that tree to `(-x) as i32`. A parenthesized prefix operand is
+    /// left alone, so `-(x as i32)` keeps its explicit meaning.
+    fn pd_prefix_cast_2027(self: &Parser, e: Expr, token_at: i64) -> Expr {
+        match e {
+            Expr::Unary(op, inner) => {
+                if token_at + 1 >= self.tokens.len() || token_kind_eq(self.tokens.get(token_at + 1).kind, TokenKind::LParen) {
+                    return Expr::Unary(op, inner);
+                }
+                val lifted: Expr = self.pd_prefix_cast_2027(box_expr_deref(inner), token_at + 1);
+                match lifted {
+                    Expr::Cast(cast_inner, ty) => {
+                        return Expr::Cast(Box::new(Expr::Unary(op, cast_inner)), ty);
+                    }
+                    Expr::QuantCast(cast_inner, ty) => {
+                        return Expr::QuantCast(Box::new(Expr::Unary(op, cast_inner)), ty);
+                    }
+                    _ => {
+                        return Expr::Unary(op, Box::new(lifted));
+                    }
+                }
+            }
+            _ => {
+                return e;
+            }
+        }
     }
 
     fn pd_binop_of(self: &Parser, k: TokenKind) -> BinOp {
@@ -9377,9 +9604,16 @@ impl Parser {
                 return ParseResultExpr::Err(e);
             }
         }
+        if self.pd_edition >= 2027 {
+            left = self.pd_prefix_cast_2027(left, lstart);
+        }
         // the level of the last operator applied in this loop (0: none yet)
         var last_level: i64 = 0;
         var cmp_closed: bool = false;
+        var cmp_level: i64 = 7;
+        if self.pd_edition < 2027 {
+            cmp_level = 8;
+        }
         loop {
             val k: TokenKind = self.peek();
             // AI9: `a @ b` is the matrix product, `a.matmul(b)`, at the level
@@ -9387,6 +9621,9 @@ impl Parser {
             // start of a line it opens an annotation.
             val is_matmul: bool = token_kind_eq(k, TokenKind::At) && self.pos > 0 && self.tokens.get(self.pos - 1).line == self.tokens.get(self.pos).line;
             var lvl: i64 = self.pd_binop_level(k);
+            if self.pd_edition >= 2027 {
+                lvl = self.pd_binop_level_2027(k);
+            }
             if is_matmul {
                 lvl = 10;
             }
@@ -9395,11 +9632,11 @@ impl Parser {
             }
             // what the level functions did with `is`: only after the first
             // operand of its comparison level, and that level ends with it
-            if lvl == 8 && cmp_closed {
+            if lvl == cmp_level && cmp_closed {
                 break;
             }
             if token_kind_eq(k, TokenKind::Is) {
-                if last_level == 8 {
+                if last_level == cmp_level {
                     break;
                 }
                 self.advance();
@@ -9414,14 +9651,14 @@ impl Parser {
                 }
                 left = Expr::IsCheck(Box::new(left), type_name);
                 cmp_closed = true;
-                last_level = 8;
+                last_level = cmp_level;
                 continue;
             }
             // CN57: the left operand of a bitwise operator, as written from
             // lstart to here (only for the first operator of its level: the
             // left side of the next one is this operator's own expression)
             val bit_text: str = self.pd_bitop_text(k);
-            if str_len(bit_text) > 0 && last_level != lvl {
+            if self.pd_edition < 2027 && str_len(bit_text) > 0 && last_level != lvl {
                 val lerr: str = self.pd_bit_operand_err_to(lstart, self.pos, left, bit_text);
                 if str_len(lerr) > 0 {
                     return ParseResultExpr::Err(lerr);
@@ -9438,7 +9675,7 @@ impl Parser {
                     return ParseResultExpr::Err(e);
                 }
             }
-            if str_len(bit_text) > 0 {
+            if self.pd_edition < 2027 && str_len(bit_text) > 0 {
                 val rerr: str = self.pd_bit_operand_err_to(rstart, self.pos, right, bit_text);
                 if str_len(rerr) > 0 {
                     return ParseResultExpr::Err(rerr);
@@ -10227,6 +10464,12 @@ impl Parser {
             }
             ParseResultUnit::Ok => {
             }
+        }
+        // This is a parser-only proof token, not a source-level assertion.
+        // independent_mark constructs it directly after independent_verify;
+        // a call spelled in source can therefore never manufacture IR facts.
+        if callee == INDEPENDENT_MARKER {
+            return ParseResultExpr::Err("Parse error: `__independent_loop_verified_v1` is a private compiler marker, not a callable function\n    Fix: write `independent for` and let its source verifier check the loop");
         }
         return ParseResultExpr::Ok(Expr::Call(callee, args));
     }
@@ -11900,6 +12143,9 @@ impl Parser {
                 // SP9: on a worker thread, a keyword cache of its own
                 // (0, the shared one, otherwise)
                 sub_lexer.own_kw = self.own_kw;
+                // CN57/CN71: generated subexpressions use the enclosing
+                // file's edition even when the compiler default differs.
+                sub_lexer.edition = self.pd_edition;
                 var sub_tokens: Vec<Token> = sub_lexer.tokenize();
                 // BG210: an error of the expression's own lexing (`'` with
                 // no character, `"\q"`) is the program's, not dropped
@@ -11910,6 +12156,7 @@ impl Parser {
                 // Parser::new knew only the compiler's own), as
                 // parse_expression_source passes them
                 var sub_parser: Parser = pd_parser_make(sub_tokens, self.struct_names, self.enum_names, self.struct_name_set, self.enum_name_set);
+                sub_parser.pd_edition = self.pd_edition;
                 sub_parser.alias_set = self.alias_set;
                 sub_parser.pd_unit_structs = self.pd_unit_structs;
                 sub_parser.pd_tuple_structs = self.pd_tuple_structs;
@@ -13550,13 +13797,23 @@ pub fn parser_saw_splice() -> bool {
 /// `Name::V` in the text parse as they would in the source. Err: why the
 /// text is not one expression.
 pub fn parse_expression_source(source: str, line: i64, struct_names: Vec<str>, enum_names: Vec<str>) -> ParseResultExpr {
+    return parse_expression_source_edition(source, line, struct_names, enum_names, 0);
+}
+
+/// CN57/CN71: as parse_expression_source, with the enclosing file's edition.
+/// A zero edition retains the ordinary file-attribute/default selection.
+pub fn parse_expression_source_edition(source: str, line: i64, struct_names: Vec<str>, enum_names: Vec<str>, edition: i64) -> ParseResultExpr {
     var lex: Lexer = Lexer::new(source);
     lex.line = line;
+    lex.edition = edition;
     var tokens: Vec<Token> = lex.tokenize();
     if lex.errors.len() > 0 {
         return ParseResultExpr::Err(lex.errors.get(0));
     }
     var p: Parser = Parser_with_names(tokens, struct_names, enum_names);
+    if edition > 0 {
+        p.pd_edition = edition;
+    }
     if p.is_at_end() {
         return ParseResultExpr::Err("the text is empty");
     }

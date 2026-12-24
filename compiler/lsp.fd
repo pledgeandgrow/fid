@@ -3620,6 +3620,112 @@ pub fn fix_set_edition(source: str, e: i64) -> str {
     return fix_apply(source, ins);
 }
 
+/// Result of the small, token-aware edition-2027 syntax migration.
+pub struct FixEditionSyntax {
+    pub source: str,
+    pub fixes: i64,
+}
+
+fn fix_builtin_type_len(k: TokenKind) -> i64 {
+    match k {
+        TokenKind::I8 => { return 2; }
+        TokenKind::I16 => { return 3; }
+        TokenKind::I32 => { return 3; }
+        TokenKind::I64 => { return 3; }
+        TokenKind::I128 => { return 4; }
+        TokenKind::U8 => { return 2; }
+        TokenKind::U16 => { return 3; }
+        TokenKind::U32 => { return 3; }
+        TokenKind::U64 => { return 3; }
+        TokenKind::U128 => { return 4; }
+        TokenKind::F32 => { return 3; }
+        TokenKind::F64 => { return 3; }
+        TokenKind::Bool => { return 4; }
+        TokenKind::Str => { return 3; }
+        TokenKind::Void => { return 4; }
+        _ => { return 0; }
+    }
+}
+
+fn fix_cast_type_len(k: TokenKind) -> i64 {
+    val builtin: i64 = fix_builtin_type_len(k);
+    if builtin > 0 { return builtin; }
+    match k {
+        TokenKind::Ident(name) => { return str_len(name); }
+        _ => { return 0; }
+    }
+}
+
+fn fix_prefix_operator(k: TokenKind) -> bool {
+    return token_kind_eq(k, TokenKind::Minus) || token_kind_eq(k, TokenKind::Bang) || token_kind_eq(k, TokenKind::Tilde);
+}
+
+fn fix_prefix_operand(k: TokenKind) -> bool {
+    match k {
+        TokenKind::Ident(_) => { return true; }
+        TokenKind::IntLit(_) => { return true; }
+        TokenKind::FloatLit(_) => { return true; }
+        _ => { return false; }
+    }
+}
+
+fn fix_prefix_operand_start(tokens: Vec<Token>, at: i64) -> bool {
+    if at == 0 {
+        return true;
+    }
+    match tokens.get(at - 1).kind {
+        TokenKind::Eq => { return true; }
+        TokenKind::Return => { return true; }
+        TokenKind::LParen => { return true; }
+        TokenKind::LBracket => { return true; }
+        TokenKind::LBrace => { return true; }
+        TokenKind::Comma => { return true; }
+        TokenKind::Colon => { return true; }
+        TokenKind::Semicolon => { return true; }
+        TokenKind::If => { return true; }
+        TokenKind::While => { return true; }
+        _ => { return false; }
+    }
+}
+
+/// Preserve edition-2026 prefix/cast grouping before stating edition 2027.
+/// A single-token operand after `-`, `!` or `~`, cast to a builtin or simple
+/// named type, is mechanical: 2026 parses it as `op(operand as T)`, whereas
+/// 2027 parses `(op operand) as T`. The rewrite inserts the old explicit
+/// parentheses. Binary operators, parenthesized/compound operands, chained
+/// prefixes and generic cast types are left untouched for manual review.
+pub fn fix_prefix_casts_2027(source: str) -> FixEditionSyntax {
+    var lex: Lexer = Lexer::new(source);
+    var tokens: Vec<Token> = lex.tokenize();
+    if lex.errors.len() != 0 {
+        return FixEditionSyntax { source: str_clone(source), fixes: 0 };
+    }
+    var out: str = str_clone(source);
+    var lines: Vec<str> = split_lines(source);
+    var starts: Vec<i64> = fix_line_starts(lines);
+    var fixes: i64 = 0;
+    var i: i64 = tokens.len() - 4;
+    while i >= 0 {
+        if fix_prefix_operator(tokens.get(i).kind) && token_kind_eq(tokens.get(i + 2).kind, TokenKind::As) && fix_prefix_operand(tokens.get(i + 1).kind) && fix_prefix_operand_start(tokens, i) {
+            val type_len: i64 = fix_cast_type_len(tokens.get(i + 3).kind);
+            val generic_type: bool = i + 4 < tokens.len() && token_kind_eq(tokens.get(i + 4).kind, TokenKind::Lt);
+            val line: i64 = tokens.get(i).line;
+            if type_len > 0 && !generic_type && tokens.get(i + 1).line == line && tokens.get(i + 2).line == line && tokens.get(i + 3).line == line {
+                val base: i64 = starts.get(line - 1);
+                val open_at: i64 = base + tokens.get(i + 1).col - 1;
+                val close_at: i64 = base + tokens.get(i + 3).col - 1 + type_len;
+                // Higher original offsets first: earlier insertions stay valid.
+                out = fix_apply(out, SrcFix_new(close_at, 0, ")", "preserve 2026 prefix-cast grouping", line));
+                out = fix_apply(out, SrcFix_new(open_at, 0, "(", "preserve 2026 prefix-cast grouping", line));
+                fixes = fixes + 1;
+                i = i - 3;
+            }
+        }
+        i = i - 1;
+    }
+    return FixEditionSyntax { source: out, fixes: fixes };
+}
+
 /// `fixed` (which fix_set_edition gave an edition line) with the edition
 /// line `orig` had put back, or taken out when `orig` stated none.
 pub fn fix_restore_edition(orig: str, fixed: str) -> str {

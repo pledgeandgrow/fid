@@ -1,0 +1,165 @@
+// EV30: parser proof marker -> real lowered IR metadata -> codec -> mid-end.
+// Expected output: ev30 independent IR integration: PASS
+// expect-error: the independent-loop proof marker is malformed
+// expect-error: unsupported independent-loop proof version
+use core;
+use compiler::lexer;
+use compiler::token;
+use compiler::ast;
+use compiler::parser;
+use compiler::ir;
+use compiler::lower;
+use compiler::ast_ser;
+use compiler::ir_ser;
+use compiler::typechecker;
+
+fn parse_program(loop_line: str) -> Program {
+    val source: str = "fn probe() -> i64 {\n    var out: Vec<i64> = Vec::new();\n" + loop_line
+        + "\n    return 0;\n}\n";
+    var lex: Lexer = Lexer::new(source);
+    var tokens: Vec<Token> = lex.tokenize();
+    if lex.errors.len() != 0 {
+        p_panic("lexer rejected EV30 IR source");
+    }
+    var p: Parser = Parser::new(tokens);
+    match p.parse() {
+        ParseResultProgram::Ok(program) => {
+            return program;
+        }
+        ParseResultProgram::Err(e) => {
+            println(e);
+            p_panic("parser rejected EV30 IR source");
+        }
+    }
+}
+
+fn lower_probe(program: Program) -> IrFunction {
+    var l: Lowerer = Lowerer_new();
+    Lowerer_register_runtime(&mut l);
+    var module: IrModule = Lowerer_lower_program(&mut l, program);
+    match IrModule_get_function(&module, "probe") {
+        OptIrFunction::Some(f) => {
+            return f;
+        }
+        OptIrFunction::None => {
+            p_panic("lowered EV30 probe is missing");
+        }
+    }
+}
+
+fn require_no_marker_call(f: &IrFunction) {
+    var i: i64 = 0;
+    while i < f.insts.len() {
+        match f.insts.get(i).inst {
+            Inst::Call(callee, _, _, _) => {
+                if callee == "__independent_loop_verified_v1" {
+                    p_panic("independent proof marker reached the IR as a call");
+                }
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+}
+
+fn corrupt_condition(f: &mut IrFunction) {
+    if f.independent_loops.len() != 1 {
+        p_panic("missing fact to corrupt");
+    }
+    val fact: IrIndependentLoop = f.independent_loops.get(0);
+    var bi: i64 = 0;
+    while bi < f.blocks.len() {
+        val block: BasicBlock = f.blocks.get(bi);
+        if block.id == fact.condition_block {
+            if block.instructions.len() == 0 {
+                p_panic("empty EV30 condition block");
+            }
+            val term: i64 = block.instructions.get(block.instructions.len() - 1);
+            IrFunction_set_inst(f, term, Inst::Jump(fact.body_block));
+            return;
+        }
+        bi = bi + 1;
+    }
+    p_panic("EV30 condition block is missing");
+}
+
+fn main() -> i64 {
+    var ordinary: IrFunction = lower_probe(parse_program("    for i in 0..4 { out[i] = i; }"));
+    if ordinary.independent_loops.len() != 0 {
+        p_panic("ordinary counted loop acquired an independence fact");
+    }
+
+    var marked: IrFunction = lower_probe(
+        parse_program("    independent for i in 0..4 { out[i] = i; }"));
+    require_no_marker_call(&marked);
+    var checker: TypeChecker = TypeChecker::new();
+    if !checker.check(parse_program("    independent for i in 0..4 { out[i] = i; }")) {
+        var ei: i64 = 0;
+        while ei < checker.errors.len() {
+            println(checker.errors.get(ei));
+            ei = ei + 1;
+        }
+        p_panic("type checker rejected the parser's independent proof marker");
+    }
+    if marked.independent_loops.len() != 1 {
+        p_panic("verified loop did not produce exactly one IR fact");
+    }
+    val fact: IrIndependentLoop = marked.independent_loops.get(0);
+    if fact.proof_version != 1 || fact.source_line <= 0 {
+        p_panic("IR fact lost its proof version or source line");
+    }
+    if IrFunction_validate_independent_loops(&mut marked) != 0
+            || marked.independent_loops.len() != 1 {
+        p_panic("fresh lowering-time CFG did not validate");
+    }
+
+    var writer: AwBuf = awbuf_new();
+    iw_irfunc(&mut writer, marked);
+    var reader: ArBuf = arbuf_new(awbuf_bytes(&writer));
+    var restored: IrFunction = ir_irfunc(&mut reader);
+    if !arbuf_done(&reader) || restored.independent_loops.len() != 1 {
+        p_panic("IR codec did not round-trip the independent-loop fact");
+    }
+    if mec_fn_hash(restored) != mec_fn_hash(marked) {
+        p_panic("semantic hash changed across IR codec round-trip");
+    }
+    if IrFunction_validate_independent_loops(&mut restored) != 0 {
+        p_panic("round-tripped CFG fact did not validate");
+    }
+
+    corrupt_condition(&mut restored);
+    if IrFunction_validate_independent_loops(&mut restored) != 1
+            || restored.independent_loops.len() != 0 {
+        p_panic("CFG revalidation retained a fact after its witness was mutated");
+    }
+
+    marker_error(Vec::new(), "proof marker is malformed");
+    var bad_version: Vec<Expr> = Vec::new();
+    bad_version.push(Expr::IntLit(2));
+    bad_version.push(Expr::IntLit(1));
+    marker_error(bad_version, "unsupported independent-loop proof version");
+    var bad_shape: Vec<Expr> = Vec::new();
+    bad_shape.push(Expr::StringLit("1"));
+    bad_shape.push(Expr::IntLit(1));
+    marker_error(bad_shape, "proof marker is malformed");
+
+    println("ev30 independent IR integration: PASS");
+    return 0;
+}
+
+fn marker_error(args: Vec<Expr>, expected: str) {
+    var checker: TypeChecker = TypeChecker::new();
+    TypeChecker_check_expr(&mut checker, Expr::Call("__independent_loop_verified_v1", args));
+    var i: i64 = 0;
+    while i < checker.errors.len() {
+        if str_contains(checker.errors.get(i), expected) { return; }
+        i = i + 1;
+    }
+    i = 0;
+    while i < checker.errors.len() {
+        println(checker.errors.get(i));
+        i = i + 1;
+    }
+    p_panic("missing independent marker diagnostic: " + expected);
+}

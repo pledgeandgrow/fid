@@ -1,0 +1,76 @@
+// EV25: declared ability syntax through the real no-std frontend pipeline.
+// Expected output: ev25 ability pipeline: PASS
+// expect-error: Ability error: argument type mismatch
+// expect-error: Ability error: operation __ability_Bad.op must be a non-generic synchronous operation without self
+// expect-error: Ability error: operation __ability_Bad.op cannot have a default body
+use core;
+use compiler::ast;
+use compiler::compiler;
+use compiler::abilities;
+
+fn errors_of(source: str) -> Vec<str> {
+    match build_program_no_std(source, OptStr::None) {
+        ResultProgram::Ok(program) => {
+            return ability_check_program(program);
+        }
+        ResultProgram::Err(errors) => {
+            return errors;
+        }
+    }
+}
+
+fn has(errors: Vec<str>, text: str) -> bool {
+    var i: i64 = 0;
+    while i < errors.len() {
+        if str_contains(errors.get(i), text) { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn expect_error(source: str, expected: str) {
+    val errors: Vec<str> = errors_of(source);
+    if has(errors, expected) { return; }
+    var i: i64 = 0;
+    while i < errors.len() {
+        println(errors.get(i));
+        i = i + 1;
+    }
+    p_panic("missing declared-ability diagnostic: " + expected);
+}
+
+fn main() -> i64 {
+    val good: str = "ability Counter { fn next(by: i64) -> i64; }\n"
+        + "fn main() -> i64 {\n"
+        + "    var n: i64 = 0;\n"
+        + "    handle { n = do Counter.next(41); } with {\n"
+        + "        Counter.next(by: i64) -> i64 => { resume(cont, by + 1); }\n"
+        + "    }\n"
+        + "    return n;\n"
+        + "}\n";
+    match build_program_no_std(good, OptStr::None) {
+        ResultProgram::Ok(program) => {
+            val registry: AbilityRegistry = ability_registry_from_program(program);
+            if registry.errors.len() != 0 || registry.abilities.len() != 1
+                    || registry.abilities.get(0).name != "Counter"
+                    || registry.abilities.get(0).operations.len() != 1 {
+                p_panic("ability declaration did not survive the real frontend");
+            }
+        }
+        ResultProgram::Err(errors) => {
+            var i: i64 = 0;
+            while i < errors.len() { println(errors.get(i)); i = i + 1; }
+            p_panic("valid declared ability program was rejected");
+        }
+    }
+
+    val bad: str = "ability Counter { fn next(by: i64) -> i64; }\n"
+        + "fn main() -> i64 !{Counter} { do Counter.next(\"wrong\"); return 0; }\n";
+    expect_error(bad, "Ability error: argument type mismatch");
+    expect_error("ability Bad { fn op<T>() -> i64; }\n",
+        "operation __ability_Bad.op must be a non-generic synchronous operation without self");
+    expect_error("ability Bad { fn op() -> i64 { return 1; } }\n",
+        "operation __ability_Bad.op cannot have a default body");
+    println("ev25 ability pipeline: PASS");
+    return 0;
+}

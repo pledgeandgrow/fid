@@ -131,8 +131,8 @@ Printed by `__p_co_print_chain` (C), `pert_task_chain` (pe_ir) and
 
 ## Containment (CN74, proposal 0012)
 
-On `fid run` — the compiled backends land the same rule leg by leg — a
-panic is confined to the task or thread that raised it: it prints as
+On `fid run` and in native Windows executables (pe_ir) — the other compiled
+backends land the same rule leg by leg — a panic is confined to the task or thread that raised it: it prints as
 above, the task ends, the program goes on. `await` of the task panics in
 the awaiting task with the same panic, so a failure is never silently
 lost; a supervisor does not await but reads `task_panicked(t)` and

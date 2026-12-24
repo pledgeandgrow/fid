@@ -1,0 +1,36 @@
+// EV10: actual restart after confined task panic, then success; a permanently
+// failing task exhausts its budget without consuming a panic result word.
+use supervise;
+use sync;
+
+var attempts: i64 = 0;
+
+fn flaky(arg: i64) -> i64 {
+    val n: i64 = sync_atomic_load(attempts) + 1;
+    sync_atomic_store(attempts, n);
+    if n < 3 {
+        panic("flaky attempt");
+    }
+    return arg * 2;
+}
+
+fn always_bad(arg: i64) -> i64 {
+    panic("permanent failure");
+    return arg;
+}
+
+fn main() -> i64 {
+    attempts = sync_atomic_alloc(0);
+    val ok: Supervision = supervise_run("flaky", 21, 3);
+    if ok.exhausted || ok.restarts != 2 || ok.result != 42 {
+        println("supervision success failed");
+        return 1;
+    }
+    val bad: Supervision = supervise_run("always_bad", 0, 2);
+    if !bad.exhausted || bad.restarts != 2 {
+        println("supervision exhaustion failed");
+        return 1;
+    }
+    println("ev10 supervision: ok");
+    return 0;
+}

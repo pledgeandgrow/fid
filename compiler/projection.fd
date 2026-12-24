@@ -1,0 +1,195 @@
+// EV7: checked ephemeral projection declarations and explicit lowering plans.
+//
+// Not yet connected to top-level parser/typechecker/monomorphization. This
+// module never creates a reference value or coroutine: a successful lowering
+// is the declaration's ordinary preamble plus a typed receiver-rooted place.
+module compiler::projection;
+use core;
+use compiler::ast;
+
+pub struct ProjectionDef {
+    pub name: str,
+    pub receiver: str,
+    pub element: Type,
+    pub mutable_receiver: bool,
+    pub preamble: Vec<Stmt>,
+    pub place: Expr,
+}
+
+pub enum ProjectionAccess {
+    Read,
+    Write,
+    ImmediateSharedBorrow,
+    ImmediateMutableBorrow,
+    ReturnValue,
+    StoreValue,
+    TaskOrClosure,
+}
+
+pub struct ProjectionPlan {
+    pub preamble: Vec<Stmt>,
+    pub place: Expr,
+    pub element: Type,
+    pub exclusive: bool,
+}
+
+pub enum ProjectionResult {
+    Ok(ProjectionPlan),
+    Err(str),
+}
+
+fn projection_pure(e: Expr) -> bool {
+    match e {
+        Expr::IntLit(_) => { return true; }
+        Expr::FloatLit(_) => { return true; }
+        Expr::StringLit(_) => { return true; }
+        Expr::BoolLit(_) => { return true; }
+        Expr::Ident(_) => { return true; }
+        Expr::Binary(_, left, right) => {
+            return projection_pure(*left) && projection_pure(*right);
+        }
+        Expr::Unary(_, inner) => {
+            return projection_pure(*inner);
+        }
+        Expr::Cast(inner, _) => {
+            return projection_pure(*inner);
+        }
+        _ => {
+            return false;
+        }
+    }
+}
+
+fn projection_place_index_pure(e: Expr) -> bool {
+    match e {
+        Expr::IntLit(_) => { return true; }
+        Expr::Ident(_) => { return true; }
+        _ => { return false; }
+    }
+}
+
+/// Every part of the place must be rooted in the receiver. Arbitrary pointer
+/// dereference, calls, optional access and constructed temporaries are not a
+/// stable place for this first lowering.
+fn projection_rooted(e: Expr, receiver: str) -> bool {
+    match e {
+        Expr::Ident(name) => {
+            return name == receiver;
+        }
+        Expr::Index(base, index) => {
+            return projection_rooted(*base, receiver) && projection_place_index_pure(*index);
+        }
+        Expr::FieldAccess(base, _) => {
+            return projection_rooted(*base, receiver);
+        }
+        _ => {
+            return false;
+        }
+    }
+}
+
+fn projection_stmt_ok(stmt: Stmt) -> bool {
+    match stmt {
+        Stmt::Let(_, _, init, _, _, _, _) => {
+            return projection_pure(init);
+        }
+        Stmt::If(cond, body, else_block, _) => {
+            if !projection_pure(cond) {
+                return false;
+            }
+            match else_block {
+                OptStmts::None => {
+                }
+                OptStmts::Some(_) => {
+                    return false;
+                }
+            }
+            var i: i64 = 0;
+            while i < body.len() {
+                match body.get(i) {
+                    Stmt::Expr(e, _) => {
+                        match e {
+                            Expr::Call(name, args) => {
+                                if name != "panic" || args.len() != 1 || !projection_pure(args.get(0)) {
+                                    return false;
+                                }
+                            }
+                            _ => {
+                                return false;
+                            }
+                        }
+                    }
+                    _ => {
+                        return false;
+                    }
+                }
+                i = i + 1;
+            }
+            return true;
+        }
+        _ => {
+            // In particular loops, defer, return, do, spawn scopes, unsafe,
+            // assignments and nested control flow are outside this slice.
+            return false;
+        }
+    }
+}
+
+fn projection_element_ok(ty: Type) -> bool {
+    match ty {
+        Type::Ref(_, _) => { return false; }
+        Type::RawPtr(_, _) => { return false; }
+        Type::Func(_, _) => { return false; }
+        _ => { return true; }
+    }
+}
+
+/// Check a declaration and its one caller operation. Read/copy, write and an
+/// immediate borrow are place operations. Returning, storing or capturing the
+/// projection result is rejected instead of manufacturing a lifetime.
+pub fn projection_lower(def: ProjectionDef, access: ProjectionAccess) -> ProjectionResult {
+    if str_len(def.name) == 0 || str_len(def.receiver) == 0 {
+        return ProjectionResult::Err("projection requires a declaration name and receiver");
+    }
+    if !projection_element_ok(def.element) {
+        return ProjectionResult::Err("projection " + def.name + " must lend an element place, not a reference, raw pointer or function value");
+    }
+    var i: i64 = 0;
+    while i < def.preamble.len() {
+        if !projection_stmt_ok(def.preamble.get(i)) {
+            return ProjectionResult::Err("projection " + def.name + " has an unsupported preamble; only pure locals and conditional bounds panics are accepted in this slice");
+        }
+        i = i + 1;
+    }
+    if !projection_rooted(def.place, def.receiver) {
+        return ProjectionResult::Err("projection " + def.name + " must lend exactly one receiver-rooted index/field place with a pure index");
+    }
+    var exclusive: bool = false;
+    match access {
+        ProjectionAccess::Read => {
+        }
+        ProjectionAccess::ImmediateSharedBorrow => {
+        }
+        ProjectionAccess::Write => {
+            exclusive = true;
+        }
+        ProjectionAccess::ImmediateMutableBorrow => {
+            exclusive = true;
+        }
+        ProjectionAccess::ReturnValue => {
+            return ProjectionResult::Err("projection result cannot be returned as a value");
+        }
+        ProjectionAccess::StoreValue => {
+            return ProjectionResult::Err("projection result cannot be stored; use it in the current place operation");
+        }
+        ProjectionAccess::TaskOrClosure => {
+            return ProjectionResult::Err("projection result cannot cross a task or closure boundary");
+        }
+    }
+    if exclusive && !def.mutable_receiver {
+        return ProjectionResult::Err("mutable projection access requires an exclusive receiver");
+    }
+    return ProjectionResult::Ok(ProjectionPlan {
+        preamble: def.preamble, place: def.place, element: def.element, exclusive: exclusive
+    });
+}

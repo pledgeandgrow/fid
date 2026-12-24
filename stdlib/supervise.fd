@@ -1,0 +1,31 @@
+// EV10: a small restart policy over CN74 task observation. A failed task is
+// never awaited and its meaningless result word is never consumed. The policy
+// reruns name(arg) until success or its restart budget is exhausted. This is
+// not yet a supervision tree, sibling cancellation, or cross-backend proof.
+module supervise;
+use task;
+
+pub struct Supervision {
+    pub result: i64,
+    pub restarts: i64,
+    pub exhausted: bool,
+}
+
+pub fn supervise_run(name: str, arg: i64, max_restarts: i64) -> Supervision {
+    if max_restarts < 0 {
+        panic("negative supervision restart budget");
+    }
+    var restarts: i64 = 0;
+    loop {
+        val t: i64 = task_go(name, arg);
+        task_run();
+        if task_panicked(t) {
+            if restarts >= max_restarts {
+                return Supervision { result: 0, restarts: restarts, exhausted: true };
+            }
+            restarts = restarts + 1;
+            continue;
+        }
+        return Supervision { result: task_result(t), restarts: restarts, exhausted: false };
+    }
+}

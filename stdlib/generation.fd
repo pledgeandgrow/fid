@@ -1,0 +1,69 @@
+// EV11: checked generational handles as a library. A handle is an index plus
+// the slot generation; removing a value invalidates every old handle. This is
+// not a new pointer representation or a claim that ordinary &T is generational.
+module generation;
+use vec;
+
+pub struct GenHandle {
+    pub index: i64,
+    pub generation: i64,
+}
+
+pub struct GenArena<T> {
+    values: Vec<T>,
+    generations: Vec<i64>,
+    live: Vec<bool>,
+    free: Vec<i64>,
+}
+
+pub fn GenArena_new<T>() -> GenArena<T> {
+    return GenArena { values: Vec::new(), generations: Vec::new(), live: Vec::new(), free: Vec::new() };
+}
+
+pub fn GenArena_insert<T>(a: &mut GenArena<T>, value: T) -> GenHandle {
+    if a.free.len() > 0 {
+        val last: i64 = a.free.len() - 1;
+        val index: i64 = a.free.get(last);
+        a.free.pop();
+        a.values.set(index, value);
+        a.live.set(index, true);
+        return GenHandle { index: index, generation: a.generations.get(index) };
+    }
+    a.values.push(value);
+    a.generations.push(0);
+    a.live.push(true);
+    return GenHandle { index: a.values.len() - 1, generation: 0 };
+}
+
+fn gen_valid<T>(a: &GenArena<T>, h: GenHandle) -> bool {
+    return h.index >= 0 && h.index < a.live.len() && a.live.get(h.index) && h.generation == a.generations.get(h.index);
+}
+
+pub fn GenArena_get<T>(a: &GenArena<T>, h: GenHandle) -> Option<T> {
+    if !gen_valid(a, h) {
+        return Option::None;
+    }
+    return Option::Some(a.values.get(h.index));
+}
+
+pub fn GenArena_set<T>(a: &mut GenArena<T>, h: GenHandle, value: T) -> bool {
+    if !gen_valid(a, h) {
+        return false;
+    }
+    a.values.set(h.index, value);
+    return true;
+}
+
+pub fn GenArena_remove<T>(a: &mut GenArena<T>, h: GenHandle) -> bool {
+    if !gen_valid(a, h) {
+        return false;
+    }
+    a.live.set(h.index, false);
+    a.generations.set(h.index, a.generations.get(h.index) + 1);
+    a.free.push(h.index);
+    return true;
+}
+
+pub fn GenArena_len<T>(a: &GenArena<T>) -> i64 {
+    return a.values.len() - a.free.len();
+}

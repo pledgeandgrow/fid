@@ -1,0 +1,312 @@
+// EV15: statically scoped multi-frame error validation and cleanup branches.
+//
+// This small machine-neutral input IR is intentionally separate from the main
+// AST until surface syntax and ownership integration are reviewed. Lowering
+// emits explicit call-result checks and cleanup lists; it never unwinds the
+// machine stack or searches for a dynamic frame.
+module compiler::multiframe;
+use core;
+
+pub enum MfOp {
+    Call(str),
+    Raise(str, str),             // target function, error type
+    IndirectCall,
+    ForeignCall,
+    TaskBoundary,
+    Ordinary,
+}
+
+pub struct MfFunction {
+    pub name: str,
+    pub operations: Vec<MfOp>,
+    // Registration order for function-scope cleanup in this narrow IR.
+    // Conditional/destructuring defer integration belongs to the main AST.
+    pub cleanups: Vec<str>,
+    pub returns_result: bool,
+    pub error_type: str,
+    pub async_or_interrupt: bool,
+}
+
+pub enum MfInstr {
+    Ordinary,
+    // callee, cleanups in execution order, "propagate" or "return_err".
+    CallChecked(str, Vec<str>, str),
+    // target, error type, cleanups in execution order.
+    RaiseChecked(str, str, Vec<str>),
+}
+
+pub struct MfLoweredFunction {
+    pub name: str,
+    pub instructions: Vec<MfInstr>,
+}
+
+pub struct MfLoweredProgram {
+    pub functions: Vec<MfLoweredFunction>,
+}
+
+pub enum MfResult {
+    Ok(MfLoweredProgram),
+    Err(Vec<str>),
+}
+
+fn mf_index(functions: Vec<MfFunction>, name: str) -> i64 {
+    var i: i64 = 0;
+    while i < functions.len() {
+        if functions.get(i).name == name {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn mf_has(names: Vec<str>, name: str) -> bool {
+    var i: i64 = 0;
+    while i < names.len() {
+        if names.get(i) == name {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn mf_reachable(functions: Vec<MfFunction>, at: i64, seen: &mut Vec<str>) {
+    if at < 0 || mf_has(*seen, functions.get(at).name) {
+        return;
+    }
+    seen.push(functions.get(at).name);
+    var i: i64 = 0;
+    while i < functions.get(at).operations.len() {
+        match functions.get(at).operations.get(i) {
+            MfOp::Call(callee) => {
+                mf_reachable(functions, mf_index(functions, callee), seen);
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+}
+
+fn mf_cycle(functions: Vec<MfFunction>, at: i64, active: &mut Vec<str>, done: &mut Vec<str>, cyclic: &mut Vec<str>) {
+    if at < 0 {
+        return;
+    }
+    val name: str = functions.get(at).name;
+    if mf_has(*active, name) {
+        if !mf_has(*cyclic, name) {
+            cyclic.push(name);
+        }
+        return;
+    }
+    if mf_has(*done, name) {
+        return;
+    }
+    active.push(name);
+    var i: i64 = 0;
+    while i < functions.get(at).operations.len() {
+        match functions.get(at).operations.get(i) {
+            MfOp::Call(callee) => {
+                mf_cycle(functions, mf_index(functions, callee), active, done, cyclic);
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    // Removal by value keeps this module independent of map representations.
+    var kept: Vec<str> = Vec::new();
+    var j: i64 = 0;
+    while j < active.len() {
+        if active.get(j) != name {
+            kept.push(active.get(j));
+        }
+        j = j + 1;
+    }
+    *active = kept;
+    done.push(name);
+}
+
+fn mf_reverse(values: Vec<str>) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var i: i64 = values.len();
+    while i > 0 {
+        i = i - 1;
+        out.push(values.get(i));
+    }
+    return out;
+}
+
+/// Validate the complete direct graph rooted at `target`, then lower every
+/// potentially exiting call to an explicit branch. The target branch returns
+/// Result::Err; intermediate branches run cleanup and propagate the same slot.
+pub fn multiframe_lower(functions: Vec<MfFunction>, target: str) -> MfResult {
+    var errors: Vec<str> = Vec::new();
+    val root: i64 = mf_index(functions, target);
+    if root < 0 {
+        errors.push("Multi-frame error: target does not exist: " + target + "\n    Fix: name a defined function as the multi-frame return target");
+        return MfResult::Err(errors);
+    }
+    if !functions.get(root).returns_result {
+        errors.push("Multi-frame error: target must return Result: " + target + "\n    Fix: make the target return Result and use its error type for every raise");
+    }
+    if functions.get(root).async_or_interrupt {
+        errors.push("Multi-frame error: target cannot be async or an interrupt: " + target + "\n    Fix: choose a synchronous ordinary function as the target");
+    }
+    var reachable: Vec<str> = Vec::new();
+    mf_reachable(functions, root, &mut reachable);
+    var active: Vec<str> = Vec::new();
+    var done: Vec<str> = Vec::new();
+    var cyclic: Vec<str> = Vec::new();
+    mf_cycle(functions, root, &mut active, &mut done, &mut cyclic);
+    var ci: i64 = 0;
+    while ci < cyclic.len() {
+        errors.push("Multi-frame error: direct graph must be acyclic; recursion reaches " + cyclic.get(ci) + "\n    Fix: remove the recursive call cycle or return its error through ordinary Result values");
+        ci = ci + 1;
+    }
+
+    var raises: Vec<bool> = Vec::new();
+    var ri: i64 = 0;
+    while ri < functions.len() {
+        raises.push(false);
+        ri = ri + 1;
+    }
+    var raise_count: i64 = 0;
+    var fi: i64 = 0;
+    while fi < functions.len() {
+        if mf_has(reachable, functions.get(fi).name) {
+            if functions.get(fi).async_or_interrupt && fi != root {
+                errors.push("Multi-frame error: path crosses async/interrupt function " + functions.get(fi).name + "\n    Fix: keep the complete raising path synchronous and outside interrupt handlers");
+            }
+            var oi: i64 = 0;
+            while oi < functions.get(fi).operations.len() {
+                match functions.get(fi).operations.get(oi) {
+                    MfOp::Call(callee) => {
+                        if mf_index(functions, callee) < 0 {
+                            errors.push("Multi-frame error: unknown direct callee " + callee + " in " + functions.get(fi).name + "\n    Fix: define the callee or correct the direct call's name");
+                        }
+                    }
+                    MfOp::Raise(to, error_type) => {
+                        if to != target {
+                            errors.push("Multi-frame error: raise in " + functions.get(fi).name + " targets " + to + " instead of the statically enclosing " + target + "\n    Fix: raise to the statically enclosing target or use an ordinary nested Result return");
+                        }
+                        if error_type != functions.get(root).error_type {
+                            errors.push("Multi-frame error: raise error type " + error_type + " does not match " + target + "'s " + functions.get(root).error_type + "\n    Fix: use the target Result's exact error type or convert the error before raising");
+                        }
+                        raises.set(fi, true);
+                        raise_count = raise_count + 1;
+                    }
+                    MfOp::IndirectCall => {
+                        errors.push("Multi-frame error: indirect/function-value call is not allowed in multi-frame path " + functions.get(fi).name + "\n    Fix: replace the indirect call with a statically known direct call or ordinary Result propagation");
+                    }
+                    MfOp::ForeignCall => {
+                        errors.push("Multi-frame error: FFI call is not allowed in multi-frame path " + functions.get(fi).name + "\n    Fix: move the FFI call outside the raising path or wrap its result in an ordinary Result");
+                    }
+                    MfOp::TaskBoundary => {
+                        errors.push("Multi-frame error: task/thread boundary is not allowed in multi-frame path " + functions.get(fi).name + "\n    Fix: keep the raising path in one task and propagate errors across tasks explicitly");
+                    }
+                    MfOp::Ordinary => {
+                    }
+                }
+                oi = oi + 1;
+            }
+        }
+        fi = fi + 1;
+    }
+    if raise_count == 0 {
+        errors.push("Multi-frame error: target has no reachable raise: " + target + "\n    Fix: add a raise to this target or remove the unnecessary multi-frame return");
+    }
+
+    // No non-root external entry: otherwise a raising/intermediate function
+    // could execute without the statically required target frame.
+    var outside: i64 = 0;
+    while outside < functions.len() {
+        if !mf_has(reachable, functions.get(outside).name) {
+            var oi: i64 = 0;
+            while oi < functions.get(outside).operations.len() {
+                match functions.get(outside).operations.get(oi) {
+                    MfOp::Call(callee) => {
+                        if callee != target && mf_has(reachable, callee) {
+                            errors.push("Multi-frame error: function " + functions.get(outside).name + " enters multi-frame interior at " + callee + "\n    Fix: enter through the target or make this interior function return an ordinary Result");
+                        }
+                    }
+                    _ => {
+                    }
+                }
+                oi = oi + 1;
+            }
+        }
+        outside = outside + 1;
+    }
+
+    // Reverse propagation over direct calls identifies exactly the calls that
+    // need an error-slot check; unrelated calls remain ordinary.
+    var changed: bool = true;
+    while changed {
+        changed = false;
+        var i: i64 = 0;
+        while i < functions.len() {
+            if mf_has(reachable, functions.get(i).name) && !raises.get(i) {
+                var j: i64 = 0;
+                while j < functions.get(i).operations.len() {
+                    match functions.get(i).operations.get(j) {
+                        MfOp::Call(callee) => {
+                            val at: i64 = mf_index(functions, callee);
+                            if at >= 0 && raises.get(at) {
+                                raises.set(i, true);
+                                changed = true;
+                            }
+                        }
+                        _ => {
+                        }
+                    }
+                    j = j + 1;
+                }
+            }
+            i = i + 1;
+        }
+    }
+    if errors.len() != 0 {
+        return MfResult::Err(errors);
+    }
+
+    var lowered: MfLoweredProgram = MfLoweredProgram { functions: Vec::new() };
+    var i: i64 = 0;
+    while i < functions.len() {
+        if mf_has(reachable, functions.get(i).name) {
+            var instructions: Vec<MfInstr> = Vec::new();
+            var j: i64 = 0;
+            while j < functions.get(i).operations.len() {
+                match functions.get(i).operations.get(j) {
+                    MfOp::Call(callee) => {
+                        val at: i64 = mf_index(functions, callee);
+                        if at >= 0 && raises.get(at) {
+                            var action: str = "propagate";
+                            if functions.get(i).name == target {
+                                action = "return_err";
+                            }
+                            instructions.push(MfInstr::CallChecked(callee, mf_reverse(functions.get(i).cleanups), action));
+                        } else {
+                            instructions.push(MfInstr::Ordinary);
+                        }
+                    }
+                    MfOp::Raise(to, error_type) => {
+                        instructions.push(MfInstr::RaiseChecked(to, error_type, mf_reverse(functions.get(i).cleanups)));
+                    }
+                    MfOp::Ordinary => {
+                        instructions.push(MfInstr::Ordinary);
+                    }
+                    _ => {
+                        // Validation above rejects these; no dynamic fallback.
+                        instructions.push(MfInstr::Ordinary);
+                    }
+                }
+                j = j + 1;
+            }
+            lowered.functions.push(MfLoweredFunction { name: functions.get(i).name, instructions: instructions });
+        }
+        i = i + 1;
+    }
+    return MfResult::Ok(lowered);
+}

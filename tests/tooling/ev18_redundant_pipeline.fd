@@ -1,0 +1,146 @@
+// EV18: @redundant channel B selects a distinct per-function mid-end pipeline.
+// Expected output: ev18 redundant pipeline diversity: PASS
+use core;
+use compiler::ast;
+use compiler::compiler;
+use compiler::ir;
+use compiler::lower;
+use compiler::ast_ser;
+use compiler::ir_ser;
+use compiler::iropt;
+
+const EV18_MARKER: str = "__ev18_skip_function_passes";
+
+fn has_marker(func: Func) -> bool {
+    var i: i64 = 0;
+    while i < func.annotations.len() {
+        if func.annotations.get(i).name == EV18_MARKER {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn function_bytes(func: IrFunction) -> Vec<i64> {
+    var writer: AwBuf = awbuf_new();
+    iw_irfunc(&mut writer, func);
+    return awbuf_bytes(&writer);
+}
+
+fn same_bytes(a: Vec<i64>, b: Vec<i64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if a.get(i) != b.get(i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn require_function(module: &IrModule, name: str) -> IrFunction {
+    match IrModule_get_function(module, name) {
+        OptIrFunction::Some(func) => {
+            return func;
+        }
+        OptIrFunction::None => {
+            p_panic("missing EV18 lowered function: " + name);
+        }
+    }
+}
+
+fn optimizer_probe(name: str) -> IrFunction {
+    var func: IrFunction = IrFunction_new(name, IrType::I64);
+    var three: i64 = IrFunction_emit(&mut func, Inst::ConstInt(3, IrType::I64));
+    var four: i64 = IrFunction_emit(&mut func, Inst::ConstInt(4, IrType::I64));
+    var sum: i64 = IrFunction_emit(&mut func, Inst::BinOp(BinOp::Add, three, four, IrType::I64));
+    var _ret: i64 = IrFunction_emit(&mut func, Inst::Return(OptValueId::Some(sum)));
+    return func;
+}
+
+fn main() -> i64 {
+    val source: str = "@redundant\n"
+        + "fn probe(value: i64) -> i64 {\n"
+        + "    return (value + 0) * 1;\n"
+        + "}\n";
+    var program: Program = program_new();
+    match build_program_no_std(source, OptStr::None) {
+        ResultProgram::Ok(built) => {
+            program = built;
+        }
+        ResultProgram::Err(errors) => {
+            var ei: i64 = 0;
+            while ei < errors.len() {
+                println(errors.get(ei));
+                ei = ei + 1;
+            }
+            p_panic("the real frontend rejected the EV18 redundant function");
+        }
+    }
+    if program.funcs.len() != 3 {
+        p_panic("@redundant did not produce two channels and a voter");
+    }
+    var fi: i64 = 0;
+    while fi < program.funcs.len() {
+        val func: Func = program.funcs.get(fi);
+        if func.name == "probe_chan_b" {
+            if !has_marker(func) {
+                p_panic("channel B lost its private EV18 marker during monomorphization");
+            }
+        } else if has_marker(func) {
+            p_panic("the EV18 marker escaped channel B: " + func.name);
+        }
+        fi = fi + 1;
+    }
+
+    var lowerer: Lowerer = Lowerer_new();
+    Lowerer_register_runtime(&mut lowerer);
+    var module: IrModule = Lowerer_lower_program(&mut lowerer, program);
+    var channel_a: IrFunction = require_function(&module, "probe_chan_a");
+    var channel_b: IrFunction = require_function(&module, "probe_chan_b");
+    if channel_a.skip_function_passes || !channel_b.skip_function_passes
+            || require_function(&module, "probe").skip_function_passes {
+        p_panic("lowering did not select channel B alone for pass preservation");
+    }
+
+    var writer: AwBuf = awbuf_new();
+    iw_irfunc(&mut writer, channel_b);
+    var reader: ArBuf = arbuf_new(awbuf_bytes(&writer));
+    var restored: IrFunction = ir_irfunc(&mut reader);
+    if !arbuf_done(&reader) || !restored.skip_function_passes
+            || mec_fn_hash(restored) != mec_fn_hash(channel_b) {
+        p_panic("the IR codec or semantic hash lost the EV18 pipeline selection");
+    }
+    if IR_FILE_VERSION != 8 {
+        p_panic("the saved-IR schema was not bumped for the EV18 function flag");
+    }
+    var toggled: IrFunction = channel_a;
+    toggled.skip_function_passes = true;
+    if mec_fn_hash(toggled) == mec_fn_hash(channel_a) {
+        p_panic("the semantic hash ignores the EV18 function flag");
+    }
+
+    var optimized_a: IrFunction = optimizer_probe("optimized_a");
+    var preserved_b: IrFunction = optimizer_probe("preserved_b");
+    preserved_b.skip_function_passes = true;
+    val before_a: Vec<i64> = function_bytes(optimized_a);
+    val before_b: Vec<i64> = function_bytes(preserved_b);
+    var optimized_module: IrModule = IrModule_new();
+    IrModule_add_function(&mut optimized_module, optimized_a);
+    IrModule_add_function(&mut optimized_module, preserved_b);
+    iropt_native(&mut optimized_module);
+    val after_a: IrFunction = require_function(&optimized_module, "optimized_a");
+    val after_b: IrFunction = require_function(&optimized_module, "preserved_b");
+    if same_bytes(before_a, function_bytes(after_a)) {
+        p_panic("equivalent channel A received no effective per-function optimization");
+    }
+    if !same_bytes(before_b, function_bytes(after_b)) {
+        p_panic("equivalent channel B was changed by the per-function mid-end or its memo");
+    }
+    println("ev18 redundant pipeline diversity: PASS");
+    return 0;
+}
