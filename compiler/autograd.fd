@@ -3132,17 +3132,49 @@ fn ag_walk_program(c: &mut Ag, prog: &mut Program) {
     }
 }
 
+/// AI71: make @checkpoint operational on the run-time tape. A defer restores
+/// the mode on every return, including an early one. The backward twins do not
+/// inline this scope: the tape path owns its activation recomputation.
+fn ag_checkpoint_wrap(program: Program) -> Program {
+    var prog: Program = program;
+    var out: Vec<Func> = Vec::new();
+    var fi: i64 = 0;
+    while fi < prog.funcs.len() {
+        var f: Func = prog.funcs.get(fi);
+        if f.body.len() > 0 && ag_has_ann(f, "checkpoint") {
+            var body: Vec<Stmt> = Vec::new();
+            var begin_args: Vec<Expr> = Vec::new();
+            body.push(Stmt::Expr(Expr::Call("p_checkpoint_begin", begin_args), f.line));
+            var end_args: Vec<Expr> = Vec::new();
+            var end_body: Vec<Stmt> = Vec::new();
+            end_body.push(Stmt::Expr(Expr::Call("p_checkpoint_end", end_args), f.line));
+            body.push(Stmt::Defer(end_body, f.line));
+            var bi: i64 = 0;
+            while bi < f.body.len() {
+                body.push(f.body.get(bi));
+                bi = bi + 1;
+            }
+            f.body = body;
+        }
+        out.push(f);
+        fi = fi + 1;
+    }
+    prog.funcs = out;
+    return prog;
+}
+
 /// AI68: the grad blocks of `program` rewritten to code without a tape,
 /// where the transform covers them. `core`: the library every program is
 /// merged with (its functions are not walked).
 pub fn autograd_transform(program: Program, core: Program) -> Program {
+    var prog: Program = ag_checkpoint_wrap(program);
     if ag_env_is("FID_AUTOGRAD", "tape") {
-        return program;
+        return prog;
     }
     var any: bool = false;
     var qi: i64 = 0;
-    while !any && qi < program.funcs.len() {
-        if ag_has_block(program.funcs.get(qi).body) {
+    while !any && qi < prog.funcs.len() {
+        if ag_has_block(prog.funcs.get(qi).body) {
             any = true;
         }
         qi = qi + 1;
@@ -3160,9 +3192,8 @@ pub fn autograd_transform(program: Program, core: Program) -> Program {
         qk = qk + 1;
     }
     if !any {
-        return program;
+        return prog;
     }
-    var prog: Program = program;
     var c: Ag = Ag {
         funcs: prog.funcs, fn_index: HashMap_new(), trusted: HashMap_new(), ufuncs: Vec::new(), umeths: Vec::new(), umeth_keys: Vec::new(), pure_memo: HashMap_new(), twin_memo: HashMap_new(), out_funcs: Vec::new(), out_structs: Vec::new(), nodes: Vec::new(), uid: 0, dump: ag_env_is("FID_AUTOGRAD_DUMP", "1"), mode: 0, env_names: Vec::new(), env_kinds: Vec::new(), cur: 0 - 1, cur_zero: false, since: Vec::new(), reg_start: 0, reg_veto: false, nblocks: 0, want_blk: Vec::new(), want_name: Vec::new(), veto: Vec::new(), wild: "", fname: "", changed: false, vars: Vec::new(), sc_names: Vec::new(), sc_vars: Vec::new(), out_names: Vec::new(), out_vars: Vec::new(), hoist: Vec::new(), adjdecl: Vec::new(), depth: 0, unstable: 0, prefix: "__ag_", ph: "", in_twin: false, ret_kind: 0, fail: "", soft: false, why: "", line: 0
     };
@@ -3235,5 +3266,5 @@ pub fn autograd_transform(program: Program, core: Program) -> Program {
     if c.changed {
         return prog;
     }
-    return program;
+    return prog;
 }

@@ -1,0 +1,40 @@
+// AI69: direct @differentiable grad_of functions use compiler/autograd.fd.
+// The generated wrapper must leave no runtime tape entries.
+use tensor;
+
+fn v2(a: i64, b: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(a); v.push(b);
+    return v;
+}
+
+fn row(a: f64, b: f64) -> Tensor {
+    val t: Tensor = zeros(v2(1, 2));
+    set(t, v2(0, 0), a);
+    set(t, v2(0, 1), b);
+    return t;
+}
+
+@differentiable
+fn square_loss(x: Tensor) -> f64 {
+    return sum(mul(x, x));
+}
+
+fn apply(df: fn(Tensor) -> Tensor, x: Tensor) -> Tensor {
+    return df(x);
+}
+
+fn main() -> i64 {
+    val x: Tensor = row(1.5, -2.0);
+    assert(p_ag_tape_len() == 0);
+    val direct: Tensor = grad_of(square_loss)(x);
+    assert(get(direct, v2(0, 0)) == 3.0);
+    assert(get(direct, v2(0, 1)) == -4.0);
+    assert(p_ag_tape_len() == 0);
+    val passed: Tensor = apply(grad_of(square_loss), x);
+    assert(get(passed, v2(0, 0)) == 3.0);
+    assert(get(passed, v2(0, 1)) == -4.0);
+    assert(p_ag_tape_len() == 0);
+    println("PASS grad_of_compile_time 2 gradients, 0 tape entries");
+    return 0;
+}

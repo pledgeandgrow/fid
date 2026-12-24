@@ -1,0 +1,56 @@
+// AI71 current-source unit: @checkpoint becomes a scoped tape mode before
+// both the ordinary and FID_AUTOGRAD=tape paths. No compiler rebuild needed.
+use core;
+use compiler::token;
+use compiler::lexer;
+use compiler::ast;
+use compiler::parser;
+use compiler::autograd;
+
+fn main() -> i64 {
+    val src: str = "@differentiable\n@deterministic\n@checkpoint\nfn ck(x: Tensor) -> Tensor {\n    if size(x) == 0 { return x; }\n    return relu(x);\n}\n";
+    var lex: Lexer = Lexer::new(src);
+    var p: Parser = Parser_new(lex.tokenize());
+    match p.parse() {
+        ParseResultProgram::Ok(program) => {
+            val out: Program = autograd_transform(program, program_new());
+            assert(out.funcs.len() == 1);
+            val f: Func = out.funcs.get(0);
+            assert(f.body.len() == 4);
+            match f.body.get(0) {
+                Stmt::Expr(e, _) => {
+                    match e {
+                        Expr::Call(name, args) => {
+                            assert(name == "p_checkpoint_begin" && args.len() == 0);
+                        }
+                        _ => { panic("checkpoint begin is not a call"); }
+                    }
+                }
+                _ => { panic("checkpoint begin is missing"); }
+            }
+            match f.body.get(1) {
+                Stmt::Defer(body, _) => {
+                    assert(body.len() == 1);
+                    match body.get(0) {
+                        Stmt::Expr(e, _) => {
+                            match e {
+                                Expr::Call(name, args) => {
+                                    assert(name == "p_checkpoint_end" && args.len() == 0);
+                                }
+                                _ => { panic("checkpoint end is not a call"); }
+                            }
+                        }
+                        _ => { panic("checkpoint end is missing"); }
+                    }
+                }
+                _ => { panic("checkpoint scope is not deferred"); }
+            }
+            println("PASS autograd_checkpoint scoped begin/defer-end, early return covered");
+            return 0;
+        }
+        ParseResultProgram::Err(errs) => {
+            panic("checkpoint unit source did not parse");
+        }
+    }
+    return 1;
+}
