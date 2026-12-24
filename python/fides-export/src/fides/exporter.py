@@ -98,19 +98,39 @@ def _find_writer(writer: str | os.PathLike[str] | None) -> Path:
     )
 
 
+def _find_native_converter(
+    converter: str | os.PathLike[str] | None,
+    fid: str,
+) -> Path | None:
+    """Find a native AI30 converter, without selecting a stale build implicitly."""
+    explicit = converter or os.environ.get("FIDES_ONNX2FD_NATIVE")
+    if explicit:
+        path = Path(explicit).resolve()
+        if path.is_file():
+            return path
+        raise ExportError(f"native AI30 converter not found: {path}")
+
+    # An installed converter beside fid is unambiguous. Scratch/build trees
+    # are deliberately not searched: export must not silently use stale code.
+    executable = Path(fid)
+    for name in ("onnx2fd.exe", "onnx2fd"):
+        candidate = executable.with_name(name)
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
+
+
 def _convert(
     fid: str,
-    writer: Path,
+    writer: Path | None,
     onnx: Path,
     source: Path,
     weights: Path,
     name: str,
     weights_reference: Path | None = None,
+    native_converter: Path | None = None,
 ) -> None:
-    command = [
-        fid,
-        "run",
-        str(writer),
+    arguments = [
         str(onnx),
         str(source),
         str(weights),
@@ -118,6 +138,12 @@ def _convert(
         "--name",
         name,
     ]
+    if native_converter is not None:
+        command = [str(native_converter), *arguments]
+    else:
+        if writer is None:
+            raise ExportError("interpreted AI30 conversion requires tools/onnx2fd.fd")
+        command = [fid, "run", str(writer), *arguments]
     if weights_reference is not None:
         command.extend(("--weights-path", str(weights_reference)))
     result = subprocess.run(command, text=True, capture_output=True, check=False)
@@ -129,6 +155,36 @@ def _convert(
         raise ExportError("AI30 conversion did not write: " + ", ".join(missing))
 
 
+def _publish(staging: Path, destination: Path) -> None:
+    """Replace all output files, restoring the previous set on failure."""
+    filenames = ("model.fd", "model.safetensors", "model.onnx", "config.json")
+    backups: list[tuple[Path, Path]] = []
+    published: list[Path] = []
+    try:
+        for filename in filenames:
+            target = destination / filename
+            if target.exists():
+                backup = staging / (filename + ".previous")
+                os.replace(target, backup)
+                backups.append((target, backup))
+            os.replace(staging / filename, target)
+            published.append(target)
+    except OSError as error:
+        rollback_errors: list[OSError] = []
+        for target in reversed(published):
+            try:
+                target.unlink(missing_ok=True)
+            except OSError as rollback_error:
+                rollback_errors.append(rollback_error)
+        for target, backup in reversed(backups):
+            try:
+                os.replace(backup, target)
+            except OSError as rollback_error:
+                rollback_errors.append(rollback_error)
+        detail = f"; rollback also failed: {rollback_errors}" if rollback_errors else ""
+        raise ExportError(f"output publication failed: {error}{detail}") from error
+
+
 def export(
     module: Any,
     sample_inputs: Any,
@@ -136,16 +192,21 @@ def export(
     *,
     fid: str | os.PathLike[str] | None = None,
     writer: str | os.PathLike[str] | None = None,
+    converter: str | os.PathLike[str] | None = None,
     name: str | None = None,
     opset: int = 18,
     strict: bool = True,
 ) -> ExportResult:
     """Trace ``module`` and write Fides source, weights, ONNX, and config.
 
-    The four output files are prepared in a temporary directory. A failed
-    trace or conversion therefore cannot leave a partial model in
-    ``output_dir``. ``sample_inputs`` may be one tensor, a tuple/list of
-    positional arguments, or a mapping of keyword arguments.
+    The four output files are prepared in a temporary directory, then
+    published together with their previous versions retained for rollback.
+    A failed trace, conversion, or publication therefore cannot leave a
+    partial model in ``output_dir``. ``sample_inputs`` may be one tensor, a
+    tuple/list of positional arguments, or a mapping of keyword arguments.
+    ``converter`` selects a native onnx2fd executable; otherwise
+    FIDES_ONNX2FD_NATIVE or an onnx2fd beside fid is used when present, with
+    the source writer under ``fid run`` as the portable fallback.
     """
 
     try:
@@ -158,7 +219,8 @@ def export(
     args, kwargs = _arguments(sample_inputs)
     model_name = _model_name(module, name)
     executable = _find_executable(fid)
-    ai30_writer = _find_writer(writer)
+    native_converter = _find_native_converter(converter, executable)
+    ai30_writer = None if native_converter is not None else _find_writer(writer)
     destination = Path(output_dir).resolve()
     destination.mkdir(parents=True, exist_ok=True)
     if not destination.is_dir():
@@ -201,6 +263,7 @@ def export(
                 weights,
                 model_name,
                 weights_reference=destination / "model.safetensors",
+                native_converter=native_converter,
             )
 
             config = {
@@ -211,13 +274,13 @@ def export(
                 "onnx": "model.onnx",
                 "opset": opset,
                 "trace": "torch.export",
+                "conversion": "native onnx2fd" if native_converter is not None else "fid run onnx2fd",
                 "torch_version": torch.__version__,
                 "inputs": _tensor_tree(sample_inputs, torch),
             }
             config_path = staging / "config.json"
             config_path.write_text(json.dumps(config, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-            for filename in ("model.fd", "model.safetensors", "model.onnx", "config.json"):
-                os.replace(staging / filename, destination / filename)
+            _publish(staging, destination)
     finally:
         if hasattr(module, "train"):
             module.train(was_training)

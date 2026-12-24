@@ -182,6 +182,12 @@ add, sub, mul, div and sqrt on the three backends, in f32 and in f64.
       XPASSed on ccompile and its line is removed from tests/ml/xfail.txt.
       Open: the 1/2/8-thread clause has no meaning until AI18 exists, the
       vector-width clause until AI16; determinism-check.sh is not in CI yet.
+      Dec 24: AI18 now exists, so determinism-check.sh also runs par_pool and
+      blas_blocked with FIDES_THREADS=1, 2 and 8 on run, ccompile and emit.
+      `bash -n` passes. One interpreted `test_blas_blocked.fd` run passed all
+      77 cases (digest 3466602946132045521); the subsequent 2/8-thread repeat
+      sequence timed out after 900 s on the loaded machine, so no multi-run
+      equality or compiled-backend pass is claimed. CI remains unwired.
 
 ## B. Fast on a CPU (AI13–AI24)
 
@@ -572,6 +578,19 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       transformer and GPT-2 block comparisons (20 inputs each), wheel
       installation on Linux and macOS as well as Windows, and publication
       to PyPI.
+      Dec 24 (native conversion path implemented; model gates not rerun):
+      `fides.export(..., converter=...)` accepts a native onnx2fd executable,
+      FIDES_ONNX2FD_NATIVE selects one, and an onnx2fd beside fid is found
+      without searching scratch builds. The native path invokes the executable
+      directly; otherwise the original `fid run tools/onnx2fd.fd` fallback is
+      unchanged. config.json records which path ran. Both integration drivers
+      accept `--converter`. Eleven dependency-free unit tests pass, including
+      native dispatch, native-without-source-writer, explicit discovery and
+      publication rollback. Constructing the temporary native converter was
+      blocked by concurrency: several fid/zig lanes were active and commit
+      headroom was 3,903,893,504 bytes (50,795,499,520 limit minus
+      46,891,606,016 committed). No emit build or new model comparison was
+      run; the ResNet-18 timeout is not promoted to evidence.
       Done when: `pip install fides-export` works on Windows, Linux and
       macOS; five models (an MLP, a CNN, ResNet-18, a small transformer,
       one GPT-2 block) give PyTorch's outputs within 1e-4 on 20 random
@@ -1275,6 +1294,13 @@ weights.
       deterministic pow/sin/cos, EMIT=1 runs, the same hashes on Linux
       and macOS in CI, and the done-when's 10 prompts x 3 models; then
       [x].
+      Dec 24, partial: FIDES_DETERMINISTIC now disables external BLAS in
+      blas_init and names that fallback; llm's SwiGLU and both attention
+      softmax paths use det_math_exp. The focused
+      tests/ml/test_deterministic_paths.fd covers the BLAS wiring and passes
+      2 cases under `fid run`. RoPE pow/sin/cos, sampling's exp/log wiring
+      and recorded-hash update, the compiler flag, cross-platform hashes and
+      the 10 x 3 model gate remain open; no completion is claimed.
 
 ## G. Autograd and training (AI66–AI77)
 
@@ -1421,6 +1447,16 @@ trained in Fides, and a run that resumes bit for bit.
       needed: the test on ccompile, emit and --nat; DecBlock; the peak
       in real bytes; the runtime tape's `@checkpoint`/ag_checkpoint_mode
       in the compiler; then [x].
+      Dec 24, partial: act_checkpoint.fd adds the DecBlock counterparts
+      (saved-value accounting, dropping, plain/checkpointed forward and
+      backward, and stack APIs), so causal blocks recompute through DecBlock's
+      masked forward. tests/ml/test_dec_checkpoint.fd compares a three-block
+      causal stack's outputs, input gradient and every parameter gradient bit
+      for bit and checks recomputation and peak reduction. `fid check`
+      reports no errors and `fid run` passes all 8 cases (123.086 s). The
+      default Module.load_state_dict capability method that caused E079 was
+      removed; nn_load_state_dict and nn_set_parameters call m.load directly.
+      Compiled-backend coverage and the full done-when gate remain open.
 
 - [~] AI76. Mixed precision on a CPU (M).
       Storage in bf16 and f16 (AI7) with accumulation and master weights in

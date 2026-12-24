@@ -37,6 +37,7 @@ def outputs(text: str) -> list[float]:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--fid", default="release/fid.exe")
+    parser.add_argument("--converter", help="native onnx2fd executable (otherwise use FIDES_ONNX2FD_NATIVE or discovery)")
     args = parser.parse_args()
     (ROOT / "build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="ai31-integration-", dir=ROOT / "build") as temporary:
@@ -46,7 +47,7 @@ def main() -> None:
             torch.nn.Linear(3, 4), torch.nn.ReLU(), torch.nn.Linear(4, 2)
         ).eval()
         sample = torch.randn(2, 3)
-        result = fides.export(model, (sample,), directory / "model", fid=args.fid)
+        result = fides.export(model, (sample,), directory / "model", fid=args.fid, converter=args.converter)
         source = result.source.read_text(encoding="utf-8")
         assert ".fides-export-" not in source, "temporary staging path leaked into model.fd"
 

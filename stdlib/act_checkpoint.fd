@@ -2,8 +2,8 @@
 //
 // The layers of nn_layers.fd, nn_attention.fd and nn_transformer.fd keep
 // in their own fields what their backward needs (Linear.x, LayerNorm's x,
-// mean and invstd, MultiheadAttention's inputs and heads, EncBlock's
-// intermediates). Checkpointing a block means: run its forward, then throw
+// mean and invstd, MultiheadAttention's inputs and heads, EncBlock's and
+// DecBlock's intermediates). Checkpointing a block means: run its forward, then throw
 // away everything it kept except its input; on the backward pass run its
 // forward again from that input (the activations come back, the same bits:
 // the forward is deterministic and has no dropout) and then its backward.
@@ -231,6 +231,107 @@ pub fn ack_stack_backward(blocks: &mut Vec<EncBlock>, gy: &NdVec, on: bool) -> N
             g = checkpoint_backward(&mut b, &g);
         } else {
             g = ack_plain_backward(&mut b, &g);
+        }
+        blocks.set(i, b);
+        i = i - 1;
+    }
+    return g;
+}
+
+// ─── Decoder blocks ───
+// DecBlock has the encoder's saved-value layout but a causal attention
+// mask. Keep a separate API so callers cannot accidentally recompute a
+// decoder block through the encoder's non-causal forward.
+
+pub fn ack_dec_saved(b: &DecBlock) -> i64 {
+    var n: i64 = b.x_in.data.len() + b.n1.data.len() + b.att.data.len() + b.r1.data.len();
+    n = n + b.n2.data.len() + b.a1.data.len() + b.act.data.len() + b.r2in.data.len();
+    n = n + ack_mha_saved(&b.mha) + ack_ln_saved(&b.ln1) + ack_ln_saved(&b.ln2);
+    return n + ack_linear_saved(&b.fc1) + ack_linear_saved(&b.fc2);
+}
+
+pub fn ack_dec_drop(b: &mut DecBlock, keep_input: bool) {
+    if !keep_input {
+        b.x_in = nd_empty();
+    }
+    b.n1 = nd_empty();
+    b.att = nd_empty();
+    b.r1 = nd_empty();
+    b.n2 = nd_empty();
+    b.a1 = nd_empty();
+    b.act = nd_empty();
+    b.r2in = nd_empty();
+    ack_mha_drop(&mut b.mha);
+    ack_ln_drop(&mut b.ln1);
+    ack_ln_drop(&mut b.ln2);
+    ack_linear_drop(&mut b.fc1);
+    ack_linear_drop(&mut b.fc2);
+}
+
+pub fn ack_dec_plain_forward(b: &mut DecBlock, x: &NdVec) -> NdVec {
+    val before: i64 = ack_dec_saved(b);
+    val y: NdVec = b.forward(x);
+    ack_note(ack_dec_saved(b) - before);
+    return y;
+}
+
+pub fn ack_dec_plain_backward(b: &mut DecBlock, gy: &NdVec) -> NdVec {
+    val gx: NdVec = b.backward(gy);
+    ack_note(0 - ack_dec_saved(b));
+    ack_dec_drop(b, false);
+    return gx;
+}
+
+pub fn checkpoint_dec_block(b: &mut DecBlock, x: &NdVec) -> NdVec {
+    val before: i64 = ack_dec_saved(b);
+    val y: NdVec = b.forward(x);
+    val full: i64 = ack_dec_saved(b);
+    ack_note(full - before);
+    ack_dec_drop(b, true);
+    ack_note(ack_dec_saved(b) - full);
+    return y;
+}
+
+pub fn checkpoint_dec_backward(b: &mut DecBlock, gy: &NdVec) -> NdVec {
+    val before: i64 = ack_dec_saved(b);
+    val x: NdVec = b.x_in.clone();
+    val y: NdVec = b.forward(&x);
+    ACK_RECOMPUTES = ACK_RECOMPUTES + 1;
+    ack_note(ack_dec_saved(b) - before);
+    val gx: NdVec = b.backward(gy);
+    ack_note(0 - ack_dec_saved(b));
+    ack_dec_drop(b, false);
+    if y.data.len() != gy.data.len() {
+        panic("act_checkpoint: the gradient has " + int_to_str(gy.data.len()) + " values, the decoder block's output " + int_to_str(y.data.len()));
+    }
+    return gx;
+}
+
+pub fn ack_dec_stack_forward(blocks: &mut Vec<DecBlock>, x: &NdVec, on: bool) -> NdVec {
+    var h: NdVec = x.clone();
+    var i: i64 = 0;
+    while i < blocks.len() {
+        var b: DecBlock = blocks.get(i);
+        if on {
+            h = checkpoint_dec_block(&mut b, &h);
+        } else {
+            h = ack_dec_plain_forward(&mut b, &h);
+        }
+        blocks.set(i, b);
+        i = i + 1;
+    }
+    return h;
+}
+
+pub fn ack_dec_stack_backward(blocks: &mut Vec<DecBlock>, gy: &NdVec, on: bool) -> NdVec {
+    var g: NdVec = gy.clone();
+    var i: i64 = blocks.len() - 1;
+    while i >= 0 {
+        var b: DecBlock = blocks.get(i);
+        if on {
+            g = checkpoint_dec_backward(&mut b, &g);
+        } else {
+            g = ack_dec_plain_backward(&mut b, &g);
         }
         blocks.set(i, b);
         i = i - 1;

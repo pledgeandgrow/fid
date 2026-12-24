@@ -1,0 +1,130 @@
+// AI71: decoder blocks must recompute through their causal forward, not the
+// encoder's unmasked one. Plain and checkpointed stacks must agree bit for bit.
+use nn_module;
+use nn_layers;
+use nn_transformer;
+use act_checkpoint;
+
+const NBLOCKS: i64 = 3;
+const EMB: i64 = 4;
+const HEADS: i64 = 2;
+const FF: i64 = 8;
+const SEQ: i64 = 4;
+const SEED: i64 = 17071;
+
+var cases: i64 = 0;
+
+fn ok(cond: bool, name: str) {
+    cases = cases + 1;
+    if !cond {
+        panic("dec_checkpoint: " + name);
+    }
+}
+
+fn build_model() -> Vec<DecBlock> {
+    nn_manual_seed(SEED);
+    var blocks: Vec<DecBlock> = Vec::new();
+    var i: i64 = 0;
+    while i < NBLOCKS {
+        blocks.push(dec_block(EMB, HEADS, FF, true));
+        i = i + 1;
+    }
+    return blocks;
+}
+
+fn make_input() -> NdVec {
+    var d: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < SEQ * EMB {
+        d.push((((i * 19) % 13) - 6) as f64 * 0.125);
+        i = i + 1;
+    }
+    return nd(nn_shape3(1, SEQ, EMB), d);
+}
+
+fn gradients(blocks: &Vec<DecBlock>) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < blocks.len() {
+        val b: DecBlock = blocks.get(i);
+        var sd: StateDict = sd_new();
+        b.visit("", &mut sd);
+        var k: i64 = 0;
+        while k < sd_len(&sd) {
+            if sd_kind(&sd, k) == NN_PARAM {
+                val v: Vec<f64> = sd_grad(&sd, k);
+                var j: i64 = 0;
+                while j < v.len() {
+                    out.push(v.get(j));
+                    j = j + 1;
+                }
+            }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn bit_diffs(a: &Vec<f64>, b: &Vec<f64>) -> i64 {
+    if a.len() != b.len() {
+        return -1;
+    }
+    var n: i64 = 0;
+    var i: i64 = 0;
+    while i < a.len() {
+        if p_f64_to_bits(a.get(i)) != p_f64_to_bits(b.get(i)) {
+            n = n + 1;
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+struct DecRun {
+    y: Vec<f64>,
+    gx: Vec<f64>,
+    grads: Vec<f64>,
+    peak: i64,
+    live_after: i64,
+    recomputes: i64,
+}
+
+fn run_once(on: bool) -> DecRun {
+    var blocks: Vec<DecBlock> = build_model();
+    val x: NdVec = make_input();
+    ack_reset();
+    val y: NdVec = ack_dec_stack_forward(&mut blocks, &x, on);
+    val gx: NdVec = ack_dec_stack_backward(&mut blocks, &y, on);
+    return DecRun {
+        y: y.data.clone(),
+        gx: gx.data.clone(),
+        grads: gradients(&blocks),
+        peak: ack_peak(),
+        live_after: ack_live(),
+        recomputes: ack_recomputes(),
+    };
+}
+
+fn main() -> i64 {
+    val plain: DecRun = run_once(false);
+    val ck: DecRun = run_once(true);
+    ok(bit_diffs(&plain.y, &ck.y) == 0, "causal outputs identical");
+    ok(bit_diffs(&plain.gx, &ck.gx) == 0, "input gradients identical");
+    ok(plain.grads.len() > 0, "parameter gradients exist");
+    ok(bit_diffs(&plain.grads, &ck.grads) == 0, "parameter gradients identical");
+    var nonzero: i64 = 0;
+    var i: i64 = 0;
+    while i < plain.grads.len() {
+        if plain.grads.get(i) != 0.0 {
+            nonzero = nonzero + 1;
+        }
+        i = i + 1;
+    }
+    ok(nonzero > 0, "gradients are not all zero");
+    ok(plain.live_after == 0 && ck.live_after == 0, "all activations released");
+    ok(plain.recomputes == 0 && ck.recomputes == NBLOCKS, "one causal recomputation per block");
+    ok(ck.peak < plain.peak, "checkpointing lowers saved activation peak");
+    println("PASS dec_checkpoint " + int_to_str(cases) + " cases");
+    return 0;
+}

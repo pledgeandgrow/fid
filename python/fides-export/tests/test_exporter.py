@@ -69,8 +69,9 @@ class ExporterTests(unittest.TestCase):
         fake = FakeTorch()
         module = FakeModule()
 
-        def convert(fid, writer, onnx, source, weights, name, weights_reference=None):
+        def convert(fid, writer, onnx, source, weights, name, weights_reference=None, native_converter=None):
             self.assertEqual(name, "Demo")
+            self.assertIsNone(native_converter)
             self.assertEqual(weights_reference, Path(temporary).resolve() / "model.safetensors")
             source.write_text("model Demo {}\n", encoding="utf-8")
             weights.write_bytes(b"weights")
@@ -103,6 +104,45 @@ class ExporterTests(unittest.TestCase):
                 exporter.export(FakeModule(), FakeTensor(), temporary)
             self.assertEqual(list(Path(temporary).iterdir()), [])
 
+    def test_publication_failure_restores_previous_model(self):
+        fake = FakeTorch()
+        module = FakeModule()
+        previous = {
+            "model.fd": b"old source",
+            "model.safetensors": b"old weights",
+            "model.onnx": b"old onnx",
+            "config.json": b"old config",
+        }
+
+        def convert(fid, writer, onnx, source, weights, name, weights_reference=None, native_converter=None):
+            source.write_text("model Demo {}\n", encoding="utf-8")
+            weights.write_bytes(b"new weights")
+
+        real_replace = os.replace
+
+        def replace(source, destination):
+            if Path(source).name == "config.json" and Path(destination) == root / "config.json":
+                raise OSError("injected publication failure")
+            return real_replace(source, destination)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            for filename, contents in previous.items():
+                (root / filename).write_bytes(contents)
+            (root / "unrelated.txt").write_text("keep me", encoding="utf-8")
+            with mock.patch.dict(sys.modules, {"torch": fake}), \
+                    mock.patch.object(exporter, "_find_executable", return_value="fid"), \
+                    mock.patch.object(exporter, "_find_writer", return_value=Path("onnx2fd.fd")), \
+                    mock.patch.object(exporter, "_convert", side_effect=convert), \
+                    mock.patch.object(exporter.os, "replace", side_effect=replace):
+                with self.assertRaisesRegex(exporter.ExportError, "injected publication failure"):
+                    exporter.export(module, (FakeTensor(),), root, name="demo")
+
+            self.assertTrue(module.training)
+            for filename, contents in previous.items():
+                self.assertEqual((root / filename).read_bytes(), contents)
+            self.assertEqual((root / "unrelated.txt").read_text(encoding="utf-8"), "keep me")
+
     def test_convert_invokes_ai30_with_library_mode(self):
         commands = []
 
@@ -120,6 +160,64 @@ class ExporterTests(unittest.TestCase):
             )
         self.assertEqual(commands[0][1:3], ["run", str(Path(temporary) / "writer.fd")])
         self.assertEqual(commands[0][6:], ["--lib", "--name", "Exported", "--weights-path", str(Path(temporary) / "public.safetensors")])
+
+    def test_convert_invokes_native_ai30_without_interpreter(self):
+        commands = []
+
+        def run(command, text, capture_output, check):
+            commands.append(command)
+            Path(command[2]).write_text("model Exported {}", encoding="utf-8")
+            Path(command[3]).write_bytes(b"weights")
+            return type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(exporter.subprocess, "run", side_effect=run):
+            root = Path(temporary)
+            converter = root / "onnx2fd.exe"
+            converter.write_bytes(b"native fixture")
+            exporter._convert(
+                "fid", None, root / "model.onnx", root / "model.fd",
+                root / "model.safetensors", "Exported", native_converter=converter,
+            )
+        self.assertEqual(commands[0][0], str(converter))
+        self.assertNotIn("run", commands[0])
+        self.assertEqual(commands[0][4:], ["--lib", "--name", "Exported"])
+
+    def test_native_export_does_not_require_source_writer(self):
+        fake = FakeTorch()
+        module = FakeModule()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            converter = root / "onnx2fd.exe"
+            converter.write_bytes(b"native fixture")
+
+            def convert(fid, writer, onnx, source, weights, name, weights_reference=None, native_converter=None):
+                self.assertIsNone(writer)
+                self.assertEqual(native_converter, converter)
+                source.write_text("model Demo {}\n", encoding="utf-8")
+                weights.write_bytes(b"weights")
+
+            with mock.patch.dict(sys.modules, {"torch": fake}), \
+                    mock.patch.object(exporter, "_find_executable", return_value="fid"), \
+                    mock.patch.object(exporter, "_find_native_converter", return_value=converter), \
+                    mock.patch.object(exporter, "_find_writer", side_effect=AssertionError("source writer requested")), \
+                    mock.patch.object(exporter, "_convert", side_effect=convert):
+                result = exporter.export(module, FakeTensor(), root / "out", converter=converter)
+            config = json.loads(result.config.read_text(encoding="utf-8"))
+            self.assertEqual(config["conversion"], "native onnx2fd")
+            self.assertTrue(module.training)
+
+    def test_native_converter_discovery_is_explicit_or_beside_fid(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fid = root / "fid.exe"
+            native = root / "onnx2fd.exe"
+            fid.write_bytes(b"fid")
+            native.write_bytes(b"native")
+            self.assertEqual(exporter._find_native_converter(None, str(fid)), native.resolve())
+            with mock.patch.dict(os.environ, {"FIDES_ONNX2FD_NATIVE": str(native)}):
+                self.assertEqual(exporter._find_native_converter(None, str(root / "missing-fid")), native.resolve())
+            with self.assertRaisesRegex(exporter.ExportError, "native AI30 converter not found"):
+                exporter._find_native_converter(root / "missing", str(fid))
 
     def test_convert_names_tool_error(self):
         result = type("Result", (), {"returncode": 3, "stdout": "", "stderr": "refused: Custom"})()
