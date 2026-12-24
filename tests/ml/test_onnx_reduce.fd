@@ -1,0 +1,127 @@
+// Regression: ONNX ReduceMean/ReduceMax must honor every requested axis.
+use core;
+use vec;
+use onnx_run;
+use onnx_gen;
+
+var checks: i64 = 0;
+
+fn ok(condition: bool, name: str) {
+    checks = checks + 1;
+    if !condition {
+        panic("onnx_reduce: " + name);
+    }
+}
+
+fn input() -> RTen {
+    var x: RTen = RTen { shape: Vec::new(), data: Vec::new() };
+    x.shape.push(2); x.shape.push(3); x.shape.push(4);
+    var i: i64 = 0;
+    while i < 24 {
+        x.data.push(i as f64);
+        i = i + 1;
+    }
+    return x;
+}
+
+fn reduce(x: &RTen, op: str, axes: str, keepdims: i64, noop: i64, axes_input: bool) -> RTen {
+    var spec: str = "1";
+    if axes_input {
+        spec = "11";
+    }
+    var n: OnnxNode = og_node(op, "reduce_test", spec, 1);
+    og_ai(&mut n, "keepdims", keepdims);
+    og_ai(&mut n, "noop_with_empty_axes", noop);
+    var args: Vec<RTen> = Vec::new();
+    og_push(&mut args, x);
+    if axes_input {
+        val av: Vec<i64> = og_parse_ints(axes);
+        var at: RTen = RTen { shape: Vec::new(), data: Vec::new() };
+        at.shape.push(av.len());
+        var i: i64 = 0;
+        while i < av.len() {
+            at.data.push(av.get(i) as f64);
+            i = i + 1;
+        }
+        og_push(&mut args, &at);
+    } else {
+        og_aints(&mut n, "axes", axes);
+    }
+    return og_apply(n, &args).get(0);
+}
+
+fn shape(t: &RTen, expected: Vec<i64>, name: str) {
+    ok(t.shape.len() == expected.len(), name + "/rank");
+    if t.shape.len() == expected.len() {
+        var i: i64 = 0;
+        while i < expected.len() {
+            ok(t.shape.get(i) == expected.get(i), name + "/shape");
+            i = i + 1;
+        }
+    }
+}
+
+fn values(t: &RTen, expected: Vec<f64>, name: str) {
+    ok(t.data.len() == expected.len(), name + "/length");
+    if t.data.len() == expected.len() {
+        var i: i64 = 0;
+        while i < expected.len() {
+            val d: f64 = t.data.get(i) - expected.get(i);
+            ok(d < 0.000000000001 && d > 0.0 - 0.000000000001, name + "/value");
+            i = i + 1;
+        }
+    }
+}
+
+fn f1(a: f64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new(); out.push(a); return out;
+}
+
+fn f2(a: f64, b: f64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new(); out.push(a); out.push(b); return out;
+}
+
+fn f3(a: f64, b: f64, c: f64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new(); out.push(a); out.push(b); out.push(c); return out;
+}
+
+fn f8(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, g: f64, h: f64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    out.push(a); out.push(b); out.push(c); out.push(d);
+    out.push(e); out.push(f); out.push(g); out.push(h);
+    return out;
+}
+
+fn main() -> i64 {
+    val x: RTen = input();
+    var y: RTen = reduce(&x, "ReduceMean", "1 2", 1, 0, false);
+    shape(&y, og_parse_ints("2 1 1"), "mean_hw_keep");
+    values(&y, f2(5.5, 17.5), "mean_hw_keep");
+
+    y = reduce(&x, "ReduceMean", "-2 -1", 0, 0, true);
+    shape(&y, og_parse_ints("2"), "mean_negative_no_keep");
+    values(&y, f2(5.5, 17.5), "mean_negative_no_keep");
+
+    y = reduce(&x, "ReduceMean", "1", 1, 0, false);
+    shape(&y, og_parse_ints("2 1 4"), "mean_one_axis");
+    values(&y, f8(4.0, 5.0, 6.0, 7.0, 16.0, 17.0, 18.0, 19.0), "mean_one_axis");
+
+    y = reduce(&x, "ReduceMean", "", 1, 0, false);
+    shape(&y, og_parse_ints("1 1 1"), "mean_all_keep");
+    values(&y, f1(11.5), "mean_all_keep");
+
+    y = reduce(&x, "ReduceMean", "", 0, 0, true);
+    shape(&y, Vec::new(), "mean_all_no_keep");
+    values(&y, f1(11.5), "mean_all_no_keep");
+
+    y = reduce(&x, "ReduceMean", "", 1, 1, true);
+    shape(&y, og_parse_ints("2 3 4"), "mean_empty_noop");
+    values(&y, x.data, "mean_empty_noop");
+
+    y = reduce(&x, "ReduceMax", "0 2", 0, 0, false);
+    shape(&y, og_parse_ints("3"), "max_two_axes");
+    values(&y, f3(15.0, 19.0, 23.0), "max_two_axes");
+
+    println("PASS onnx_reduce " + int_to_str(checks) + " checks");
+    return 0;
+}
