@@ -54,6 +54,7 @@ const RU_LT: i64 = 12;
 const RU_LE: i64 = 13;
 const RU_GT: i64 = 14;
 const RU_GE: i64 = 15;
+const RU_MOD: i64 = 16;
 // Shapes
 const RS_RIGHT: i64 = 0;  // x op c
 const RS_LEFT: i64 = 1;  // c op x
@@ -76,6 +77,7 @@ const RP_SAME_TY: i64 = 2;  // both operands the same type
 const RP_SHIFT_LT_64: i64 = 4;  // a shift's amount < the width (64)
 const RP_DIV_NONZERO: i64 = 8;  // the divisor is not zero
 const RP_BITNOT_WORD: i64 = 16;  // -1 complements the whole stored word
+const RP_UNSIGNED: i64 = 32;  // both operands unsigned (comparison identities)
 
 /// Whether rule `r` fires on operand type `ty` with its constant `c`:
 /// every declared precondition must hold. The caller has already matched
@@ -109,6 +111,11 @@ pub fn ru_precond_ok(r: RuRule, ty: IrType, other_ty: IrType) -> bool {
         if !ir_type_eq(ty, IrType::I8) && !ir_type_eq(ty, IrType::I16)
                 && !ir_type_eq(ty, IrType::I32) && !ir_type_eq(ty, IrType::I64)
                 && !ir_type_eq(ty, IrType::U64) {
+            return false;
+        }
+    }
+    if (r.precond & RP_UNSIGNED) != 0 {
+        if !ru_is_unsigned(ty) || !ru_is_unsigned(other_ty) {
             return false;
         }
     }
@@ -168,6 +175,29 @@ pub fn ru_rules() -> Vec<RuRule> {
         RP_INT | RP_SAME_TY | RP_BITNOT_WORD));
     v.push(ru("-1 ^ x = ~x", RU_XOR, RS_LEFT, 0 - 1, RR_BITNOT, 0,
         RP_INT | RP_SAME_TY | RP_BITNOT_WORD));
+    // Whole-word all-ones identities. AND with the full stored word is an
+    // identity for every integer. OR produces -1 only for signed and 64-bit
+    // types: narrow unsigned all-ones masks are positive, so those keep the
+    // same RP_BITNOT_WORD non-firing guard as XOR -1 above.
+    v.push(ru("-1 & x = x", RU_AND, RS_LEFT, 0 - 1, RR_OTHER, 0, RP_INT | RP_SAME_TY));
+    v.push(ru("x | -1 = -1", RU_OR, RS_RIGHT, 0 - 1, RR_CONST, 0 - 1,
+        RP_INT | RP_SAME_TY | RP_BITNOT_WORD));
+    v.push(ru("-1 | x = -1", RU_OR, RS_LEFT, 0 - 1, RR_CONST, 0 - 1,
+        RP_INT | RP_SAME_TY | RP_BITNOT_WORD));
+    // Checked and wrapping signed/unsigned remainder by one are both zero;
+    // unlike x % x, the divisor cannot be zero and no panic is removed.
+    v.push(ru("x % 1 = 0", RU_MOD, RS_RIGHT, 1, RR_CONST, 0, RP_INT | RP_SAME_TY | RP_DIV_NONZERO));
+    // Unsigned zero comparisons. The proof generator uses bvult/bvule/bvugt/
+    // bvuge for these, not the signed predicates: a high-bit unsigned value
+    // is positive here but negative in the signed interpretation.
+    v.push(ru("unsigned x < 0 = false", RU_LT, RS_RIGHT, 0, RR_FALSE, 0,
+        RP_INT | RP_SAME_TY | RP_UNSIGNED));
+    v.push(ru("unsigned x >= 0 = true", RU_GE, RS_RIGHT, 0, RR_TRUE, 0,
+        RP_INT | RP_SAME_TY | RP_UNSIGNED));
+    v.push(ru("unsigned 0 > x = false", RU_GT, RS_LEFT, 0, RR_FALSE, 0,
+        RP_INT | RP_SAME_TY | RP_UNSIGNED));
+    v.push(ru("unsigned 0 <= x = true", RU_LE, RS_LEFT, 0, RR_TRUE, 0,
+        RP_INT | RP_SAME_TY | RP_UNSIGNED));
     ru_mutate_rules(&mut v);
     return v;
 }
@@ -279,6 +309,9 @@ fn ru_op(op: BinOp) -> i64 {
         BinOp::Div => {
             return RU_DIV;
         }
+        BinOp::Mod => {
+            return RU_MOD;
+        }
         BinOp::BitAnd => {
             return RU_AND;
         }
@@ -322,6 +355,11 @@ fn ru_is_int(t: IrType) -> bool {
     return ir_type_eq(t, IrType::I64) || ir_type_eq(t, IrType::U64) || ir_type_eq(t, IrType::I32)
         || ir_type_eq(t, IrType::U32) || ir_type_eq(t, IrType::I16) || ir_type_eq(t, IrType::U16)
         || ir_type_eq(t, IrType::I8) || ir_type_eq(t, IrType::U8);
+}
+
+fn ru_is_unsigned(t: IrType) -> bool {
+    return ir_type_eq(t, IrType::U64) || ir_type_eq(t, IrType::U32) || ir_type_eq(t, IrType::U16)
+        || ir_type_eq(t, IrType::U8);
 }
 
 fn ru_is_scalar(t: IrType) -> bool {
@@ -966,7 +1004,7 @@ pub fn rules_run(module: &mut IrModule) -> Vec<i64> {
 
 // --- `fid test-rules` ---------------------------------------------------
 
-fn ru_eval(op: i64, x: i64, y: i64) -> i64 {
+fn ru_eval(op: i64, x: i64, y: i64, unsigned: bool) -> i64 {
     if op == RU_ADD {
         return x + y;
     }
@@ -978,6 +1016,9 @@ fn ru_eval(op: i64, x: i64, y: i64) -> i64 {
     }
     if op == RU_DIV {
         return x / y;
+    }
+    if op == RU_MOD {
+        return x % y;
     }
     if op == RU_AND {
         return x & y;
@@ -1007,25 +1048,49 @@ fn ru_eval(op: i64, x: i64, y: i64) -> i64 {
         return 0;
     }
     if op == RU_LT {
-        if x < y {
+        if unsigned {
+            val ux: u64 = x as u64;
+            val uy: u64 = y as u64;
+            if ux < uy {
+                return 1;
+            }
+        } else if x < y {
             return 1;
         }
         return 0;
     }
     if op == RU_LE {
-        if x <= y {
+        if unsigned {
+            val ux: u64 = x as u64;
+            val uy: u64 = y as u64;
+            if ux <= uy {
+                return 1;
+            }
+        } else if x <= y {
             return 1;
         }
         return 0;
     }
     if op == RU_GT {
-        if x > y {
+        if unsigned {
+            val ux: u64 = x as u64;
+            val uy: u64 = y as u64;
+            if ux > uy {
+                return 1;
+            }
+        } else if x > y {
             return 1;
         }
         return 0;
     }
     if op == RU_GE {
-        if x >= y {
+        if unsigned {
+            val ux: u64 = x as u64;
+            val uy: u64 = y as u64;
+            if ux >= uy {
+                return 1;
+            }
+        } else if x >= y {
             return 1;
         }
         return 0;
@@ -1066,11 +1131,11 @@ pub fn rules_selftest() -> i64 {
             var x: i64 = xs.get(xi);
             var lhs: i64 = 0;
             if r.shape == RS_RIGHT {
-                lhs = ru_eval(r.op, x, r.c);
+                lhs = ru_eval(r.op, x, r.c, (r.precond & RP_UNSIGNED) != 0);
             } else if r.shape == RS_LEFT {
-                lhs = ru_eval(r.op, r.c, x);
+                lhs = ru_eval(r.op, r.c, x, (r.precond & RP_UNSIGNED) != 0);
             } else {
-                lhs = ru_eval(r.op, x, x);
+                lhs = ru_eval(r.op, x, x, (r.precond & RP_UNSIGNED) != 0);
             }
             var rhs: i64 = x;
             if r.res == RR_CONST {
@@ -1120,7 +1185,7 @@ pub fn rules_selftest() -> i64 {
 // --- SMT proof obligations (own-backend roadmap ME17) -------------------
 
 /// The operation as an SMT-LIB bit-vector term.
-fn ru_smt_term(op: i64, a: str, b: str) -> str {
+fn ru_smt_term(op: i64, a: str, b: str, unsigned: bool) -> str {
     if op == RU_ADD {
         return "(bvadd " + a + " " + b + ")";
     }
@@ -1132,6 +1197,9 @@ fn ru_smt_term(op: i64, a: str, b: str) -> str {
     }
     if op == RU_DIV {
         return "(bvsdiv " + a + " " + b + ")";
+    }
+    if op == RU_MOD {
+        return "(bvsrem " + a + " " + b + ")";
     }
     if op == RU_AND {
         return "(bvand " + a + " " + b + ")";
@@ -1155,13 +1223,25 @@ fn ru_smt_term(op: i64, a: str, b: str) -> str {
         return "(not (= " + a + " " + b + "))";
     }
     if op == RU_LT {
+        if unsigned {
+            return "(bvult " + a + " " + b + ")";
+        }
         return "(bvslt " + a + " " + b + ")";
     }
     if op == RU_LE {
+        if unsigned {
+            return "(bvule " + a + " " + b + ")";
+        }
         return "(bvsle " + a + " " + b + ")";
     }
     if op == RU_GT {
+        if unsigned {
+            return "(bvugt " + a + " " + b + ")";
+        }
         return "(bvsgt " + a + " " + b + ")";
+    }
+    if unsigned {
+        return "(bvuge " + a + " " + b + ")";
     }
     return "(bvsge " + a + " " + b + ")";
 }
@@ -1194,11 +1274,11 @@ pub fn rules_smt(dir: str) -> i64 {
             var c: str = ru_smt_const(r.c, w);
             var lhs: str = "";
             if r.shape == RS_RIGHT {
-                lhs = ru_smt_term(r.op, "x", c);
+                lhs = ru_smt_term(r.op, "x", c, (r.precond & RP_UNSIGNED) != 0);
             } else if r.shape == RS_LEFT {
-                lhs = ru_smt_term(r.op, c, "x");
+                lhs = ru_smt_term(r.op, c, "x", (r.precond & RP_UNSIGNED) != 0);
             } else {
-                lhs = ru_smt_term(r.op, "x", "x");
+                lhs = ru_smt_term(r.op, "x", "x", (r.precond & RP_UNSIGNED) != 0);
             }
             var rhs: str = "x";
             if r.res == RR_CONST {

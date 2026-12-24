@@ -267,12 +267,19 @@ without a documented reason is also not done.
       passes are fixed or explicitly disabled on that path; the audit is in
       docs and enforced by the pass manager.
 
-- [ ] OM23. Checked-arithmetic semantics survive optimization (M).
+- [~] OM23. Checked-arithmetic semantics survive optimization (M).
       Today: known narrow-overflow and NaN hazards exist in parts of the
       mid-end; C flags also forbid some useful type-based assumptions.
       Done when: targeted signed/unsigned/narrow/wrapping/division/NaN tests
       produce identical results before and after optimization, with no lost
       panic or changed IEEE behavior.
+      Dec 24: the focused rule batch under OM217 adds only identities that
+      cannot remove a checked panic: all-ones AND/OR, remainder by one and
+      unsigned zero comparisons. Directed interpreter tests cover signed
+      minima, u64's maximum and high-bit unsigned comparisons;
+      rules_narrow_exhaustive.fd checks every i8/u8/i16/u16 value. Left: the
+      full before/after C differential, wrapping/division corpus and NaN
+      behavior; this batch is not evidence for those.
 
 - [ ] OM24. C-path inlining is safe and profitable (M).
       Today: the C compiler sees many small Fides helper calls but lacks
@@ -1106,13 +1113,24 @@ Proposal 0004 and the in-progress owned-call work are central to Fides. These go
 
 Generated C still uses generic word representations in many places because the runtime layout is word-oriented. These goals make C types precise where the representation contract permits, without confusing logical type with storage type.
 
-- [ ] OM170. Narrow integer arithmetic is exact and economical (M).
+- [~] OM170. Narrow integer arithmetic is exact and economical (M).
       Today: narrow values often widen to `int64_t`, operate, cast back and rely on canonicalization.
       Done when: widen/operate/truncate chains are simplified only under a proven sign, width and overflow rule; exhaustive narrow-integer differential tests pass.
+      Dec 24: the OM217 batch adds all-ones AND/OR and remainder-by-one rules;
+      tests/midend/rules_narrow_exhaustive.fd checks them on every value of
+      i8/u8/i16/u16, and rules_word_identities.fd includes the signed minima
+      and u64 maximum. The widen/operate/truncate chains themselves are not
+      changed, and modified-source C/native differential runs remain left.
 
-- [ ] OM172. Signed and unsigned comparisons are simplified correctly (M).
+- [~] OM172. Signed and unsigned comparisons are simplified correctly (M).
       Today: comparison emission includes casts and helper selection that can obscure already-correct operand types.
       Done when: redundant same-type casts vanish, signedness conversion chains are algebraically simplified where proven, and boundary-value tests cover every integer pair.
+      Dec 24: stable rule indexes 33-36 rewrite unsigned x < 0 and 0 > x to
+      false, and unsigned x >= 0 and 0 <= x to true. RP_UNSIGNED excludes
+      signed operands; the SMT generator uses bvult/bvuge/bvugt/bvule.
+      rules_unsigned_comparisons.fd covers high-bit u8/u16/u32/u64 values and
+      rules_narrow_exhaustive.fd every u8/u16 value. Left: same-type cast and
+      signedness conversion chains, every integer pair and backend runs.
 
 - [ ] OM173. Dead environment parameters are eliminated (L).
       Today: nearly every generated Fides function has a leading environment parameter for ABI uniformity.
@@ -1391,7 +1409,7 @@ Fides' differentiators are effects, capabilities, regions, constant-time/secret 
       Today: equality saturation/rewrite machinery exists but requires careful ordering, cost and blow-up control.
       Done when: eclass extraction has a written cost model, node/fuel limits, deterministic output and proof that exported expressions obey panic/effect ordering.
 
-- [ ] OM217. Solver-proven rewrite coverage expands beyond arithmetic (M).
+- [~] OM217. Solver-proven rewrite coverage expands beyond arithmetic (M).
       Today: solver validation focuses on selected arithmetic/bit rules.
       Dec 24, XOR-complement batch: `compiler/rules.fd` appends
       `x ^ -1 = ~x` and `-1 ^ x = ~x` at stable rule indexes 27/28 for
@@ -1406,6 +1424,23 @@ Fides' differentiators are effects, capabilities, regions, constant-time/secret 
       expected semantics. Source `opt` produced no IR (the verified attempt
       timed out and the retry exited 127), so firing assertions and modified
       source-backend validation remain unrun. No performance claim.
+      Dec 24, all-ones/remainder/unsigned-comparison batch: stable indexes
+      29-36 add `-1 & x = x`, both `x | -1 = -1` operand orders, `x % 1 = 0`
+      and the four unsigned zero comparisons. The OR forms retain the narrow
+      unsigned non-firing guard; the comparisons have an explicit RP_UNSIGNED
+      precondition and unsigned SMT predicates. Modified-source `test-rules
+      --smt` printed 37 rules, 0 failed and wrote 148 rule obligations. z3
+      5.3.3 proved all 148 and all 13 generated e-graph obligations unsat
+      (161/161). The interpreted wrapper stalled after generation and was
+      stopped, so this is not a clean full-gate exit. Directed output matched
+      exactly (28, 16 and 39 lines); the exhaustive narrow test passed every
+      i8/u8/i16/u16 value. A combined modified-source mutation run of rule29
+      through rule36 failed exactly those eight mutants and no earlier rule
+      (exit 8: 37 rules, 8 failed). The focused modified-source Windows x64
+      `opt` statistics run timed out after 1,200 seconds with empty IR and log
+      files, so all-rule firing in that pipeline is not established; native/C
+      backend execution remains unrun. Integer conversions and memory-offset
+      arithmetic remain uncovered, and no performance claim is made.
       Done when: integer conversions, comparisons, memory-offset arithmetic and selected ownership-neutral rewrite rules have machine-checked proofs or documented counterexamples.
 
 - [ ] OM218. Speculative optimization uses guards deliberately (L).
