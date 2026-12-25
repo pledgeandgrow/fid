@@ -1,0 +1,57 @@
+// Regression: CFG targets are block IDs, not positions in IrFunction.blocks.
+// The optimized IR may have sparse IDs and a reordered block vector. The
+// interpreter must still execute 0 -> 2 -> 1 and return 42, not index bb2 as
+// vector position 2 or reject a valid target as out of range.
+
+use core;
+use compiler::ir;
+use compiler::interp;
+
+fn main() -> i64 {
+    var f: IrFunction = IrFunction_new("main", IrType::I64);
+    f.blocks = Vec::new();
+    f.blocks.push(BasicBlock_new(0));
+    f.blocks.push(BasicBlock_new(2));
+    f.blocks.push(BasicBlock_new(1));
+    f.entry = 0;
+    f.next_block = 3;
+
+    f.current_block_idx = 0;
+    IrFunction_emit(&mut f, Inst::Jump(2));
+
+    f.current_block_idx = 1;
+    var forty: i64 = IrFunction_emit(&mut f, Inst::ConstInt(40, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Jump(1));
+
+    f.current_block_idx = 2;
+    var two: i64 = IrFunction_emit(&mut f, Inst::ConstInt(2, IrType::I64));
+    var answer: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Add, forty, two, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(answer)));
+
+    var module: IrModule = IrModule_new();
+    module.functions.push(IrFunctionEntry_new("main", f));
+    var ip: Interpreter = Interpreter_new(module);
+    match Interpreter_run(&mut ip) {
+        RunResult::Return(value) => {
+            match value {
+                Value::Int(code) => {
+                    if code == 42 {
+                        println("interpreter sparse and reordered blocks: PASS");
+                        return 0;
+                    }
+                    println("FAIL sparse blocks returned " + int_to_str(code));
+                }
+                _ => {
+                    println("FAIL sparse blocks returned a non-integer");
+                }
+            }
+        }
+        RunResult::Panic(message) => {
+            println("FAIL sparse blocks panicked: " + message);
+        }
+        _ => {
+            println("FAIL sparse blocks did not finish");
+        }
+    }
+    return 1;
+}

@@ -7,7 +7,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 
 | Component | Files | Lines |
 |-----------|-------|-------|
-| Self-hosted compiler (`compiler/*.fd`) | 93 | 439,171 |
+| Self-hosted compiler (`compiler/*.fd`) | 93 | 439,284 |
 | Rust bootstrap compiler (`src/*.rs`, frozen) | 57 | 116,580 |
 | Standard library (`stdlib/*.fd`, top level) | 483 | 363,095 |
 | Native PE runtime (`stdlib/pe_runtime/*.fd`) | 4 | 14,615 |
@@ -16,8 +16,8 @@ it changes only when the counted files change. Live GitHub release and workflow 
 
 | Test/document area | Count |
 |--------------------|-------|
-| All `.fd` files under `tests/` | 5689 |
-| Bootstrap tests (`tests/bootstrap/*.fd`) | 2706 |
+| All `.fd` files under `tests/` | 5691 |
+| Bootstrap tests (`tests/bootstrap/*.fd`) | 2708 |
 | Self-host tests (`tests/selfhost/*.fd`) | 49 |
 | Conformance programs (`tests/conformance/**/*.fd`) | 1955 |
 | Conformance helper modules (`tests/conformance/_modules/*.fd`) | 6 |
@@ -27,7 +27,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 | Project tests (`tests/projects/**/*.fd`) | 52 |
 | Verification tests (`tests/verify/**/*.fd`) | 60 |
 | Tooling `.fd` files (`tests/tooling/*.fd`) | 114 |
-| Tooling scripts (`tests/tooling/*.sh` + `*.py`) | 313 |
+| Tooling scripts (`tests/tooling/*.sh` + `*.py`) | 314 |
 | Examples (`examples/*.fd`) | 16 |
 | CI workflows (`.github/workflows/*.yml` + `.yaml`) | 17 |
 | Installer directory entries (`installer/*`) | 5 |

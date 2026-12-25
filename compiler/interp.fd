@@ -3250,8 +3250,16 @@ pub fn Interpreter_run_function(self: &mut Interpreter, func: IrFunction, args: 
         interp_err_str("[trace] " + interp_trace_indent(self.call_stack.len()) + func.name + "(" + targs + ")\n");
     }
 
-    // Execute basic blocks
+    // Execute basic blocks. Block terminators name block IDs, which usually
+    // equal positions. Keep that path direct and build an ID map lazily only
+    // when an entry or taken edge proves that the layout is sparse/reordered.
+    var block_at: Vec<i64> = Vec::new();
     var current_block: i64 = func.entry;
+    if current_block < 0 || current_block >= func.blocks.len()
+            || func.blocks.get(current_block).id != current_block {
+        block_at = interp_block_map(&func);
+        current_block = interp_sparse_block_at(&block_at, current_block);
+    }
     var result: RunResult = RunResult::Return(Value::Void);
 
     while true {
@@ -3376,8 +3384,17 @@ pub fn Interpreter_run_function(self: &mut Interpreter, func: IrFunction, args: 
                         }
                         ExecOutcome::Jump(target) => {
                             // On to the target block (`done` is for leaving
-                            // the function: return or panic)
+                            // the function: return or panic). CFG targets are
+                            // block IDs. Check the direct position first and
+                            // materialize the sparse map only on a mismatch.
                             next_block = target;
+                            if block_at.len() > 0 {
+                                next_block = interp_sparse_block_at(&block_at, target);
+                            } else if target < 0 || target >= func.blocks.len()
+                                    || func.blocks.get(target).id != target {
+                                block_at = interp_block_map(&func);
+                                next_block = interp_sparse_block_at(&block_at, target);
+                            }
                             break;
                         }
                         ExecOutcome::Return(rv) => {
@@ -3640,6 +3657,41 @@ pub fn get_value(values: Vec<Value>, id: i64) -> Value {
         return values.get(id);
     }
     return Value::Void;
+}
+
+// Optimizer passes may leave holes in block IDs or reorder the block vector.
+// Jump/Branch/Switch targets are IDs, not vector positions. Build this map on
+// demand; ordinary contiguous functions allocate nothing and scan nothing.
+fn interp_block_map(f: &IrFunction) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var max_block: i64 = f.next_block;
+    var b: i64 = 0;
+    while b < f.blocks.len() {
+        var id: i64 = f.blocks.get(b).id;
+        if id >= max_block {
+            max_block = id + 1;
+        }
+        b = b + 1;
+    }
+    while out.len() < max_block {
+        out.push(-1);
+    }
+    b = 0;
+    while b < f.blocks.len() {
+        var id: i64 = f.blocks.get(b).id;
+        if id >= 0 {
+            out.set(id, b);
+        }
+        b = b + 1;
+    }
+    return out;
+}
+
+fn interp_sparse_block_at(block_at: &Vec<i64>, id: i64) -> i64 {
+    if id >= 0 && id < block_at.len() {
+        return block_at.get(id);
+    }
+    return -1;
 }
 
 // ===========================================================================
