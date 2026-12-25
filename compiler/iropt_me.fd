@@ -4836,6 +4836,39 @@ pub fn ime_set_call_facts(pure_calls: i64, nowrite_calls: i64) {
     g_ime_nowrite_calls = nowrite_calls;
 }
 
+// OP9 / WP7: vecdata runs after envtrim, so its two core callees can have
+// either convention. A string naming vec_code or vec_ld pins the uniform
+// __env-first signature; otherwise envtrim drops the unused first parameter.
+// The per-function pass cannot inspect the module, so record the signatures
+// here before it starts. iropt.fd also puts these bits in its function-cache
+// salt: a call lowered for one convention is not reusable with the other.
+var g_ime_vec_code_env: bool = false;
+var g_ime_vec_ld_env: bool = false;
+
+pub fn ime_note_vec_helper_env(module: &IrModule) {
+    g_ime_vec_code_env = false;
+    g_ime_vec_ld_env = false;
+    var pos: i64 = IrModule_fn_pos(module, "vec_code");
+    if pos >= 0 {
+        g_ime_vec_code_env = module.functions.get(pos).func.params.len() == 2;
+    }
+    pos = IrModule_fn_pos(module, "vec_ld");
+    if pos >= 0 {
+        g_ime_vec_ld_env = module.functions.get(pos).func.params.len() == 4;
+    }
+}
+
+pub fn ime_vec_helper_env_bits() -> i64 {
+    var bits: i64 = 0;
+    if g_ime_vec_code_env {
+        bits = bits + 1;
+    }
+    if g_ime_vec_ld_env {
+        bits = bits + 2;
+    }
+    return bits;
+}
+
 /// OP25: is `name` in the set `set` (a HashMap handle, 0: empty)?
 fn ime_call_in(set: i64, name: str) -> bool {
     if set == 0 {
@@ -6213,6 +6246,7 @@ fn ime_vec_data_loop(f: &mut IrFunction, cfg: &IroCfg, lt: &IroLoops, hs: &Vec<i
     var hval: Vec<i64> = Vec::new();
     var datas: Vec<i64> = Vec::new();
     var codes: Vec<i64> = Vec::new();
+    var envs: Vec<i64> = Vec::new();
     var padd: Vec<i64> = Vec::new();
     var n: i64 = 0;
     var ai: i64 = 0;
@@ -6263,15 +6297,21 @@ fn ime_vec_data_loop(f: &mut IrFunction, cfg: &IroCfg, lt: &IroLoops, hs: &Vec<i
         if ok {
             var d: i64 = 0 - 1;
             var code: i64 = 0 - 1;
+            var henv: i64 = 0 - 1;
             var hk: i64 = 0;
             while hk < datas.len() {
                 if (vslot >= 0 && hslot.get(hk) == vslot) || (vslot < 0 && hslot.get(hk) < 0 && hval.get(hk) == vh) {
                     d = datas.get(hk);
                     code = codes.get(hk);
+                    henv = envs.get(hk);
                 }
                 hk = hk + 1;
             }
             if d < 0 {
+                if g_ime_vec_code_env || g_ime_vec_ld_env {
+                    henv = ime_detached(f, Inst::ConstInt(0, IrType::I64));
+                    padd.push(henv);
+                }
                 var hv: i64 = vh;
                 if vslot >= 0 {
                     hv = ime_detached(f, Inst::Load(vslot, vty));
@@ -6282,6 +6322,9 @@ fn ime_vec_data_loop(f: &mut IrFunction, cfg: &IroCfg, lt: &IroLoops, hs: &Vec<i
                 d = ime_detached(f, Inst::Load(hp, IrType::I64));
                 padd.push(d);
                 var code_args: Vec<i64> = Vec::new();
+                if g_ime_vec_code_env {
+                    code_args.push(henv);
+                }
                 code_args.push(hv);
                 code = ime_detached(f, Inst::Call("vec_code", code_args, IrType::I64, EffectSet_new()));
                 padd.push(code);
@@ -6289,11 +6332,15 @@ fn ime_vec_data_loop(f: &mut IrFunction, cfg: &IroCfg, lt: &IroLoops, hs: &Vec<i
                 hval.push(vh);
                 datas.push(d);
                 codes.push(code);
+                envs.push(henv);
             }
             // Keep Vec_get's compact-element semantics. vec_ld selects the
             // width and signedness from the code hoisted with the buffer;
             // code 0 is the former direct word load.
             var load_args: Vec<i64> = Vec::new();
+            if g_ime_vec_ld_env {
+                load_args.push(henv);
+            }
             load_args.push(d);
             load_args.push(ix);
             load_args.push(code);
