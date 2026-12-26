@@ -50,6 +50,7 @@ case "$1" in
       prev="$a"
     done
     [ -n "$out" ] && [ -n "$src" ] || exit 1
+    if [ -n "${FAKE_EMIT_ARGS:-}" ]; then printf '%s\n' "$@" > "$FAKE_EMIT_ARGS"; fi
     if [ "$src" = compiler/main.fd ]; then
       # the next stage: this compiler, marked as one that was built
       if grep -q '^FAKE_BUILT=1$' "$0"; then
@@ -94,6 +95,26 @@ expect drift 2
 expect broken 1
 expect norun 1
 expect badhello 1
+# XT11: the same verdict machinery selects the host Mach-O target. The
+# stand-in runs on this host; it records the flags instead of executing a Mac
+# image, so this is routing evidence, not a macOS self-host run.
+mac_root="$OUT"
+fake fixed "$mac_root/fake-macos"
+FAKE_EMIT_ARGS="$mac_root/macos.args" OUT="$mac_root/run-macos" FID="$mac_root/fake-macos" BACKEND=macos \
+  bash scripts/native-fixpoint.sh > "$mac_root/macos.log" 2>&1
+got=$?
+case "$(uname -m)" in
+  x86_64|amd64) mac_target=x86_64-macos ;;
+  aarch64|arm64) mac_target=aarch64-macos ;;
+  *) mac_target=unsupported ;;
+esac
+if [ "$got" = 0 ] && grep -qx -- '--target' "$OUT/macos.args" && grep -qx "$mac_target" "$OUT/macos.args"; then
+  echo "ok    macos: routes to $mac_target"
+else
+  echo "WRONG macos: exit $got or wrong target ($OUT/macos.log)"
+  sed 's/^/      /' "$OUT/macos.log" | tail -n 6
+  bad=$((bad + 1))
+fi
 # STAGE4=1 says whether a drift settles; the drift is located (drift.txt)
 says() {  # says <mode> <text>: the last run of <mode> printed <text>
   if grep -qF "$2" "$OUT/$1.log"; then echo "ok    $1: says \"$2\""

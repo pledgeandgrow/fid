@@ -13,6 +13,8 @@
 #                  nat    `fid emit --nat` (the machine layer, Windows x64)
 #                  linux  `fid emit --target <arch>-linux` (the machine layer;
 #                         the default on Linux; stages run on this host)
+#                  macos  `fid emit --target <arch>-macos` (the machine layer;
+#                         the default on macOS; stages run on this host)
 #   OUT=<dir>    build/native-fixpoint
 #   FID_VERIFY=1 is passed through: the IR verifier and the allocation
 #                checker on both stage builds
@@ -24,7 +26,7 @@
 # The source is copied into $OUT/tree first and built there (AGENTS.md 26:
 # another session may be editing compiler/ or stdlib/ between the stages).
 # A compiler is a deep recursion: on Linux the stack limit is raised
-# (ulimit -s unlimited) for the stages.
+# (ulimit -s unlimited) for the stages; macOS uses its 64 MiB limit.
 #
 # Exit status: 0 at the fixpoint; 1 when a stage does not build or run;
 # 2 when stage 2 and stage 3 differ (the first differing offsets are shown).
@@ -36,9 +38,15 @@ if [ -z "$FID" ]; then
   if [ -x release/fid.exe ]; then FID=release/fid.exe; else FID=release/fid; fi
 fi
 case "$FID" in /*|?:*) ;; *) FID="$ROOT/$FID" ;; esac
-case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) HOST=windows ;; *) HOST=linux ;; esac
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) HOST=windows ;;
+  Darwin) HOST=macos ;;
+  *) HOST=linux ;;
+esac
 BACKEND="${BACKEND:-}"
-[ -n "$BACKEND" ] || { [ "$HOST" = windows ] && BACKEND=pe || BACKEND=linux; }
+if [ -z "$BACKEND" ]; then
+  case "$HOST" in windows) BACKEND=pe ;; macos) BACKEND=macos ;; *) BACKEND=linux ;; esac
+fi
 case "$BACKEND" in
   # fid takes the file first: the flags go after it (BACKEND=nat passed
   # `emit --nat compiler/main.fd` until Nov 27 and the stage read "--nat"
@@ -51,12 +59,19 @@ case "$BACKEND" in
       *) echo "native-fixpoint: no native Linux target for $(uname -m)"; exit 1 ;;
     esac
     EFLAGS=(--target "$T"); EXT="" ;;
-  *) echo "native-fixpoint: BACKEND must be pe, nat or linux"; exit 1 ;;
+  macos)
+    case "$(uname -m)" in
+      x86_64|amd64) T=x86_64-macos ;; aarch64|arm64) T=aarch64-macos ;;
+      *) echo "native-fixpoint: no native macOS target for $(uname -m)"; exit 1 ;;
+    esac
+    EFLAGS=(--target "$T"); EXT="" ;;
+  *) echo "native-fixpoint: BACKEND must be pe, nat, linux or macos"; exit 1 ;;
 esac
 OUT="${OUT:-build/native-fixpoint}"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 [ "$HOST" = linux ] && ulimit -s unlimited 2> /dev/null
+[ "$HOST" = macos ] && ulimit -s 65532 2> /dev/null
 
 rm -rf "$OUT/tree"
 mkdir -p "$OUT/tree"
