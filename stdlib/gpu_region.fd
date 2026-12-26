@@ -1,0 +1,98 @@
+// CPU-checkable lifecycle contract for future Fides device regions.
+//
+// AI94 model only: this is not the `region gpu` language implementation and
+// does not allocate host or device memory. It gives a backend launcher one
+// explicit accounting discipline: allocations belong to the innermost open
+// region, submitted work is waited before release, an escaped buffer refuses
+// normal close, and successful close leaves zero live bytes. Compiler escape
+// diagnostics and real Vulkan/CUDA handles remain separate work.
+module gpu_region;
+
+pub const GR_CPU: i64 = 0;
+pub const GR_VULKAN: i64 = 1;
+pub const GR_CUDA: i64 = 2;
+
+pub struct GpuRegion {
+    pub kind: i64,
+    pub budget: i64,
+    pub used: i64,
+    pub pending: i64,
+    pub waits: i64,
+    pub frees: i64,
+    pub closed: bool,
+    pub live: Vec<bool>,
+    pub sizes: Vec<i64>,
+    pub escaped: Vec<bool>,
+}
+
+pub fn gr_open(kind: i64, budget: i64) -> GpuRegion {
+    return GpuRegion {
+        kind: kind, budget: budget, used: 0, pending: 0, waits: 0,
+        frees: 0, closed: false, live: Vec::new(), sizes: Vec::new(),
+        escaped: Vec::new()
+    };
+}
+
+/// Reserve bytes in an open region; returns its buffer id, or -1 on a bad
+/// device kind, nonpositive size, exhausted budget or closed region.
+pub fn gr_alloc(r: &mut GpuRegion, bytes: i64) -> i64 {
+    if r.closed || bytes < 1 || r.budget < 0 { return -1; }
+    if r.kind != GR_CPU && r.kind != GR_VULKAN && r.kind != GR_CUDA { return -1; }
+    if r.used + bytes > r.budget { return -1; }
+    r.live.push(true);
+    r.sizes.push(bytes);
+    r.escaped.push(false);
+    r.used = r.used + bytes;
+    return r.live.len() - 1;
+}
+
+/// Record queued work that must complete before the region can release any
+/// allocation. The model does not execute that work.
+pub fn gr_submit(r: &mut GpuRegion) -> bool {
+    if r.closed { return false; }
+    r.pending = r.pending + 1;
+    return true;
+}
+
+pub fn gr_is_live(r: &GpuRegion, id: i64) -> bool {
+    if id < 0 || id >= r.live.len() || r.closed { return false; }
+    return r.live.get(id);
+}
+
+/// Mark a value as escaping. A real `region gpu` implementation must diagnose
+/// this at compile time; the model refuses close so it never silently frees an
+/// escaped allocation.
+pub fn gr_escape(r: &mut GpuRegion, id: i64) -> bool {
+    if !gr_is_live(r, id) { return false; }
+    r.escaped.set(id, true);
+    return true;
+}
+
+pub fn gr_has_escape(r: &GpuRegion) -> bool {
+    var i: i64 = 0;
+    while i < r.escaped.len() {
+        if r.escaped.get(i) { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// Innermost-region close: wait once if work is pending, then release every
+/// live allocation and return used bytes to zero. Returns false and preserves
+/// all state when an allocation escaped or the region was already closed.
+pub fn gr_close(r: &mut GpuRegion) -> bool {
+    if r.closed || gr_has_escape(r) { return false; }
+    if r.pending > 0 { r.waits = r.waits + 1; }
+    r.pending = 0;
+    var i: i64 = 0;
+    while i < r.live.len() {
+        if r.live.get(i) {
+            r.frees = r.frees + 1;
+            r.live.set(i, false);
+        }
+        i = i + 1;
+    }
+    r.used = 0;
+    r.closed = true;
+    return true;
+}

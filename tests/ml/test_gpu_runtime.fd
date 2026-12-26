@@ -1,0 +1,175 @@
+// AI88/AI90/AI94: host-side Vulkan compute ABI, CUDA launch validation and
+// device-region lifecycle accounting. No Vulkan/CUDA function is called and no
+// device allocation or dispatch occurs in this test.
+use ml_oracle;
+use vulkan;
+use cuda;
+use gpu_region;
+
+fn b01(v: bool) -> i64 {
+    if v { return 1; }
+    return 0;
+}
+
+fn layout_checks(r: &mut MlReport) {
+    mlo_check_int(r, "vk/size/shader", vk_layout("VkShaderModuleCreateInfo").size, 40);
+    mlo_check_int(r, "vk/size/pool_size", vk_layout("VkDescriptorPoolSize").size, 8);
+    mlo_check_int(r, "vk/size/pool", vk_layout("VkDescriptorPoolCreateInfo").size, 40);
+    mlo_check_int(r, "vk/size/set_alloc", vk_layout("VkDescriptorSetAllocateInfo").size, 40);
+    mlo_check_int(r, "vk/size/buffer_info", vk_layout("VkDescriptorBufferInfo").size, 24);
+    mlo_check_int(r, "vk/size/write", vk_layout("VkWriteDescriptorSet").size, 64);
+    mlo_check_int(r, "vk/size/pipeline_layout", vk_layout("VkPipelineLayoutCreateInfo").size, 48);
+    mlo_check_int(r, "vk/size/compute_pipeline", vk_layout("VkComputePipelineCreateInfo").size, 96);
+    mlo_check_int(r, "vk/offset/compute_stage", vk_offset(&vk_layout("VkComputePipelineCreateInfo"), "stage.sType"), 24);
+    mlo_check_int(r, "vk/offset/compute_module", vk_offset(&vk_layout("VkComputePipelineCreateInfo"), "stage.module"), 48);
+    mlo_check_int(r, "vk/offset/compute_layout", vk_offset(&vk_layout("VkComputePipelineCreateInfo"), "layout"), 72);
+    mlo_check_int(r, "vk/size/command_pool", vk_layout("VkCommandPoolCreateInfo").size, 24);
+    mlo_check_int(r, "vk/size/command_alloc", vk_layout("VkCommandBufferAllocateInfo").size, 32);
+    mlo_check_int(r, "vk/size/fence", vk_layout("VkFenceCreateInfo").size, 24);
+    mlo_check_int(r, "vk/size/buffer_barrier", vk_layout("VkBufferMemoryBarrier").size, 56);
+}
+
+fn blob_checks(r: &mut MlReport) {
+    var b: VkBlob = vk_blob_new();
+    var words: Vec<i64> = Vec::new();
+    words.push(0x07230203);
+    words.push(0x00010000);
+    words.push(0);
+    words.push(5);
+    val shader: i64 = vk_shader_module_create_info(&mut b, &words);
+    val ls: VkLayout = vk_layout("VkShaderModuleCreateInfo");
+    mlo_check_int(r, "vk/shader/type", vk_read(&b, shader, &ls, "sType"), VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
+    mlo_check_int(r, "vk/shader/code_size", vk_read(&b, shader, &ls, "codeSize"), 16);
+    val code: i64 = vk_read_ptr(&b, shader, &ls, "pCode");
+    mlo_check_int(r, "vk/shader/magic", vk_get(&b, code, 4), 0x07230203);
+    mlo_check_int(r, "vk/shader/word", vk_get(&b, code + 12, 4), 5);
+
+    var dsl: VkDslBuilder = vk_dsl_new();
+    vk_dsl_add(&mut dsl, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT);
+    vk_dsl_add(&mut dsl, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT);
+    vk_dsl_add(&mut dsl, 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT);
+    val sizes: Vec<i64> = vk_dsl_pool_sizes(&dsl, 1);
+    val pool: i64 = vk_descriptor_pool_create_info(&mut b, 1, &sizes);
+    val lp: VkLayout = vk_layout("VkDescriptorPoolCreateInfo");
+    mlo_check_int(r, "vk/pool/type", vk_read(&b, pool, &lp, "sType"), VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
+    mlo_check_int(r, "vk/pool/max_sets", vk_read(&b, pool, &lp, "maxSets"), 1);
+    mlo_check_int(r, "vk/pool/count", vk_read(&b, pool, &lp, "poolSizeCount"), 1);
+    val ps: i64 = vk_read_ptr(&b, pool, &lp, "pPoolSizes");
+    val lps: VkLayout = vk_layout("VkDescriptorPoolSize");
+    mlo_check_int(r, "vk/pool/storage_type", vk_read(&b, ps, &lps, "type"), VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+    mlo_check_int(r, "vk/pool/storage_count", vk_read(&b, ps, &lps, "descriptorCount"), 3);
+
+    var set_layouts: Vec<i64> = Vec::new();
+    set_layouts.push(0xabc);
+    val alloc: i64 = vk_descriptor_set_allocate_info(&mut b, 0xdef, &set_layouts);
+    val la: VkLayout = vk_layout("VkDescriptorSetAllocateInfo");
+    mlo_check_int(r, "vk/set/pool", vk_read(&b, alloc, &la, "descriptorPool"), 0xdef);
+    mlo_check_int(r, "vk/set/count", vk_read(&b, alloc, &la, "descriptorSetCount"), 1);
+    mlo_check_int(r, "vk/set/layout", vk_get(&b, vk_read_ptr(&b, alloc, &la, "pSetLayouts"), 8), 0xabc);
+
+    val write: i64 = vk_write_storage_buffer(&mut b, 0x1000, 2, 0x2000, 16, 68);
+    val lw: VkLayout = vk_layout("VkWriteDescriptorSet");
+    mlo_check_int(r, "vk/write/type", vk_read(&b, write, &lw, "sType"), VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+    mlo_check_int(r, "vk/write/set", vk_read(&b, write, &lw, "dstSet"), 0x1000);
+    mlo_check_int(r, "vk/write/binding", vk_read(&b, write, &lw, "dstBinding"), 2);
+    mlo_check_int(r, "vk/write/descriptor", vk_read(&b, write, &lw, "descriptorType"), VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+    val info: i64 = vk_read_ptr(&b, write, &lw, "pBufferInfo");
+    val li: VkLayout = vk_layout("VkDescriptorBufferInfo");
+    mlo_check_int(r, "vk/write/buffer", vk_read(&b, info, &li, "buffer"), 0x2000);
+    mlo_check_int(r, "vk/write/range", vk_read(&b, info, &li, "range"), 68);
+
+    val pl: i64 = vk_pipeline_layout_create_info(&mut b, &set_layouts);
+    val lpl: VkLayout = vk_layout("VkPipelineLayoutCreateInfo");
+    mlo_check_int(r, "vk/pipeline_layout/type", vk_read(&b, pl, &lpl, "sType"), VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
+    mlo_check_int(r, "vk/pipeline_layout/count", vk_read(&b, pl, &lpl, "setLayoutCount"), 1);
+    val cp: i64 = vk_compute_pipeline_create_info(&mut b, 0x2222, 0x1111, "main");
+    val lc: VkLayout = vk_layout("VkComputePipelineCreateInfo");
+    mlo_check_int(r, "vk/compute/type", vk_read(&b, cp, &lc, "sType"), VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO);
+    mlo_check_int(r, "vk/compute/stage_type", vk_read(&b, cp, &lc, "stage.sType"), VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
+    mlo_check_int(r, "vk/compute/stage", vk_read(&b, cp, &lc, "stage.stage"), VK_SHADER_STAGE_COMPUTE_BIT);
+    mlo_check_int(r, "vk/compute/module", vk_read(&b, cp, &lc, "stage.module"), 0x1111);
+    mlo_check_str(r, "vk/compute/entry", vk_blob_read_cstr(&b, vk_read_ptr(&b, cp, &lc, "stage.pName")), "main");
+    mlo_check_int(r, "vk/compute/layout", vk_read(&b, cp, &lc, "layout"), 0x2222);
+
+    val command_pool: i64 = vk_command_pool_create_info(&mut b, 3, 2);
+    val lcp: VkLayout = vk_layout("VkCommandPoolCreateInfo");
+    mlo_check_int(r, "vk/command_pool/family", vk_read(&b, command_pool, &lcp, "queueFamilyIndex"), 3);
+    val ca: i64 = vk_command_buffer_allocate_info(&mut b, 0x3333, 1);
+    val lca: VkLayout = vk_layout("VkCommandBufferAllocateInfo");
+    mlo_check_int(r, "vk/commands/pool", vk_read(&b, ca, &lca, "commandPool"), 0x3333);
+    mlo_check_int(r, "vk/commands/count", vk_read(&b, ca, &lca, "commandBufferCount"), 1);
+    var commands: Vec<i64> = Vec::new();
+    commands.push(0x4444);
+    val submit: i64 = vk_submit_info(&mut b, &commands);
+    val lsub: VkLayout = vk_layout("VkSubmitInfo");
+    mlo_check_int(r, "vk/submit/count", vk_read(&b, submit, &lsub, "commandBufferCount"), 1);
+    mlo_check_int(r, "vk/submit/command", vk_get(&b, vk_read_ptr(&b, submit, &lsub, "pCommandBuffers"), 8), 0x4444);
+    val fence: i64 = vk_fence_create_info(&mut b, false);
+    mlo_check_int(r, "vk/fence/type", vk_read(&b, fence, &vk_layout("VkFenceCreateInfo"), "sType"), VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
+    val barrier: i64 = vk_buffer_shader_write_host_read_barrier(&mut b, 0x2000, 68);
+    val lb: VkLayout = vk_layout("VkBufferMemoryBarrier");
+    mlo_check_int(r, "vk/barrier/src", vk_read(&b, barrier, &lb, "srcAccessMask"), VK_ACCESS_SHADER_WRITE_BIT);
+    mlo_check_int(r, "vk/barrier/dst", vk_read(&b, barrier, &lb, "dstAccessMask"), VK_ACCESS_HOST_READ_BIT);
+    mlo_check_int(r, "vk/barrier/size", vk_read(&b, barrier, &lb, "size"), 68);
+}
+
+fn cuda_checks(r: &mut MlReport) {
+    val names: Vec<str> = cuda_library_names();
+    mlo_check_int(r, "cuda/library_names", names.len(), 3);
+    mlo_check_str(r, "cuda/windows_name", names.get(0), "nvcuda.dll");
+    var l: CudaLaunch = CudaLaunch {
+        function: 1, grid_x: 2, grid_y: 1, grid_z: 1,
+        block_x: 64, block_y: 1, block_z: 1, shared_bytes: 0,
+        stream: 0, kernel_params: 8, extra: 0
+    };
+    mlo_check_int(r, "cuda/launch_valid", cuda_validate_launch(&l).len(), 0);
+    l.grid_x = 0;
+    l.block_x = 2048;
+    l.shared_bytes = -1;
+    l.kernel_params = 0;
+    l.extra = 8;
+    mlo_check_int(r, "cuda/launch_invalid", cuda_validate_launch(&l).len(), 5);
+    mlo_check_str(r, "cuda/result_success", cuda_result_name(CUDA_SUCCESS), "CUDA_SUCCESS");
+    mlo_check_str(r, "cuda/result_missing", cuda_result_name(CUDA_ERROR_NOT_FOUND), "CUDA_ERROR_NOT_FOUND");
+}
+
+fn region_checks(r: &mut MlReport) {
+    var region: GpuRegion = gr_open(GR_VULKAN, 64);
+    val a: i64 = gr_alloc(&mut region, 16);
+    val b: i64 = gr_alloc(&mut region, 32);
+    mlo_check_int(r, "region/alloc_a", a, 0);
+    mlo_check_int(r, "region/alloc_b", b, 1);
+    mlo_check_int(r, "region/used", region.used, 48);
+    mlo_check_int(r, "region/budget_refusal", gr_alloc(&mut region, 32), -1);
+    mlo_check_int(r, "region/live", b01(gr_is_live(&region, b)), 1);
+    mlo_check_int(r, "region/submit", b01(gr_submit(&mut region) && gr_submit(&mut region)), 1);
+    mlo_check_int(r, "region/pending", region.pending, 2);
+    mlo_check_int(r, "region/close", b01(gr_close(&mut region)), 1);
+    mlo_check_int(r, "region/waits", region.waits, 1);
+    mlo_check_int(r, "region/frees", region.frees, 2);
+    mlo_check_int(r, "region/zero", region.used, 0);
+    mlo_check_int(r, "region/pending_zero", region.pending, 0);
+    mlo_check_int(r, "region/not_live_after_close", b01(gr_is_live(&region, b)), 0);
+    mlo_check_int(r, "region/double_close", b01(gr_close(&mut region)), 0);
+
+    var escaped: GpuRegion = gr_open(GR_CUDA, 32);
+    val x: i64 = gr_alloc(&mut escaped, 16);
+    mlo_check_int(r, "region/mark_escape", b01(gr_escape(&mut escaped, x)), 1);
+    mlo_check_int(r, "region/escape_refuses_close", b01(gr_close(&mut escaped)), 0);
+    mlo_check_int(r, "region/escape_preserves_bytes", escaped.used, 16);
+    mlo_check_int(r, "region/escape_preserves_live", b01(gr_is_live(&escaped, x)), 1);
+
+    var cpu: GpuRegion = gr_open(GR_CPU, 8);
+    mlo_check_int(r, "region/cpu_alloc", gr_alloc(&mut cpu, 8), 0);
+    mlo_check_int(r, "region/cpu_close", b01(gr_close(&mut cpu)), 1);
+    mlo_check_int(r, "region/no_work_no_wait", cpu.waits, 0);
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("gpu_runtime");
+    layout_checks(&mut r);
+    blob_checks(&mut r);
+    cuda_checks(&mut r);
+    region_checks(&mut r);
+    return mlo_finish(&r);
+}

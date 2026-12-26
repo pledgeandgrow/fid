@@ -1,0 +1,145 @@
+// AI93/AI96 generated-source structure and CPU twins against NumPy.
+// This test executes no shader and no GPU. FIDES_GPU_DUMP_DIR writes all three
+// text forms of each case for tests/ml/gpu/engine_check.py.
+use ml_oracle;
+use json;
+use simd;
+use gpu_engine;
+
+fn b01(v: bool) -> i64 {
+    if v { return 1; }
+    return 0;
+}
+
+fn f32s(d: &JsonDoc, c: i64, key: str) -> Vec<f32> {
+    var out: Vec<f32> = Vec::new();
+    val bits: Vec<i64> = mlo_bits_list(d, jd_get(d, c, key));
+    var i: i64 = 0;
+    while i < bits.len() {
+        out.push(f32_from_bits(bits.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn result_bits(v: &Vec<f32>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        out.push(f32_bits(v.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn case_spec(d: &JsonDoc, c: i64) -> GeKernelSpec {
+    val kind: str = mlo_str_of(d, jd_get(d, c, "kind"));
+    val name: str = mlo_str_of(d, jd_get(d, c, "name"));
+    val length: i64 = jd_int(d, jd_get(d, c, "length"), 0);
+    val workgroup: i64 = jd_int(d, jd_get(d, c, "workgroup"), 0);
+    if kind == "sgd" { return ge_sgd(name, length, workgroup); }
+    val rows: i64 = jd_int(d, jd_get(d, c, "rows"), 0);
+    val features: i64 = jd_int(d, jd_get(d, c, "features"), 0);
+    if kind == "softmax" { return ge_softmax(name, rows, features, workgroup); }
+    return ge_rms_norm(name, rows, features, workgroup);
+}
+
+fn source_checks(r: &mut MlReport, id: str, spec: &GeKernelSpec) {
+    var target: i64 = GE_WGSL;
+    while target <= GE_HLSL {
+        val source: str = ge_source(spec, target);
+        mlo_check_int(r, id + "/source/" + int_to_str(target) + "/nonempty",
+            b01(str_len(source) > 0), 1);
+        mlo_check_int(r, id + "/source/" + int_to_str(target) + "/entry",
+            b01(str_contains(source, spec.name + "(")), 1);
+        var marker_ok: bool = false;
+        if target == GE_WGSL {
+            marker_ok = str_contains(source, "@compute @workgroup_size(")
+                && str_contains(source, "var<storage");
+        } else if target == GE_MSL {
+            marker_ok = str_contains(source, "#include <metal_stdlib>")
+                && str_contains(source, "[[thread_position_in_grid]]");
+        } else {
+            marker_ok = str_contains(source, "[numthreads(")
+                && str_contains(source, "SV_DispatchThreadID");
+        }
+        mlo_check_int(r, id + "/source/" + int_to_str(target) + "/markers", b01(marker_ok), 1);
+        mlo_check_int(r, id + "/source/" + int_to_str(target) + "/translated",
+            b01(str_contains(source, "not translated")), 0);
+        target = target + 1;
+    }
+}
+
+fn close_values(r: &mut MlReport, id: str, got: &Vec<f32>, want: &Vec<i64>, tol: &MlTol) {
+    mlo_check_int(r, id + "/length", got.len(), want.len());
+    if got.len() != want.len() { return; }
+    var i: i64 = 0;
+    while i < got.len() {
+        mlo_check_f64(r, id + "/cpu/" + int_to_str(i), got.get(i) as f64,
+            f32_from_bits(want.get(i)) as f64, tol);
+        i = i + 1;
+    }
+}
+
+fn invalid_checks(r: &mut MlReport) {
+    var spec: GeKernelSpec = ge_softmax("9bad", 2, 3, 8);
+    mlo_check_int(r, "invalid/name", b01(ge_errors(&spec).len() > 0), 1);
+    mlo_check_int(r, "invalid/name/source", str_len(ge_source(&spec, GE_WGSL)), 0);
+    spec = ge_softmax("ok", 0, 3, 8);
+    mlo_check_int(r, "invalid/rows", b01(ge_errors(&spec).len() > 0), 1);
+    spec = ge_rms_norm("ok", 2, 0, 8);
+    mlo_check_int(r, "invalid/features", b01(ge_errors(&spec).len() > 0), 1);
+    spec = ge_sgd("ok", 8, 0);
+    mlo_check_int(r, "invalid/workgroup", b01(ge_errors(&spec).len() > 0), 1);
+    spec = ge_sgd("ok", 0, 8);
+    mlo_check_int(r, "invalid/length", b01(ge_errors(&spec).len() > 0), 1);
+    spec = ge_sgd("ok", 8, 8);
+    mlo_check_int(r, "invalid/target", str_len(ge_source(&spec, 99)), 0);
+    mlo_check_int(r, "dispatch/sgd", ge_dispatch_workgroups(&spec), 1);
+    spec = ge_softmax("ok", 17, 3, 8);
+    mlo_check_int(r, "dispatch/softmax", ge_dispatch_workgroups(&spec), 3);
+    var empty: Vec<f32> = Vec::new();
+    mlo_check_int(r, "cpu/softmax_bad_shape", ge_cpu_softmax(0, 1, &empty).len(), 0);
+    mlo_check_int(r, "cpu/rms_bad_weight", ge_cpu_rms_norm(1, 1, &empty, &empty, 0.0).len(), 0);
+    mlo_check_int(r, "cpu/sgd_empty", ge_cpu_sgd(&empty, &empty, 0.0).len(), 0);
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("gpu_engine");
+    val d: JsonDoc = mlo_open(&mut r, "gpu_engine");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var cidx: i64 = 0;
+    while cidx < cases.len() {
+        val c: i64 = cases.get(cidx);
+        val id: str = mlo_id(&d, c);
+        val kind: str = mlo_str_of(d, jd_get(d, c, "kind"));
+        val spec: GeKernelSpec = case_spec(&d, c);
+        mlo_check_int(&mut r, id + "/valid", ge_errors(&spec).len(), 0);
+        source_checks(&mut r, id, &spec);
+        val a: Vec<f32> = f32s(&d, c, "a");
+        val want: Vec<i64> = mlo_bits_list(&d, jd_get(&d, c, "want"));
+        if kind == "softmax" {
+            val got: Vec<f32> = ge_cpu_softmax(spec.rows, spec.features, &a);
+            close_values(&mut r, id, &got, &want, &mlo_tol(&d, c));
+        } else if kind == "rms_norm" {
+            val weight: Vec<f32> = f32s(&d, c, "b");
+            val epsilon: f32 = f32_from_bits(mlo_bits_of(&d, jd_get(&d, c, "epsilon")));
+            val got: Vec<f32> = ge_cpu_rms_norm(spec.rows, spec.features, &a, &weight, epsilon);
+            close_values(&mut r, id, &got, &want, &mlo_tol(&d, c));
+        } else {
+            val gradients: Vec<f32> = f32s(&d, c, "b");
+            val lr: f32 = f32_from_bits(mlo_bits_of(&d, jd_get(&d, c, "learning_rate")));
+            val got: Vec<f32> = ge_cpu_sgd(&a, &gradients, lr);
+            mlo_check_ints(&mut r, id + "/cpu_f32_bits", result_bits(&got), want);
+        }
+        match env_var("FIDES_GPU_DUMP_DIR") {
+            Option::Some(dir) => {
+                mlo_check_int(&mut r, id + "/dump", b01(ge_dump(&spec, dir)), 1);
+            }
+            Option::None => {}
+        }
+        cidx = cidx + 1;
+    }
+    invalid_checks(&mut r);
+    return mlo_finish(&r);
+}

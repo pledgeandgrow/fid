@@ -1,0 +1,130 @@
+// AI89/AI91/AI92/AI95: generated WGSL/MSL/HLSL structure and ordered f32
+// CPU twins against NumPy. This is a source-generation test, not a GPU run.
+// Set FIDES_GPU_DUMP_DIR to write all three source forms of every oracle case.
+use ml_oracle;
+use json;
+use simd;
+use gpu_codegen;
+
+fn b01(v: bool) -> i64 {
+    if v { return 1; }
+    return 0;
+}
+
+fn f32s(d: &JsonDoc, c: i64, key: str) -> Vec<f32> {
+    var out: Vec<f32> = Vec::new();
+    val bits: Vec<i64> = mlo_bits_list(d, jd_get(d, c, key));
+    var i: i64 = 0;
+    while i < bits.len() {
+        out.push(f32_from_bits(bits.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn result_bits(v: &Vec<f32>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        out.push(f32_bits(v.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn case_spec(d: &JsonDoc, c: i64) -> GpuKernelSpec {
+    val kind: str = mlo_str_of(d, jd_get(d, c, "kind"));
+    val name: str = mlo_str_of(d, jd_get(d, c, "name"));
+    val length: i64 = jd_int(d, jd_get(d, c, "length"), 0);
+    val workgroup: i64 = jd_int(d, jd_get(d, c, "workgroup"), 0);
+    if kind == "vector_add" { return gc_vector_add(name, length, workgroup); }
+    if kind == "reduction" { return gc_reduction(name, length, workgroup); }
+    return gc_gemm(name,
+        jd_int(d, jd_get(d, c, "m"), 0),
+        jd_int(d, jd_get(d, c, "n"), 0),
+        jd_int(d, jd_get(d, c, "k"), 0), workgroup);
+}
+
+fn source_checks(r: &mut MlReport, id: str, spec: &GpuKernelSpec) {
+    var target: i64 = GC_WGSL;
+    while target <= GC_HLSL {
+        val source: str = gc_source(spec, target);
+        mlo_check_int(r, id + "/source/" + int_to_str(target) + "/nonempty",
+            b01(str_len(source) > 0), 1);
+        mlo_check_int(r, id + "/source/" + int_to_str(target) + "/entry",
+            b01(str_contains(source, spec.name + "(")), 1);
+        var marker_ok: bool = false;
+        if target == GC_WGSL {
+            marker_ok = str_contains(source, "@compute @workgroup_size(")
+                && str_contains(source, "var<storage");
+        } else if target == GC_MSL {
+            marker_ok = str_contains(source, "#include <metal_stdlib>")
+                && str_contains(source, "[[thread_position_in_grid]]");
+        } else {
+            marker_ok = str_contains(source, "[numthreads(")
+                && str_contains(source, "SV_DispatchThreadID");
+        }
+        mlo_check_int(r, id + "/source/" + int_to_str(target) + "/markers", b01(marker_ok), 1);
+        mlo_check_int(r, id + "/source/" + int_to_str(target) + "/translated",
+            b01(str_contains(source, "not translated")), 0);
+        target = target + 1;
+    }
+}
+
+fn invalid_checks(r: &mut MlReport) {
+    var spec: GpuKernelSpec = gc_vector_add("9bad", 8, 8);
+    mlo_check_int(r, "invalid/name", b01(gc_errors(&spec).len() > 0), 1);
+    mlo_check_int(r, "invalid/name/source", str_len(gc_source(&spec, GC_WGSL)), 0);
+    spec = gc_vector_add("ok", 0, 8);
+    mlo_check_int(r, "invalid/length", b01(gc_errors(&spec).len() > 0), 1);
+    spec = gc_reduction("ok", 8, 0);
+    mlo_check_int(r, "invalid/workgroup", b01(gc_errors(&spec).len() > 0), 1);
+    spec = gc_gemm("ok", 2, 3, 0, 8);
+    mlo_check_int(r, "invalid/gemm", b01(gc_errors(&spec).len() > 0), 1);
+    spec = gc_vector_add("ok", 8, 8);
+    mlo_check_int(r, "invalid/target", str_len(gc_source(&spec, 99)), 0);
+    mlo_check_int(r, "dispatch/add", gc_dispatch_workgroups(&spec), 1);
+    spec = gc_reduction("ok", 8, 8);
+    mlo_check_int(r, "dispatch/reduction", gc_dispatch_workgroups(&spec), 1);
+    var empty: Vec<f32> = Vec::new();
+    mlo_check_int(r, "cpu/add_length_mismatch", gc_cpu_vector_add(&empty, &empty).len(), 0);
+    mlo_check_int(r, "cpu/reduction_empty", f32_bits(gc_cpu_reduction(&empty).get(0)), 0);
+    mlo_check_int(r, "cpu/gemm_bad_dimensions", gc_cpu_gemm(0, 1, 1, &empty, &empty).len(), 0);
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("gpu_codegen");
+    val d: JsonDoc = mlo_open(&mut r, "gpu_codegen");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var cidx: i64 = 0;
+    while cidx < cases.len() {
+        val c: i64 = cases.get(cidx);
+        val id: str = mlo_id(&d, c);
+        val kind: str = mlo_str_of(d, jd_get(d, c, "kind"));
+        val spec: GpuKernelSpec = case_spec(&d, c);
+        mlo_check_int(&mut r, id + "/valid", gc_errors(&spec).len(), 0);
+        source_checks(&mut r, id, &spec);
+        val a: Vec<f32> = f32s(&d, c, "a");
+        var got: Vec<f32> = Vec::new();
+        if kind == "vector_add" {
+            val b: Vec<f32> = f32s(&d, c, "b");
+            got = gc_cpu_vector_add(&a, &b);
+        } else if kind == "reduction" {
+            got = gc_cpu_reduction(&a);
+        } else {
+            val b: Vec<f32> = f32s(&d, c, "b");
+            got = gc_cpu_gemm(spec.m, spec.n, spec.k, &a, &b);
+        }
+        val want: Vec<i64> = mlo_bits_list(&d, jd_get(&d, c, "want"));
+        mlo_check_ints(&mut r, id + "/cpu_f32_bits", result_bits(&got), want);
+        match env_var("FIDES_GPU_DUMP_DIR") {
+            Option::Some(dir) => {
+                mlo_check_int(&mut r, id + "/dump", b01(gc_dump(&spec, dir)), 1);
+            }
+            Option::None => {}
+        }
+        cidx = cidx + 1;
+    }
+    invalid_checks(&mut r);
+    return mlo_finish(&r);
+}

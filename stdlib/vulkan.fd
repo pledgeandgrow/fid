@@ -645,6 +645,39 @@ fn vk_layout_spec(name: str) -> str {
     if name == "VkShaderModuleCreateInfo" {
         return "sType:u32 pNext:ptr flags:u32 codeSize:u64 pCode:ptr";
     }
+    if name == "VkDescriptorPoolSize" {
+        return "type:u32 descriptorCount:u32";
+    }
+    if name == "VkDescriptorPoolCreateInfo" {
+        return "sType:u32 pNext:ptr flags:u32 maxSets:u32 poolSizeCount:u32 pPoolSizes:ptr";
+    }
+    if name == "VkDescriptorSetAllocateInfo" {
+        return "sType:u32 pNext:ptr descriptorPool:u64 descriptorSetCount:u32 pSetLayouts:ptr";
+    }
+    if name == "VkDescriptorBufferInfo" {
+        return "buffer:u64 offset:u64 range:u64";
+    }
+    if name == "VkWriteDescriptorSet" {
+        return "sType:u32 pNext:ptr dstSet:u64 dstBinding:u32 dstArrayElement:u32 descriptorCount:u32 descriptorType:u32 pImageInfo:ptr pBufferInfo:ptr pTexelBufferView:ptr";
+    }
+    if name == "VkPipelineLayoutCreateInfo" {
+        return "sType:u32 pNext:ptr flags:u32 setLayoutCount:u32 pSetLayouts:ptr pushConstantRangeCount:u32 pPushConstantRanges:ptr";
+    }
+    if name == "VkComputePipelineCreateInfo" {
+        return "sType:u32 pNext:ptr flags:u32 stagePadding:u32 stage.sType:u32 stage.pNext:ptr stage.flags:u32 stage.stage:u32 stage.module:u64 stage.pName:ptr stage.pSpecializationInfo:ptr layout:u64 basePipelineHandle:u64 basePipelineIndex:u32";
+    }
+    if name == "VkCommandPoolCreateInfo" {
+        return "sType:u32 pNext:ptr flags:u32 queueFamilyIndex:u32";
+    }
+    if name == "VkCommandBufferAllocateInfo" {
+        return "sType:u32 pNext:ptr commandPool:u64 level:u32 commandBufferCount:u32";
+    }
+    if name == "VkFenceCreateInfo" {
+        return "sType:u32 pNext:ptr flags:u32";
+    }
+    if name == "VkBufferMemoryBarrier" {
+        return "sType:u32 pNext:ptr srcAccessMask:u32 dstAccessMask:u32 srcQueueFamilyIndex:u32 dstQueueFamilyIndex:u32 buffer:u64 offset:u64 size:u64";
+    }
     if name == "VkPipelineRasterizationStateCreateInfo" {
         return "sType:u32 pNext:ptr flags:u32 depthClampEnable:u32 rasterizerDiscardEnable:u32 polygonMode:u32 cullMode:u32 frontFace:u32 depthBiasEnable:u32 depthBiasConstantFactor:f32 depthBiasClamp:f32 depthBiasSlopeFactor:f32 lineWidth:f32";
     }
@@ -977,6 +1010,177 @@ pub fn vk_buffer_create_info(b: &mut VkBlob, size: i64, usage: i64) -> i64 {
     vk_set(b, ci, &l, "usage", usage);
     vk_set(b, ci, &l, "sharingMode", VK_SHARING_MODE_EXCLUSIVE);
     return ci;
+}
+
+// ─── Compute launch ABI builders ───────────────────────────────────────────
+// These write Vulkan 1.0 core ABI images only. They do not call a loader,
+// create a device or dispatch work. `vk_blob_to_mem` performs the final pointer
+// relocation when a caller with a Vulkan device consumes them.
+
+/// VkShaderModuleCreateInfo over 32-bit SPIR-V words. The words are copied into
+/// the blob, so their host storage need not remain live after this call.
+pub fn vk_shader_module_create_info(b: &mut VkBlob, words: &Vec<i64>) -> i64 {
+    val l: VkLayout = vk_layout("VkShaderModuleCreateInfo");
+    val ci: i64 = vk_blob_struct(b, &l);
+    val code: i64 = vk_blob_alloc(b, words.len() * 4, 4);
+    var i: i64 = 0;
+    while i < words.len() {
+        vk_put(b, code + i * 4, 4, words.get(i));
+        i = i + 1;
+    }
+    vk_set(b, ci, &l, "sType", VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
+    vk_set(b, ci, &l, "codeSize", words.len() * 4);
+    vk_set_ptr(b, ci, &l, "pCode", code);
+    return ci;
+}
+
+/// VkDescriptorPoolCreateInfo. `sizes` is (descriptor type, count) pairs, as
+/// returned by vk_dsl_pool_sizes. An odd-sized list is ignored after its last
+/// complete pair; callers should treat vk_dsl_pool_sizes as the input contract.
+pub fn vk_descriptor_pool_create_info(b: &mut VkBlob, max_sets: i64, sizes: &Vec<i64>) -> i64 {
+    val lc: VkLayout = vk_layout("VkDescriptorPoolCreateInfo");
+    val ls: VkLayout = vk_layout("VkDescriptorPoolSize");
+    val ci: i64 = vk_blob_struct(b, &lc);
+    val n: i64 = sizes.len() / 2;
+    val arr: i64 = vk_blob_alloc(b, n * ls.size, ls.align);
+    var i: i64 = 0;
+    while i < n {
+        vk_set(b, arr + i * ls.size, &ls, "type", sizes.get(i * 2));
+        vk_set(b, arr + i * ls.size, &ls, "descriptorCount", sizes.get(i * 2 + 1));
+        i = i + 1;
+    }
+    vk_set(b, ci, &lc, "sType", VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
+    vk_set(b, ci, &lc, "maxSets", max_sets);
+    vk_set(b, ci, &lc, "poolSizeCount", n);
+    vk_set_ptr(b, ci, &lc, "pPoolSizes", arr);
+    return ci;
+}
+
+/// VkDescriptorSetAllocateInfo for one or more descriptor set layouts.
+pub fn vk_descriptor_set_allocate_info(b: &mut VkBlob, pool: i64, layouts: &Vec<i64>) -> i64 {
+    val l: VkLayout = vk_layout("VkDescriptorSetAllocateInfo");
+    val ci: i64 = vk_blob_struct(b, &l);
+    val arr: i64 = vk_blob_alloc(b, layouts.len() * 8, 8);
+    var i: i64 = 0;
+    while i < layouts.len() {
+        vk_put(b, arr + i * 8, 8, layouts.get(i));
+        i = i + 1;
+    }
+    vk_set(b, ci, &l, "sType", VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
+    vk_set(b, ci, &l, "descriptorPool", pool);
+    vk_set(b, ci, &l, "descriptorSetCount", layouts.len());
+    vk_set_ptr(b, ci, &l, "pSetLayouts", arr);
+    return ci;
+}
+
+/// One storage-buffer descriptor write and its VkDescriptorBufferInfo.
+pub fn vk_write_storage_buffer(b: &mut VkBlob, set: i64, binding: i64, buffer: i64, offset: i64, range: i64) -> i64 {
+    val lw: VkLayout = vk_layout("VkWriteDescriptorSet");
+    val lb: VkLayout = vk_layout("VkDescriptorBufferInfo");
+    val at: i64 = vk_blob_struct(b, &lw);
+    val info: i64 = vk_blob_struct(b, &lb);
+    vk_set(b, info, &lb, "buffer", buffer);
+    vk_set(b, info, &lb, "offset", offset);
+    vk_set(b, info, &lb, "range", range);
+    vk_set(b, at, &lw, "sType", VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+    vk_set(b, at, &lw, "dstSet", set);
+    vk_set(b, at, &lw, "dstBinding", binding);
+    vk_set(b, at, &lw, "descriptorCount", 1);
+    vk_set(b, at, &lw, "descriptorType", VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+    vk_set_ptr(b, at, &lw, "pBufferInfo", info);
+    return at;
+}
+
+/// VkPipelineLayoutCreateInfo with no push constants.
+pub fn vk_pipeline_layout_create_info(b: &mut VkBlob, set_layouts: &Vec<i64>) -> i64 {
+    val l: VkLayout = vk_layout("VkPipelineLayoutCreateInfo");
+    val ci: i64 = vk_blob_struct(b, &l);
+    val arr: i64 = vk_blob_alloc(b, set_layouts.len() * 8, 8);
+    var i: i64 = 0;
+    while i < set_layouts.len() {
+        vk_put(b, arr + i * 8, 8, set_layouts.get(i));
+        i = i + 1;
+    }
+    vk_set(b, ci, &l, "sType", VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
+    vk_set(b, ci, &l, "setLayoutCount", set_layouts.len());
+    vk_set_ptr(b, ci, &l, "pSetLayouts", arr);
+    return ci;
+}
+
+/// A compute pipeline whose entry point is in `module`; no specialization info,
+/// derivative pipeline or push constants are implied.
+pub fn vk_compute_pipeline_create_info(b: &mut VkBlob, layout: i64, module: i64, entry: str) -> i64 {
+    val l: VkLayout = vk_layout("VkComputePipelineCreateInfo");
+    val ci: i64 = vk_blob_struct(b, &l);
+    vk_set(b, ci, &l, "sType", VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO);
+    vk_set(b, ci, &l, "stage.sType", VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
+    vk_set(b, ci, &l, "stage.stage", VK_SHADER_STAGE_COMPUTE_BIT);
+    vk_set(b, ci, &l, "stage.module", module);
+    vk_set_ptr(b, ci, &l, "stage.pName", vk_blob_cstr(b, entry));
+    vk_set(b, ci, &l, "layout", layout);
+    vk_set(b, ci, &l, "basePipelineIndex", -1);
+    return ci;
+}
+
+/// VkCommandPoolCreateInfo for one queue family.
+pub fn vk_command_pool_create_info(b: &mut VkBlob, family: i64, flags: i64) -> i64 {
+    val l: VkLayout = vk_layout("VkCommandPoolCreateInfo");
+    val ci: i64 = vk_blob_struct(b, &l);
+    vk_set(b, ci, &l, "sType", VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO);
+    vk_set(b, ci, &l, "flags", flags);
+    vk_set(b, ci, &l, "queueFamilyIndex", family);
+    return ci;
+}
+
+/// Allocate primary command buffers from `pool`.
+pub fn vk_command_buffer_allocate_info(b: &mut VkBlob, pool: i64, count: i64) -> i64 {
+    val l: VkLayout = vk_layout("VkCommandBufferAllocateInfo");
+    val ci: i64 = vk_blob_struct(b, &l);
+    vk_set(b, ci, &l, "sType", VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO);
+    vk_set(b, ci, &l, "commandPool", pool);
+    vk_set(b, ci, &l, "level", 0); // VK_COMMAND_BUFFER_LEVEL_PRIMARY
+    vk_set(b, ci, &l, "commandBufferCount", count);
+    return ci;
+}
+
+/// VkFenceCreateInfo. `signaled` selects VK_FENCE_CREATE_SIGNALED_BIT.
+pub fn vk_fence_create_info(b: &mut VkBlob, signaled: bool) -> i64 {
+    val l: VkLayout = vk_layout("VkFenceCreateInfo");
+    val ci: i64 = vk_blob_struct(b, &l);
+    vk_set(b, ci, &l, "sType", VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
+    if signaled { vk_set(b, ci, &l, "flags", 1); }
+    return ci;
+}
+
+/// A queue submission of one or more command buffers, with no semaphores.
+pub fn vk_submit_info(b: &mut VkBlob, commands: &Vec<i64>) -> i64 {
+    val l: VkLayout = vk_layout("VkSubmitInfo");
+    val ci: i64 = vk_blob_struct(b, &l);
+    val arr: i64 = vk_blob_alloc(b, commands.len() * 8, 8);
+    var i: i64 = 0;
+    while i < commands.len() {
+        vk_put(b, arr + i * 8, 8, commands.get(i));
+        i = i + 1;
+    }
+    vk_set(b, ci, &l, "sType", VK_STRUCTURE_TYPE_SUBMIT_INFO);
+    vk_set(b, ci, &l, "commandBufferCount", commands.len());
+    vk_set_ptr(b, ci, &l, "pCommandBuffers", arr);
+    return ci;
+}
+
+/// A whole-buffer barrier between shader writes and host reads. Queue-family
+/// ownership is unchanged; the caller still submits and waits on a fence.
+pub fn vk_buffer_shader_write_host_read_barrier(b: &mut VkBlob, buffer: i64, size: i64) -> i64 {
+    val l: VkLayout = vk_layout("VkBufferMemoryBarrier");
+    val at: i64 = vk_blob_struct(b, &l);
+    vk_set(b, at, &l, "sType", VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER);
+    vk_set(b, at, &l, "srcAccessMask", VK_ACCESS_SHADER_WRITE_BIT);
+    vk_set(b, at, &l, "dstAccessMask", VK_ACCESS_HOST_READ_BIT);
+    vk_set(b, at, &l, "srcQueueFamilyIndex", VK_QUEUE_FAMILY_IGNORED);
+    vk_set(b, at, &l, "dstQueueFamilyIndex", VK_QUEUE_FAMILY_IGNORED);
+    vk_set(b, at, &l, "buffer", buffer);
+    vk_set(b, at, &l, "size", size);
+    return at;
 }
 
 /// The parameters of a VkImageCreateInfo, for validation and writing.

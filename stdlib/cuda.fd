@@ -1,0 +1,156 @@
+// CUDA Driver API through the operating system loader.
+//
+// AI90 runtime seam: no CUDA toolkit, import library or nvcuda link dependency
+// is required to compile a program that only probes or validates a launch.
+// Opening a library and resolving symbols is not device execution. In
+// particular, this module does not claim that a context, module JIT, kernel,
+// copy or synchronization succeeded unless the corresponding driver call
+// returned CUDA_SUCCESS to the caller.
+//
+// The driver API uses CUdeviceptr and CUcontext-sized opaque handles. On the
+// supported 64-bit hosts both are one i64. Output pointers and kernel parameter
+// arrays must refer to live C memory owned by the caller.
+module cuda;
+use dynlib;
+
+pub const CUDA_SUCCESS: i64 = 0;
+pub const CUDA_ERROR_INVALID_VALUE: i64 = 1;
+pub const CUDA_ERROR_NOT_FOUND: i64 = 500;
+pub const CUDA_ERROR_NOT_INITIALIZED: i64 = 3;
+
+pub struct CudaDriver {
+    pub library: Library,
+}
+
+/// Conventional CUDA driver library names. Library::open_first tries each;
+/// foreign formats simply fail in the host loader.
+pub fn cuda_library_names() -> Vec<str> {
+    var names: Vec<str> = Vec::new();
+    names.push("nvcuda.dll");
+    names.push("libcuda.so.1");
+    names.push("libcuda.so");
+    return names;
+}
+
+/// Load the CUDA driver, or None when this process has no usable driver
+/// loader/library. No cuInit or device call is made here.
+pub fn cuda_open() -> Option<CudaDriver> {
+    match Library::open_first(cuda_library_names()) {
+        Option::Some(lib) => {
+            return Option::Some(CudaDriver { library: lib });
+        }
+        Option::None => {
+            return Option::None;
+        }
+    }
+}
+
+/// Whether all entry points needed by the explicit compute path resolve.
+/// This checks symbol addresses only; it does not initialize CUDA.
+pub fn cuda_has_compute_api(d: &CudaDriver) -> bool {
+    return d.library.has("cuInit")
+        && d.library.has("cuDeviceGetCount")
+        && d.library.has("cuModuleLoadData")
+        && d.library.has("cuModuleGetFunction")
+        && d.library.has("cuLaunchKernel")
+        && d.library.has("cuMemAlloc_v2")
+        && d.library.has("cuMemcpyHtoD_v2")
+        && d.library.has("cuMemcpyDtoH_v2")
+        && d.library.has("cuMemFree_v2")
+        && d.library.has("cuCtxSynchronize");
+}
+
+/// cuInit(0), with a stable local error when the symbol is unavailable.
+pub fn cuda_init(d: &CudaDriver) -> i64 {
+    if !d.library.has("cuInit") { return CUDA_ERROR_NOT_FOUND; }
+    val f: fn(u32) -> i32 = p_dl_find(d.library.raw(), "cuInit");
+    return f(0) as i64;
+}
+
+/// cuDeviceGetCount writes an i32 to `out_count`, which must be a live 4-byte
+/// C-memory slot. This is discovery, not kernel execution.
+pub fn cuda_device_count(d: &CudaDriver, out_count: i64) -> i64 {
+    if out_count == 0 { return CUDA_ERROR_INVALID_VALUE; }
+    if !d.library.has("cuDeviceGetCount") { return CUDA_ERROR_NOT_FOUND; }
+    val f: fn(i64) -> i32 = p_dl_find(d.library.raw(), "cuDeviceGetCount");
+    return f(out_count) as i64;
+}
+
+/// JIT/load a PTX or cubin image into the current CUDA context.
+pub fn cuda_module_load_data(d: &CudaDriver, out_module: i64, image: i64) -> i64 {
+    if out_module == 0 || image == 0 { return CUDA_ERROR_INVALID_VALUE; }
+    if !d.library.has("cuModuleLoadData") { return CUDA_ERROR_NOT_FOUND; }
+    val f: fn(i64, i64) -> i32 = p_dl_find(d.library.raw(), "cuModuleLoadData");
+    return f(out_module, image) as i64;
+}
+
+/// Resolve one kernel in a loaded module. `name` is passed as a C string by
+/// the Fides FFI; the caller must have a current context.
+pub fn cuda_module_get_function(d: &CudaDriver, out_function: i64, module: i64, name: str) -> i64 {
+    if out_function == 0 || module == 0 || str_len(name) == 0 { return CUDA_ERROR_INVALID_VALUE; }
+    if !d.library.has("cuModuleGetFunction") { return CUDA_ERROR_NOT_FOUND; }
+    val f: fn(i64, i64, str) -> i32 = p_dl_find(d.library.raw(), "cuModuleGetFunction");
+    return f(out_function, module, name) as i64;
+}
+
+pub struct CudaLaunch {
+    pub function: i64,
+    pub grid_x: i64,
+    pub grid_y: i64,
+    pub grid_z: i64,
+    pub block_x: i64,
+    pub block_y: i64,
+    pub block_z: i64,
+    pub shared_bytes: i64,
+    pub stream: i64,
+    pub kernel_params: i64,
+    pub extra: i64,
+}
+
+/// Launch parameters for the explicit generated kernels: nonempty grid, a
+/// total block size of 1..1024, and the kernelParams form (not CU_LAUNCH_PARAM
+/// extra). Device-specific block/shared-memory limits still belong to the
+/// driver; 1024 is only the architectural upper bound checked here.
+pub fn cuda_validate_launch(l: &CudaLaunch) -> Vec<str> {
+    var errors: Vec<str> = Vec::new();
+    if l.function == 0 { errors.push("kernel function is null"); }
+    if l.grid_x < 1 || l.grid_y < 1 || l.grid_z < 1 {
+        errors.push("grid dimensions must be positive");
+    }
+    if l.block_x < 1 || l.block_y < 1 || l.block_z < 1 {
+        errors.push("block dimensions must be positive");
+    } else if l.block_x * l.block_y * l.block_z > 1024 {
+        errors.push("block has more than 1024 threads");
+    }
+    if l.shared_bytes < 0 { errors.push("shared memory size is negative"); }
+    if l.kernel_params == 0 { errors.push("kernel parameter array is null"); }
+    if l.extra != 0 { errors.push("extra launch parameters are not supported"); }
+    return errors;
+}
+
+/// cuLaunchKernel after the checks above. A return of CUDA_SUCCESS means the
+/// work was queued, not that it completed; callers need cuCtxSynchronize or an
+/// equivalent event/stream wait before read-back or releasing device memory.
+pub fn cuda_launch(d: &CudaDriver, l: &CudaLaunch) -> i64 {
+    if cuda_validate_launch(l).len() != 0 { return CUDA_ERROR_INVALID_VALUE; }
+    if !d.library.has("cuLaunchKernel") { return CUDA_ERROR_NOT_FOUND; }
+    val f: fn(i64, u32, u32, u32, u32, u32, u32, u32, i64, i64, i64) -> i32 = p_dl_find(d.library.raw(), "cuLaunchKernel");
+    return f(l.function, l.grid_x as u32, l.grid_y as u32, l.grid_z as u32,
+        l.block_x as u32, l.block_y as u32, l.block_z as u32,
+        l.shared_bytes as u32, l.stream, l.kernel_params, l.extra) as i64;
+}
+
+/// Wait for work in the current context before device read-back/free.
+pub fn cuda_ctx_synchronize(d: &CudaDriver) -> i64 {
+    if !d.library.has("cuCtxSynchronize") { return CUDA_ERROR_NOT_FOUND; }
+    val f: fn() -> i32 = p_dl_find(d.library.raw(), "cuCtxSynchronize");
+    return f() as i64;
+}
+
+pub fn cuda_result_name(r: i64) -> str {
+    if r == CUDA_SUCCESS { return "CUDA_SUCCESS"; }
+    if r == CUDA_ERROR_INVALID_VALUE { return "CUDA_ERROR_INVALID_VALUE"; }
+    if r == CUDA_ERROR_NOT_INITIALIZED { return "CUDA_ERROR_NOT_INITIALIZED"; }
+    if r == CUDA_ERROR_NOT_FOUND { return "CUDA_ERROR_NOT_FOUND"; }
+    return "CUresult(" + int_to_str(r) + ")";
+}
