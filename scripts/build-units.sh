@@ -18,6 +18,7 @@
 #   FID_HEAVY_KB (default 500)  a unit with one function of more KB of C than
 #                               this is heavy
 #   FID_UNIT_MEM_MB             (tight or not) every compile gets this many MB
+#   FID_BUILD_REQUIRE_O2=1      fail instead of using the -O1/-O0 ladder (CN41)
 #
 # Tight mode. LLVM's memory at -O2 grows faster than a function's size, and
 # two heavy units together take a 16 GB hosted runner away ("The hosted
@@ -103,6 +104,11 @@ units_compile() {
     UNITS_RETRIED=()
     SPLIT_OPT="${SPLIT_OPT:--O2}"
     local total tight=0 heavy_kb=500 cap_heavy=0 cap_light=0 k rc can_cap=0
+    local require_o2="${FID_BUILD_REQUIRE_O2:-0}"
+    if [ "$require_o2" = 1 ] && [ "$SPLIT_OPT" != "-O2" ]; then
+        echo "error: FID_BUILD_REQUIRE_O2=1 needs SPLIT_OPT=-O2 (got $SPLIT_OPT)"
+        return 1
+    fi
     total="${FID_BUILD_MEM_MB:-$(units_mem_total_mb)}"
     # the limit per compile where it is measured to work: Linux
     case "$(uname -s)" in Linux*) can_cap=1 ;; esac
@@ -195,6 +201,7 @@ units_compile() {
     if [ ${#still[@]} -gt 0 ]; then
         local retry_opts=()
         case "$SPLIT_OPT" in -O2) retry_opts=(-O1 -O0) ;; -O1) retry_opts=(-O0) ;; esac
+        if [ "$require_o2" = 1 ]; then retry_opts=(); fi
         local final=()
         local opt ok
         for k in "${still[@]}"; do
@@ -213,7 +220,11 @@ units_compile() {
         done
         if [ ${#final[@]} -gt 0 ]; then
             for k in "${final[@]}"; do
-                echo "error: unit ${UNITS_BASE}_$k.c unbuildable at $SPLIT_OPT and below (no memory to commit: see the commit limit, FID_UNIT_MEM_MB)"
+                if [ "$require_o2" = 1 ]; then
+                    echo "error: unit ${UNITS_BASE}_$k.c failed the required -O2 build (FID_BUILD_REQUIRE_O2=1: no optimization ladder)"
+                else
+                    echo "error: unit ${UNITS_BASE}_$k.c unbuildable at $SPLIT_OPT and below (no memory to commit: see the commit limit, FID_UNIT_MEM_MB)"
+                fi
             done
             return 1
         fi

@@ -10,7 +10,8 @@
 # Usage:
 #   ./scripts/build-selfhost.sh            # dump-c + compile
 #   OUT=/tmp/fid-dev-next ./scripts/build-selfhost.sh  # custom workspace
-#   STAGE0=./build/bootstrap/fides-c3 ./scripts/build-selfhost.sh   # self-compile
+#   STAGE0=./build/bootstrap/fides-c2 ./scripts/build-selfhost.sh   # self-compile
+#   DUMP_TARGET=x86_64-windows ./scripts/build-selfhost.sh           # explicit CFG target
 #
 # C compiler: $CC if set, else the first of tcc, gcc, clang, `zig cc`.
 # The generated C is split into 8 units built at -O2 when the stage-0
@@ -32,6 +33,11 @@ fi
 # As scripts/bootstrap.sh: prefer the pinned self-hosted stage 0 (which has
 # `split-c` and builds 8 units at -O2) over a cold fidesc start.
 STAGE0="${STAGE0:-}"
+DUMP_TARGET="${DUMP_TARGET:-}"
+DUMP_ARGS=()
+if [ -n "$DUMP_TARGET" ]; then
+  DUMP_ARGS=(--target "$DUMP_TARGET")
+fi
 if [ -z "$STAGE0" ]; then
   for cand in "release/stage0/fid.exe" "release/stage0/fid"; do
     [ -x "$cand" ] && STAGE0="$cand" && break
@@ -72,8 +78,8 @@ LIBS=()
 OUT_EXE=fid-dev
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) LIBS=(-lws2_32); OUT_EXE=fid-dev.exe ;; Darwin) LIBS=(-lm -lpthread); CFLAGS+=(-D_XOPEN_SOURCE=600 -D_DARWIN_C_SOURCE) ;; *) LIBS=(-lm -lpthread -ldl); case "${CC_CMD[*]}${CC:-}" in *zig*) LIBS+=(-lunwind) ;; esac ;; esac
 
-echo "[1/3] $STAGE0 dump-c compiler/main.fd > $OUT/fid-dev.c"
-if ! "$STAGE0" dump-c compiler/main.fd > "$OUT/fid-dev.c" 2> "$OUT/fid-dev.log"; then
+echo "[1/3] $STAGE0 dump-c compiler/main.fd ${DUMP_ARGS[*]} > $OUT/fid-dev.c"
+if ! "$STAGE0" dump-c compiler/main.fd "${DUMP_ARGS[@]}" > "$OUT/fid-dev.c" 2> "$OUT/fid-dev.log"; then
   echo "dump-c failed:"; grep -E "error" "$OUT/fid-dev.log" | head -20; exit 1
 fi
 echo "      ($(wc -c < "$OUT/fid-dev.c") bytes)"
@@ -127,11 +133,16 @@ JOBS="${JOBS:-2}"
 # units take at -O2 (Nov 27: 44 GB of a 48 GB commit limit taken by other
 # programs, the units died at once, exit 5): the generated C is the same.
 SPLIT_OPT="${SPLIT_OPT:--O2}"
+if [ "${FID_BUILD_REQUIRE_O2:-0}" = 1 ] && [ "$SPLIT_OPT" != "-O2" ]; then
+  echo "error: FID_BUILD_REQUIRE_O2=1 needs SPLIT_OPT=-O2 (got $SPLIT_OPT)"
+  exit 1
+fi
 SPLIT_CFLAGS=("$SPLIT_OPT" -fno-strict-aliasing -fwrapv)
 for f in "${CFLAGS[@]}"; do [ "$f" != "-O0" ] && SPLIT_CFLAGS+=("$f"); done
 # the units of the split C: within the runner's memory, with the ladder
 . scripts/build-units.sh
 built=0
+unit_summary=""
 : > "$OUT/fid-dev.cc.log"
 base="$OUT/fid-dev_wrapped_u"
 case "${CC_CMD[*]}" in *tcc*) ;; *)
@@ -147,7 +158,7 @@ case "${CC_CMD[*]}" in *tcc*) ;; *)
       exit 1
     fi
     if "${CC_CMD[@]}" "${UNITS_OBJS[@]}" -o "$OUT/$OUT_EXE" "${LIBS[@]}" >> "$OUT/fid-dev.cc.log" 2>&1; then
-      units_summary
+      unit_summary="$(units_summary)"
       built=1
     else
       rc=$?
@@ -159,6 +170,10 @@ case "${CC_CMD[*]}" in *tcc*) ;; *)
     rm -f "${base}"_*.c "${base}"_*.o "$base.h"
   fi ;;
 esac
+if [ "$built" = 0 ] && [ "${FID_BUILD_REQUIRE_O2:-0}" = 1 ]; then
+  echo "error: the required split build with every unit at -O2 was not available (need split-c, a compiler other than tcc, and SPLIT > 1; no -O0 fallback is allowed)"
+  exit 1
+fi
 if [ "$built" = 0 ] && ! "${CC_CMD[@]}" "${CFLAGS[@]}" "$OUT/fid-dev_wrapped.c" -o "$OUT/$OUT_EXE" "${LIBS[@]}" >> "$OUT/fid-dev.cc.log" 2>&1; then
   echo "C compile failed:"; grep -E "error" "$OUT/fid-dev.cc.log" | head -20; exit 1
 fi
@@ -174,3 +189,7 @@ if [ "$PUBLISH_DEV" = 1 ]; then
 else
   echo "OK: $OUT/$OUT_EXE"
 fi
+# The acceptance summary is the last line, after the development stamp reset.
+bash scripts/build-info.sh --reset
+trap - EXIT
+if [ -n "$unit_summary" ]; then echo "$unit_summary"; fi
