@@ -2521,6 +2521,212 @@ pub fn box_pattern_unbox(b: Box<Pattern>) -> Pattern {
     return Pattern::Wildcard;
 }
 
+// FC26: expression types are checked once and handed to lowering by AST
+// identity. Composite expressions are anchored at a child-box or collection
+// allocation: unlike an enum value, those allocations survive unboxing and
+// Vec storage. AST rewrites note the source type on their replacement; child
+// boxes can also be aliased explicitly when identity must survive a rebuild.
+var g_typed_expr_at: Vec<i64> = Vec::new();
+var g_typed_expr_alias: i64 = 0;
+var g_typed_expr_types: Vec<Type> = Vec::new();
+// Keep the checked allocations alive: a freed address must not be reused by
+// an unrelated expression while lowering still consults this store.
+var g_typed_expr_nodes: Vec<Expr> = Vec::new();
+
+fn typed_expr_maps_ensure() {
+    while g_typed_expr_at.len() < 35 {
+        g_typed_expr_at.push(0);
+    }
+}
+
+pub fn typed_expr_reset() {
+    typed_expr_maps_ensure();
+    var i: i64 = 0;
+    while i < g_typed_expr_at.len() {
+        if g_typed_expr_at.get(i) != 0 {
+            HashMap_drop(g_typed_expr_at.get(i));
+        }
+        g_typed_expr_at.set(i, 0);
+        i = i + 1;
+    }
+    if g_typed_expr_alias != 0 {
+        HashMap_drop(g_typed_expr_alias);
+    }
+    g_typed_expr_alias = HashMap_new();
+    g_typed_expr_types = Vec::new();
+    g_typed_expr_nodes = Vec::new();
+}
+
+fn typed_expr_root(id: i64) -> i64 {
+    var root: i64 = id;
+    var depth: i64 = 0;
+    if g_typed_expr_alias == 0 {
+        return root;
+    }
+    while depth < 32 {
+        val next: i64 = HashMap_get_i(g_typed_expr_alias, root);
+        if next == 0 {
+            return root;
+        }
+        root = next;
+        depth = depth + 1;
+    }
+    return root;
+}
+
+/// Make a replacement child box share the original box's expression type.
+pub fn typed_expr_box_alias(expr: Box<Expr>, source: Box<Expr>) {
+    if g_typed_expr_alias == 0 {
+        g_typed_expr_alias = HashMap_new();
+    }
+    val id: i64 = expr as i64;
+    val from: i64 = source as i64;
+    if id != 0 && from != 0 && id != from {
+        HashMap_insert_i(g_typed_expr_alias, id, typed_expr_root(from));
+        // Keep replacement allocations alive too. Otherwise a temporary
+        // rewritten node can be freed and a later, unrelated box can reuse
+        // its address and inherit the alias (and its checked type).
+        g_typed_expr_nodes.push(Expr::FieldAccess(expr, ""));
+    }
+}
+
+// Separate maps keep the anchored kinds distinct even when a rewrite
+// temporarily reuses a child box or collection in a different variant.
+// Other variants use their own enum allocation when they have one; no kind
+// falls back to structural equality, which cannot distinguish occurrences.
+fn typed_expr_tag(expr: Expr) -> i64 {
+    match expr {
+        Expr::Binary(_, _, _) => { return 1; }
+        Expr::Unary(_, _) => { return 2; }
+        Expr::Call(_, _) => { return 3; }
+        Expr::FieldAccess(_, _) => { return 4; }
+        Expr::OptionalFieldAccess(_, _) => { return 5; }
+        Expr::StructLit(_, _, _) => { return 6; }
+        Expr::If(_, _, _) => { return 7; }
+        Expr::Range(_, _, _) => { return 8; }
+        Expr::Block(_) => { return 9; }
+        Expr::MethodCall(_, _, _) => { return 10; }
+        Expr::ArrayLit(_, _) => { return 11; }
+        Expr::Index(_, _) => { return 12; }
+        Expr::FString(_) => { return 13; }
+        Expr::Match(_, _) => { return 14; }
+        Expr::EnumLit(_, _, _) => { return 15; }
+        Expr::Ref(_, _) => { return 16; }
+        Expr::Deref(_) => { return 17; }
+        Expr::StrConcat(_, _) => { return 18; }
+        Expr::Try(_) => { return 19; }
+        Expr::Coalesce(_, _) => { return 20; }
+        Expr::IsCheck(_, _) => { return 21; }
+        Expr::TryBlock(_) => { return 22; }
+        Expr::TupleLit(_) => { return 23; }
+        Expr::Closure(_, _, _) => { return 24; }
+        Expr::Cast(_, _) => { return 25; }
+        Expr::Asm(_, _) => { return 26; }
+        Expr::Comptime(_) => { return 27; }
+        Expr::ComptimeBlock(_) => { return 28; }
+        Expr::PipeForward(_, _) => { return 29; }
+        Expr::QuantCast(_, _) => { return 30; }
+        Expr::Await(_) => { return 31; }
+        Expr::Spawn(_) => { return 32; }
+        Expr::Yield(_) => { return 33; }
+        Expr::NamedArg(_, _) => { return 34; }
+        _ => { }
+    }
+    return 0;
+}
+
+fn typed_expr_vec_anchor(v: i64) -> i64 {
+    if v == 0 {
+        return 0;
+    }
+    if Vec_len(v) > 0 {
+        // Vec owners have distinct headers but share their element buffer.
+        // A rewrite that takes the buffer for itself gets a new address and
+        // is noted by the rewrite wrapper.
+        return Vec_elem_addr(v, 0, 0, 0);
+    }
+    // Empty collections have no element address. Their owner header is still
+    // preferable to structural equality; nonempty consumer nodes are stable
+    // across the by-value AST walks above.
+    return v;
+}
+
+fn typed_expr_anchor(expr: Expr) -> i64 {
+    match expr {
+        Expr::Binary(_, left, _) => { return typed_expr_root(left as i64); }
+        Expr::Unary(_, inner) => { return typed_expr_root(inner as i64); }
+        Expr::Call(_, args) => { return typed_expr_vec_anchor(args as i64); }
+        Expr::FieldAccess(object, _) => { return typed_expr_root(object as i64); }
+        Expr::OptionalFieldAccess(object, _) => { return typed_expr_root(object as i64); }
+        Expr::StructLit(_, fields, _) => { return typed_expr_vec_anchor(fields as i64); }
+        Expr::If(cond, _, _) => { return typed_expr_root(cond as i64); }
+        Expr::Range(start, _, _) => { return typed_expr_root(start as i64); }
+        Expr::Block(body) => { return typed_expr_vec_anchor(body as i64); }
+        Expr::MethodCall(receiver, _, _) => { return typed_expr_root(receiver as i64); }
+        Expr::ArrayLit(_, elements) => { return typed_expr_vec_anchor(elements as i64); }
+        Expr::Index(array, _) => { return typed_expr_root(array as i64); }
+        Expr::FString(parts) => { return typed_expr_vec_anchor(parts as i64); }
+        Expr::Match(value, _) => { return typed_expr_root(value as i64); }
+        Expr::EnumLit(_, _, args) => { return typed_expr_vec_anchor(args as i64); }
+        Expr::Ref(inner, _) => { return typed_expr_root(inner as i64); }
+        Expr::Deref(inner) => { return typed_expr_root(inner as i64); }
+        Expr::StrConcat(left, _) => { return typed_expr_root(left as i64); }
+        Expr::Try(inner) => { return typed_expr_root(inner as i64); }
+        Expr::Coalesce(value, _) => { return typed_expr_root(value as i64); }
+        Expr::IsCheck(value, _) => { return typed_expr_root(value as i64); }
+        Expr::TryBlock(body) => { return typed_expr_vec_anchor(body as i64); }
+        Expr::TupleLit(values) => { return typed_expr_vec_anchor(values as i64); }
+        Expr::Closure(params, _, _) => { return typed_expr_vec_anchor(params as i64); }
+        Expr::Cast(value, _) => { return typed_expr_root(value as i64); }
+        Expr::Asm(_, operands) => { return typed_expr_vec_anchor(operands as i64); }
+        Expr::Comptime(inner) => { return typed_expr_root(inner as i64); }
+        Expr::ComptimeBlock(body) => { return typed_expr_vec_anchor(body as i64); }
+        Expr::PipeForward(left, _) => { return typed_expr_root(left as i64); }
+        Expr::QuantCast(value, _) => { return typed_expr_root(value as i64); }
+        Expr::Await(inner) => { return typed_expr_root(inner as i64); }
+        Expr::Spawn(inner) => { return typed_expr_root(inner as i64); }
+        Expr::Yield(inner) => { return typed_expr_root(inner as i64); }
+        Expr::NamedArg(_, inner) => { return typed_expr_root(inner as i64); }
+        _ => { }
+    }
+    return expr as i64;
+}
+
+/// Record the type checker's result for this exact AST expression.
+pub fn typed_expr_note(expr: Expr, ty: Type) {
+    typed_expr_maps_ensure();
+    val tag: i64 = typed_expr_tag(expr);
+    if g_typed_expr_at.get(tag) == 0 {
+        g_typed_expr_at.set(tag, HashMap_new());
+    }
+    val id: i64 = typed_expr_anchor(expr);
+    if id == 0 {
+        return;
+    }
+    val at: i64 = HashMap_get_i(g_typed_expr_at.get(tag), id);
+    if at > 0 {
+        g_typed_expr_types.set(at - 1, ty);
+        return;
+    }
+    g_typed_expr_types.push(ty);
+    g_typed_expr_nodes.push(expr);
+    HashMap_insert_i(g_typed_expr_at.get(tag), id, g_typed_expr_types.len());
+}
+
+/// The checked type of this exact AST expression, if the handoff covers it.
+pub fn typed_expr_type(expr: Expr) -> OptType {
+    typed_expr_maps_ensure();
+    val tag: i64 = typed_expr_tag(expr);
+    if g_typed_expr_at.get(tag) == 0 {
+        return OptType::None;
+    }
+    val at: i64 = HashMap_get_i(g_typed_expr_at.get(tag), typed_expr_anchor(expr));
+    if at > 0 {
+        return OptType::Some(g_typed_expr_types.get(at - 1));
+    }
+    return OptType::None;
+}
+
 pub fn box_expr_new(e: Expr) -> Box<Expr> {
     // Box::new is the standard way to create a Box<T> in Fides
     return Box::new(e);

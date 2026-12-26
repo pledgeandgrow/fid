@@ -1253,6 +1253,8 @@ impl TypeChecker {
     pub fn new() -> TypeChecker {
         // FC47: nothing of an earlier check
         tc_globals_reset();
+        // FC26: expression types belong to this check only.
+        typed_expr_reset();
         var tc: TypeChecker = TypeChecker {
             scopes: Vec::new(), funcs: Vec::new(), structs: Vec::new(), enums: Vec::new(), enum_variants: Vec::new(), enum_type_params: Vec::new(), enum_tp_set: HashMap_new(), consts: Vec::new(), globals: Vec::new(), type_aliases: Vec::new(), methods: Vec::new(), current_type_params: Vec::new(), current_type_param_bounds: Vec::new(), skip_bodies: 0, scoped_structs: Vec::new(), methods_index: HashMap_new(), methods_indexed: 0, methods_hm: Vec::new(), sname_index: HashMap_new(), sname_indexed: 0, ename_index: HashMap_new(), ename_indexed: 0, ename_next: Vec::new(), ename_tail: HashMap_new(), variant_enum_at: HashMap_new(), variant_ambiguous: HashMap_new(), variant_indexed: 0, func_generic_names: Vec::new(), func_generic_tps: Vec::new(), func_generic_bounds: Vec::new(), impl_pairs: Vec::new(), impl_tp_names: Vec::new(), impl_tp_lists: Vec::new(), value_param_names: Vec::new(), value_param_types: Vec::new(), traits: Vec::new(), trait_assoc_types: Vec::new(), trait_impl_assoc_bindings: Vec::new(), item_modules: Vec::new(), item_visibility: Vec::new(), field_visibility: Vec::new(), struct_modules: Vec::new(), current_module: "", abilities_checked: false, errors: Vec::new(), warnings: Vec::new(), granted_caps: Vec::new(), strict_caps: false, func_effects: Vec::new(), ho_param_effects: Vec::new(), region_stack: Vec::new(), cap_verified: Vec::new(), current_func_name: OptString::None, reported_undefined: Vec::new(), ca6_scope_depth: 0, ca6_names: Vec::new(), ca6_lines: Vec::new(), func_effects_index: HashMap_new(), heap_alloc_index: HashMap_new(), ffi_reach_index: HashMap_new(), cap_bits_at: HashMap_new(), cap_pos_at: HashMap_new(), cap_names: Vec::new(), cap_calls: Vec::new(), ho_param_effects_index: HashMap_new(), cur_ho_params: Vec::new(), ho_fn_index: HashMap_new(), ho_fn_idx: Vec::new(), ho_fn_pnames: Vec::new(), item_modules_index: HashMap_new(), item_visibility_index: HashMap_new(), struct_modules_index: HashMap_new(), method_call_callers: Vec::new(), method_call_owners: Vec::new(), method_call_names: Vec::new(), current_return_types: Vec::new(), current_ret_ty: OptType::None, extern_fns: Vec::new(), current_self_type: OptString::None, sandbox_depth: 0, in_conserve: false, in_no_alloc: false, txn_depth: 0, struct_tp_names: Vec::new(), struct_tp_lists: Vec::new(), gpu_region_depth: 0, region_budgets: Vec::new(), region_lines: Vec::new(), var_alloc_lines: Vec::new(), linear_structs: Vec::new(), send_structs: Vec::new(), sync_structs: Vec::new(), closure_var_names: Vec::new(), closure_var_exprs: Vec::new(), consumed_vars: Vec::new(), scope_linear_vars: Vec::new(), loop_depth: 0, loop_kinds: Vec::new(), unsafe_depth: 0, checking_fn: "", thread_entries: Vec::new(), write_funcs: Vec::new(), write_globals: Vec::new(), write_lines: Vec::new(), read_funcs: Vec::new(), read_globals: Vec::new(), read_lines: Vec::new(), uninit_vars: Vec::new(), current_line: 0, val_vars_per_scope: Vec::new(), check_depth: 0, func_cache: HashMap_new(), private_fields: HashMap_new(), private_field_modules: Vec::new(), struct_cache: HashMap_new(), enum_cache: HashMap_new(), const_cache: HashMap_new(), global_cache: HashMap_new(), alias_cache: HashMap_new(), caches_built: false, field_default_at: HashMap_new(), field_default_exprs: Vec::new(), fn_pnames_at: HashMap_new(), fn_pnames: Vec::new(), fn_pdefaults: Vec::new(), deprecated_at: HashMap_new(), deprecated_msgs: Vec::new(), last_fn_names: HashMap_new(),
         };
@@ -2546,6 +2548,16 @@ fn tc_unquote(s: str) -> str {
 /// literal it will become. A copy — one Vec element, set per registration.
 var g_tc_program_copy: Vec<Program> = Vec::new();
 
+/// Free the syntax trees the last check kept (compiler.fd
+/// forget_front_trees); the next check sets them again.
+pub fn tc_forget_trees() {
+    g_tc_program_copy = Vec::new();
+    g_tc_specs = Vec::new();
+    g_tc_mspecs = Vec::new();
+    g_tc_eff_finits = Vec::new();
+    g_tc_cap_finits = Vec::new();
+}
+
 pub fn TypeChecker_register_program(self: &mut TypeChecker, program: Program, module: str) {
     g_tc_program_copy = Vec::new();
     g_tc_program_copy.push(program);
@@ -2919,6 +2931,7 @@ pub fn TypeChecker_register_program(self: &mut TypeChecker, program: Program, mo
     var tdi: i64 = 0;
     while tdi < program.traits.len() {
         var trait_def: TraitDef = program.traits.get(tdi);
+        TypeChecker_set_item_module(self, trait_def.name, module);
         var method_entries: Vec<TraitMethodMapEntry> = Vec::new();
         var mi: i64 = 0;
         while mi < trait_def.methods.len() {
@@ -20704,6 +20717,9 @@ fn tc_comptime_fold(e: Expr) -> Expr {
                 Expr::IntLit(_) => {
                     return v;
                 }
+                Expr::StructLit(_, _, _) => {
+                    return v;
+                }
                 _ => {
                 }
             }
@@ -20813,6 +20829,27 @@ fn TypeChecker_check_value_fits(self: &mut TypeChecker, declared0: Type, actual0
                         fits = tc_literal_fits(0 - ct_v, true, bits, signed);
                     } else {
                         fits = tc_literal_fits(ct_v, false, bits, signed);
+                    }
+                }
+                // 2c.10: a folded 128-bit literal (__I128/__U128 struct) — the
+                // lexer already verified the value fits in the target type,
+                // so accept it without further range checking.
+                Expr::StructLit(ty_name, fields, _) => {
+                    checked = true;
+                    ct_fold_named = true;
+                    fits = true;
+                    var fi: i64 = 0;
+                    while fi < fields.len() {
+                        if fields.get(fi).name == "lo" {
+                            match fields.get(fi).value {
+                                Expr::IntLit(ct_v) => {
+                                    ct_fold_val = ct_v;
+                                }
+                                _ => {
+                                }
+                            }
+                        }
+                        fi = fi + 1;
                     }
                 }
                 _ => {
@@ -28717,7 +28754,9 @@ pub fn TypeChecker_check_expr_with_hint(self: &mut TypeChecker, expr: Expr, hint
                 }
             }
         }
-        return TypeChecker_check_do(self, do_value_part(expr, 0), do_value_part(expr, 1), do_value_args(expr), true, dhint, self.current_line);
+        val do_result: Type = TypeChecker_check_do(self, do_value_part(expr, 0), do_value_part(expr, 1), do_value_args(expr), true, dhint, self.current_line);
+        typed_expr_note(expr, do_result);
+        return do_result;
     }
     // Recursion depth guard -- prevents stack overflow on deeply nested expressions
     self.check_depth = self.check_depth + 1;
@@ -28729,6 +28768,7 @@ pub fn TypeChecker_check_expr_with_hint(self: &mut TypeChecker, expr: Expr, hint
 
     var result: Type = TypeChecker_check_expr_inner(self, expr, hint);
     self.check_depth = self.check_depth - 1;
+    typed_expr_note(expr, result);
     return result;
 }
 
@@ -30416,7 +30456,7 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
                     return t;
                 }
                 Type::Generic(gname, gargs) => {
-                    if gname == "Box" && gargs.len() == 1 {
+                    if (gname == "Box" || gname == "Rc" || gname == "Arc") && gargs.len() == 1 {
                         return gargs.get(0);
                     }
                     self.errors.push("Type error (line " + int_to_str(self.current_line) + "): cannot dereference non-reference type " + type_to_str(ty) + "\n    Fix: dereference only a reference (`&T`/`&mut T`) or a raw pointer; use the value directly.");
@@ -32171,6 +32211,31 @@ pub fn TypeChecker_check_method_call(self: &mut TypeChecker, receiver: Expr, met
         Type::Ref(inner, _) => {
             effective_recv_ty = box_type_unbox(inner);
         }
+        Type::Generic(bn, bargs) => {
+            // 2g.124: a Box<T> receiver's methods are the held value's
+            // (p.v.push on a Box<Vec<i64>> field), as field access and `*`
+            // already treat it. Rc/Arc keep their own methods (get/clone/
+            // count), so only Box derefs here.
+            if bn == "Box" && bargs.len() == 1 {
+                var inner: Type = bargs.get(0);
+                match inner {
+                    // Vec<i64> is Type::Generic but Vec methods are handled
+                    // through the Type::Named("Vec") path at line 32225:
+                    Type::Generic(ibn, ibargs) => {
+                        if ibn == "Vec" && ibargs.len() == 1 {
+                            effective_recv_ty = Type::Named("Vec");
+                        } else {
+                            effective_recv_ty = inner;
+                        }
+                    }
+                    _ => {
+                        effective_recv_ty = inner;
+                    }
+                }
+            } else {
+                effective_recv_ty = recv_ty;
+            }
+        }
         _ => {
             effective_recv_ty = recv_ty;
         }
@@ -32385,6 +32450,7 @@ pub fn TypeChecker_check_method_call(self: &mut TypeChecker, receiver: Expr, met
             }
             if mei >= 0 {
                 var method_map: Vec<MethodMapEntry> = self.methods.get(mi).val;
+                TypeChecker_record_method_call(self, gen_name, method);
                 TypeChecker_warn_deprecated_method(self, gen_name, method);
                 // CN55: `x.m(..)` of an @unsafe method of a generic struct
                 // (before, only a Type::Named receiver was checked)
@@ -33372,9 +33438,6 @@ fn TypeChecker_vec_store_hint(self: &mut TypeChecker, recv_ty: Type, method: str
 // struct literal: the field's type, unless it names the struct's own type
 // parameters `stps`.
 fn tc_field_enum_hint(fields: Vec<StructField>, fname: str, e: Expr, stps: Vec<str>) -> Type {
-    if !tc_is_enum_lit(e) {
-        return Type::Never;
-    }
     var i: i64 = 0;
     while i < fields.len() {
         if fields.get(i).name == fname {
@@ -35073,6 +35136,125 @@ pub fn TypeChecker_lint_unused_functions(self: &mut TypeChecker, program: Progra
     HashMap_drop(called_set);
 }
 
+fn TypeChecker_collect_lint_value_name(self: &TypeChecker, name: str, used: &mut Vec<str>) {
+    match TypeChecker_get_item_module(self, name) {
+        OptString::Some(_) => {
+            used.push(name);
+        }
+        OptString::None => {
+        }
+    }
+}
+
+/// Type references are marked so the unused-function lint, which shares the
+/// expression walker, cannot mistake a type's name for a called function.
+/// The unused-import lint removes the marker before looking up the owner.
+fn TypeChecker_collect_lint_type(self: &TypeChecker, ty: Type, used: &mut Vec<str>) {
+    match ty {
+        Type::Named(name) => {
+            used.push("#type:" + name);
+        }
+        Type::Array(elem, _) => {
+            TypeChecker_collect_lint_type(self, box_type_unbox(elem), used);
+        }
+        Type::ArrayConst(elem, const_name) => {
+            TypeChecker_collect_lint_type(self, box_type_unbox(elem), used);
+            used.push("#value:" + const_name);
+        }
+        Type::Ref(inner, _) => {
+            TypeChecker_collect_lint_type(self, box_type_unbox(inner), used);
+        }
+        Type::RawPtr(inner, _) => {
+            TypeChecker_collect_lint_type(self, box_type_unbox(inner), used);
+        }
+        Type::Generic(name, args) => {
+            used.push("#type:" + name);
+            var gi: i64 = 0;
+            while gi < args.len() {
+                TypeChecker_collect_lint_type(self, args.get(gi), used);
+                gi = gi + 1;
+            }
+        }
+        Type::Tuple(types) => {
+            var ti: i64 = 0;
+            while ti < types.len() {
+                TypeChecker_collect_lint_type(self, types.get(ti), used);
+                ti = ti + 1;
+            }
+        }
+        Type::Func(params, ret) => {
+            var pi: i64 = 0;
+            while pi < params.len() {
+                TypeChecker_collect_lint_type(self, params.get(pi), used);
+                pi = pi + 1;
+            }
+            TypeChecker_collect_lint_type(self, box_type_unbox(ret), used);
+        }
+        Type::Assoc(type_name, trait_name, _, args) => {
+            used.push("#type:" + type_name);
+            used.push("#type:" + trait_name);
+            var ai: i64 = 0;
+            while ai < args.len() {
+                TypeChecker_collect_lint_type(self, args.get(ai), used);
+                ai = ai + 1;
+            }
+        }
+        Type::Dyn(trait_name) => {
+            used.push("#type:" + trait_name);
+        }
+        Type::ShapedTensor(elem, _) => {
+            TypeChecker_collect_lint_type(self, box_type_unbox(elem), used);
+        }
+        _ => {
+        }
+    }
+}
+
+fn TypeChecker_collect_lint_params(self: &TypeChecker, params: Vec<Param>, used: &mut Vec<str>) {
+    var pi: i64 = 0;
+    while pi < params.len() {
+        TypeChecker_collect_lint_type(self, params.get(pi).ty, used);
+        if params.get(pi).has_default {
+            TypeChecker_collect_called_funcs_expr(self, params.get(pi).default_expr, used);
+        }
+        pi = pi + 1;
+    }
+}
+
+fn TypeChecker_collect_lint_func_signature(self: &TypeChecker, func: Func, used: &mut Vec<str>) {
+    TypeChecker_collect_lint_params(self, func.params, used);
+    TypeChecker_collect_lint_type(self, func.ret_ty, used);
+    var bi: i64 = 0;
+    while bi < func.type_param_bounds.len() {
+        used.push("#type:" + func.type_param_bounds.get(bi).b);
+        bi = bi + 1;
+    }
+    var ci: i64 = 0;
+    while ci < func.preconditions.len() {
+        TypeChecker_collect_called_funcs_expr(self, func.preconditions.get(ci), used);
+        ci = ci + 1;
+    }
+    var pi: i64 = 0;
+    while pi < func.postconditions.len() {
+        TypeChecker_collect_called_funcs_expr(self, func.postconditions.get(pi), used);
+        pi = pi + 1;
+    }
+}
+
+fn TypeChecker_collect_lint_pattern(self: &TypeChecker, pattern: Pattern, used: &mut Vec<str>) {
+    match pattern {
+        Pattern::EnumVariant(enum_name, _, _) => {
+            used.push("#type:" + enum_name);
+        }
+        Pattern::Range(start, end) => {
+            TypeChecker_collect_lint_pattern(self, box_pattern_unbox(start), used);
+            TypeChecker_collect_lint_pattern(self, box_pattern_unbox(end), used);
+        }
+        _ => {
+        }
+    }
+}
+
 pub fn TypeChecker_collect_called_funcs(self: &TypeChecker, stmts: Vec<Stmt>, called: &mut Vec<str>) {
     var i: i64 = 0;
     while i < stmts.len() {
@@ -35083,19 +35265,31 @@ pub fn TypeChecker_collect_called_funcs(self: &TypeChecker, stmts: Vec<Stmt>, ca
 
 pub fn TypeChecker_collect_called_funcs_stmt(self: &TypeChecker, stmt: Stmt, called: &mut Vec<str>) {
     match stmt {
-        Stmt::Let(_, _, expr, _, _, _, _) => {
+        Stmt::Let(_, let_ty, expr, _, _, _, _) => {
+            match let_ty {
+                OptType::Some(t) => {
+                    TypeChecker_collect_lint_type(self, t, called);
+                }
+                OptType::None => {
+                }
+            }
             TypeChecker_collect_called_funcs_expr(self, expr, called);
         }
         Stmt::LetTuple(_, expr, _, _) => {
             TypeChecker_collect_called_funcs_expr(self, expr, called);
         }
+        Stmt::LetUninit(_, ty, _, _) => {
+            TypeChecker_collect_lint_type(self, ty, called);
+        }
         Stmt::Expr(expr, _) => {
             TypeChecker_collect_called_funcs_expr(self, expr, called);
         }
-        Stmt::Assign(_, _, expr, _) => {
+        Stmt::Assign(name, _, expr, _) => {
+            TypeChecker_collect_lint_value_name(self, name, called);
             TypeChecker_collect_called_funcs_expr(self, expr, called);
         }
-        Stmt::IndexAssign(_, index, _, expr, _) => {
+        Stmt::IndexAssign(name, index, _, expr, _) => {
+            TypeChecker_collect_lint_value_name(self, name, called);
             TypeChecker_collect_called_funcs_expr(self, index, called);
             TypeChecker_collect_called_funcs_expr(self, expr, called);
         }
@@ -35145,6 +35339,14 @@ pub fn TypeChecker_collect_called_funcs_stmt(self: &TypeChecker, stmt: Stmt, cal
             TypeChecker_collect_called_funcs_expr(self, expr, called);
             var ai: i64 = 0;
             while ai < arms.len() {
+                TypeChecker_collect_lint_pattern(self, arms.get(ai).pattern, called);
+                match arms.get(ai).guard {
+                    OptBoxExpr::Some(guard_expr) => {
+                        TypeChecker_collect_called_funcs_expr(self, box_expr_unbox(guard_expr), called);
+                    }
+                    OptBoxExpr::None => {
+                    }
+                }
                 TypeChecker_collect_called_funcs(self, arms.get(ai).body, called);
                 ai = ai + 1;
             }
@@ -35235,13 +35437,7 @@ pub fn TypeChecker_collect_called_funcs_expr(self: &TypeChecker, expr: Expr, cal
         Expr::Ident(name) => {
             // N5: a function (or const/global) named as a value is used
             // (`resolver: x_no_resolver`, a callback passed by name)
-            match TypeChecker_get_item_module(self, name) {
-                OptString::Some(_) => {
-                    called.push(name);
-                }
-                OptString::None => {
-                }
-            }
+            TypeChecker_collect_lint_value_name(self, name, called);
         }
         Expr::Binary(_, left, right) => {
             TypeChecker_collect_called_funcs_expr(self, box_expr_unbox(left), called);
@@ -35280,13 +35476,7 @@ pub fn TypeChecker_collect_called_funcs_expr(self: &TypeChecker, expr: Expr, cal
         }
         Expr::StructLit(sl_name, fields, spread) => {
             // BG324: a module's struct built by name uses the module
-            match TypeChecker_get_item_module(self, sl_name) {
-                OptString::Some(_) => {
-                    called.push(sl_name);
-                }
-                OptString::None => {
-                }
-            }
+            called.push("#type:" + sl_name);
             var fi: i64 = 0;
             while fi < fields.len() {
                 TypeChecker_collect_called_funcs_expr(self, fields.get(fi).value, called);
@@ -35318,7 +35508,8 @@ pub fn TypeChecker_collect_called_funcs_expr(self: &TypeChecker, expr: Expr, cal
         Expr::Block(stmts) => {
             TypeChecker_collect_called_funcs(self, stmts, called);
         }
-        Expr::ArrayLit(_, elements) => {
+        Expr::ArrayLit(elem_ty, elements) => {
+            TypeChecker_collect_lint_type(self, box_type_unbox(elem_ty), called);
             var i: i64 = 0;
             while i < elements.len() {
                 TypeChecker_collect_called_funcs_expr(self, elements.get(i), called);
@@ -35346,11 +35537,20 @@ pub fn TypeChecker_collect_called_funcs_expr(self: &TypeChecker, expr: Expr, cal
             TypeChecker_collect_called_funcs_expr(self, box_expr_unbox(expr), called);
             var ai: i64 = 0;
             while ai < arms.len() {
+                TypeChecker_collect_lint_pattern(self, arms.get(ai).pattern, called);
+                match arms.get(ai).guard {
+                    OptBoxExpr::Some(guard_expr) => {
+                        TypeChecker_collect_called_funcs_expr(self, box_expr_unbox(guard_expr), called);
+                    }
+                    OptBoxExpr::None => {
+                    }
+                }
                 TypeChecker_collect_called_funcs(self, arms.get(ai).body, called);
                 ai = ai + 1;
             }
         }
-        Expr::EnumLit(_, _, args) => {
+        Expr::EnumLit(enum_name, _, args) => {
+            called.push("#type:" + enum_name);
             var i: i64 = 0;
             while i < args.len() {
                 TypeChecker_collect_called_funcs_expr(self, args.get(i), called);
@@ -35377,8 +35577,9 @@ pub fn TypeChecker_collect_called_funcs_expr(self: &TypeChecker, expr: Expr, cal
         Expr::TryBlock(body) => {
             TypeChecker_collect_called_funcs(self, body, called);
         }
-        Expr::IsCheck(e, _) => {
+        Expr::IsCheck(e, type_name) => {
             TypeChecker_collect_called_funcs_expr(self, box_expr_unbox(e), called);
+            called.push("#type:" + type_name);
         }
         Expr::TupleLit(elems) => {
             var i: i64 = 0;
@@ -35387,11 +35588,20 @@ pub fn TypeChecker_collect_called_funcs_expr(self: &TypeChecker, expr: Expr, cal
                 i = i + 1;
             }
         }
-        Expr::Closure(_, body, _) => {
+        Expr::Closure(params, body, ret_ty) => {
+            TypeChecker_collect_lint_params(self, params, called);
+            match ret_ty {
+                OptType::Some(t) => {
+                    TypeChecker_collect_lint_type(self, t, called);
+                }
+                OptType::None => {
+                }
+            }
             TypeChecker_collect_called_funcs(self, body, called);
         }
-        Expr::Cast(e, _) => {
+        Expr::Cast(e, ty) => {
             TypeChecker_collect_called_funcs_expr(self, box_expr_unbox(e), called);
+            TypeChecker_collect_lint_type(self, ty, called);
         }
         Expr::Asm(_, operands) => {
             var i: i64 = 0;
@@ -35406,14 +35616,16 @@ pub fn TypeChecker_collect_called_funcs_expr(self: &TypeChecker, expr: Expr, cal
         Expr::ComptimeBlock(stmts) => {
             TypeChecker_collect_called_funcs(self, stmts, called);
         }
-        Expr::ComptimeReflect(_, _) => {
+        Expr::ComptimeReflect(_, ty) => {
+            TypeChecker_collect_lint_type(self, ty, called);
         }
         Expr::PipeForward(left, right) => {
             TypeChecker_collect_called_funcs_expr(self, box_expr_unbox(left), called);
             TypeChecker_collect_called_funcs_expr(self, box_expr_unbox(right), called);
         }
-        Expr::QuantCast(e, _) => {
+        Expr::QuantCast(e, ty) => {
             TypeChecker_collect_called_funcs_expr(self, box_expr_unbox(e), called);
+            TypeChecker_collect_lint_type(self, ty, called);
         }
         Expr::Await(e) => {
             TypeChecker_collect_called_funcs_expr(self, box_expr_unbox(e), called);
@@ -35435,14 +35647,16 @@ pub fn TypeChecker_lint_unused_imports(self: &mut TypeChecker, program: Program)
         return;
     }
 
-    // Collect all function names called in the program. BG324: only by
-    // the program's own functions (tc_lint_is_program_item): on the merged
-    // program of a file with imports, a module's calls of its own
-    // functions made every import of it look used
+    // Collect semantic item uses, but only in the program's own declarations:
+    // an imported module's body must not make its own import look used (BG324).
+    // Alongside direct calls, retain value references, resolved method targets,
+    // and every type position. Type references carry a marker until the import
+    // comparison so the shared walker cannot affect unused-function linting.
     var called: Vec<str> = Vec::new();
     var fi: i64 = 0;
     while fi < program.funcs.len() {
         if tc_lint_is_program_item(self, program.funcs.get(fi).name) {
+            TypeChecker_collect_lint_func_signature(self, program.funcs.get(fi), &mut called);
             TypeChecker_collect_called_funcs(self, program.funcs.get(fi).body, &mut called);
         }
         fi = fi + 1;
@@ -35453,6 +35667,8 @@ pub fn TypeChecker_lint_unused_imports(self: &mut TypeChecker, program: Program)
         var mi: i64 = 0;
         while mi < imp.methods.len() {
             if tc_lint_is_program_item(self, imp.struct_name + "_" + imp.methods.get(mi).name) {
+                called.push("#type:" + imp.struct_name);
+                TypeChecker_collect_lint_func_signature(self, imp.methods.get(mi), &mut called);
                 TypeChecker_collect_called_funcs(self, imp.methods.get(mi).body, &mut called);
             }
             mi = mi + 1;
@@ -35465,16 +35681,26 @@ pub fn TypeChecker_lint_unused_imports(self: &mut TypeChecker, program: Program)
         var tmi: i64 = 0;
         while tmi < timp.methods.len() {
             if tc_lint_is_program_item(self, timp.type_name + "_" + timp.methods.get(tmi).name) {
+                called.push("#type:" + timp.trait_name);
+                called.push("#type:" + timp.type_name);
+                TypeChecker_collect_lint_func_signature(self, timp.methods.get(tmi), &mut called);
                 TypeChecker_collect_called_funcs(self, timp.methods.get(tmi).body, &mut called);
+                var tai: i64 = 0;
+                while tai < timp.associated_types.len() {
+                    TypeChecker_collect_lint_type(self, timp.associated_types.get(tai).ty,
+                        &mut called);
+                    tai = tai + 1;
+                }
             }
             tmi = tmi + 1;
         }
         timpi = timpi + 1;
     }
-    // N5: calls in the initializers of consts and globals
+    // N5: uses in the initializers and declared types of consts and globals.
     var cdi: i64 = 0;
     while cdi < program.consts.len() {
         if tc_lint_is_program_decl(self, program.consts.get(cdi).name) {
+            TypeChecker_collect_lint_type(self, program.consts.get(cdi).ty, &mut called);
             TypeChecker_collect_called_funcs_expr(self, program.consts.get(cdi).expr, &mut called);
         }
         cdi = cdi + 1;
@@ -35482,13 +35708,100 @@ pub fn TypeChecker_lint_unused_imports(self: &mut TypeChecker, program: Program)
     var gvi: i64 = 0;
     while gvi < program.globals.len() {
         if tc_lint_is_program_decl(self, program.globals.get(gvi).name) {
+            TypeChecker_collect_lint_type(self, program.globals.get(gvi).ty, &mut called);
             TypeChecker_collect_called_funcs_expr(self, program.globals.get(gvi).init, &mut called);
         }
         gvi = gvi + 1;
     }
+
+    // A signature or field is a use just as much as a call is.
+    var sdi: i64 = 0;
+    while sdi < program.structs.len() {
+        if tc_lint_is_program_decl(self, program.structs.get(sdi).name) {
+            TypeChecker_collect_lint_params(self, program.structs.get(sdi).fields, &mut called);
+        }
+        sdi = sdi + 1;
+    }
+    var edi: i64 = 0;
+    while edi < program.enums.len() {
+        if tc_lint_is_program_decl(self, program.enums.get(edi).name) {
+            var evi: i64 = 0;
+            while evi < program.enums.get(edi).variants.len() {
+                match program.enums.get(edi).variants.get(evi).data {
+                    OptParams::Some(params) => {
+                        TypeChecker_collect_lint_params(self, params, &mut called);
+                    }
+                    OptParams::None => {
+                    }
+                }
+                evi = evi + 1;
+            }
+        }
+        edi = edi + 1;
+    }
+    var ali: i64 = 0;
+    while ali < program.type_aliases.len() {
+        if tc_lint_is_program_decl(self, program.type_aliases.get(ali).name) {
+            TypeChecker_collect_lint_type(self, program.type_aliases.get(ali).alias_for,
+                &mut called);
+        }
+        ali = ali + 1;
+    }
+    var tdi: i64 = 0;
+    while tdi < program.traits.len() {
+        var trait_def: TraitDef = program.traits.get(tdi);
+        if tc_lint_is_program_decl(self, trait_def.name) {
+            var sti: i64 = 0;
+            while sti < trait_def.supertraits.len() {
+                called.push("#type:" + trait_def.supertraits.get(sti));
+                sti = sti + 1;
+            }
+            var tmi2: i64 = 0;
+            while tmi2 < trait_def.methods.len() {
+                var method: TraitMethod = trait_def.methods.get(tmi2);
+                TypeChecker_collect_lint_params(self, method.params, &mut called);
+                TypeChecker_collect_lint_type(self, method.ret_ty, &mut called);
+                var tbi: i64 = 0;
+                while tbi < method.type_param_bounds.len() {
+                    called.push("#type:" + method.type_param_bounds.get(tbi).b);
+                    tbi = tbi + 1;
+                }
+                match method.default_body {
+                    OptStmts::Some(body) => {
+                        TypeChecker_collect_called_funcs(self, body, &mut called);
+                    }
+                    OptStmts::None => {
+                    }
+                }
+                tmi2 = tmi2 + 1;
+            }
+        }
+        tdi = tdi + 1;
+    }
+    var xdi: i64 = 0;
+    while xdi < program.extern_decls.len() {
+        if tc_lint_is_program_decl(self, program.extern_decls.get(xdi).pledge_name) {
+            TypeChecker_collect_lint_params(self, program.extern_decls.get(xdi).params,
+                &mut called);
+            TypeChecker_collect_lint_type(self, program.extern_decls.get(xdi).ret_ty, &mut called);
+        }
+        xdi = xdi + 1;
+    }
+
+    // MethodCall has no callee name in the AST. Use the receiver owner that
+    // type checking resolved, never just the method's bare (and ambiguous) name.
+    var rmi: i64 = 0;
+    while rmi < self.method_call_callers.len() {
+        var caller: str = self.method_call_callers.get(rmi);
+        if tc_lint_is_program_item(self, caller)
+                || tc_lint_is_program_item(self, str_replace(caller, ".", "_")) {
+            called.push(self.method_call_owners.get(rmi) + "_" + self.method_call_names.get(rmi));
+        }
+        rmi = rmi + 1;
+    }
     called = tc_dedupe_strs(called);
 
-    // For each import, check if any called function starts with the module name
+    // For each import, check whether any used item belongs to the module.
     var i: i64 = 0;
     while i < program.imports.len() {
         var imp: ImportDef = program.imports.get(i);
@@ -35500,15 +35813,22 @@ pub fn TypeChecker_lint_unused_imports(self: &mut TypeChecker, program: Program)
         var any_used: bool = false;
         var ci: i64 = 0;
         while ci < called.len() {
-            if str_starts_with(called.get(ci), module_prefix) {
+            var used_name: str = called.get(ci);
+            if str_starts_with(used_name, "#type:") {
+                used_name = str_slice(used_name, 6, str_len(used_name));
+            } else if str_starts_with(used_name, "#value:") {
+                used_name = str_slice(used_name, 7, str_len(used_name));
+            }
+            if str_starts_with(used_name, module_prefix) {
                 any_used = true;
                 ci = called.len();
             } else {
-                // N5: a module's functions need not carry its name as a
-                // prefix (string's str_pad): the module that defines it
-                match TypeChecker_get_item_module(self, called.get(ci)) {
+                // N5: items need not carry their module's name as a prefix
+                // (string's str_pad): use the module that defines the item.
+                match TypeChecker_get_item_module(self, used_name) {
                     OptString::Some(defined_in) => {
-                        if defined_in == imp.path || defined_in == str_replace(imp.path, "::", "_") {
+                        if defined_in == imp.path
+                                || defined_in == str_replace(imp.path, "::", "_") {
                             any_used = true;
                             ci = called.len();
                         }

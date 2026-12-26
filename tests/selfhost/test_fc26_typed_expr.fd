@@ -1,0 +1,186 @@
+// FC26: checked expression types follow repeated reconstructions and Vec
+// storage of composite AST nodes; unrelated expressions, variant collisions
+// and a reset store do not inherit them.
+// Expected output: FC26 typed expression identity: OK
+
+use core;
+use compiler::ast;
+
+fn expect_type(expr: Expr, expected: str) {
+    match typed_expr_type(expr) {
+        OptType::Some(ty) => {
+            if type_to_str(ty) != expected {
+                p_panic(f"wrong checked type: wanted {expected}");
+            }
+        }
+        OptType::None => {
+            p_panic(f"checked type was lost: wanted {expected}");
+        }
+    }
+}
+
+fn main() {
+    typed_expr_reset();
+    val boxed: Box<Expr> = box_expr_new(Expr::Index(Box::new(Expr::Ident("values")),
+        Box::new(Expr::IntLit(0))));
+    val first: Expr = box_expr_unbox(boxed);
+    typed_expr_note(first, Type::Named("Node"));
+
+    val second: Expr = box_expr_unbox(boxed);
+    match typed_expr_type(second) {
+        OptType::Some(ty) => {
+            if type_to_str(ty) != "Node" {
+                p_panic("wrong checked type through box identity");
+            }
+        }
+        OptType::None => {
+            p_panic("checked type did not follow box identity");
+        }
+    }
+
+    typed_expr_note(second, Type::F64);
+    match typed_expr_type(box_expr_unbox(boxed)) {
+        OptType::Some(updated) => {
+            match updated {
+                Type::F64 => {
+                }
+                _ => {
+                    p_panic("replacement type did not follow box identity");
+                }
+            }
+        }
+        OptType::None => {
+            p_panic("replacement lost box identity");
+        }
+    }
+
+    match typed_expr_type(Expr::Index(Box::new(Expr::Ident("values")), Box::new(Expr::IntLit(0)))) {
+        OptType::Some(_) => {
+            p_panic("unrelated expression inherited a checked type");
+        }
+        OptType::None => {
+        }
+    }
+
+    var rebuilt: Expr = Expr::IntLit(0);
+    match second {
+        Expr::Index(array, index) => {
+            val new_array: Box<Expr> = box_expr_new(box_expr_unbox(array));
+            typed_expr_box_alias(new_array, array);
+            rebuilt = Expr::Index(new_array, index);
+        }
+        _ => {
+        }
+    }
+    match typed_expr_type(rebuilt) {
+        OptType::Some(inherited) => {
+            match inherited {
+                Type::F64 => {
+                }
+                _ => {
+                    p_panic("replacement box lost its original identity");
+                }
+            }
+        }
+        OptType::None => {
+            p_panic("replacement box was not aliased");
+        }
+    }
+
+    val field_object: Box<Expr> = box_expr_new(Expr::Ident("holder"));
+    val field_first: Expr = Expr::FieldAccess(field_object, "value");
+    typed_expr_note(field_first, Type::Named("FieldType"));
+    match field_first {
+        Expr::FieldAccess(object, field) => {
+            val reconstructed: Expr = Expr::FieldAccess(object, field);
+            match typed_expr_type(reconstructed) {
+                OptType::Some(field_ty) => {
+                    if type_to_str(field_ty) != "FieldType" {
+                        p_panic("wrong checked type through field identity");
+                    }
+                }
+                OptType::None => {
+                    p_panic("checked type did not follow field identity");
+                }
+            }
+            val replacement_object: Box<Expr> = box_expr_new(box_expr_unbox(object));
+            typed_expr_box_alias(replacement_object, object);
+            match typed_expr_type(Expr::FieldAccess(replacement_object, field)) {
+                OptType::Some(aliased_ty) => {
+                    if type_to_str(aliased_ty) != "FieldType" {
+                        p_panic("wrong checked type through aliased field");
+                    }
+                }
+                OptType::None => {
+                    p_panic("field replacement box lost its original identity");
+                }
+            }
+        }
+        _ => {
+            p_panic("field fixture lost its variant");
+        }
+    }
+    match typed_expr_type(Expr::FieldAccess(box_expr_new(Expr::Ident("holder")), "value")) {
+        OptType::Some(_) => {
+            p_panic("unrelated field inherited a checked type");
+        }
+        OptType::None => {
+        }
+    }
+
+    // Binary nodes keep their child-box identity when stored inline in a Vec.
+    var stored: Vec<Expr> = Vec::new();
+    val binary: Expr = Expr::Binary(BinOp::Add, box_expr_new(Expr::IntLit(1)),
+        box_expr_new(Expr::IntLit(2)));
+    typed_expr_note(binary, Type::I128);
+    stored.push(binary);
+    expect_type(stored.get(0), "i128");
+
+    // Collection-backed nodes keep their vector-handle identity as well.
+    var call_args: Vec<Expr> = Vec::new();
+    call_args.push(binary);
+    val call: Expr = Expr::Call("make", call_args);
+    typed_expr_note(call, Type::Named("CallType"));
+    stored.push(call);
+    expect_type(stored.get(1), "CallType");
+    match typed_expr_type(Expr::Call("make", Vec::new())) {
+        OptType::Some(_) => {
+            p_panic("unrelated call inherited a checked type");
+        }
+        OptType::None => {
+        }
+    }
+
+    var elements: Vec<Expr> = Vec::new();
+    elements.push(Expr::FloatLit(1.0));
+    val array: Expr = Expr::ArrayLit(Box::new(Type::F64), elements);
+    typed_expr_note(array, Type::Array(Box::new(Type::F64), 1));
+    stored.push(array);
+    expect_type(stored.get(2), "[f64; 1]");
+
+    // Variants sharing one child box still occupy distinct identity maps.
+    val shared: Box<Expr> = box_expr_new(Expr::Ident("value"));
+    val unary: Expr = Expr::Unary(UnaryOp::Neg, shared);
+    val deref: Expr = Expr::Deref(shared);
+    typed_expr_note(unary, Type::I64);
+    typed_expr_note(deref, Type::F64);
+    expect_type(unary, "i64");
+    expect_type(deref, "f64");
+
+    typed_expr_reset();
+    match typed_expr_type(second) {
+        OptType::Some(_) => {
+            p_panic("reset retained a checked expression type");
+        }
+        OptType::None => {
+        }
+    }
+    match typed_expr_type(field_first) {
+        OptType::Some(_) => {
+            p_panic("reset retained a checked field type");
+        }
+        OptType::None => {
+        }
+    }
+    println("FC26 typed expression identity: OK");
+}

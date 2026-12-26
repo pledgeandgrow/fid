@@ -1,0 +1,156 @@
+// FC26: checked expression identities drive every lowering consumer family.
+// The focused compiler harness checks the real checker/comptime/mono/lower IR
+// path; the output here also documents the intended end-to-end behaviour.
+//
+// Expected output:
+// 12 7 11 15
+// 2
+// 6
+// 4
+// ab
+// true
+// true
+// 1.5 2.5 2.5
+// 4.5
+// 3
+// 2
+// true
+// true
+
+struct Vec2 {
+    x: f64,
+    y: f64,
+}
+
+impl Vec2 {
+    fn add(self, other: Vec2) -> Vec2 {
+        return Vec2 {
+            x: self.x + other.x, y: self.y + other.y
+        };
+    }
+}
+
+@dimension(m = 1)
+struct Length {
+    value: f64,
+}
+
+struct GenericBox<T> {
+    value: T,
+}
+
+enum LocalChoice<T> {
+    Some(T),
+    None,
+}
+
+fn make_local_choice<T>(value: T) -> LocalChoice<T> {
+    return LocalChoice::Some(value);
+}
+
+struct WideBox {
+    value: i128,
+}
+
+fn wide_and_generic_targets() {
+    var local: i128 = 1;
+    local += 2;
+    var boxed = WideBox {
+        value: 3
+    };
+    boxed.value += 4;
+    var values: Vec<i128> = Vec::new();
+    values.push(5);
+    values[0] += 6;
+    var array: [i128; 1] = [7];
+    array[0] += 8;
+    val pointer: &mut i128 = &mut local;
+    *pointer += 9;
+    val dereferenced: i128 = *pointer;
+    println(f"{dereferenced as i64} {boxed.value as i64} {values[0] as i64} {array[0] as i64}");
+
+    var generic: GenericBox<f64> = GenericBox {
+        value: 1.5
+    };
+    generic.value += 0.5;
+    println(generic.value);
+}
+
+fn operators_and_equality() {
+    var a = Vec2 {
+        x: 1.0, y: 2.0
+    };
+    a += Vec2 {
+        x: 2.0, y: 3.0
+    };
+    val b = a + Vec2 {
+        x: 3.0, y: 4.0
+    };
+    println(b.x);
+
+    val length = Length {
+        value: 2.0
+    };
+    val scaled: Length = length * 2.0;
+    println(scaled.value);
+
+    val text = "a" + "b";
+    val left: Option<i64> = Option::Some(3);
+    val right: Option<i64> = Option::Some(3);
+    println(text);
+    println(text == "ab");
+    println(left == right);
+}
+
+fn result_value(ok: bool) -> Result<f64, str> {
+    if ok {
+        return Result::Ok(4.0);
+    }
+    return Result::Err("bad");
+}
+
+fn try_flow(ok: bool) -> Result<f64, str> {
+    val value: f64 = result_value(ok)?;
+    return Result::Ok(value + 0.5);
+}
+
+fn control_results(input: Option<f64>, ok: bool) -> f64 {
+    val from_if: f64 = if ok {
+        1.5
+    } else {
+        2.5
+    };
+    val from_match: f64 = match input {
+        Option::Some(value) => value, Option::None => 0.0,
+    };
+    val from_coalesce: f64 = input ?? 3.5;
+    println(f"{from_if} {from_match} {from_coalesce}");
+    return from_if;
+}
+
+fn main() {
+    wide_and_generic_targets();
+    operators_and_equality();
+    control_results(Option::Some(2.5), true);
+    val local_choice = make_local_choice(3);
+
+    match try_flow(true) {
+        Result::Ok(value) => {
+            println(value);
+        }
+        Result::Err(message) => {
+            println(message);
+        }
+    }
+
+    val closure = fn(x: f64) -> f64 => x + 1.0;
+    println(closure(2.0));
+    val numbers: [f64; 2] = [1.0, 2.0];
+    println(numbers[1]);
+
+    val narrow: i32 = 3;
+    val wide: i128 = narrow as i128;
+    println(wide == 3);
+    val primitive = 3;
+    println(primitive is i64);
+}
