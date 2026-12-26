@@ -1061,17 +1061,18 @@ get the result without a copy.
       Done when: a library of three functions loads from Python's
       `ctypes`, from a C program and from another Fides program on
       Windows, Linux and macOS.
-      Dec 25, partial: compiler source adds `--dll`, `--so` and `--dylib`
+      Dec 25-27, partial: compiler source adds `--dll`, `--so` and `--dylib`
       to `emit`/`build`/`ccompile`, with target-format validation, routed
-      through the existing C shared-library generator. The installed
-      `release/fid.exe` predates those aliases, so no alias invocation is
-      claimed. Its existing `ccompile --lib` route was tested on Windows
-      x64 by `tests/tooling/shared-library-check.py`: Python `ctypes`
-      (`add`, `greet`/`fides_str_free`, `fides_call`), the C host's complete
-      expected output, and a separate Fides program's linked C-ABI call all
-      pass. The test uses `cc_clang_windows.py` to adapt the old release's
-      obsolete Windows link flags. Linux, macOS, and the new CLI routes in a
-      rebuilt compiler remain open.
+      through the existing C shared-library generator. The rebuilt current-tree
+      compiler passes `tests/tooling/shared-library-check.py` through both
+      `ccompile --lib` and the format alias on Windows x64 and Linux x64:
+      Python `ctypes` (`add`, `greet`/`fides_str_free`, `fides_call`), the C
+      host's complete expected output, and a separate Fides program's linked
+      C-ABI call all pass. The Linux C host runs from `tests/projects/embed`,
+      as its capability check requires. The FC58 DLL fixture also exports and
+      calls `fc58_root(25) == 5`. Both routes are wired into the existing
+      Linux, Windows and two macOS CI jobs without adding jobs. macOS has not
+      run locally and its CI evidence is still pending, so AI50 stays partial.
 
 - [~] AI51. A CPython extension (L).
       `fid build --pyext module.fd`: a module against the stable ABI
