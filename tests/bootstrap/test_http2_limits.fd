@@ -37,7 +37,7 @@ fn handler(req: HttpRequest) -> str {
     return build_response(200, "text/plain", "path " + req.path);
 }
 
-fn take(c: & mut H2Conn) -> Vec<H2Frame> {
+fn take(c: &mut H2Conn) -> Vec<H2Frame> {
     val out: Vec<i64> = c.out;
     c.out = Vec::new();
     return h2_frames_decode(out, 0);
@@ -72,7 +72,7 @@ fn request_vals(path: str) -> Vec<str> {
 }
 
 // A header block as HEADERS and CONTINUATION frames of 16384 bytes at most.
-fn put_block(b: & mut Vec<i64>, id: i64, block: Vec<i64>, end_stream: bool) {
+fn put_block(b: &mut Vec<i64>, id: i64, block: Vec<i64>, end_stream: bool) {
     if block.len() <= 16384 {
         h2_put_frame(b, h2_headers_frame(id, block, end_stream, true));
         return;
@@ -101,7 +101,7 @@ fn put_block(b: & mut Vec<i64>, id: i64, block: Vec<i64>, end_stream: bool) {
     }
 }
 
-fn feed(c: & mut H2Conn, b: Vec<i64>) {
+fn feed(c: &mut H2Conn, b: Vec<i64>) {
     val fs: Vec<H2Frame> = h2_frames_decode(b, 0);
     var i: i64 = 0;
     var alive: bool = true;
@@ -116,7 +116,7 @@ fn feed(c: & mut H2Conn, b: Vec<i64>) {
 
 // A line per frame of `fs`, in order: HEADERS decoded with `dec` (one
 // decoder for all of them: the dynamic table is the connection's).
-fn describe_all(fs: Vec<H2Frame>, dec: & mut Hpack) -> Vec<str> {
+fn describe_all(fs: Vec<H2Frame>, dec: &mut Hpack) -> Vec<str> {
     var out: Vec<str> = Vec::new();
     var i: i64 = 0;
     while i < fs.len() {
@@ -160,25 +160,25 @@ fn answer(fs: Vec<H2Frame>, ds: Vec<str>, id: i64) -> str {
 }
 
 fn settings_timeout() {
-    var c: H2Conn = h2_conn_new(- 1, false, "");
-    h2_conn_start(& mut c);
-    val start: Vec<H2Frame> = take(& mut c);
+    var c: H2Conn = h2_conn_new(-1, false, "");
+    h2_conn_start(&mut c);
+    val start: Vec<H2Frame> = take(&mut c);
     println("server starts: " + h2_frame_describe(start.get(0)));
     val d: i64 = c.settings_deadline;
     println("deadline set " + bool_to_str(d > 0));
-    println("overdue 1 ms before: " + bool_to_str(h2_settings_overdue(& mut c, d - 1)));
-    println("overdue at the deadline: " + bool_to_str(h2_settings_overdue(& mut c, d)));
-    val after: Vec<H2Frame> = take(& mut c);
+    println("overdue 1 ms before: " + bool_to_str(h2_settings_overdue(&mut c, d - 1)));
+    println("overdue at the deadline: " + bool_to_str(h2_settings_overdue(&mut c, d)));
+    val after: Vec<H2Frame> = take(&mut c);
     println("then: " + h2_frame_describe(after.get(0)));
     println("connection ok " + bool_to_str(c.ok));
-    var c2: H2Conn = h2_conn_new(- 1, false, "");
-    h2_conn_start(& mut c2);
-    take(& mut c2);
+    var c2: H2Conn = h2_conn_new(-1, false, "");
+    h2_conn_start(&mut c2);
+    take(&mut c2);
     var b: Vec<i64> = Vec::new();
-    h2_put_frame(& mut b, h2_settings_frame(Vec::new(), Vec::new()));
-    h2_put_frame(& mut b, h2_settings_ack());
-    feed(& mut c2, b);
-    println("acknowledged: deadline " + int_to_str(c2.settings_deadline) + ", overdue " + bool_to_str(h2_settings_overdue(& mut c2, c2.settings_deadline + 1000000000)));
+    h2_put_frame(&mut b, h2_settings_frame(Vec::new(), Vec::new()));
+    h2_put_frame(&mut b, h2_settings_ack());
+    feed(&mut c2, b);
+    println("acknowledged: deadline " + int_to_str(c2.settings_deadline) + ", overdue " + bool_to_str(h2_settings_overdue(&mut c2, c2.settings_deadline + 1000000000)));
 }
 
 fn header_lists() {
@@ -191,32 +191,32 @@ fn header_lists() {
     // (2 + 3 + 32) + (1 + 0 + 32)
     println("list size of 2 fields: " + int_to_str(h2_header_list_size(two_n, two_v)));
     http2_set_handler(handler);
-    var c: H2Conn = h2_conn_new(- 1, false, "");
-    h2_conn_start(& mut c);
-    take(& mut c);
+    var c: H2Conn = h2_conn_new(-1, false, "");
+    h2_conn_start(&mut c);
+    take(&mut c);
     var enc: Hpack = hpack_new(4096);
     var dec: Hpack = hpack_new(4096);
     var b: Vec<i64> = Vec::new();
-    h2_put_frame(& mut b, h2_settings_frame(Vec::new(), Vec::new()));
+    h2_put_frame(&mut b, h2_settings_frame(Vec::new(), Vec::new()));
     // Stream 1: a GET whose fields are past 65536 bytes, ending the stream
     var n1: Vec<str> = request("/big");
     var v1: Vec<str> = request_vals("/big");
     n1.push("x-big");
     v1.push(big(66000));
-    put_block(& mut b, 1, hpack_encode(& mut enc, n1, v1), true);
+    put_block(&mut b, 1, hpack_encode(&mut enc, n1, v1), true);
     // Stream 3: as large, with a body still to come
-    put_block(& mut b, 3, hpack_encode(& mut enc, n1, v1), false);
+    put_block(&mut b, 3, hpack_encode(&mut enc, n1, v1), false);
     // Stream 5: a small GET, answered
-    put_block(& mut b, 5, hpack_encode(& mut enc, request("/ok"), request_vals("/ok")), true);
+    put_block(&mut b, 5, hpack_encode(&mut enc, request("/ok"), request_vals("/ok")), true);
     // Stream 7: a value with CR LF
     var n7: Vec<str> = request("/bad");
     var v7: Vec<str> = request_vals("/bad");
     n7.push("x-bad");
     v7.push("a\r\nb");
-    put_block(& mut b, 7, hpack_encode(& mut enc, n7, v7), true);
-    feed(& mut c, b);
-    val fs: Vec<H2Frame> = take(& mut c);
-    val ds: Vec<str> = describe_all(fs, & mut dec);
+    put_block(&mut b, 7, hpack_encode(&mut enc, n7, v7), true);
+    feed(&mut c, b);
+    val fs: Vec<H2Frame> = take(&mut c);
+    val ds: Vec<str> = describe_all(fs, &mut dec);
     println("stream 1: " + answer(fs, ds, 1));
     println("stream 3: " + answer(fs, ds, 3));
     println("stream 5: " + answer(fs, ds, 5));
@@ -226,23 +226,23 @@ fn header_lists() {
 
 fn client_limits() {
     // A response larger than our limit
-    var c: H2Conn = h2_conn_new(- 1, true, "example.org");
-    h2_conn_start(& mut c);
-    take(& mut c);
-    val id: i64 = http2_request(& mut c, "GET", "/", Vec::new(), Vec::new(), "");
-    take(& mut c);
+    var c: H2Conn = h2_conn_new(-1, true, "example.org");
+    h2_conn_start(&mut c);
+    take(&mut c);
+    val id: i64 = http2_request(&mut c, "GET", "/", Vec::new(), Vec::new(), "");
+    take(&mut c);
     var enc: Hpack = hpack_new(4096);
     var b: Vec<i64> = Vec::new();
-    h2_put_frame(& mut b, h2_settings_frame(Vec::new(), Vec::new()));
+    h2_put_frame(&mut b, h2_settings_frame(Vec::new(), Vec::new()));
     var rn: Vec<str> = Vec::new();
     var rv: Vec<str> = Vec::new();
     rn.push(":status");
     rv.push("200");
     rn.push("x-big");
     rv.push(big(66000));
-    put_block(& mut b, id, hpack_encode(& mut enc, rn, rv), true);
-    feed(& mut c, b);
-    val fs: Vec<H2Frame> = take(& mut c);
+    put_block(&mut b, id, hpack_encode(&mut enc, rn, rv), true);
+    feed(&mut c, b);
+    val fs: Vec<H2Frame> = take(&mut c);
     var rst: str = "none";
     var i: i64 = 0;
     while i < fs.len() {
@@ -251,7 +251,7 @@ fn client_limits() {
         }
         i = i + 1;
     }
-    val r: Http2Response = http2_wait(& mut c, id);
+    val r: Http2Response = http2_wait(&mut c, id);
     println("client refuses: " + rst + ", status " + int_to_str(r.status) + ", " + r.error);
     // The server's MAX_HEADER_LIST_SIZE is 300: a small request fits (176),
     // one with a 200-byte field does not
@@ -260,14 +260,14 @@ fn client_limits() {
     var vals: Vec<i64> = Vec::new();
     ids.push(H2_SETTINGS_MAX_HEADER_LIST_SIZE);
     vals.push(300);
-    h2_put_frame(& mut b2, h2_settings_frame(ids, vals));
-    feed(& mut c, b2);
-    println("client within the server's limit: stream " + int_to_str(http2_request(& mut c, "GET", "/", Vec::new(), Vec::new(), "")));
+    h2_put_frame(&mut b2, h2_settings_frame(ids, vals));
+    feed(&mut c, b2);
+    println("client within the server's limit: stream " + int_to_str(http2_request(&mut c, "GET", "/", Vec::new(), Vec::new(), "")));
     var xn: Vec<str> = Vec::new();
     var xv: Vec<str> = Vec::new();
     xn.push("x-long");
     xv.push(big(200));
-    println("client over the server's limit: " + int_to_str(http2_request(& mut c, "GET", "/", xn, xv, "")));
+    println("client over the server's limit: " + int_to_str(http2_request(&mut c, "GET", "/", xn, xv, "")));
 }
 
 fn main() -> i64 {

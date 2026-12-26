@@ -18,8 +18,12 @@ use compiler::multiframe;
 
 fn cleanups(a: str, b: str) -> Vec<str> {
     var out: Vec<str> = Vec::new();
-    if str_len(a) > 0 { out.push(a); }
-    if str_len(b) > 0 { out.push(b); }
+    if str_len(a) > 0 {
+        out.push(a);
+    }
+    if str_len(b) > 0 {
+        out.push(b);
+    }
     return out;
 }
 
@@ -38,19 +42,29 @@ fn ops_raise(target: str, error_type: str) -> Vec<MfOp> {
 
 fn sample() -> Vec<MfFunction> {
     var out: Vec<MfFunction> = Vec::new();
-    out.push(MfFunction { name: "load", operations: ops_call("parse"), cleanups: cleanups("drop_config", "drop_root"), returns_result: true, error_type: "LoadError", async_or_interrupt: false });
-    out.push(MfFunction { name: "parse", operations: ops_call("leaf"), cleanups: cleanups("drop_text", "release_guard"), returns_result: false, error_type: "", async_or_interrupt: false });
-    out.push(MfFunction { name: "leaf", operations: ops_raise("load", "LoadError"), cleanups: cleanups("drop_buffer", "drop_cursor"), returns_result: false, error_type: "", async_or_interrupt: false });
+    out.push(MfFunction {
+        name: "load", operations: ops_call("parse"), cleanups: cleanups("drop_config", "drop_root"), returns_result: true, error_type: "LoadError", async_or_interrupt: false
+    });
+    out.push(MfFunction {
+        name: "parse", operations: ops_call("leaf"), cleanups: cleanups("drop_text", "release_guard"), returns_result: false, error_type: "", async_or_interrupt: false
+    });
+    out.push(MfFunction {
+        name: "leaf", operations: ops_raise("load", "LoadError"), cleanups: cleanups("drop_buffer", "drop_cursor"), returns_result: false, error_type: "", async_or_interrupt: false
+    });
     return out;
 }
 
 fn expect_error(functions: Vec<MfFunction>, expected: str) {
     match multiframe_lower(functions, "load") {
-        MfResult::Ok(_) => { p_panic("multi-frame graph should be rejected: " + expected); }
+        MfResult::Ok(_) => {
+            p_panic("multi-frame graph should be rejected: " + expected);
+        }
         MfResult::Err(errors) => {
             var i: i64 = 0;
             while i < errors.len() {
-                if str_contains(errors.get(i), expected) { return; }
+                if str_contains(errors.get(i), expected) {
+                    return;
+                }
                 i = i + 1;
             }
             i = 0;
@@ -66,14 +80,18 @@ fn expect_error(functions: Vec<MfFunction>, expected: str) {
 fn main() -> i64 {
     match multiframe_lower(sample(), "load") {
         MfResult::Ok(plan) => {
-            if plan.functions.len() != 3 { p_panic("wrong lowered function count"); }
+            if plan.functions.len() != 3 {
+                p_panic("wrong lowered function count");
+            }
             match plan.functions.get(0).instructions.get(0) {
                 MfInstr::CallChecked(callee, cleanup, action) => {
                     if callee != "parse" || action != "return_err" || cleanup.len() != 2 || cleanup.get(0) != "drop_root" || cleanup.get(1) != "drop_config" {
                         p_panic("target did not return Err after ordered cleanup");
                     }
                 }
-                _ => { p_panic("target call lacks an error branch"); }
+                _ => {
+                    p_panic("target call lacks an error branch");
+                }
             }
             match plan.functions.get(1).instructions.get(0) {
                 MfInstr::CallChecked(callee, cleanup, action) => {
@@ -81,7 +99,9 @@ fn main() -> i64 {
                         p_panic("intermediate propagation cleanup is wrong");
                     }
                 }
-                _ => { p_panic("intermediate call lacks an error branch"); }
+                _ => {
+                    p_panic("intermediate call lacks an error branch");
+                }
             }
             match plan.functions.get(2).instructions.get(0) {
                 MfInstr::RaiseChecked(target, error_type, cleanup) => {
@@ -89,12 +109,17 @@ fn main() -> i64 {
                         p_panic("raise cleanup branch is wrong");
                     }
                 }
-                _ => { p_panic("raise was not lowered explicitly"); }
+                _ => {
+                    p_panic("raise was not lowered explicitly");
+                }
             }
         }
         MfResult::Err(errors) => {
             var i: i64 = 0;
-            while i < errors.len() { println(errors.get(i)); i = i + 1; }
+            while i < errors.len() {
+                println(errors.get(i));
+                i = i + 1;
+            }
             p_panic("valid multi-frame graph rejected");
         }
     }
@@ -121,7 +146,9 @@ fn main() -> i64 {
     not_result.get(0).returns_result = false;
     expect_error(not_result, "must return Result");
     var external: Vec<MfFunction> = sample();
-    external.push(MfFunction { name: "outside", operations: ops_call("leaf"), cleanups: Vec::new(), returns_result: false, error_type: "", async_or_interrupt: false });
+    external.push(MfFunction {
+        name: "outside", operations: ops_call("leaf"), cleanups: Vec::new(), returns_result: false, error_type: "", async_or_interrupt: false
+    });
     expect_error(external, "enters multi-frame interior");
     var asynchronous: Vec<MfFunction> = sample();
     asynchronous.get(1).async_or_interrupt = true;
@@ -136,7 +163,9 @@ fn main() -> i64 {
     no_raise.get(2).operations.set(0, MfOp::Ordinary);
     expect_error(no_raise, "target has no reachable raise");
     match multiframe_lower(sample(), "missing") {
-        MfResult::Ok(_) => { p_panic("missing multi-frame target was accepted"); }
+        MfResult::Ok(_) => {
+            p_panic("missing multi-frame target was accepted");
+        }
         MfResult::Err(errors) => {
             if errors.len() == 0 || !str_contains(errors.get(0), "target does not exist") {
                 p_panic("missing multi-frame target diagnostic");

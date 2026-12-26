@@ -91,7 +91,7 @@ fn mk(is_server: bool, cert: str, key: str, remote_fp: str, mtu: i64, seed: i64)
 }
 
 // st: [datagrams seen, dropped, reordered batches, largest datagram]
-fn deliver(to: & mut DtlsConn, dgs: Vec<Vec<i64>>, now: i64, lossy: bool, st: & mut Vec<i64>) {
+fn deliver(to: &mut DtlsConn, dgs: Vec<Vec<i64>>, now: i64, lossy: bool, st: &mut Vec<i64>) {
     var order: Vec<i64> = Vec::new();
     var i: i64 = 0;
     while i < dgs.len() {
@@ -122,12 +122,12 @@ fn deliver(to: & mut DtlsConn, dgs: Vec<Vec<i64>>, now: i64, lossy: bool, st: & 
     }
 }
 
-fn done(c: & DtlsConn) -> bool {
+fn done(c: &DtlsConn) -> bool {
     return c.state != DTLS_CONNECTING && c.state != DTLS_NEW;
 }
 
 // run both ends until both are connected or one fails; returns the time
-fn run(cli: & mut DtlsConn, srv: & mut DtlsConn, lossy: bool, st: & mut Vec<i64>) -> i64 {
+fn run(cli: &mut DtlsConn, srv: &mut DtlsConn, lossy: bool, st: &mut Vec<i64>) -> i64 {
     var t: i64 = 0;
     dtls_start(srv, t);
     dtls_start(cli, t);
@@ -149,7 +149,7 @@ fn run(cli: & mut DtlsConn, srv: & mut DtlsConn, lossy: bool, st: & mut Vec<i64>
     return t;
 }
 
-fn keys_equal(a: & DtlsSrtpKeys, b: & DtlsSrtpKeys) -> bool {
+fn keys_equal(a: &DtlsSrtpKeys, b: &DtlsSrtpKeys) -> bool {
     return a.ok && b.ok && a.profile == b.profile && hx(a.client_key) == hx(b.client_key) && hx(a.server_key) == hx(b.server_key) && hx(a.client_salt) == hx(b.client_salt) && hx(a.server_salt) == hx(b.server_salt) && hx(a.client_key) != hx(a.server_key);
 }
 
@@ -164,18 +164,18 @@ fn main() -> i64 {
     var st: Vec<i64> = Vec::filled(4, 0);
     var cli: DtlsConn = dtls_new(mk(false, cert_b(), key_b(), fa, 1200, 1));
     var srv: DtlsConn = dtls_new(mk(true, cert_a(), key_a(), fb, 1200, 2));
-    run(& mut cli, & mut srv, false, & mut st);
+    run(&mut cli, &mut srv, false, &mut st);
     println("clean: client " + dtls_state_name(cli.state) + ", server " + dtls_state_name(srv.state) + ", hello verify " + int_to_str(cli.hello_verify) + "/" + int_to_str(srv.hello_verify) + ", profile " + srtp_profile_name(cli.srtp_profile) + ", ems " + bool_to_str(cli.ems) + " " + bool_to_str(srv.ems) + ", retransmissions " + int_to_str(cli.retransmissions) + "/" + int_to_str(srv.retransmissions));
-    val kc: DtlsSrtpKeys = dtls_srtp_keys(& cli);
-    val ks: DtlsSrtpKeys = dtls_srtp_keys(& srv);
-    val ex_same: bool = hx(dtls_export(& cli, "EXPORTER-test", 20)) == hx(dtls_export(& srv, "EXPORTER-test", 20));
-    println("clean: srtp keys equal " + bool_to_str(keys_equal(& kc, & ks)) + " (" + int_to_str(kc.client_key.len()) + "+" + int_to_str(kc.client_salt.len()) + " each way), exporter equal " + bool_to_str(ex_same) + ", peer fingerprints " + bool_to_str(dtls_peer_fingerprint(& cli) == fa) + " " + bool_to_str(dtls_peer_fingerprint(& srv) == fb));
-    dtls_send_app(& mut cli, str_bytes("ping"));
-    deliver(& mut srv, dtls_drain(& mut cli), 0, false, & mut st);
-    val got_s: Vec<Vec<i64>> = dtls_read_app(& mut srv);
-    dtls_send_app(& mut srv, str_bytes("pong"));
-    deliver(& mut cli, dtls_drain(& mut srv), 0, false, & mut st);
-    val got_c: Vec<Vec<i64>> = dtls_read_app(& mut cli);
+    val kc: DtlsSrtpKeys = dtls_srtp_keys(&cli);
+    val ks: DtlsSrtpKeys = dtls_srtp_keys(&srv);
+    val ex_same: bool = hx(dtls_export(&cli, "EXPORTER-test", 20)) == hx(dtls_export(&srv, "EXPORTER-test", 20));
+    println("clean: srtp keys equal " + bool_to_str(keys_equal(&kc, &ks)) + " (" + int_to_str(kc.client_key.len()) + "+" + int_to_str(kc.client_salt.len()) + " each way), exporter equal " + bool_to_str(ex_same) + ", peer fingerprints " + bool_to_str(dtls_peer_fingerprint(&cli) == fa) + " " + bool_to_str(dtls_peer_fingerprint(&srv) == fb));
+    dtls_send_app(&mut cli, str_bytes("ping"));
+    deliver(&mut srv, dtls_drain(&mut cli), 0, false, &mut st);
+    val got_s: Vec<Vec<i64>> = dtls_read_app(&mut srv);
+    dtls_send_app(&mut srv, str_bytes("pong"));
+    deliver(&mut cli, dtls_drain(&mut srv), 0, false, &mut st);
+    val got_c: Vec<Vec<i64>> = dtls_read_app(&mut cli);
     var rs: str = "";
     var rc: str = "";
     if got_s.len() == 1 {
@@ -196,11 +196,11 @@ fn main() -> i64 {
     ls.srtp_profiles = only80;
     var cli2: DtlsConn = dtls_new(lc);
     var srv2: DtlsConn = dtls_new(ls);
-    run(& mut cli2, & mut srv2, true, & mut st2);
+    run(&mut cli2, &mut srv2, true, &mut st2);
     println("lossy: client " + dtls_state_name(cli2.state) + ", server " + dtls_state_name(srv2.state) + ", profile " + srtp_profile_name(srv2.srtp_profile));
-    val k2c: DtlsSrtpKeys = dtls_srtp_keys(& cli2);
-    val k2s: DtlsSrtpKeys = dtls_srtp_keys(& srv2);
-    println("lossy: dropped " + int_to_str(st2.get(1)) + ", reordered " + int_to_str(st2.get(2)) + ", retransmissions " + int_to_str(cli2.retransmissions) + "/" + int_to_str(srv2.retransmissions) + ", largest datagram " + int_to_str(st2.get(3)) + ", srtp keys equal " + bool_to_str(keys_equal(& k2c, & k2s)));
+    val k2c: DtlsSrtpKeys = dtls_srtp_keys(&cli2);
+    val k2s: DtlsSrtpKeys = dtls_srtp_keys(&srv2);
+    println("lossy: dropped " + int_to_str(st2.get(1)) + ", reordered " + int_to_str(st2.get(2)) + ", retransmissions " + int_to_str(cli2.retransmissions) + "/" + int_to_str(srv2.retransmissions) + ", largest datagram " + int_to_str(st2.get(3)) + ", srtp keys equal " + bool_to_str(keys_equal(&k2c, &k2s)));
 
     // the keys protect media: client -> server with the client write key
     var ctx_tx: SrtpContext = srtp_context_new(k2c.profile, k2c.client_key, k2c.client_salt);
@@ -208,28 +208,28 @@ fn main() -> i64 {
     var stx: SrtpContext = srtp_context_new(k2s.profile, k2s.server_key, k2s.server_salt);
     var crx: SrtpContext = srtp_context_new(k2c.profile, k2c.server_key, k2c.server_salt);
     val rtp: Vec<i64> = hb("80600001000000640000beef" + "68656c6c6f");
-    val p1: SrtpResult = srtp_unprotect(& mut srx, srtp_protect(& mut ctx_tx, rtp).data);
-    val p2: SrtpResult = srtp_unprotect(& mut crx, srtp_protect(& mut stx, rtp).data);
+    val p1: SrtpResult = srtp_unprotect(&mut srx, srtp_protect(&mut ctx_tx, rtp).data);
+    val p2: SrtpResult = srtp_unprotect(&mut crx, srtp_protect(&mut stx, rtp).data);
     println("srtp with dtls keys: client to server " + bool_to_str(p1.ok && hx(p1.data) == hx(rtp)) + ", server to client " + bool_to_str(p2.ok && hx(p2.data) == hx(rtp)));
 
     // a tampered record and a replayed one are dropped silently
-    dtls_send_app(& mut cli, str_bytes("one"));
-    val one: Vec<Vec<i64>> = dtls_drain(& mut cli);
+    dtls_send_app(&mut cli, str_bytes("one"));
+    val one: Vec<Vec<i64>> = dtls_drain(&mut cli);
     var bad: Vec<i64> = one.get(0);
     bad.set(bad.len() - 1, bad.get(bad.len() - 1) ^ 1);
     val before: i64 = srv.records_dropped;
-    dtls_receive(& mut srv, bad, 0);
-    val tampered_dropped: bool = srv.records_dropped == before + 1 && dtls_read_app(& mut srv).len() == 0;
-    dtls_receive(& mut srv, one.get(0), 0);
-    dtls_receive(& mut srv, one.get(0), 0);
-    val replay_dropped: bool = dtls_read_app(& mut srv).len() == 1;
+    dtls_receive(&mut srv, bad, 0);
+    val tampered_dropped: bool = srv.records_dropped == before + 1 && dtls_read_app(&mut srv).len() == 0;
+    dtls_receive(&mut srv, one.get(0), 0);
+    dtls_receive(&mut srv, one.get(0), 0);
+    val replay_dropped: bool = dtls_read_app(&mut srv).len() == 1;
     println("tampered record dropped " + bool_to_str(tampered_dropped) + ", replayed record dropped " + bool_to_str(replay_dropped) + ", still connected " + bool_to_str(srv.state == DTLS_CONNECTED));
 
     // the client expects the server to hold certificate b
     var st3: Vec<i64> = Vec::filled(4, 0);
     var cli3: DtlsConn = dtls_new(mk(false, cert_b(), key_b(), fb, 1200, 5));
     var srv3: DtlsConn = dtls_new(mk(true, cert_a(), key_a(), fb, 1200, 6));
-    run(& mut cli3, & mut srv3, false, & mut st3);
+    run(&mut cli3, &mut srv3, false, &mut st3);
     println("wrong fingerprint: client " + dtls_state_name(cli3.state) + " (" + cli3.err + "), server " + dtls_state_name(srv3.state) + " (" + srv3.err + ")");
 
     var st4: Vec<i64> = Vec::filled(4, 0);
@@ -243,22 +243,22 @@ fn main() -> i64 {
     s4.srtp_profiles = pg;
     var cli4: DtlsConn = dtls_new(c4);
     var srv4: DtlsConn = dtls_new(s4);
-    run(& mut cli4, & mut srv4, false, & mut st4);
+    run(&mut cli4, &mut srv4, false, &mut st4);
     println("no common profile: server " + dtls_state_name(srv4.state) + " (" + srv4.err + "), client " + dtls_state_name(cli4.state) + " (" + cli4.err + ")");
 
     // nobody answers: 1 s, doubled up to 60 s, 8 retransmissions, then give up
     var lone: DtlsConn = dtls_new(mk(false, cert_b(), key_b(), fa, 1200, 9));
-    dtls_start(& mut lone, 0);
+    dtls_start(&mut lone, 0);
     var t: i64 = 0;
     while lone.state == DTLS_CONNECTING && t < 400000 {
-        dtls_drain(& mut lone);
+        dtls_drain(&mut lone);
         t = t + 100;
-        dtls_poll(& mut lone, t);
+        dtls_poll(&mut lone, t);
     }
     println("unanswered: client " + dtls_state_name(lone.state) + " (" + lone.err + ") at " + int_to_str(t) + " ms after " + int_to_str(lone.retransmissions) + " retransmissions");
 
-    dtls_close(& mut cli);
-    deliver(& mut srv, dtls_drain(& mut cli), 0, false, & mut st);
+    dtls_close(&mut cli);
+    deliver(&mut srv, dtls_drain(&mut cli), 0, false, &mut st);
     println("close: client " + dtls_state_name(cli.state) + ", server " + dtls_state_name(srv.state) + " (" + srv.err + ")");
     return 0;
 }

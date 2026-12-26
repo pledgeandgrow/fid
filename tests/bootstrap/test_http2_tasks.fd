@@ -31,7 +31,7 @@ fn handler(req: HttpRequest) -> str {
     return build_response(200, "text/plain", "handled " + req.path + " body [" + req.body + "]");
 }
 
-fn take(c: & mut H2Conn) -> Vec<H2Frame> {
+fn take(c: &mut H2Conn) -> Vec<H2Frame> {
     val out: Vec<i64> = c.out;
     c.out = Vec::new();
     return h2_frames_decode(out, 0);
@@ -50,7 +50,7 @@ fn fields(req: HttpRequest) -> str {
     return out;
 }
 
-fn get(enc: & mut Hpack, b: & mut Vec<i64>, id: i64, method: str, path: str, end: bool) {
+fn get(enc: &mut Hpack, b: &mut Vec<i64>, id: i64, method: str, path: str, end: bool) {
     var n: Vec<str> = Vec::new();
     var v: Vec<str> = Vec::new();
     n.push(":method");
@@ -64,7 +64,7 @@ fn get(enc: & mut Hpack, b: & mut Vec<i64>, id: i64, method: str, path: str, end
     h2_put_frame(b, h2_headers_frame(id, hpack_encode(enc, n, v), end, true));
 }
 
-fn feed(c: & mut H2Conn, b: Vec<i64>) {
+fn feed(c: &mut H2Conn, b: Vec<i64>) {
     val fs: Vec<H2Frame> = h2_frames_decode(b, 0);
     var i: i64 = 0;
     while i < fs.len() {
@@ -92,7 +92,7 @@ fn main() -> i64 {
     names.push("x-empty");
     vals.push("");
     val s: H2Stream = H2Stream {
-        id: 1, state: H2_HALF_CLOSED_REMOTE, send_window: 0, recv_window: 0, names: names, vals: vals, got_headers: true, body: str_bytes("line1\nline2\n:x"), pending: Vec::new(), pending_end: false, handled: false, reset: - 1,
+        id: 1, state: H2_HALF_CLOSED_REMOTE, send_window: 0, recv_window: 0, names: names, vals: vals, got_headers: true, body: str_bytes("line1\nline2\n:x"), pending: Vec::new(), pending_end: false, handled: false, reset: -1,
     };
     val req: HttpRequest = h2_job_request(h2_job_text(s));
     println("method " + req.method + ", target " + req.target + ", path " + req.path + ", query " + req.query + ", version " + req.version);
@@ -103,15 +103,15 @@ fn main() -> i64 {
 
     http2_set_handler(handler);
     // Without tasks (a connection driven by hand): answered at once
-    var c0: H2Conn = h2_conn_new(- 1, false, "");
+    var c0: H2Conn = h2_conn_new(-1, false, "");
     var e0: Hpack = hpack_new(4096);
     var b0: Vec<i64> = Vec::new();
-    h2_put_frame(& mut b0, h2_settings_frame(Vec::new(), Vec::new()));
-    get(& mut e0, & mut b0, 1, "GET", "/a", true);
-    get(& mut e0, & mut b0, 3, "GET", "/b", true);
-    get(& mut e0, & mut b0, 5, "GET", "/c", true);
-    feed(& mut c0, b0);
-    val f0: Vec<H2Frame> = take(& mut c0);
+    h2_put_frame(&mut b0, h2_settings_frame(Vec::new(), Vec::new()));
+    get(&mut e0, &mut b0, 1, "GET", "/a", true);
+    get(&mut e0, &mut b0, 3, "GET", "/b", true);
+    get(&mut e0, &mut b0, 5, "GET", "/c", true);
+    feed(&mut c0, b0);
+    val f0: Vec<H2Frame> = take(&mut c0);
     var heads: i64 = 0;
     var i: i64 = 0;
     while i < f0.len() {
@@ -123,35 +123,35 @@ fn main() -> i64 {
     println("answers sent at once without tasks: " + int_to_str(heads));
 
     // With tasks: the handlers run on tasks, their answers are collected
-    var c: H2Conn = h2_conn_new(- 1, false, "");
+    var c: H2Conn = h2_conn_new(-1, false, "");
     c.tasks = true;
     var enc: Hpack = hpack_new(4096);
     var b: Vec<i64> = Vec::new();
-    h2_put_frame(& mut b, h2_settings_frame(Vec::new(), Vec::new()));
-    get(& mut enc, & mut b, 1, "GET", "/a", true);
-    get(& mut enc, & mut b, 3, "POST", "/b", false);
-    h2_put_frame(& mut b, h2_data_frame(3, str_bytes("12345"), true, 0));
-    get(& mut enc, & mut b, 5, "GET", "/c", true);
-    feed(& mut c, b);
+    h2_put_frame(&mut b, h2_settings_frame(Vec::new(), Vec::new()));
+    get(&mut enc, &mut b, 1, "GET", "/a", true);
+    get(&mut enc, &mut b, 3, "POST", "/b", false);
+    h2_put_frame(&mut b, h2_data_frame(3, str_bytes("12345"), true, 0));
+    get(&mut enc, &mut b, 5, "GET", "/c", true);
+    feed(&mut c, b);
     // Stream 7: the client gives up (RST_STREAM) before the server steps:
     // its handler never runs
     var b7: Vec<i64> = Vec::new();
-    get(& mut enc, & mut b7, 7, "GET", "/gone", true);
-    h2_put_frame(& mut b7, h2_rst_stream_frame(7, H2_CANCEL));
+    get(&mut enc, &mut b7, 7, "GET", "/gone", true);
+    h2_put_frame(&mut b7, h2_rst_stream_frame(7, H2_CANCEL));
     val f7: Vec<H2Frame> = h2_frames_decode(b7, 0);
-    h2_process(& mut c, f7.get(0));
-    h2_process(& mut c, f7.get(1));
+    h2_process(&mut c, f7.get(0));
+    h2_process(&mut c, f7.get(1));
     val running: i64 = c.jobs.len();
     task_run();
-    val left: i64 = h2_collect_jobs(& mut c);
-    h2_pump(& mut c);
-    h2_server_step(& mut c);
+    val left: i64 = h2_collect_jobs(&mut c);
+    h2_pump(&mut c);
+    h2_server_step(&mut c);
     var shown: str = "3 or fewer";
     if running > 4 {
         shown = int_to_str(running);
     }
     println("handlers running: " + shown + ", done after task_run: " + int_to_str(left));
-    val fs: Vec<H2Frame> = take(& mut c);
+    val fs: Vec<H2Frame> = take(&mut c);
     var dec: Hpack = hpack_new(4096);
     var lines: Vec<str> = Vec::new();
     i = 0;
@@ -159,7 +159,7 @@ fn main() -> i64 {
         val f: H2Frame = fs.get(i);
         var d: str = h2_type_name(f.ftype);
         if f.ftype == H2_HEADERS {
-            val hl: HpackHeaders = hpack_decode(& mut dec, h2_parse(f).data);
+            val hl: HpackHeaders = hpack_decode(&mut dec, h2_parse(f).data);
             d = "HEADERS " + hl.names.get(0) + "=" + hl.vals.get(0);
         } else if f.ftype == H2_DATA {
             d = "DATA \"" + str_from_bytes(h2_parse(f).data) + "\"";

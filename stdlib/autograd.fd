@@ -34,26 +34,26 @@ var g_tape: i64 = 0;
 
 // A tape records nodes (ops) in execution order.
 pub struct Tape {
-    pub nodes: Vec<i64>,   // node ids, in execution order
+    pub nodes: Vec<i64>,  // node ids, in execution order
 }
 
 // A node in the autograd graph: an operation with its inputs and outputs.
 pub struct Node {
-    pub op: str,            // operation name ("add", "mul", "matmul", ...)
-    pub inputs: Vec<i64>,   // input Var ids
+    pub op: str,  // operation name ("add", "mul", "matmul", ...)
+    pub inputs: Vec<i64>,  // input Var ids
     pub outputs: Vec<i64>,  // output Var ids
-    pub ctx: Vec<i64>,      // saved context values (for backward)
-    pub done: bool,         // has backward been called?
+    pub ctx: Vec<i64>,  // saved context values (for backward)
+    pub done: bool,  // has backward been called?
 }
 
 // A Var: a tensor that may track gradients.
 pub struct Var {
-    pub val: Tensor,        // current value
-    pub grad: Tensor,       // accumulated gradient (same shape as val)
-    pub grad_fn: i64,       // the node that produced this var (or -1 if leaf)
-    pub is_leaf: bool,      // true if created by var() (a leaf/parameter)
-    pub requires_grad: bool,// whether to track gradients
-    pub id: i64,            // unique var id
+    pub val: Tensor,  // current value
+    pub grad: Tensor,  // accumulated gradient (same shape as val)
+    pub grad_fn: i64,  // the node that produced this var (or -1 if leaf)
+    pub is_leaf: bool,  // true if created by var() (a leaf/parameter)
+    pub requires_grad: bool,  // whether to track gradients
+    pub id: i64,  // unique var id
 }
 
 // Global counters for unique ids.
@@ -107,11 +107,7 @@ pub fn tape_record(op: str, inputs: Vec<i64>, outputs: Vec<i64>, ctx: Vec<i64>) 
     }
     var nid: i64 = next_node_id();
     var node: Node = Node {
-        op: op,
-        inputs: inputs,
-        outputs: outputs,
-        ctx: ctx,
-        done: false
+        op: op, inputs: inputs, outputs: outputs, ctx: ctx, done: false
     };
     g_nodes.push(node);
     return nid;
@@ -135,16 +131,11 @@ pub fn tape_is_done(nid: i64) -> bool {
 // ─── Var construction ────────────────────────────────────────────────────
 
 /// Create a leaf variable (parameter) from a tensor.
-pub fn var(t: Tensor, requires_grad: bool) -> Var {
+pub fn var (t: Tensor, requires_grad: bool) -> Var {
     var id: i64 = next_var_id();
     var g: Tensor = zeros_t(shape_t(t));
     var v: Var = Var {
-        val: t,
-        grad: g,
-        grad_fn: -1,
-        is_leaf: true,
-        requires_grad: requires_grad,
-        id: id
+        val: t, grad: g, grad_fn: -1, is_leaf: true, requires_grad: requires_grad, id: id
     };
     g_vars.push(v);
     return v;
@@ -152,12 +143,12 @@ pub fn var(t: Tensor, requires_grad: bool) -> Var {
 
 /// Create a variable from a tensor (default requires_grad=true).
 pub fn var_auto(t: Tensor) -> Var {
-    return var(t, true);
+    return var (t, true);
 }
 
 /// Create a non-tracking variable (constant).
 pub fn var_const(t: Tensor) -> Var {
-    return var(t, false);
+    return var (t, false);
 }
 
 /// Get the current value of a Var. Optimizer steps update the registry, so
@@ -203,12 +194,7 @@ fn op_var(op: str, out_val: Tensor, inputs: Vec<Var>) -> Var {
         i = i + 1;
     }
     var out: Var = Var {
-        val: out_val,
-        grad: zeros_t(shape_t(out_val)),
-        grad_fn: -1,
-        is_leaf: false,
-        requires_grad: requires,
-        id: next_var_id()
+        val: out_val, grad: zeros_t(shape_t(out_val)), grad_fn: -1, is_leaf: false, requires_grad: requires, id: next_var_id()
     };
     g_vars.push(out);
     if tape_active() && requires {
@@ -222,49 +208,63 @@ fn op_var(op: str, out_val: Tensor, inputs: Vec<Var>) -> Var {
 
 /// z = a + b   (da = dz, db = dz)
 pub fn add(a: Var, b: Var) -> Var {
-    var inputs: Vec<Var> = Vec::new(); inputs.push(a); inputs.push(b);
+    var inputs: Vec<Var> = Vec::new();
+    inputs.push(a);
+    inputs.push(b);
     return op_var("add", add_t(a.val, b.val), inputs);
 }
 
 /// z = a - b   (da = dz, db = -dz)
 pub fn sub(a: Var, b: Var) -> Var {
-    var inputs: Vec<Var> = Vec::new(); inputs.push(a); inputs.push(b);
+    var inputs: Vec<Var> = Vec::new();
+    inputs.push(a);
+    inputs.push(b);
     return op_var("sub", sub_t(a.val, b.val), inputs);
 }
 
 /// z = a * b   (da = dz * b, db = dz * a)
 pub fn mul(a: Var, b: Var) -> Var {
-    var inputs: Vec<Var> = Vec::new(); inputs.push(a); inputs.push(b);
+    var inputs: Vec<Var> = Vec::new();
+    inputs.push(a);
+    inputs.push(b);
     return op_var("mul", mul_t(a.val, b.val), inputs);
 }
 
 /// z = a @ b   (da = dz @ b^T, db = a^T @ dz)
 pub fn matmul(a: Var, b: Var) -> Var {
-    var inputs: Vec<Var> = Vec::new(); inputs.push(a); inputs.push(b);
+    var inputs: Vec<Var> = Vec::new();
+    inputs.push(a);
+    inputs.push(b);
     return op_var("matmul", matmul_t(a.val, b.val), inputs);
 }
 
 /// z = relu(a)   (da = dz * (a > 0))
 pub fn relu(a: Var) -> Var {
-    var inputs: Vec<Var> = Vec::new(); inputs.push(a);
+    var inputs: Vec<Var> = Vec::new();
+    inputs.push(a);
     return op_var("relu", tensor::relu(a.val), inputs);
 }
 
 /// z = sum(a)   (da = dz * ones_like(a))
 pub fn sum(a: Var) -> Var {
-    var inputs: Vec<Var> = Vec::new(); inputs.push(a);
+    var inputs: Vec<Var> = Vec::new();
+    inputs.push(a);
     return op_var("sum", filled_t(ti_one(1), p_tensor_sum(a.val)), inputs);
 }
 
 /// z = a / b   (da = dz / b, db = -dz * a / b^2)
 pub fn div(a: Var, b: Var) -> Var {
-    var inputs: Vec<Var> = Vec::new(); inputs.push(a); inputs.push(b);
+    var inputs: Vec<Var> = Vec::new();
+    inputs.push(a);
+    inputs.push(b);
     return op_var("div", div_t(a.val, b.val), inputs);
 }
 
 /// z = pow(a, b)   (da = dz * b * a^(b-1), db = dz * a^b * ln(a))
 pub fn pow(a: Var, b: Var) -> Var {
-    var inputs: Vec<Var> = Vec::new(); inputs.push(a); inputs.push(b);
+    var inputs: Vec<Var> = Vec::new();
+    inputs.push(a);
+    inputs.push(b);
     return op_var("pow", pow_t(a.val, b.val), inputs);
 }
 
@@ -278,7 +278,7 @@ pub fn backward_var(loss: Var) {
     var ones: Tensor = filled_t(shape_t(loss_copy.val), 1.0);
     loss_copy.grad = add_t(loss_copy.grad, ones);
     g_vars.set(loss_copy.id, loss_copy);
-    
+
     // Build a topological order by DFS from loss.grad_fn.
     var order: Vec<i64> = Vec::new();
     var visited: Vec<i64> = Vec::new();
@@ -288,7 +288,7 @@ pub fn backward_var(loss: Var) {
         i = i + 1;
     }
     backward_dfs(loss_copy.grad_fn, &mut order, &mut visited);
-    
+
     // Walk in reverse order.
     i = order.len() - 1;
     while i >= 0 {
@@ -331,33 +331,45 @@ fn backward_node(nid: i64) {
     if node.done {
         return;
     }
-    
+
     // Gather output gradients.
     var dout: Tensor = g_vars.get(node.outputs.get(0)).grad;
-    
+
     // Dispatch by op name.
     match node.op {
-        "add" => { backward_add(node, dout) }
-        "sub" => { backward_sub(node, dout) }
-        "mul" => { backward_mul(node, dout) }
-        "matmul" => { backward_matmul(node, dout) }
-        "relu" => { backward_relu(node, dout) }
-        "sum" => { backward_sum(node, dout) }
-        "div" => { backward_div(node, dout) }
-        "pow" => { backward_pow(node, dout) }
+        "add" => {
+            backward_add(node, dout)
+        }
+        "sub" => {
+            backward_sub(node, dout)
+        }
+        "mul" => {
+            backward_mul(node, dout)
+        }
+        "matmul" => {
+            backward_matmul(node, dout)
+        }
+        "relu" => {
+            backward_relu(node, dout)
+        }
+        "sum" => {
+            backward_sum(node, dout)
+        }
+        "div" => {
+            backward_div(node, dout)
+        }
+        "pow" => {
+            backward_pow(node, dout)
+        }
         _ => {
-            // Unknown op: no backward.
+        // Unknown op: no backward.
         }
     }
-    
+
     // Mark done by creating a new node with done=true (Fides has no mutation).
     // We rebuild the node with done=true.
     var new_node: Node = Node {
-        op: node.op,
-        inputs: node.inputs,
-        outputs: node.outputs,
-        ctx: node.ctx,
-        done: true
+        op: node.op, inputs: node.inputs, outputs: node.outputs, ctx: node.ctx, done: true
     };
     g_nodes.set(nid, new_node);
 }
@@ -693,13 +705,7 @@ pub struct Adam {
 
 pub fn adam_new(lr: f64) -> Adam {
     return Adam {
-        lr: lr,
-        beta1: 0.9,
-        beta2: 0.999,
-        eps: 1e-8,
-        t: 0,
-        m: Vec::new(),
-        v: Vec::new(),
+        lr: lr, beta1: 0.9, beta2: 0.999, eps: 1e-8, t: 0, m: Vec::new(), v: Vec::new(),
     };
 }
 

@@ -70,7 +70,9 @@ fn reset() {
 }
 
 fn client() -> RedisClient {
-    val t: RedisTransport = RedisTransport { conn: 1, send: mock_send, recv: mock_recv };
+    val t: RedisTransport = RedisTransport {
+        conn: 1, send: mock_send, recv: mock_recv
+    };
     return redis_client_new(t);
 }
 
@@ -82,7 +84,7 @@ fn roundtrip(s: str) -> bool {
         return false;
     }
     var out: Vec<i64> = Vec::new();
-    resp_encode_node(& d, d.root, & mut out);
+    resp_encode_node(&d, d.root, &mut out);
     return hex_encode_bytes(out) == hex_encode_bytes(b);
 }
 
@@ -91,7 +93,7 @@ fn show(s: str) -> str {
     if !d.ok {
         return "error: " + d.error;
     }
-    return resp_to_str(& d, d.root);
+    return resp_to_str(&d, d.root);
 }
 
 fn main() -> i64 {
@@ -134,7 +136,7 @@ fn main() -> i64 {
     println(show(ex.get(6)));
     val dd: RespDoc = resp_decode(str_bytes(",1.23\r\n"));
     val di: RespDoc = resp_decode(str_bytes(",inf\r\n"));
-    println("double: " + float_to_str(resp_double(& dd, dd.root)) + " " + resp_text(& di, di.root) + " " + bool_to_str(resp_double(& di, di.root) > 1.0e308));
+    println("double: " + float_to_str(resp_double(&dd, dd.root)) + " " + resp_text(&di, di.root) + " " + bool_to_str(resp_double(&di, di.root) > 1.0e308));
     println("resp2 nulls: " + show("$-1\r\n") + " " + show("*-1\r\n"));
 
     // Malformed input
@@ -182,29 +184,37 @@ fn main() -> i64 {
     // Client over a replayed transport
     var c: RedisClient = client();
     feed("$5\r\nhello\r\n");
-    val g: Option<str> = redis_get(& mut c, "k");
+    val g: Option<str> = redis_get(&mut c, "k");
     println("sent: " + hex_encode_bytes(SENT));
     match g {
-        Option::Some(v) => { println("get k: " + v); }
-        Option::None => { println("get k: none"); }
+        Option::Some(v) => {
+            println("get k: " + v);
+        }
+        Option::None => {
+            println("get k: none");
+        }
     }
     feed("$-1\r\n");
-    match redis_get(& mut c, "missing") {
-        Option::Some(v) => { println("get missing: " + v); }
-        Option::None => { println("get missing: none"); }
+    match redis_get(&mut c, "missing") {
+        Option::Some(v) => {
+            println("get missing: " + v);
+        }
+        Option::None => {
+            println("get missing: none");
+        }
     }
 
     reset();
-    redis_queue(& mut c, redis_cmd2("INCR", "n"));
-    redis_queue(& mut c, redis_cmd2("INCR", "n"));
-    redis_queue(& mut c, redis_cmd2("INCR", "n"));
+    redis_queue(&mut c, redis_cmd2("INCR", "n"));
+    redis_queue(&mut c, redis_cmd2("INCR", "n"));
+    redis_queue(&mut c, redis_cmd2("INCR", "n"));
     feed(":1\r\n:2\r\n:3\r\n");
-    val rs: Vec<RespDoc> = redis_flush(& mut c);
+    val rs: Vec<RespDoc> = redis_flush(&mut c);
     var line: str = "pipeline: " + int_to_str(rs.len()) + " replies,";
     i = 0;
     while i < rs.len() {
         val d: RespDoc = rs.get(i);
-        line = line + " " + int_to_str(resp_int(& d, d.root));
+        line = line + " " + int_to_str(resp_int(&d, d.root));
         i = i + 1;
     }
     val expect: Vec<i64> = resp_encode_command(redis_cmd2("INCR", "n"));
@@ -215,33 +225,37 @@ fn main() -> i64 {
 
     reset();
     feed("+OK\r\n_\r\n");
-    val s1: bool = redis_set_ex(& mut c, "lock", "me", 10, true);
-    val s2: bool = redis_set_ex(& mut c, "lock", "me", 10, true);
+    val s1: bool = redis_set_ex(&mut c, "lock", "me", 10, true);
+    val s2: bool = redis_set_ex(&mut c, "lock", "me", 10, true);
     println("set ex nx: " + bool_to_str(s1) + " " + bool_to_str(s2));
 
     feed(":1\r\n$1\r\nv\r\n:3\r\n*3\r\n$1\r\nc\r\n$1\r\nb\r\n$1\r\na\r\n");
-    val hs: i64 = redis_hset(& mut c, "h", "f", "v");
+    val hs: i64 = redis_hset(&mut c, "h", "f", "v");
     var hv: str = "";
-    match redis_hget(& mut c, "h", "f") {
-        Option::Some(v) => { hv = v; }
-        Option::None => { hv = "none"; }
+    match redis_hget(&mut c, "h", "f") {
+        Option::Some(v) => {
+            hv = v;
+        }
+        Option::None => {
+            hv = "none";
+        }
     }
     var vals: Vec<str> = Vec::new();
     vals.push("a");
     vals.push("b");
     vals.push("c");
-    val ln: i64 = redis_lpush(& mut c, "l", vals);
-    val lr: Vec<str> = redis_lrange(& mut c, "l", 0, 0 - 1);
+    val ln: i64 = redis_lpush(&mut c, "l", vals);
+    val lr: Vec<str> = redis_lrange(&mut c, "l", 0, 0 - 1);
     println("hset " + int_to_str(hs) + " hget " + hv + " lpush " + int_to_str(ln) + " lrange " + str_join(lr, ","));
 
     feed("-ERR value is not an integer or out of range\r\n");
-    val bad_incr: i64 = redis_incr(& mut c, "h");
+    val bad_incr: i64 = redis_incr(&mut c, "h");
     println("error: " + bool_to_str(bad_incr >= 0) + " " + c.error);
 
     feed(":1\r\n:99\r\n:2\r\n");
-    val e1: bool = redis_expire(& mut c, "k", 100);
-    val t1: i64 = redis_ttl(& mut c, "k");
-    val p1: i64 = redis_publish(& mut c, "news", "hi");
+    val e1: bool = redis_expire(&mut c, "k", 100);
+    val t1: i64 = redis_ttl(&mut c, "k");
+    val p1: i64 = redis_publish(&mut c, "news", "hi");
     println("expire " + bool_to_str(e1) + " ttl " + int_to_str(t1) + " publish " + int_to_str(p1));
 
     // Pub/sub
@@ -249,7 +263,7 @@ fn main() -> i64 {
     var chans: Vec<str> = Vec::new();
     chans.push("news");
     chans.push("sport");
-    val subs: Vec<RedisPubSub> = redis_subscribe(& mut c, chans);
+    val subs: Vec<RedisPubSub> = redis_subscribe(&mut c, chans);
     var sl: str = "subscribe:";
     i = 0;
     while i < subs.len() {
@@ -262,18 +276,18 @@ fn main() -> i64 {
     }
     println(sl);
     feed("*3\r\n$7\r\nmessage\r\n$4\r\nnews\r\n$5\r\nhello\r\n");
-    val m1: RedisPubSub = redis_next_event(& mut c);
+    val m1: RedisPubSub = redis_next_event(&mut c);
     println("event: " + m1.kind + " " + m1.channel + " " + m1.payload);
     feed("*4\r\n$8\r\npmessage\r\n$2\r\nn*\r\n$4\r\nnews\r\n$2\r\nhi\r\n");
-    val m2: RedisPubSub = redis_next_event(& mut c);
+    val m2: RedisPubSub = redis_next_event(&mut c);
     println("event: " + m2.kind + " " + m2.pattern + " " + m2.channel + " " + m2.payload);
     val pd: RespDoc = resp_decode(str_bytes(">3\r\n$7\r\nmessage\r\n$4\r\nnews\r\n$1\r\nx\r\n"));
-    val m3: RedisPubSub = redis_pubsub_parse(& pd, pd.root);
+    val m3: RedisPubSub = redis_pubsub_parse(&pd, pd.root);
     println("resp3 push: " + m3.kind + " " + m3.channel + " " + m3.payload);
 
     // HELLO 3
     feed("%3\r\n$6\r\nserver\r\n$5\r\nredis\r\n$5\r\nproto\r\n:3\r\n$4\r\nrole\r\n$6\r\nmaster\r\n");
-    val hd: RespDoc = redis_hello3(& mut c, "", "");
-    println("hello: proto " + int_to_str(resp_int(& hd, resp_map_get(& hd, hd.root, "proto"))) + " role " + resp_text(& hd, resp_map_get(& hd, hd.root, "role")));
+    val hd: RespDoc = redis_hello3(&mut c, "", "");
+    println("hello: proto " + int_to_str(resp_int(&hd, resp_map_get(&hd, hd.root, "proto"))) + " role " + resp_text(&hd, resp_map_get(&hd, hd.root, "role")));
     return 0;
 }

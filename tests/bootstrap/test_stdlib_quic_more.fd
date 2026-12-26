@@ -62,7 +62,9 @@ struct Net {
     reset_key: Vec<i64>,
 }
 
-fn hb(h: str) -> Vec<i64> { return hex_decode_bytes(h); }
+fn hb(h: str) -> Vec<i64> {
+    return hex_decode_bytes(h);
+}
 
 fn alpn1(p: str) -> Vec<str> {
     var v: Vec<str> = Vec::new();
@@ -92,12 +94,13 @@ fn server_cfg(cert: Vec<i64>) -> QuicConfig {
 }
 
 fn net_new(reset_key: Vec<i64>) -> Net {
-    return Net { to_server: Vec::new(), to_client: Vec::new(), now: 0, caddr: str_bytes("client A"),
-        server_up: true, reset_key: reset_key };
+    return Net {
+        to_server: Vec::new(), to_client: Vec::new(), now: 0, caddr: str_bytes("client A"), server_up: true, reset_key: reset_key
+    };
 }
 
 /// One step: deliver what was sent last step, run due timers, send.
-fn step(c: & mut QuicConn, s: & mut QuicConn, n: & mut Net) {
+fn step(c: &mut QuicConn, s: &mut QuicConn, n: &mut Net) {
     n.now = n.now + 5;
     val now: i64 = n.now;
     val ts: Vec<Vec<i64>> = n.to_server;
@@ -122,16 +125,24 @@ fn step(c: & mut QuicConn, s: & mut QuicConn, n: & mut Net) {
         i = i + 1;
     }
     val tcl: i64 = quic_conn_timeout(c);
-    if tcl >= 0 && tcl <= now { quic_conn_on_timeout(c, now); }
+    if tcl >= 0 && tcl <= now {
+        quic_conn_on_timeout(c, now);
+    }
     if n.server_up {
         val tsv: i64 = quic_conn_timeout(s);
-        if tsv >= 0 && tsv <= now { quic_conn_on_timeout(s, now); }
+        if tsv >= 0 && tsv <= now {
+            quic_conn_on_timeout(s, now);
+        }
     }
     var guard: i64 = 0;
     while guard < 100 {
         val d: Vec<i64> = quic_conn_send(c, now);
-        if d.len() == 0 { guard = 100; } else {
-            if d.len() > 1200 { p_panic("client datagram over 1200 bytes"); }
+        if d.len() == 0 {
+            guard = 100;
+        } else {
+            if d.len() > 1200 {
+                p_panic("client datagram over 1200 bytes");
+            }
             n.to_server.push(d);
         }
         guard = guard + 1;
@@ -140,8 +151,12 @@ fn step(c: & mut QuicConn, s: & mut QuicConn, n: & mut Net) {
         guard = 0;
         while guard < 100 {
             val d: Vec<i64> = quic_conn_send(s, now);
-            if d.len() == 0 { guard = 100; } else {
-                if d.len() > 1200 { p_panic("server datagram over 1200 bytes"); }
+            if d.len() == 0 {
+                guard = 100;
+            } else {
+                if d.len() > 1200 {
+                    p_panic("server datagram over 1200 bytes");
+                }
                 n.to_client.push(d);
             }
             guard = guard + 1;
@@ -155,42 +170,54 @@ struct Pair {
 }
 
 /// The client's first datagram makes the server connection.
-fn connect(ccfg: QuicConfig, scfg: QuicConfig, n: & mut Net) -> Pair {
+fn connect(ccfg: QuicConfig, scfg: QuicConfig, n: &mut Net) -> Pair {
     var c: QuicConn = quic_connect(ccfg, n.now);
-    val first: Vec<i64> = quic_conn_send(& mut c, n.now);
-    if !quic_is_new_initial(first) { p_panic("not a new Initial"); }
+    val first: Vec<i64> = quic_conn_send(&mut c, n.now);
+    if !quic_is_new_initial(first) {
+        p_panic("not a new Initial");
+    }
     n.now = n.now + 5;
     var s: QuicConn = quic_accept_from(scfg, first, n.caddr, n.now);
-    if quic_conn_closed(& s) { p_panic("server refused the Initial: " + s.why); }
-    return Pair { c: c, s: s };
+    if quic_conn_closed(&s) {
+        p_panic("server refused the Initial: " + s.why);
+    }
+    return Pair {
+        c: c, s: s
+    };
 }
 
-fn run_handshake(c: & mut QuicConn, s: & mut QuicConn, n: & mut Net) {
+fn run_handshake(c: &mut QuicConn, s: &mut QuicConn, n: &mut Net) {
     var rounds: i64 = 0;
     while rounds < 400 && !(quic_conn_established(c) && quic_conn_established(s) && c.hs_confirmed) {
         step(c, s, n);
-        if quic_conn_done(c) || quic_conn_done(s) { return; }
+        if quic_conn_done(c) || quic_conn_done(s) {
+            return;
+        }
         rounds = rounds + 1;
     }
 }
 
-fn need_established(c: & QuicConn, s: & QuicConn, what: str) {
+fn need_established(c: &QuicConn, s: &QuicConn, what: str) {
     if !quic_conn_established(c) || !quic_conn_established(s) {
         p_panic(what + ": handshake failed: client " + c.why + " / server " + s.why);
     }
 }
 
 fn same(a: Vec<i64>, b: Vec<i64>) -> bool {
-    if a.len() != b.len() { return false; }
+    if a.len() != b.len() {
+        return false;
+    }
     var i: i64 = 0;
     while i < a.len() {
-        if a.get(i) != b.get(i) { return false; }
+        if a.get(i) != b.get(i) {
+            return false;
+        }
         i = i + 1;
     }
     return true;
 }
 
-fn append(out: & mut Vec<i64>, v: Vec<i64>) {
+fn append(out: &mut Vec<i64>, v: Vec<i64>) {
     var i: i64 = 0;
     while i < v.len() {
         out.push(v.get(i));
@@ -207,10 +234,12 @@ struct Echo {
 }
 
 fn echo_new() -> Echo {
-    return Echo { ids: Vec::new(), bufs: Vec::new(), done: Vec::new() };
+    return Echo {
+        ids: Vec::new(), bufs: Vec::new(), done: Vec::new()
+    };
 }
 
-fn echo_run(s: & mut QuicConn, e: & mut Echo) {
+fn echo_run(s: &mut QuicConn, e: &mut Echo) {
     val fresh: Vec<i64> = quic_accept_streams(s);
     var i: i64 = 0;
     while i < fresh.len() {
@@ -227,7 +256,7 @@ fn echo_run(s: & mut QuicConn, e: & mut Echo) {
         if !e.done.get(k) {
             val id: i64 = e.ids.get(k);
             var b: Vec<i64> = e.bufs.get(k);
-            append(& mut b, quic_stream_read(s, id));
+            append(&mut b, quic_stream_read(s, id));
             if quic_stream_finished(s, id) {
                 quic_stream_write(s, id, b, true);
                 e.done.set(k, true);
@@ -239,27 +268,35 @@ fn echo_run(s: & mut QuicConn, e: & mut Echo) {
 }
 
 /// Open a stream, send `msg`, and wait for the echo.
-fn echo_check(c: & mut QuicConn, s: & mut QuicConn, n: & mut Net, msg: str, what: str) {
+fn echo_check(c: &mut QuicConn, s: &mut QuicConn, n: &mut Net, msg: str, what: str) {
     var e: Echo = echo_new();
-    var id: i64 = - 1;
+    var id: i64 = -1;
     var rounds: i64 = 0;
     while rounds < 200 && id < 0 {
         id = quic_open_bidi(c);
-        if id < 0 { step(c, s, n); }
+        if id < 0 {
+            step(c, s, n);
+        }
         rounds = rounds + 1;
     }
-    if id < 0 { p_panic(what + ": no stream"); }
+    if id < 0 {
+        p_panic(what + ": no stream");
+    }
     quic_stream_write(c, id, str_bytes(msg), true);
     var got: Vec<i64> = Vec::new();
     rounds = 0;
     while rounds < 1000 && !(quic_stream_finished(c, id) && got.len() > 0) {
         step(c, s, n);
-        echo_run(s, & mut e);
-        append(& mut got, quic_stream_read(c, id));
-        if quic_conn_done(c) || quic_conn_done(s) { p_panic(what + ": closed: " + c.why + " / " + s.why); }
+        echo_run(s, &mut e);
+        append(&mut got, quic_stream_read(c, id));
+        if quic_conn_done(c) || quic_conn_done(s) {
+            p_panic(what + ": closed: " + c.why + " / " + s.why);
+        }
         rounds = rounds + 1;
     }
-    if !str_equal(str_from_bytes(got), msg) { p_panic(what + ": echo is '" + str_from_bytes(got) + "'"); }
+    if !str_equal(str_from_bytes(got), msg) {
+        p_panic(what + ": echo is '" + str_from_bytes(got) + "'");
+    }
     println(what + " ok");
 }
 
@@ -273,196 +310,260 @@ fn main() -> i64 {
     var n: Net = net_new(rkey);
     var ch: QuicConfig = client_cfg(pk);
     ch.key_share = false;
-    var p: Pair = connect(ch, server_cfg(cert), & mut n);
+    var p: Pair = connect(ch, server_cfg(cert), &mut n);
     var c1: QuicConn = p.c;
     var s1: QuicConn = p.s;
-    run_handshake(& mut c1, & mut s1, & mut n);
-    need_established(& c1, & s1, "hrr");
-    if !c1.tls.hrr || !s1.tls.hrr { p_panic("no HelloRetryRequest was exchanged"); }
+    run_handshake(&mut c1, &mut s1, &mut n);
+    need_established(&c1, &s1, "hrr");
+    if !c1.tls.hrr || !s1.tls.hrr {
+        p_panic("no HelloRetryRequest was exchanged");
+    }
     println("hello retry request: " + c1.alpn);
-    echo_check(& mut c1, & mut s1, & mut n, "after hrr", "echo after hrr");
+    echo_check(&mut c1, &mut s1, &mut n, "after hrr", "echo after hrr");
 
     // ── Retry ──
     n = net_new(rkey);
     var rcfg: QuicConfig = server_cfg(cert);
     rcfg.retry = true;
     var c2: QuicConn = quic_connect(client_cfg(pk), n.now);
-    val first: Vec<i64> = quic_conn_send(& mut c2, n.now);
+    val first: Vec<i64> = quic_conn_send(&mut c2, n.now);
     val refused: QuicConn = quic_accept_from(rcfg, first, n.caddr, n.now);
-    if !quic_conn_closed(& refused) || !str_equal(refused.why, "retry required") { p_panic("accepted without a token"); }
+    if !quic_conn_closed(&refused) || !str_equal(refused.why, "retry required") {
+        p_panic("accepted without a token");
+    }
     println("retry required without a token");
-    val retry: Vec<i64> = quic_retry_for(& rcfg, first, n.caddr, n.now);
-    if retry.len() == 0 { p_panic("no Retry"); }
+    val retry: Vec<i64> = quic_retry_for(&rcfg, first, n.caddr, n.now);
+    if retry.len() == 0 {
+        p_panic("no Retry");
+    }
     n.now = n.now + 5;
-    quic_conn_recv(& mut c2, retry, n.now);
-    if !c2.retried { p_panic("the client did not take the Retry"); }
-    val second: Vec<i64> = quic_conn_send(& mut c2, n.now);
-    if quic_initial_token(second).len() == 0 { p_panic("no token in the second Initial"); }
+    quic_conn_recv(&mut c2, retry, n.now);
+    if !c2.retried {
+        p_panic("the client did not take the Retry");
+    }
+    val second: Vec<i64> = quic_conn_send(&mut c2, n.now);
+    if quic_initial_token(second).len() == 0 {
+        p_panic("no token in the second Initial");
+    }
     n.now = n.now + 5;
     val other: QuicConn = quic_accept_from(rcfg, second, str_bytes("someone else"), n.now);
-    if !quic_conn_closed(& other) || other.error != QE_INVALID_TOKEN { p_panic("a token from another address was taken"); }
+    if !quic_conn_closed(&other) || other.error != QE_INVALID_TOKEN {
+        p_panic("a token from another address was taken");
+    }
     println("invalid token from another address");
     var s2: QuicConn = quic_accept_from(rcfg, second, n.caddr, n.now);
-    if quic_conn_closed(& s2) { p_panic("valid token refused: " + s2.why); }
-    run_handshake(& mut c2, & mut s2, & mut n);
-    need_established(& c2, & s2, "retry");
-    if !s2.retried || !s2.addr_validated || !c2.peer.has_retry_scid { p_panic("retry state"); }
+    if quic_conn_closed(&s2) {
+        p_panic("valid token refused: " + s2.why);
+    }
+    run_handshake(&mut c2, &mut s2, &mut n);
+    need_established(&c2, &s2, "retry");
+    if !s2.retried || !s2.addr_validated || !c2.peer.has_retry_scid {
+        p_panic("retry state");
+    }
     println("retry: validated, both ids checked");
-    echo_check(& mut c2, & mut s2, & mut n, "after retry", "echo after retry");
+    echo_check(&mut c2, &mut s2, &mut n, "after retry", "echo after retry");
 
     // ── Version negotiation ──
     n = net_new(rkey);
     var vcfg: QuicConfig = client_cfg(pk);
     vcfg.version = 0x1a2a3a4a;
     var c3: QuicConn = quic_connect(vcfg, n.now);
-    val v0: Vec<i64> = quic_conn_send(& mut c3, n.now);
-    if quic_is_new_initial(v0) || quic_packet_version(v0) != 0x1a2a3a4a { p_panic("first packet version"); }
+    val v0: Vec<i64> = quic_conn_send(&mut c3, n.now);
+    if quic_is_new_initial(v0) || quic_packet_version(v0) != 0x1a2a3a4a {
+        p_panic("first packet version");
+    }
     var versions: Vec<i64> = Vec::new();
     versions.push(QUIC_V1);
     versions.push(0x0a0a0a0a);
     val vn: Vec<i64> = quic_version_negotiation(v0, versions, 0x55);
     n.now = n.now + 5;
-    quic_conn_recv(& mut c3, vn, n.now);
-    if !quic_conn_version_negotiated(& c3) { p_panic("the client did not move to v1"); }
-    val v1: Vec<i64> = quic_conn_send(& mut c3, n.now);
-    if !quic_is_new_initial(v1) { p_panic("no v1 Initial after Version Negotiation"); }
+    quic_conn_recv(&mut c3, vn, n.now);
+    if !quic_conn_version_negotiated(&c3) {
+        p_panic("the client did not move to v1");
+    }
+    val v1: Vec<i64> = quic_conn_send(&mut c3, n.now);
+    if !quic_is_new_initial(v1) {
+        p_panic("no v1 Initial after Version Negotiation");
+    }
     n.now = n.now + 5;
     var s3: QuicConn = quic_accept_from(server_cfg(cert), v1, n.caddr, n.now);
-    run_handshake(& mut c3, & mut s3, & mut n);
-    need_established(& c3, & s3, "version negotiation");
+    run_handshake(&mut c3, &mut s3, &mut n);
+    need_established(&c3, &s3, "version negotiation");
     println("version negotiation: on in v1");
-    echo_check(& mut c3, & mut s3, & mut n, "after vn", "echo after version negotiation");
+    echo_check(&mut c3, &mut s3, &mut n, "after vn", "echo after version negotiation");
     var c3b: QuicConn = quic_connect(vcfg, n.now);
-    val w0: Vec<i64> = quic_conn_send(& mut c3b, n.now);
+    val w0: Vec<i64> = quic_conn_send(&mut c3b, n.now);
     var only_other: Vec<i64> = Vec::new();
     only_other.push(0x0a0a0a0a);
-    quic_conn_recv(& mut c3b, quic_version_negotiation(w0, only_other, 1), n.now + 5);
-    if !quic_conn_closed(& c3b) { p_panic("the client went on without a common version"); }
+    quic_conn_recv(&mut c3b, quic_version_negotiation(w0, only_other, 1), n.now + 5);
+    if !quic_conn_closed(&c3b) {
+        p_panic("the client went on without a common version");
+    }
     println("no common version: closed");
 
     // ── Connection IDs and migration (on the HelloRetryRequest pair) ──
     var rounds: i64 = 0;
     while rounds < 50 {
-        step(& mut c1, & mut s1, & mut n);
+        step(&mut c1, &mut s1, &mut n);
         rounds = rounds + 1;
     }
     println("connection ids: client " + int_to_str(c1.spare_cids.len()) + " spare, server " + int_to_str(s1.spare_cids.len()) + " spare");
     val old_server_id: Vec<i64> = c1.dcid;
-    if !quic_conn_migrate(& mut c1, n.now) { p_panic("migration refused"); }
+    if !quic_conn_migrate(&mut c1, n.now) {
+        p_panic("migration refused");
+    }
     n.caddr = str_bytes("client B");
-    echo_check(& mut c1, & mut s1, & mut n, "on the new path", "echo on the new path");
+    echo_check(&mut c1, &mut s1, &mut n, "on the new path", "echo on the new path");
     rounds = 0;
-    while rounds < 100 && !(quic_conn_path_validated(& c1) && quic_conn_path_validated(& s1)) {
-        step(& mut c1, & mut s1, & mut n);
+    while rounds < 100 && !(quic_conn_path_validated(&c1) && quic_conn_path_validated(&s1)) {
+        step(&mut c1, &mut s1, &mut n);
         rounds = rounds + 1;
     }
-    if !quic_conn_path_validated(& c1) || !quic_conn_path_validated(& s1) { p_panic("path not validated"); }
-    if !same(quic_conn_peer_addr(& s1), str_bytes("client B")) || s1.migrations != 1 { p_panic("server did not follow"); }
-    if same(c1.dcid, old_server_id) || quic_conn_owns_cid(& s1, old_server_id) { p_panic("old id not retired"); }
-    println("migration: new path validated, ids " + int_to_str(quic_conn_cids(& s1).len()) + " live, 1 retired");
-    echo_check(& mut c1, & mut s1, & mut n, "after migration", "echo after migration");
+    if !quic_conn_path_validated(&c1) || !quic_conn_path_validated(&s1) {
+        p_panic("path not validated");
+    }
+    if !same(quic_conn_peer_addr(&s1), str_bytes("client B")) || s1.migrations != 1 {
+        p_panic("server did not follow");
+    }
+    if same(c1.dcid, old_server_id) || quic_conn_owns_cid(&s1, old_server_id) {
+        p_panic("old id not retired");
+    }
+    println("migration: new path validated, ids " + int_to_str(quic_conn_cids(&s1).len()) + " live, 1 retired");
+    echo_check(&mut c1, &mut s1, &mut n, "after migration", "echo after migration");
     // A NAT rebinding: the client's address changes without it knowing
     n.caddr = str_bytes("client C");
-    echo_check(& mut c1, & mut s1, & mut n, "rebinding", "echo through the rebinding");
+    echo_check(&mut c1, &mut s1, &mut n, "rebinding", "echo through the rebinding");
     rounds = 0;
-    while rounds < 100 && !quic_conn_path_validated(& s1) {
-        step(& mut c1, & mut s1, & mut n);
+    while rounds < 100 && !quic_conn_path_validated(&s1) {
+        step(&mut c1, &mut s1, &mut n);
         rounds = rounds + 1;
     }
-    if !same(quic_conn_peer_addr(& s1), str_bytes("client C")) || !quic_conn_path_validated(& s1) { p_panic("rebinding"); }
+    if !same(quic_conn_peer_addr(&s1), str_bytes("client C")) || !quic_conn_path_validated(&s1) {
+        p_panic("rebinding");
+    }
     println("nat rebinding: server moved, path validated");
 
     // ── Stateless reset: the server forgets the connection ──
     n.server_up = false;
-    val rid: i64 = quic_open_bidi(& mut c1);
-    quic_stream_write(& mut c1, rid, str_bytes("anyone there?"), true);
+    val rid: i64 = quic_open_bidi(&mut c1);
+    quic_stream_write(&mut c1, rid, str_bytes("anyone there?"), true);
     rounds = 0;
-    while rounds < 100 && !quic_conn_done(& c1) {
-        step(& mut c1, & mut s1, & mut n);
+    while rounds < 100 && !quic_conn_done(&c1) {
+        step(&mut c1, &mut s1, &mut n);
         rounds = rounds + 1;
     }
-    if !quic_conn_was_reset(& c1) || c1.state != QS_DRAINING { p_panic("no stateless reset: " + c1.why); }
+    if !quic_conn_was_reset(&c1) || c1.state != QS_DRAINING {
+        p_panic("no stateless reset: " + c1.why);
+    }
     println("stateless reset: client draining");
 
     // ── Resumption and 0-RTT ──
     n = net_new(rkey);
-    var p4: Pair = connect(client_cfg(pk), server_cfg(cert), & mut n);
+    var p4: Pair = connect(client_cfg(pk), server_cfg(cert), &mut n);
     var c4: QuicConn = p4.c;
     var s4: QuicConn = p4.s;
-    run_handshake(& mut c4, & mut s4, & mut n);
-    need_established(& c4, & s4, "first connection");
+    run_handshake(&mut c4, &mut s4, &mut n);
+    need_established(&c4, &s4, "first connection");
     rounds = 0;
-    while rounds < 50 && !quic_conn_has_ticket(& c4) {
-        step(& mut c4, & mut s4, & mut n);
+    while rounds < 50 && !quic_conn_has_ticket(&c4) {
+        step(&mut c4, &mut s4, &mut n);
         rounds = rounds + 1;
     }
-    if !quic_conn_has_ticket(& c4) { p_panic("no ticket"); }
-    val ticket: QuicTicket = quic_conn_ticket(& c4);
-    if ticket.max_early_data != 0xffffffff { p_panic("ticket without early data"); }
+    if !quic_conn_has_ticket(&c4) {
+        p_panic("no ticket");
+    }
+    val ticket: QuicTicket = quic_conn_ticket(&c4);
+    if ticket.max_early_data != 0xffffffff {
+        p_panic("ticket without early data");
+    }
     println("ticket received");
     // Resume with 0-RTT data written before the handshake
     var rc: QuicConfig = client_cfg(pk);
     rc.ticket = ticket;
     rc.early_data = true;
     var c5: QuicConn = quic_connect(rc, n.now);
-    if !quic_conn_early_open(& c5) { p_panic("no 0-RTT keys"); }
-    val eid: i64 = quic_open_bidi(& mut c5);
-    if eid < 0 { p_panic("no stream in 0-RTT"); }
-    quic_stream_write(& mut c5, eid, str_bytes("early request"), true);
-    val e0: Vec<i64> = quic_conn_send(& mut c5, n.now);
+    if !quic_conn_early_open(&c5) {
+        p_panic("no 0-RTT keys");
+    }
+    val eid: i64 = quic_open_bidi(&mut c5);
+    if eid < 0 {
+        p_panic("no stream in 0-RTT");
+    }
+    quic_stream_write(&mut c5, eid, str_bytes("early request"), true);
+    val e0: Vec<i64> = quic_conn_send(&mut c5, n.now);
     n.now = n.now + 5;
     var s5: QuicConn = quic_accept_from(server_cfg(cert), e0, n.caddr, n.now);
-    if s5.early_packets == 0 { p_panic("the server read no 0-RTT packet"); }
+    if s5.early_packets == 0 {
+        p_panic("the server read no 0-RTT packet");
+    }
     var e5: Echo = echo_new();
     var egot: Vec<i64> = Vec::new();
     rounds = 0;
-    while rounds < 400 && !(quic_stream_finished(& c5, eid) && egot.len() > 0) {
-        echo_run(& mut s5, & mut e5);
-        step(& mut c5, & mut s5, & mut n);
-        append(& mut egot, quic_stream_read(& mut c5, eid));
-        if quic_conn_done(& c5) || quic_conn_done(& s5) { p_panic("0-rtt: closed: " + c5.why + " / " + s5.why); }
+    while rounds < 400 && !(quic_stream_finished(&c5, eid) && egot.len() > 0) {
+        echo_run(&mut s5, &mut e5);
+        step(&mut c5, &mut s5, &mut n);
+        append(&mut egot, quic_stream_read(&mut c5, eid));
+        if quic_conn_done(&c5) || quic_conn_done(&s5) {
+            p_panic("0-rtt: closed: " + c5.why + " / " + s5.why);
+        }
         rounds = rounds + 1;
     }
     // (the answer can come before the server has the client's Finished)
-    run_handshake(& mut c5, & mut s5, & mut n);
-    need_established(& c5, & s5, "resumption");
-    if !quic_conn_resumed(& c5) || !quic_conn_resumed(& s5) { p_panic("not resumed"); }
-    if c5.tls.peer_cert_key.len() != 0 { p_panic("a certificate on a resumed connection"); }
-    if !quic_conn_early_accepted(& c5) || !quic_conn_early_accepted(& s5) { p_panic("0-RTT not accepted"); }
+    run_handshake(&mut c5, &mut s5, &mut n);
+    need_established(&c5, &s5, "resumption");
+    if !quic_conn_resumed(&c5) || !quic_conn_resumed(&s5) {
+        p_panic("not resumed");
+    }
+    if c5.tls.peer_cert_key.len() != 0 {
+        p_panic("a certificate on a resumed connection");
+    }
+    if !quic_conn_early_accepted(&c5) || !quic_conn_early_accepted(&s5) {
+        p_panic("0-RTT not accepted");
+    }
     println("resumed: no certificate, 0-rtt accepted");
-    if !str_equal(str_from_bytes(egot), "early request") { p_panic("0-RTT echo: " + str_from_bytes(egot)); }
+    if !str_equal(str_from_bytes(egot), "early request") {
+        p_panic("0-RTT echo: " + str_from_bytes(egot));
+    }
     println("0-rtt echo ok");
     // A server that takes no early data: resumption, the data in 1-RTT
     var nscfg: QuicConfig = server_cfg(cert);
     nscfg.early_data = false;
     var c6: QuicConn = quic_connect(rc, n.now);
-    val fid6: i64 = quic_open_bidi(& mut c6);
-    quic_stream_write(& mut c6, fid6, str_bytes("sent twice"), true);
-    val f0: Vec<i64> = quic_conn_send(& mut c6, n.now);
+    val fid6: i64 = quic_open_bidi(&mut c6);
+    quic_stream_write(&mut c6, fid6, str_bytes("sent twice"), true);
+    val f0: Vec<i64> = quic_conn_send(&mut c6, n.now);
     n.now = n.now + 5;
     var s6: QuicConn = quic_accept_from(nscfg, f0, n.caddr, n.now);
     var e6: Echo = echo_new();
     var fgot: Vec<i64> = Vec::new();
     rounds = 0;
-    while rounds < 600 && !(quic_stream_finished(& c6, fid6) && fgot.len() > 0) {
-        echo_run(& mut s6, & mut e6);
-        step(& mut c6, & mut s6, & mut n);
-        append(& mut fgot, quic_stream_read(& mut c6, fid6));
-        if quic_conn_done(& c6) || quic_conn_done(& s6) { p_panic("0-rtt refused: closed: " + c6.why + " / " + s6.why); }
+    while rounds < 600 && !(quic_stream_finished(&c6, fid6) && fgot.len() > 0) {
+        echo_run(&mut s6, &mut e6);
+        step(&mut c6, &mut s6, &mut n);
+        append(&mut fgot, quic_stream_read(&mut c6, fid6));
+        if quic_conn_done(&c6) || quic_conn_done(&s6) {
+            p_panic("0-rtt refused: closed: " + c6.why + " / " + s6.why);
+        }
         rounds = rounds + 1;
     }
-    if quic_conn_early_accepted(& c6) || !quic_conn_resumed(& c6) || s6.early_packets != 0 { p_panic("0-RTT should have been refused"); }
-    if !str_equal(str_from_bytes(fgot), "sent twice") { p_panic("refused 0-RTT echo: " + str_from_bytes(fgot)); }
+    if quic_conn_early_accepted(&c6) || !quic_conn_resumed(&c6) || s6.early_packets != 0 {
+        p_panic("0-RTT should have been refused");
+    }
+    if !str_equal(str_from_bytes(fgot), "sent twice") {
+        p_panic("refused 0-RTT echo: " + str_from_bytes(fgot));
+    }
     println("0-rtt refused: data sent again in 1-rtt, echo ok");
     // A ticket sealed with another key: a full handshake
     var kcfg: QuicConfig = server_cfg(cert);
     kcfg.ticket_key = hb("c0c1c2c3c4c5c6c7c8c9cacbcccdcecf");
-    var p7: Pair = connect(rc, kcfg, & mut n);
+    var p7: Pair = connect(rc, kcfg, &mut n);
     var c7: QuicConn = p7.c;
     var s7: QuicConn = p7.s;
-    run_handshake(& mut c7, & mut s7, & mut n);
-    need_established(& c7, & s7, "unknown ticket");
-    if quic_conn_resumed(& c7) || quic_conn_resumed(& s7) || c7.tls.peer_cert_key.len() != 32 { p_panic("unknown ticket resumed"); }
+    run_handshake(&mut c7, &mut s7, &mut n);
+    need_established(&c7, &s7, "unknown ticket");
+    if quic_conn_resumed(&c7) || quic_conn_resumed(&s7) || c7.tls.peer_cert_key.len() != 32 {
+        p_panic("unknown ticket resumed");
+    }
     println("unknown ticket: full handshake");
     println("quic more ok");
     return 0;

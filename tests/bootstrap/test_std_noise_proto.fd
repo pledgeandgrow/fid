@@ -64,7 +64,9 @@ use vec;
 use encoding;
 use string;
 
-fn hb(s: str) -> Vec<i64> { return hex_decode_bytes(s); }
+fn hb(s: str) -> Vec<i64> {
+    return hex_decode_bytes(s);
+}
 
 fn run(name: str) {
     val si: Vec<i64> = hb("e61ef9919cde45dd5f82166404bd08e38bceb5dfdfded0a34c8df7ed542214d1");
@@ -73,50 +75,61 @@ fn run(name: str) {
     val psk: Vec<i64> = hb("54686973206973206d7920417573747269616e20706572737065637469766521");
     val pattern: str = str_split(name, "_").get(1);
     var rs_i: Vec<i64> = Vec::new();
-    if str_starts_with(pattern, "NK") || str_starts_with(pattern, "IK") { rs_i = x25519_public_key(sr); }
+    if str_starts_with(pattern, "NK") || str_starts_with(pattern, "IK") {
+        rs_i = x25519_public_key(sr);
+    }
     var i: NoiseHandshake = noise_handshake_new(name, true, prologue, si, rs_i, psk);
     var r: NoiseHandshake = noise_handshake_new(name, false, prologue, sr, Vec::new(), psk);
-    noise_set_ephemeral(& mut i, hb("893e28b9dc6ca8d611ab664754b8ceb7bac5117349a4439a6b0569da977c464a"));
-    noise_set_ephemeral(& mut r, hb("bbdb4cdbd309f1a1f2e1456967fe288cadd6f712d65dc7b7793d5e63da6b375b"));
+    noise_set_ephemeral(&mut i, hb("893e28b9dc6ca8d611ab664754b8ceb7bac5117349a4439a6b0569da977c464a"));
+    noise_set_ephemeral(&mut r, hb("bbdb4cdbd309f1a1f2e1456967fe288cadd6f712d65dc7b7793d5e63da6b375b"));
     println(name);
     var k: i64 = 0;
-    while !noise_handshake_done(& i) {
+    while !noise_handshake_done(&i) {
         val payload: Vec<i64> = str_bytes("payload " + int_to_str(k));
         var m: Vec<i64> = Vec::new();
-        var p: NoiseBytes = NoiseBytes { ok: false, data: Vec::new() };
+        var p: NoiseBytes = NoiseBytes {
+            ok: false, data: Vec::new()
+        };
         if k % 2 == 0 {
-            m = noise_write_message(& mut i, payload);
-            p = noise_read_message(& mut r, m);
+            m = noise_write_message(&mut i, payload);
+            p = noise_read_message(&mut r, m);
         } else {
-            m = noise_write_message(& mut r, payload);
-            p = noise_read_message(& mut i, m);
+            m = noise_write_message(&mut r, payload);
+            p = noise_read_message(&mut i, m);
         }
-        if !p.ok { println("failed: " + i.err + " / " + r.err); return; }
+        if !p.ok {
+            println("failed: " + i.err + " / " + r.err);
+            return;
+        }
         println("msg" + int_to_str(k) + " " + hex_encode_bytes(m) + " -> " + str_from_bytes(p.data));
         k = k + 1;
     }
-    val hi: Vec<i64> = noise_handshake_hash(& i);
-    val hr: Vec<i64> = noise_handshake_hash(& r);
+    val hi: Vec<i64> = noise_handshake_hash(&i);
+    val hr: Vec<i64> = noise_handshake_hash(&r);
     println("hash " + hex_encode_bytes(hi) + " same " + bool_to_str(hex_encode_bytes(hi) == hex_encode_bytes(hr)));
-    val ti: NoiseTransport = noise_split(& i);
-    val tr: NoiseTransport = noise_split(& r);
+    val ti: NoiseTransport = noise_split(&i);
+    val tr: NoiseTransport = noise_split(&r);
     var isend: NoiseCipher = ti.send;
     var irecv: NoiseCipher = ti.recv;
     var rsend: NoiseCipher = tr.send;
     var rrecv: NoiseCipher = tr.recv;
-    val t0: Vec<i64> = noise_encrypt(& mut isend, Vec::new(), str_bytes("ping"));
+    val t0: Vec<i64> = noise_encrypt(&mut isend, Vec::new(), str_bytes("ping"));
     println("t0 " + hex_encode_bytes(t0));
-    val t1: Vec<i64> = noise_encrypt(& mut rsend, Vec::new(), str_bytes("pong"));
+    val t1: Vec<i64> = noise_encrypt(&mut rsend, Vec::new(), str_bytes("pong"));
     println("t1 " + hex_encode_bytes(t1));
-    val d0: NoiseBytes = noise_decrypt(& mut rrecv, Vec::new(), t0);
-    val d1: NoiseBytes = noise_decrypt(& mut irecv, Vec::new(), t1);
-    if !d0.ok || !d1.ok || str_from_bytes(d0.data) != "ping" || str_from_bytes(d1.data) != "pong" { println("transport failed"); }
-    noise_rekey(& mut isend);
-    noise_rekey(& mut rrecv);
-    val t2: Vec<i64> = noise_encrypt(& mut isend, Vec::new(), str_bytes("after rekey"));
+    val d0: NoiseBytes = noise_decrypt(&mut rrecv, Vec::new(), t0);
+    val d1: NoiseBytes = noise_decrypt(&mut irecv, Vec::new(), t1);
+    if !d0.ok || !d1.ok || str_from_bytes(d0.data) != "ping" || str_from_bytes(d1.data) != "pong" {
+        println("transport failed");
+    }
+    noise_rekey(&mut isend);
+    noise_rekey(&mut rrecv);
+    val t2: Vec<i64> = noise_encrypt(&mut isend, Vec::new(), str_bytes("after rekey"));
     println("rekeyed " + hex_encode_bytes(t2));
-    val d2: NoiseBytes = noise_decrypt(& mut rrecv, Vec::new(), t2);
-    if !d2.ok { println("rekey decrypt failed"); }
+    val d2: NoiseBytes = noise_decrypt(&mut rrecv, Vec::new(), t2);
+    if !d2.ok {
+        println("rekey decrypt failed");
+    }
 }
 
 fn main() {
@@ -125,13 +138,22 @@ fn main() {
     var data: Vec<i64> = Vec::new();
     var key: Vec<i64> = Vec::new();
     var j: i64 = 0;
-    while j < 192 { data.push(j % 64); j = j + 1; }
+    while j < 192 {
+        data.push(j % 64);
+        j = j + 1;
+    }
     j = 0;
-    while j < 32 { key.push(j); j = j + 1; }
+    while j < 32 {
+        key.push(j);
+        j = j + 1;
+    }
     println("blake2s keyed " + hex_encode_bytes(noise_blake2s(key, data, 32)));
     var k32: Vec<i64> = Vec::new();
     j = 0;
-    while j < 32 { k32.push(107); j = j + 1; }
+    while j < 32 {
+        k32.push(107);
+        j = j + 1;
+    }
     println("blake2s-128 keyed " + hex_encode_bytes(noise_blake2s(k32, str_bytes("mac1 input"), 16)));
 
     run("Noise_NN_25519_ChaChaPoly_SHA256");
@@ -148,20 +170,20 @@ fn main() {
     val sr: Vec<i64> = hb("4a3acbfdb163dec651dfa3194dece676d437029c62a408b4c5ea9114246e4893");
     var a: NoiseHandshake = noise_handshake_new(name, true, Vec::new(), si, Vec::new(), Vec::new());
     var b: NoiseHandshake = noise_handshake_new(name, false, Vec::new(), sr, Vec::new(), Vec::new());
-    val m0: Vec<i64> = noise_write_message(& mut a, Vec::new());
-    val p0: NoiseBytes = noise_read_message(& mut b, m0);
-    var m1: Vec<i64> = noise_write_message(& mut b, str_bytes("hello"));
+    val m0: Vec<i64> = noise_write_message(&mut a, Vec::new());
+    val p0: NoiseBytes = noise_read_message(&mut b, m0);
+    var m1: Vec<i64> = noise_write_message(&mut b, str_bytes("hello"));
     m1.set(40, m1.get(40) ^ 1);
-    val p1: NoiseBytes = noise_read_message(& mut a, m1);
+    val p1: NoiseBytes = noise_read_message(&mut a, m1);
     println("tampered message rejected " + bool_to_str(p0.ok && !p1.ok) + ": " + a.err);
     // IK where the initiator holds the wrong responder key
     var c: NoiseHandshake = noise_handshake_new("Noise_IK_25519_ChaChaPoly_SHA256", true, Vec::new(), si, x25519_public_key(si), Vec::new());
     var d: NoiseHandshake = noise_handshake_new("Noise_IK_25519_ChaChaPoly_SHA256", false, Vec::new(), sr, Vec::new(), Vec::new());
-    val p2: NoiseBytes = noise_read_message(& mut d, noise_write_message(& mut c, str_bytes("secret")));
+    val p2: NoiseBytes = noise_read_message(&mut d, noise_write_message(&mut c, str_bytes("secret")));
     println("wrong responder key rejected " + bool_to_str(!p2.ok) + ": " + d.err);
     val bad: NoiseHandshake = noise_handshake_new("Noise_XX_25519_ChaChaPoly_BLAKE2b", true, Vec::new(), si, Vec::new(), Vec::new());
     println("unsupported name: " + bad.err);
     var e: NoiseHandshake = noise_handshake_new(name, false, Vec::new(), sr, Vec::new(), Vec::new());
-    val w: Vec<i64> = noise_write_message(& mut e, Vec::new());
+    val w: Vec<i64> = noise_write_message(&mut e, Vec::new());
     println("out of turn write: " + e.err);
 }

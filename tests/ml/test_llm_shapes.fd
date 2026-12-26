@@ -28,32 +28,24 @@ fn forward_copy(m: &LlmModel, @shape(Ntok) tokens: Vec<i64>) -> Vec<f32> {
     while li < m.layers.len() {
         val z: LlmLayer = m.layers.get(li);
         val nx: Vec<f32> = llm_rms_all(&x, n, e, &m.weights, &z.input_ln, m.cfg.rms_norm_eps);
-        var qall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.q, &z.q_bias, n, e, h * d,
-            blas_fides_sgemm_packed_range);
-        var kall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.k, &z.k_bias, n, e, hk * d,
-            blas_fides_sgemm_packed_range);
-        val vall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.v, &z.v_bias, n, e, hk * d,
-            blas_fides_sgemm_packed_range);
+        var qall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.q, &z.q_bias, n, e, h * d, blas_fides_sgemm_packed_range);
+        var kall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.k, &z.k_bias, n, e, hk * d, blas_fides_sgemm_packed_range);
+        val vall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.v, &z.v_bias, n, e, hk * d, blas_fides_sgemm_packed_range);
         llm_rope_all(&mut qall, n, h, d, m.cfg.rope_theta, m.rope_pairs);
         llm_rope_all(&mut kall, n, hk, d, m.cfg.rope_theta, m.rope_pairs);
         val ctxall: Vec<f32> = llm_attn_all(m, &qall, &kall, &vall, n);
-        val ao: Vec<f32> = llm_linear_all(&ctxall, &m.weights, &z.o, &nobias, n, h * d, e,
-            blas_fides_sgemm_packed_range);
+        val ao: Vec<f32> = llm_linear_all(&ctxall, &m.weights, &z.o, &nobias, n, h * d, e, blas_fides_sgemm_packed_range);
         llm_add_into(&mut x, &ao);
         val nx2: Vec<f32> = llm_rms_all(&x, n, e, &m.weights, &z.post_ln, m.cfg.rms_norm_eps);
-        val gate: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.gate, &nobias, n, e, inter,
-            blas_fides_sgemm_packed_range);
-        val up: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.up, &nobias, n, e, inter,
-            blas_fides_sgemm_packed_range);
+        val gate: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.gate, &nobias, n, e, inter, blas_fides_sgemm_packed_range);
+        val up: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.up, &nobias, n, e, inter, blas_fides_sgemm_packed_range);
         val act: Vec<f32> = llm_swiglu_all(&gate, &up);
-        val ff: Vec<f32> = llm_linear_all(&act, &m.weights, &z.down, &nobias, n, inter, e,
-            blas_fides_sgemm_packed_range);
+        val ff: Vec<f32> = llm_linear_all(&act, &m.weights, &z.down, &nobias, n, inter, e, blas_fides_sgemm_packed_range);
         llm_add_into(&mut x, &ff);
         li = li + 1;
     }
     val nx3: Vec<f32> = llm_rms_all(&x, n, e, &m.weights, &m.final_ln, m.cfg.rms_norm_eps);
-    return llm_linear_all(&nx3, &m.weights, &m.lm_head, &nobias, n, e, m.cfg.vocab_size,
-        blas_fides_sgemm_packed_range);
+    return llm_linear_all(&nx3, &m.weights, &m.lm_head, &nobias, n, e, m.cfg.vocab_size, blas_fides_sgemm_packed_range);
 }
 
 fn main() -> i64 {
@@ -91,8 +83,7 @@ fn main() -> i64 {
     val tol: MlTol = mlo_tol_close(0.0001, 0.0002);
     i = 0;
     while i < row.len() {
-        mlo_check_f64(&mut r, "kv/last row[" + int_to_str(i) + "]", row.get(i) as f64,
-            want.get(8 * cfg.vocab_size + i) as f64, &tol);
+        mlo_check_f64(&mut r, "kv/last row[" + int_to_str(i) + "]", row.get(i) as f64, want.get(8 * cfg.vocab_size + i) as f64, &tol);
         i = i + 1;
     }
     return mlo_finish(&r);

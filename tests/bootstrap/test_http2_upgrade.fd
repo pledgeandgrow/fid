@@ -42,7 +42,7 @@ fn handler(req: HttpRequest) -> str {
     return build_response(200, "text/plain", req.method + " " + req.target + " host " + http_header(req, "host") + " accept " + http_header(req, "accept") + " body [" + req.body + "] HTTP/" + req.version);
 }
 
-fn take(c: & mut H2Conn) -> Vec<i64> {
+fn take(c: &mut H2Conn) -> Vec<i64> {
     val out: Vec<i64> = c.out;
     c.out = Vec::new();
     return out;
@@ -57,7 +57,7 @@ fn b64(s: str) -> str {
 }
 
 // Feed frames to a server connection: process, then serve.
-fn feed(c: & mut H2Conn, b: Vec<i64>) {
+fn feed(c: &mut H2Conn, b: Vec<i64>) {
     val fs: Vec<H2Frame> = h2_frames_decode(b, 0);
     var i: i64 = 0;
     while i < fs.len() {
@@ -69,7 +69,7 @@ fn feed(c: & mut H2Conn, b: Vec<i64>) {
 }
 
 // Print what the server sent on stream 1 (HEADERS decoded with `dec`).
-fn show_stream1(out: Vec<i64>, dec: & mut Hpack) {
+fn show_stream1(out: Vec<i64>, dec: &mut Hpack) {
     val fs: Vec<H2Frame> = h2_frames_decode(out, 0);
     var i: i64 = 0;
     while i < fs.len() {
@@ -93,8 +93,8 @@ fn upgrade_head(extra: str) -> HttpRequest {
 }
 
 fn refused(label: str, req: HttpRequest) {
-    var c: H2Conn = h2_conn_new(- 1, false, "");
-    val ok: bool = h2_upgrade_request(& mut c, req, Vec::new());
+    var c: H2Conn = h2_conn_new(-1, false, "");
+    val ok: bool = h2_upgrade_request(&mut c, req, Vec::new());
     println(label + ": " + bool_to_str(ok) + ", " + int_to_str(c.out.len()) + " bytes sent");
 }
 
@@ -104,25 +104,25 @@ fn main() -> i64 {
     urlish.push(255);
     println("base64url: " + b64("") + " " + b64("f") + " " + b64("fo") + " " + b64("foo") + " " + b64("foob") + " " + b64("fooba") + " " + b64("foobar") + " [" + h2_b64url_encode(urlish) + "]");
     var d1: Vec<i64> = Vec::new();
-    val ok1: bool = h2_b64url_decode("Zm9vYmFy", & mut d1);
+    val ok1: bool = h2_b64url_decode("Zm9vYmFy", &mut d1);
     var d2: Vec<i64> = Vec::new();
-    val ok2: bool = h2_b64url_decode("Zm9v====", & mut d2);
+    val ok2: bool = h2_b64url_decode("Zm9v====", &mut d2);
     var d3: Vec<i64> = Vec::new();
     var d4: Vec<i64> = Vec::new();
-    println("decode: " + bool_to_str(ok1) + " " + str_from_bytes(d1) + ", padded " + bool_to_str(ok2) + " " + str_from_bytes(d2) + ", bad char " + bool_to_str(h2_b64url_decode("Zm9v!", & mut d3)) + ", length 5 " + bool_to_str(h2_b64url_decode("Zm9vY", & mut d4)));
+    println("decode: " + bool_to_str(ok1) + " " + str_from_bytes(d1) + ", padded " + bool_to_str(ok2) + " " + str_from_bytes(d2) + ", bad char " + bool_to_str(h2_b64url_decode("Zm9v!", &mut d3)) + ", length 5 " + bool_to_str(h2_b64url_decode("Zm9vY", &mut d4)));
     val settings: str = h2_settings_header(true);
     println("HTTP2-Settings: " + settings);
     var back: Vec<i64> = Vec::new();
-    h2_b64url_decode(settings, & mut back);
+    h2_b64url_decode(settings, &mut back);
     val again: str = h2_b64url_encode(back);
     println("settings round trip: " + bool_to_str(again == settings && back.len() == 24));
 
     // An Upgrade: 101, the server's SETTINGS, the request as stream 1
     http2_set_handler(handler);
-    var c: H2Conn = h2_conn_new(- 1, false, "");
+    var c: H2Conn = h2_conn_new(-1, false, "");
     val req: HttpRequest = upgrade_head("Connection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: " + settings + "\r\nAccept: */*\r\n");
-    println("upgraded: " + bool_to_str(h2_upgrade_request(& mut c, req, Vec::new())));
-    val first: Vec<i64> = take(& mut c);
+    println("upgraded: " + bool_to_str(h2_upgrade_request(&mut c, req, Vec::new())));
+    val first: Vec<i64> = take(&mut c);
     val text: str = str_from_bytes(first);
     val end: i64 = str_find(text, "\r\n\r\n");
     println("sent first: " + bars(str_slice(text, 0, end)));
@@ -138,24 +138,24 @@ fn main() -> i64 {
         println("then: " + h2_frame_describe(fs.get(i)));
         i = i + 1;
     }
-    val k: i64 = h2_stream_index(& c, 1);
+    val k: i64 = h2_stream_index(&c, 1);
     println("stream 1 waiting: state " + int_to_str(c.streams.get(k).state) + ", peer window " + int_to_str(c.peer_window));
     // The client's preface frames: its SETTINGS, the ACK of ours
     var b: Vec<i64> = Vec::new();
-    h2_put_frame(& mut b, h2_settings_frame(Vec::new(), Vec::new()));
-    h2_put_frame(& mut b, h2_settings_ack());
-    feed(& mut c, b);
+    h2_put_frame(&mut b, h2_settings_frame(Vec::new(), Vec::new()));
+    h2_put_frame(&mut b, h2_settings_ack());
+    feed(&mut c, b);
     var dec: Hpack = hpack_new(4096);
-    show_stream1(take(& mut c), & mut dec);
+    show_stream1(take(&mut c), &mut dec);
 
     // A POST with its body
-    var c2: H2Conn = h2_conn_new(- 1, false, "");
+    var c2: H2Conn = h2_conn_new(-1, false, "");
     val post: HttpRequest = http_parse_head("POST /form HTTP/1.1\r\nHost: example.org\r\nContent-Length: 5\r\nConnection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: " + settings + "\r\n\r\n");
-    println("POST upgraded: " + bool_to_str(h2_upgrade_request(& mut c2, post, str_bytes("hello"))));
-    take(& mut c2);
-    feed(& mut c2, b);
+    println("POST upgraded: " + bool_to_str(h2_upgrade_request(&mut c2, post, str_bytes("hello"))));
+    take(&mut c2);
+    feed(&mut c2, b);
     var dec2: Hpack = hpack_new(4096);
-    val out2: Vec<i64> = take(& mut c2);
+    val out2: Vec<i64> = take(&mut c2);
     val fs2: Vec<H2Frame> = h2_frames_decode(out2, 0);
     i = 0;
     while i < fs2.len() {

@@ -121,7 +121,7 @@ fn main() -> i64 {
     val b: ImapResponse = parse("* 172 EXISTS\r\n");
     println("exists: " + int_to_str(b.num) + " " + b.word);
     val l: ImapResponse = parse("* LIST (\\HasNoChildren \\Marked) \"/\" \"Sent \\\"old\\\"\"\r\n");
-    println("list: " + imap_to_str(& l.doc, l.values.get(0)) + " | " + imap_string(& l.doc, l.values.get(1)) + " | " + imap_string(& l.doc, l.values.get(2)));
+    println("list: " + imap_to_str(&l.doc, l.values.get(0)) + " | " + imap_string(&l.doc, l.values.get(1)) + " | " + imap_string(&l.doc, l.values.get(2)));
     val cont: ImapResponse = parse("+ idling\r\n");
     println("continuation: " + cont.tag + " " + cont.text);
     val part: ImapResponse = parse("* 1 FETCH (BODY[TEXT] {10}\r\nhello");
@@ -131,7 +131,7 @@ fn main() -> i64 {
 
     // RFC 3501 7.4.2: a FETCH response with ENVELOPE and BODY
     val f: ImapResponse = parse("* 12 FETCH (FLAGS (\\Seen) INTERNALDATE \"17-Jul-1996 02:44:25 -0700\" RFC822.SIZE 4286 ENVELOPE (\"Wed, 17 Jul 1996 02:23:25 -0700 (PDT)\" \"IMAP4rev1 WG mtg summary and minutes\" ((\"Terry Gray\" NIL \"gray\" \"cac.washington.edu\")) ((\"Terry Gray\" NIL \"gray\" \"cac.washington.edu\")) ((\"Terry Gray\" NIL \"gray\" \"cac.washington.edu\")) ((NIL NIL \"imap\" \"cac.washington.edu\")) ((NIL NIL \"minutes\" \"CNRI.Reston.VA.US\")(\"John Klensin\" NIL \"KLENSIN\" \"MIT.EDU\")) NIL NIL \"<B27397-0100000@cac.washington.edu>\") BODY (\"TEXT\" \"PLAIN\" (\"CHARSET\" \"US-ASCII\") NIL NIL \"7BIT\" 3028 92))\r\n");
-    val fi: ImapFetch = imap_fetch_items(& f);
+    val fi: ImapFetch = imap_fetch_items(&f);
     println("fetch " + int_to_str(fi.seq) + ": flags " + str_join(fi.flags, " ") + ", size " + int_to_str(fi.size) + ", internal " + fi.internal_date);
     println("  date: " + fi.envelope.date);
     println("  subject: " + fi.envelope.subject);
@@ -143,12 +143,12 @@ fn main() -> i64 {
 
     // RFC 3501 7.4.2: a multipart BODYSTRUCTURE
     val m: ImapResponse = parse("* 13 FETCH (UID 4827313 BODYSTRUCTURE ((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"US-ASCII\") NIL NIL \"7BIT\" 1152 23)(\"TEXT\" \"PLAIN\" (\"CHARSET\" \"US-ASCII\" \"NAME\" \"cc.diff\") \"<960723163407.20117h@cac.washington.edu>\" \"Compiler diff\" \"BASE64\" 4554 73) \"MIXED\"))\r\n");
-    val mi: ImapFetch = imap_fetch_items(& m);
+    val mi: ImapFetch = imap_fetch_items(&m);
     println("bodystructure uid " + int_to_str(mi.uid) + ":");
     show_parts(mi.parts);
     val nested: ImapResponse = parse("* 14 FETCH (BODYSTRUCTURE (((\"text\" \"plain\" (\"charset\" \"utf-8\") NIL NIL \"quoted-printable\" 120 4 NIL NIL NIL)(\"text\" \"html\" (\"charset\" \"utf-8\") NIL NIL \"base64\" 900 12 NIL NIL NIL) \"alternative\" (\"boundary\" \"b1\") NIL NIL)(\"image\" \"png\" (\"name\" \"a.png\") NIL NIL \"base64\" 2048 NIL (\"attachment\" (\"filename\" \"a.png\")) NIL) \"mixed\" (\"boundary\" \"b0\") NIL NIL))\r\n");
     println("nested:");
-    show_parts(imap_fetch_items(& nested).parts);
+    show_parts(imap_fetch_items(&nested).parts);
 
     // Strings
     println("astring: " + imap_astring("INBOX") + " " + imap_astring("Sent Items") + " " + imap_astring("a\"b\\c") + " [" + imap_astring("line\nbreak") + "] " + imap_astring(""));
@@ -156,53 +156,55 @@ fn main() -> i64 {
 
     // A session
     feed("* OK [CAPABILITY IMAP4rev1 LITERAL+ IDLE] IMAP4rev1 Service Ready\r\n");
-    var c: ImapClient = imap_client_new(ImapTransport { conn: 1, send: mock_send, recv: mock_recv });
-    println("greeting: " + bool_to_str(imap_greeting(& mut c)) + " idle " + bool_to_str(imap_has_cap(& c, "idle")) + " literal+ " + bool_to_str(c.literal_plus));
+    var c: ImapClient = imap_client_new(ImapTransport {
+        conn: 1, send: mock_send, recv: mock_recv
+    });
+    println("greeting: " + bool_to_str(imap_greeting(&mut c)) + " idle " + bool_to_str(imap_has_cap(&c, "idle")) + " literal+ " + bool_to_str(c.literal_plus));
     feed("A001 OK [CAPABILITY IMAP4rev1 IDLE UIDPLUS] LOGIN completed\r\n");
-    val lg: ImapResult = imap_login(& mut c, "fred", "p\u{e4}ss word");
+    val lg: ImapResult = imap_login(&mut c, "fred", "p\u{e4}ss word");
     println("login: " + lg.status + " sent " + visible(SENT) + " caps now " + str_join(c.caps, " "));
     SENT = "";
     c.literal_plus = false;
     feed("* 172 EXISTS\r\n* 1 RECENT\r\n* OK [UNSEEN 12] Message 12 is first unseen\r\n* OK [UIDVALIDITY 3857529045] UIDs valid\r\n* OK [UIDNEXT 4392] Predicted next UID\r\n* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)\r\n* OK [PERMANENTFLAGS (\\Deleted \\Seen \\*)] Limited\r\nA002 OK [READ-WRITE] SELECT completed\r\n");
-    val box: ImapMailbox = imap_select(& mut c, "INBOX");
+    val box: ImapMailbox = imap_select(&mut c, "INBOX");
     println("select: exists " + int_to_str(box.exists) + " recent " + int_to_str(box.recent) + " unseen " + int_to_str(box.unseen) + " uidvalidity " + int_to_str(box.uidvalidity) + " uidnext " + int_to_str(box.uidnext) + " rw " + bool_to_str(box.read_write));
     println("  flags " + str_join(box.flags, " ") + " | permanent " + str_join(box.permanent_flags, " "));
     println("  sent " + visible(SENT));
     SENT = "";
     feed("+ Ready for literal data\r\nA003 OK [READ-ONLY] EXAMINE completed\r\n");
-    val ex: ImapMailbox = imap_examine(& mut c, "Caf\u{e9}");
+    val ex: ImapMailbox = imap_examine(&mut c, "Caf\u{e9}");
     println("examine (literal without LITERAL+): rw " + bool_to_str(ex.read_write) + " sent " + visible(SENT));
     SENT = "";
     feed("* SEARCH 2 84 882\r\nA004 OK SEARCH completed\r\n");
-    val ids: Vec<i64> = imap_search(& mut c, "FLAGGED SINCE 1-Feb-1994 NOT FROM \"Smith\"");
+    val ids: Vec<i64> = imap_search(&mut c, "FLAGGED SINCE 1-Feb-1994 NOT FROM \"Smith\"");
     println("search: " + int_to_str(ids.len()) + " ids " + int_to_str(ids.get(0)) + " " + int_to_str(ids.get(1)) + " " + int_to_str(ids.get(2)) + ", sent " + visible(SENT));
     SENT = "";
     feed("* 2 FETCH (UID 302 FLAGS (\\Seen) BODY[HEADER.FIELDS (SUBJECT)] {29}\r\nSubject: Lunch on Friday?\r\n\r\n)\r\n* 84 FETCH (UID 381 FLAGS () BODY[HEADER.FIELDS (SUBJECT)] {2}\r\n\r\n)\r\nA005 OK FETCH completed\r\n");
-    val fs: Vec<ImapFetch> = imap_uid_fetch(& mut c, "302,381", "(FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT)])");
+    val fs: Vec<ImapFetch> = imap_uid_fetch(&mut c, "302,381", "(FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT)])");
     var i: i64 = 0;
     while i < fs.len() {
         val x: ImapFetch = fs.get(i);
-        println("uid fetch: seq " + int_to_str(x.seq) + " uid " + int_to_str(x.uid) + " flags [" + str_join(x.flags, " ") + "] header " + visible(imap_fetch_section(& x, "BODY[HEADER.FIELDS (SUBJECT)]")));
+        println("uid fetch: seq " + int_to_str(x.seq) + " uid " + int_to_str(x.uid) + " flags [" + str_join(x.flags, " ") + "] header " + visible(imap_fetch_section(&x, "BODY[HEADER.FIELDS (SUBJECT)]")));
         i = i + 1;
     }
     println("  sent " + visible(SENT));
     SENT = "";
     feed("* 2 FETCH (FLAGS (\\Deleted \\Seen))\r\nA006 OK STORE completed\r\n");
-    val st: ImapResult = imap_store(& mut c, "2", "+FLAGS", "(\\Deleted)");
+    val st: ImapResult = imap_store(&mut c, "2", "+FLAGS", "(\\Deleted)");
     println("store: " + st.status + " untagged " + int_to_str(st.untagged.len()) + " sent " + visible(SENT));
     SENT = "";
     feed("+ idling\r\n* 173 EXISTS\r\n* 3 EXPUNGE\r\nA007 OK IDLE terminated\r\n");
-    println("idle: " + bool_to_str(imap_idle_start(& mut c)));
-    val e1: ImapResponse = imap_idle_next(& mut c);
-    val e2: ImapResponse = imap_idle_next(& mut c);
-    val done: ImapResult = imap_idle_done(& mut c);
+    println("idle: " + bool_to_str(imap_idle_start(&mut c)));
+    val e1: ImapResponse = imap_idle_next(&mut c);
+    val e2: ImapResponse = imap_idle_next(&mut c);
+    val done: ImapResult = imap_idle_done(&mut c);
     println("  events " + int_to_str(e1.num) + " " + e1.word + ", " + int_to_str(e2.num) + " " + e2.word + "; done " + done.status + " sent " + visible(SENT));
     SENT = "";
     feed("* NO [ALERT] disk is full\r\nA008 NO [TRYCREATE] no such mailbox\r\n");
-    val no: ImapResult = imap_command(& mut c, "COPY 1:2 Archive");
+    val no: ImapResult = imap_command(&mut c, "COPY 1:2 Archive");
     println("copy: ok " + bool_to_str(no.ok) + " " + no.status + " [" + no.code + "] " + no.text + ", alerts " + int_to_str(no.untagged.len()));
     feed("* BYE IMAP4rev1 Server logging out\r\nA009 OK LOGOUT completed\r\n");
-    val bye: ImapResult = imap_logout(& mut c);
+    val bye: ImapResult = imap_logout(&mut c);
     println("logout: " + bye.status + " " + bye.untagged.get(0).word);
     return 0;
 }

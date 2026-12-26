@@ -14,15 +14,24 @@ fn ok(cond: bool, name: str) {
 }
 
 fn shape1(n: i64) -> Vec<i64> {
-    var sh: Vec<i64> = Vec::new(); sh.push(n); return sh;
+    var sh: Vec<i64> = Vec::new();
+    sh.push(n);
+    return sh;
 }
 
 fn make_value(name: str, elem: i64, dim: i64) -> ValueInfoProto {
     var d: Vec<DimensionProto> = Vec::new();
-    d.push(DimensionProto { dim_value: dim, dim_param: "", denotation: "DATA" });
+    d.push(DimensionProto {
+        dim_value: dim, dim_param: "", denotation: "DATA"
+    });
     return ValueInfoProto {
-        name: name,
-        type: TypeProto { tensor_type: TensorTypeProto { elem_type: elem, shape: TensorShapeProto { dim: d } } }
+        name: name, type: TypeProto {
+            tensor_type: TensorTypeProto {
+                elem_type: elem, shape: TensorShapeProto {
+                    dim: d
+                }
+            }
+        }
     };
 }
 
@@ -48,17 +57,20 @@ fn check_values(t: Tensor, a: f64, b: f64, name: str) {
 }
 
 fn main() -> i64 {
-    var w: Vec<f64> = Vec::new(); w.push(1.25); w.push(-2.5);
+    var w: Vec<f64> = Vec::new();
+    w.push(1.25);
+    w.push(-2.5);
     var tensors: Vec<(str, Tensor)> = Vec::new();
     tensors.push(("weight", tensor_from_flat(shape1(2), w)));
     var attrs: Vec<AttributeProto> = Vec::new();
     attrs.push(AttributeProto {
-        name: "axis", ref_attr_name: "", doc_string: "axis documentation",
-        type: ONNX_ATTR_INT, f: 0.0, i: 1, s: "", t: empty_attr_tensor(),
-        floats: Vec::new(), ints: Vec::new(), strings: Vec::new(), tensors: Vec::new()
+        name: "axis", ref_attr_name: "", doc_string: "axis documentation", type: ONNX_ATTR_INT, f: 0.0, i: 1, s: "", t: empty_attr_tensor(), floats: Vec::new(), ints: Vec::new(), strings: Vec::new(), tensors: Vec::new()
     });
-    var inputs: Vec<i64> = Vec::new(); inputs.push(0); inputs.push(1);
-    var outputs: Vec<i64> = Vec::new(); outputs.push(2);
+    var inputs: Vec<i64> = Vec::new();
+    inputs.push(0);
+    inputs.push(1);
+    var outputs: Vec<i64> = Vec::new();
+    outputs.push(2);
     var nodes: Vec<(str, Vec<i64>, Vec<i64>, Vec<AttributeProto>)> = Vec::new();
     nodes.push(("Add", inputs, outputs, attrs));
     var model: ModelProto = onnx_from_tensors("roundtrip", nodes, tensors);
@@ -67,28 +79,42 @@ fn main() -> i64 {
     model.graph.doc_string = "graph documentation";
     model.graph.input.set(0, make_value("value_1", ONNX_DOUBLE, 2));
     model.graph.output.push(make_value("value_2", ONNX_DOUBLE, 2));
-    model.metadata_prop.push(StringStringEntryProto { key: "purpose", value: "test" });
+    model.metadata_prop.push(StringStringEntryProto {
+        key: "purpose", value: "test"
+    });
     model.graph.node.get(0).doc_string = "add documentation";
 
     var ft: TensorProto = typed_tensor("floats", ONNX_FLOAT);
-    ft.float_data.push(0.5); ft.float_data.push(-1.25);
+    ft.float_data.push(0.5);
+    ft.float_data.push(-1.25);
     model.graph.initializer.push(ft);
     var it: TensorProto = typed_tensor("ints", ONNX_INT32);
-    it.int32_data.push(-2); it.int32_data.push(3);
+    it.int32_data.push(-2);
+    it.int32_data.push(3);
     model.graph.initializer.push(it);
     var lt: TensorProto = typed_tensor("longs", ONNX_INT64);
-    lt.int64_data.push(123456789); lt.int64_data.push(-7);
+    lt.int64_data.push(123456789);
+    lt.int64_data.push(-7);
     model.graph.initializer.push(lt);
     var rt: TensorProto = typed_tensor("raw", ONNX_FLOAT);
     // little-endian f32 2.0 and -3.0
-    rt.raw_data.push(0); rt.raw_data.push(0); rt.raw_data.push(0); rt.raw_data.push(64);
-    rt.raw_data.push(0); rt.raw_data.push(0); rt.raw_data.push(64); rt.raw_data.push(192);
+    rt.raw_data.push(0);
+    rt.raw_data.push(0);
+    rt.raw_data.push(0);
+    rt.raw_data.push(64);
+    rt.raw_data.push(0);
+    rt.raw_data.push(0);
+    rt.raw_data.push(64);
+    rt.raw_data.push(192);
     model.graph.initializer.push(rt);
 
     var dir: str = ".";
     match env_var("TEMP") {
-        Option::Some(v) => { dir = v; }
-        Option::None => {}
+        Option::Some(v) => {
+            dir = v;
+        }
+        Option::None => {
+        }
     }
     val path: str = fs_join(dir, "fid_onnx_import_roundtrip.onnx");
     ok(onnx_save(model, path), "save");
@@ -123,11 +149,36 @@ fn main() -> i64 {
                     ok(at.len() == 1 && at.get(0).i == 1, "converted_attribute");
                 }
             }
-            match ts.get(0) { (name, t) => { ok(name == "weight", "weight_name"); check_values(t, 1.25, -2.5, "double"); } }
-            match ts.get(1) { (name, t) => { ok(name == "floats", "float_name"); check_values(t, 0.5, -1.25, "float"); } }
-            match ts.get(2) { (name, t) => { ok(name == "ints", "int_name"); check_values(t, -2.0, 3.0, "int32"); } }
-            match ts.get(3) { (name, t) => { ok(name == "longs", "long_name"); check_values(t, 123456789.0, -7.0, "int64"); } }
-            match ts.get(4) { (name, t) => { ok(name == "raw", "raw_name"); check_values(t, 2.0, -3.0, "raw_float"); } }
+            match ts.get(0) {
+                (name, t) => {
+                    ok(name == "weight", "weight_name");
+                    check_values(t, 1.25, -2.5, "double");
+                }
+            }
+            match ts.get(1) {
+                (name, t) => {
+                    ok(name == "floats", "float_name");
+                    check_values(t, 0.5, -1.25, "float");
+                }
+            }
+            match ts.get(2) {
+                (name, t) => {
+                    ok(name == "ints", "int_name");
+                    check_values(t, -2.0, 3.0, "int32");
+                }
+            }
+            match ts.get(3) {
+                (name, t) => {
+                    ok(name == "longs", "long_name");
+                    check_values(t, 123456789.0, -7.0, "int64");
+                }
+            }
+            match ts.get(4) {
+                (name, t) => {
+                    ok(name == "raw", "raw_name");
+                    check_values(t, 2.0, -3.0, "raw_float");
+                }
+            }
         }
     }
     fs_delete(path);

@@ -59,12 +59,18 @@ fn wr(off: i64, v: i64) {
             return;
         }
         g_r.set(0x20 / 4, v);
-        if (v & USBCMD_RS) != 0 { g_r.set(0x24 / 4, 0); } else { g_r.set(0x24 / 4, USBSTS_HCH); }
+        if (v & USBCMD_RS) != 0 {
+            g_r.set(0x24 / 4, 0);
+        } else {
+            g_r.set(0x24 / 4, USBSTS_HCH);
+        }
         return;
     }
     if off == 0x500 {
         var nv: i64 = v;
-        if (v & (1 << 24)) != 0 { nv = nv & ~(1 << 16); }
+        if (v & (1 << 24)) != 0 {
+            nv = nv & ~(1 << 16);
+        }
         g_r.set(off / 4, nv);
         return;
     }
@@ -81,7 +87,9 @@ fn wr(off: i64, v: i64) {
 }
 
 fn post(m: &mut PhysMem, seg: i64, idx: i64, cyc: i64, t: Trb) {
-    xhci_trb_write(m, seg + idx * 16, Trb { param: t.param, status: t.status, control: (t.control & ~1) | cyc });
+    xhci_trb_write(m, seg + idx * 16, Trb {
+        param: t.param, status: t.status, control: (t.control & ~1) | cyc
+    });
 }
 
 fn main() {
@@ -102,7 +110,9 @@ fn main() {
     g_r.set(0x528 / 4, 0x0203);
     g_r.set(0x420 / 4, 0x00000201);
     g_r.set(0x440 / 4, 0x00021203);
-    val b: XhciBus = XhciBus { rd: rd, wr: wr };
+    val b: XhciBus = XhciBus {
+        rd: rd, wr: wr
+    };
     val c: XhciCaps = xhci_caps(&b);
     println("caps len " + h(c.caplength) + " version " + h(c.version) + " slots " + int_to_str(c.max_slots) + " intrs " + int_to_str(c.max_intrs) + " ports " + int_to_str(c.max_ports) + " erst " + int_to_str(c.erst_max) + " scratch " + int_to_str(c.scratchpads) + " ac64 " + bool_to_str(c.ac64) + " csz64 " + bool_to_str(c.csz64) + " db " + h(c.db) + " rt " + h(c.rt));
     val xs: Vec<i64> = xhci_ext_caps(&b, &c);
@@ -129,8 +139,12 @@ fn main() {
     var erstba_at: i64 = -1;
     i = 0;
     while i < g_log.len() {
-        if g_log.get(i) == xhci_ir_off(&c, 0, 0x18) { erdp_at = i; }
-        if g_log.get(i) == xhci_ir_off(&c, 0, 0x10) { erstba_at = i; }
+        if g_log.get(i) == xhci_ir_off(&c, 0, 0x18) {
+            erdp_at = i;
+        }
+        if g_log.get(i) == xhci_ir_off(&c, 0, 0x10) {
+            erstba_at = i;
+        }
         i = i + 1;
     }
     println("config " + int_to_str(rd(0x58)) + " dcbaap " + h(xhci_rd64(&b, 0x50)) + " crcr " + h(xhci_rd64(&b, 0x38)) + " erstsz " + int_to_str(rd(xhci_ir_off(&c, 0, 8))) + " erdp " + h(xhci_rd64(&b, xhci_ir_off(&c, 0, 0x18))) + " erstba " + h(xhci_rd64(&b, xhci_ir_off(&c, 0, 0x10))) + " usbcmd " + h(rd(0x20)) + " erstba last " + bool_to_str(erstba_at > erdp_at));
@@ -139,7 +153,9 @@ fn main() {
     xhci_ring_doorbell(&b, &c, 0, 0, 0);
     println("enable slot at " + h(a1) + " control " + h(xhci_trb_read(&m, a1).control) + " doorbell " + h(rd(xhci_db_off(&c, 0))));
     // controller: completion event in event ring slot 0 with cycle 1
-    post(&mut m, 0x101000, 0, 1, Trb { param: a1, status: CC_SUCCESS << 24, control: (TRB_CMD_COMPLETION << 10) | (1 << 24) });
+    post(&mut m, 0x101000, 0, 1, Trb {
+        param: a1, status: CC_SUCCESS << 24, control: (TRB_CMD_COMPLETION << 10) | (1 << 24)
+    });
     val ev: Trb = xhci_event_pop(&mut er, &m);
     xhci_ring_consumed(&mut cmd, ev.param);
     println("event type " + int_to_str(trb_type(&ev)) + " cc " + xhci_cc_name(trb_cc(&ev)) + " slot " + int_to_str(trb_slot(&ev)) + " for " + h(ev.param) + ", erdp " + h(xhci_erdp(&er)));
@@ -153,15 +169,25 @@ fn main() {
     val n3: i64 = xhci_ring_push(&mut m, &mut cmd, trb_noop_cmd());
     println("after completions space " + int_to_str(sp) + ", next at " + h(n3) + " control " + h(xhci_trb_read(&m, n3).control));
 
-    post(&mut m, 0x101000, 1, 1, Trb { param: 3 << 24, status: CC_SUCCESS << 24, control: TRB_PORT_STATUS << 10 });
-    post(&mut m, 0x101000, 2, 1, Trb { param: n1, status: CC_SUCCESS << 24, control: TRB_CMD_COMPLETION << 10 });
-    post(&mut m, 0x101000, 3, 1, Trb { param: n2, status: CC_SUCCESS << 24, control: TRB_CMD_COMPLETION << 10 });
-    post(&mut m, 0x101000, 0, 0, Trb { param: 0, status: CC_SUCCESS << 24, control: TRB_TRANSFER_EVENT << 10 });
+    post(&mut m, 0x101000, 1, 1, Trb {
+        param: 3 << 24, status: CC_SUCCESS << 24, control: TRB_PORT_STATUS << 10
+    });
+    post(&mut m, 0x101000, 2, 1, Trb {
+        param: n1, status: CC_SUCCESS << 24, control: TRB_CMD_COMPLETION << 10
+    });
+    post(&mut m, 0x101000, 3, 1, Trb {
+        param: n2, status: CC_SUCCESS << 24, control: TRB_CMD_COMPLETION << 10
+    });
+    post(&mut m, 0x101000, 0, 0, Trb {
+        param: 0, status: CC_SUCCESS << 24, control: TRB_TRANSFER_EVENT << 10
+    });
     var evl: str = "events:";
     var e: Trb = xhci_event_pop(&mut er, &m);
     while e.control != -1 {
         evl = evl + " " + int_to_str(trb_type(&e));
-        if trb_type(&e) == TRB_PORT_STATUS { evl = evl + " port " + int_to_str(trb_port(&e)); }
+        if trb_type(&e) == TRB_PORT_STATUS {
+            evl = evl + " port " + int_to_str(trb_port(&e));
+        }
         evl = evl + ",";
         e = xhci_event_pop(&mut er, &m);
     }
@@ -181,7 +207,9 @@ fn main() {
     val ts: Trb = xhci_trb_read(&m, sa);
     println("setup " + hx16(ts.param) + " " + int_to_str(ts.status) + " " + h(ts.control));
     println("data " + h(xhci_trb_read(&m, da).control) + " status " + h(xhci_trb_read(&m, sta).control) + " doorbell " + h(rd(xhci_db_off(&c, 1))));
-    post(&mut m, 0x101000, 1, 0, Trb { param: sta, status: CC_SUCCESS << 24, control: (TRB_TRANSFER_EVENT << 10) | (1 << 24) | (1 << 16) });
+    post(&mut m, 0x101000, 1, 0, Trb {
+        param: sta, status: CC_SUCCESS << 24, control: (TRB_TRANSFER_EVENT << 10) | (1 << 24) | (1 << 16)
+    });
     val te: Trb = xhci_event_pop(&mut er, &m);
     xhci_ring_consumed(&mut tr, te.param);
     println("transfer event ep " + int_to_str(trb_ep(&te)) + " slot " + int_to_str(trb_slot(&te)) + " cc " + xhci_cc_name(trb_cc(&te)) + " residual " + int_to_str(trb_residual(&te)));

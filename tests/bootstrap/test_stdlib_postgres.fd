@@ -31,9 +31,13 @@ use postgres;
 use crypto;
 use encoding;
 
-fn hb(h: str) -> Vec<i64> { return hex_decode_bytes(h); }
+fn hb(h: str) -> Vec<i64> {
+    return hex_decode_bytes(h);
+}
 
-fn he(v: Vec<i64>) -> str { return hex_encode_bytes(v); }
+fn he(v: Vec<i64>) -> str {
+    return hex_encode_bytes(v);
+}
 
 fn check(label: str, got: str, want: str) {
     if !str_equal(got, want) {
@@ -57,12 +61,12 @@ fn check_b(label: str, got: bool, want: bool) {
 
 fn first_msg(hex: str) -> PgMsg {
     var r: PgIn = pg_in_bytes(hb(hex));
-    return pg_next(& mut r);
+    return pg_next(&mut r);
 }
 
 fn collect(hex: str) -> PgResult {
     var r: PgIn = pg_in_bytes(hb(hex));
-    return pg_collect(& mut r);
+    return pg_collect(&mut r);
 }
 
 fn main() -> i64 {
@@ -96,9 +100,9 @@ fn main() -> i64 {
     println("messages ok");
 
     // ── Startup with MD5 authentication ──
-    var c: PgConn = pg_conn_new(- 1, "postgres", "secret");
+    var c: PgConn = pg_conn_new(-1, "postgres", "secret");
     var none: PgScram = pg_scram_new("", "secret", "unused");
-    check_i("md5 request", pg_startup_step(& mut c, & mut none, first_msg("520000000c00000005010203fe")), 0);
+    check_i("md5 request", pg_startup_step(&mut c, &mut none, first_msg("520000000c00000005010203fe")), 0);
     check("md5 reply", he(c.out), "70000000286d6435653961653832363739363831363833643935313033323434623636326130636100");
     check("md5 password", pg_md5_password("postgres", "secret", hb("010203fe")), "md5e9ae82679681683d95103244b662a0ca");
     c.out = Vec::new();
@@ -106,54 +110,54 @@ fn main() -> i64 {
     var step: i64 = 0;
     var steps: i64 = 0;
     while step == 0 {
-        step = pg_startup_step(& mut c, & mut none, pg_next(& mut r));
+        step = pg_startup_step(&mut c, &mut none, pg_next(&mut r));
         steps = steps + 1;
     }
     check_i("ready", step, 1);
     check_i("startup messages", steps, 5);
     check_b("connected", c.ok, true);
     check("auth", c.auth, "md5");
-    check("server_version", pg_parameter(& c, "server_version"), "16.4");
-    check("TimeZone", pg_parameter(& c, "TimeZone"), "UTC");
-    check("missing parameter", pg_parameter(& c, "nope"), "");
+    check("server_version", pg_parameter(&c, "server_version"), "16.4");
+    check("TimeZone", pg_parameter(&c, "TimeZone"), "UTC");
+    check("missing parameter", pg_parameter(&c, "nope"), "");
     check_i("pid", c.pid, 4242);
-    check_i("secret", c.secret, - 559038737);
+    check_i("secret", c.secret, -559038737);
     check_i("nothing sent", c.out.len(), 0);
     println("md5 auth ok");
 
     // ── SCRAM-SHA-256 ──
-    var sc: PgConn = pg_conn_new(- 1, "app", "fides-pw");
+    var sc: PgConn = pg_conn_new(-1, "app", "fides-pw");
     var s: PgScram = pg_scram_new("", "fides-pw", "abcdefghijklmnopqrstuvwx");
-    check_i("sasl", pg_startup_step(& mut sc, & mut s, first_msg("520000002a0000000a534352414d2d5348412d3235362d504c555300534352414d2d5348412d3235360000")), 0);
+    check_i("sasl", pg_startup_step(&mut sc, &mut s, first_msg("520000002a0000000a534352414d2d5348412d3235362d504c555300534352414d2d5348412d3235360000")), 0);
     check("sasl initial", he(sc.out), "7000000036534352414d2d5348412d32353600000000206e2c2c6e3d2c723d6162636465666768696a6b6c6d6e6f707172737475767778");
     sc.out = Vec::new();
-    check_i("sasl continue", pg_startup_step(& mut sc, & mut s, first_msg("520000004f0000000b723d6162636465666768696a6b6c6d6e6f7071727374757677785345525645526e6f6e63653132332c733d41414543417751464267634943516f4c4441304f44773d3d2c693d32")), 0);
+    check_i("sasl continue", pg_startup_step(&mut sc, &mut s, first_msg("520000004f0000000b723d6162636465666768696a6b6c6d6e6f7071727374757677785345525645526e6f6e63653132332c733d41414543417751464267634943516f4c4441304f44773d3d2c693d32")), 0);
     check("sasl response", he(sc.out), "7000000062633d626977732c723d6162636465666768696a6b6c6d6e6f7071727374757677785345525645526e6f6e63653132332c703d433373386b4538496a587131506b444c6349644f3167337858356a374a5043755534335a63544e77427a4d3d");
-    check_b("server signature wrong", pg_scram_verify_server(& s, "v=lrRXqMPOkmczqGRVldsSEIHCmub7HIyFxle7WIobOnA="), false);
-    check_b("server signature missing", pg_scram_verify_server(& s, "e=other-error"), false);
-    check_i("sasl final", pg_startup_step(& mut sc, & mut s, first_msg("52000000360000000c763d6c725258714d504f6b6d637a714752566c647353454948436d75623748497946786c653757496f624f6e513d")), 0);
-    check_i("auth ok", pg_startup_step(& mut sc, & mut s, first_msg("520000000800000000")), 0);
-    check_i("scram ready", pg_startup_step(& mut sc, & mut s, first_msg("5a0000000549")), 1);
+    check_b("server signature wrong", pg_scram_verify_server(&s, "v=lrRXqMPOkmczqGRVldsSEIHCmub7HIyFxle7WIobOnA="), false);
+    check_b("server signature missing", pg_scram_verify_server(&s, "e=other-error"), false);
+    check_i("sasl final", pg_startup_step(&mut sc, &mut s, first_msg("52000000360000000c763d6c725258714d504f6b6d637a714752566c647353454948436d75623748497946786c653757496f624f6e513d")), 0);
+    check_i("auth ok", pg_startup_step(&mut sc, &mut s, first_msg("520000000800000000")), 0);
+    check_i("scram ready", pg_startup_step(&mut sc, &mut s, first_msg("5a0000000549")), 1);
     check("scram auth", sc.auth, "SCRAM-SHA-256");
     // A server that signs wrongly is refused
-    var bad: PgConn = pg_conn_new(- 1, "app", "fides-pw");
+    var bad: PgConn = pg_conn_new(-1, "app", "fides-pw");
     var s2: PgScram = pg_scram_new("", "fides-pw", "abcdefghijklmnopqrstuvwx");
-    pg_scram_client_first(& mut s2);
-    pg_startup_step(& mut bad, & mut s2, first_msg("520000004f0000000b723d6162636465666768696a6b6c6d6e6f7071727374757677785345525645526e6f6e63653132332c733d41414543417751464267634943516f4c4441304f44773d3d2c693d32"));
-    check_i("bad signature", pg_startup_step(& mut bad, & mut s2, first_msg("52000000360000000c763d6c725258714d504f6b6d637a714752566c647353454948436d75623748497946786c653757496f624f6e413d")), - 1);
+    pg_scram_client_first(&mut s2);
+    pg_startup_step(&mut bad, &mut s2, first_msg("520000004f0000000b723d6162636465666768696a6b6c6d6e6f7071727374757677785345525645526e6f6e63653132332c733d41414543417751464267634943516f4c4441304f44773d3d2c693d32"));
+    check_i("bad signature", pg_startup_step(&mut bad, &mut s2, first_msg("52000000360000000c763d6c725258714d504f6b6d637a714752566c647353454948436d75623748497946786c653757496f624f6e413d")), -1);
     check_b("bad signature not connected", bad.ok, false);
     check("bad signature error", bad.error, "SCRAM: the server's signature is wrong");
     // A server nonce that does not start with ours
     var s3: PgScram = pg_scram_new("", "pw", "clientnonce");
-    pg_scram_client_first(& mut s3);
-    check("foreign nonce", pg_scram_client_final(& mut s3, "r=othernonce123,s=AAECAwQFBgcICQoLDA0ODw==,i=4096"), "");
+    pg_scram_client_first(&mut s3);
+    check("foreign nonce", pg_scram_client_final(&mut s3, "r=othernonce123,s=AAECAwQFBgcICQoLDA0ODw==,i=4096"), "");
     check_b("foreign nonce refused", s3.ok, false);
     // saslname escaping and the gs2 header
     var s4: PgScram = pg_scram_new("a=b,c", "pw", "N0nce");
-    check("client first", pg_scram_client_first(& mut s4), "n,,n=a=3Db=2Cc,r=N0nce");
+    check("client first", pg_scram_client_first(&mut s4), "n,,n=a=3Db=2Cc,r=N0nce");
     // GSSAPI (7) is not supported
-    var g: PgConn = pg_conn_new(- 1, "app", "pw");
-    check_i("gss", pg_startup_step(& mut g, & mut none, first_msg("520000000800000007")), - 1);
+    var g: PgConn = pg_conn_new(-1, "app", "pw");
+    check_i("gss", pg_startup_step(&mut g, &mut none, first_msg("520000000800000007")), -1);
     check("gss error", g.error, "unsupported authentication method 7 (Kerberos, GSSAPI and SSPI are not supported)");
     println("scram ok");
 

@@ -54,9 +54,13 @@ var tls_out_len: i64 = 0;
 var tls_started: i64 = 0;
 var tls_closed: i64 = 0;
 
-fn hb(h: str) -> Vec<i64> { return hex_decode_bytes(h); }
+fn hb(h: str) -> Vec<i64> {
+    return hex_decode_bytes(h);
+}
 
-fn he(v: Vec<i64>) -> str { return hex_encode_bytes(v); }
+fn he(v: Vec<i64>) -> str {
+    return hex_encode_bytes(v);
+}
 
 fn check(label: str, got: str, want: str) {
     if !str_equal(got, want) {
@@ -122,7 +126,7 @@ fn fake_reset(plain_hex: str) {
 
 fn fake_plain_send(conn: i64, addr: i64, n: i64) -> i64 {
     if conn != FAKE_FD {
-        return - 1;
+        return -1;
     }
     var i: i64 = 0;
     while i < n {
@@ -135,7 +139,7 @@ fn fake_plain_send(conn: i64, addr: i64, n: i64) -> i64 {
 
 fn fake_plain_recv(conn: i64, addr: i64, n: i64, timeout_ms: i64) -> i64 {
     if conn != FAKE_FD {
-        return - 1;
+        return -1;
     }
     var k: i64 = 0;
     while k < n && plain_in_pos < plain_in_len {
@@ -160,7 +164,7 @@ fn fake_start(fd: i64, host: str) -> i64 {
 
 fn fake_tls_send(conn: i64, addr: i64, n: i64) -> i64 {
     if conn != FAKE_SESSION {
-        return - 1;
+        return -1;
     }
     var i: i64 = 0;
     while i < n {
@@ -173,7 +177,7 @@ fn fake_tls_send(conn: i64, addr: i64, n: i64) -> i64 {
 
 fn fake_tls_recv(conn: i64, addr: i64, n: i64, timeout_ms: i64) -> i64 {
     if conn != FAKE_SESSION {
-        return - 1;
+        return -1;
     }
     if tls_seg >= tls_nends {
         return 0;
@@ -253,10 +257,10 @@ fn main() -> i64 {
     check("sslrequest", he(pg_ssl_request_message()), "0000000804d2162f");
     check_i("S require", pg_ssl_answer(83, PG_SSL_REQUIRE), 1);
     check_i("S prefer", pg_ssl_answer(83, PG_SSL_PREFER), 1);
-    check_i("N require", pg_ssl_answer(78, PG_SSL_REQUIRE), - 1);
+    check_i("N require", pg_ssl_answer(78, PG_SSL_REQUIRE), -1);
     check_i("N prefer", pg_ssl_answer(78, PG_SSL_PREFER), 0);
-    check_i("E", pg_ssl_answer(69, PG_SSL_PREFER), - 1);
-    check_i("nothing", pg_ssl_answer(- 1, PG_SSL_PREFER), - 1);
+    check_i("E", pg_ssl_answer(69, PG_SSL_PREFER), -1);
+    check_i("nothing", pg_ssl_answer(-1, PG_SSL_PREFER), -1);
     println("sslrequest ok");
 
     // ── A connection with sslmode require ──
@@ -277,12 +281,12 @@ fn main() -> i64 {
     check_i("session", c.conn, FAKE_SESSION);
     check("in clear", he(bytes_at(plain_out, plain_out_len)), "0000000804d2162f");
     check_i("answer bytes read", plain_in_pos, 1);
-    check("server_version", pg_parameter(& c, "server_version"), "18.4");
+    check("server_version", pg_parameter(&c, "server_version"), "18.4");
     check_i("pid", c.pid, 77);
     println("tls startup ok");
 
     // ── Database over the session ──
-    check("query", c.query(SQLString::literal("SELECT 42 AS n, NULL::text AS s")), "[\x7b\"n\":42,\"s\":null\x7d]");
+    check("query", c.query (SQLString::literal("SELECT 42 AS n, NULL::text AS s")), "[\x7b\"n\":42,\"s\":null\x7d]");
     check("query_one", query_one(c, SQLString::literal("SELECT 42 AS n, NULL::text AS s")), "\x7b\"n\":42,\"s\":null\x7d");
     var p2: Vec<str> = Vec::new();
     p2.push("");
@@ -290,14 +294,14 @@ fn main() -> i64 {
     var n2: Vec<bool> = Vec::new();
     n2.push(true);
     n2.push(false);
-    val upd: PgResult = pg_query_params_nulls(& c, sql_query("UPDATE t SET a = $1 WHERE b = $2"), p2, n2);
+    val upd: PgResult = pg_query_params_nulls(&c, sql_query("UPDATE t SET a = $1 WHERE b = $2"), p2, n2);
     check_b("params ok", upd.ok, true);
     check_i("params affected", upd.affected, 1);
     check_i("exec", c.exec(SQLString::literal("UPDATE t SET a = 1")), 3);
     println("database ok");
 
     // ── Close: Terminate inside the session, then the session ends ──
-    pg_close(& mut c);
+    pg_close(&mut c);
     check_b("closed", c.ok, false);
     check_i("session ended", tls_closed, 1);
     check_b("no longer encrypted", c.tls, false);

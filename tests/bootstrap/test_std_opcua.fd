@@ -230,7 +230,9 @@ fn rep(b: i64, n: i64) -> Vec<i64> {
 }
 
 fn opn_q(nonce: Vec<i64>, renew: bool) -> UaOpnRequest {
-    return UaOpnRequest { hdr: ua_request_header(ua_node_num(0, 0), 0, 1), renew: renew, mode: UA_MODE_SIGN_ENCRYPT, nonce: nonce, lifetime: 600000, error: "" };
+    return UaOpnRequest {
+        hdr: ua_request_header(ua_node_num(0, 0), 0, 1), renew: renew, mode: UA_MODE_SIGN_ENCRYPT, nonce: nonce, lifetime: 600000, error: ""
+    };
 }
 
 fn secure_part() {
@@ -239,31 +241,31 @@ fn secure_part() {
     val k256: Vec<i64> = rep(0, 32);
     val ct: Vec<i64> = aes_ecb_encrypt(k256, hb("00112233445566778899aabbccddeeff"));
     val tab: Vec<i64> = ua_aes_tables();
-    val rk: Vec<i64> = ua_aes_round_keys(& k256, & tab);
-    println("aes-256: " + hx(ct) + " back " + hx(ua_aes_decrypt_block(& rk, & tab, & ct)));
+    val rk: Vec<i64> = ua_aes_round_keys(&k256, &tab);
+    println("aes-256: " + hx(ct) + " back " + hx(ua_aes_decrypt_block(&rk, &tab, &ct)));
     val ck: Vec<i64> = hb("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4");
     val civ: Vec<i64> = hb("000102030405060708090a0b0c0d0e0f");
     val cp: Vec<i64> = hb("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710");
-    val cc: Vec<i64> = ua_aes_cbc_encrypt(& ck, & civ, & cp);
-    println("cbc: " + hx(cc) + " back " + yes(hx(ua_aes_cbc_decrypt(& ck, & civ, & cc)) == hx(cp)));
+    val cc: Vec<i64> = ua_aes_cbc_encrypt(&ck, &civ, &cp);
+    println("cbc: " + hx(cc) + " back " + yes(hx(ua_aes_cbc_decrypt(&ck, &civ, &cc)) == hx(cp)));
 
     // the symmetric half of a Basic256Sha256 channel (nonces from seeded generators)
     var cl: UaChannel = ua_channel(true, UA_POLICY_BASIC256SHA256, UA_MODE_SIGN_ENCRYPT, Vec::new(), ua_no_private_key(), Vec::new(), str_bytes("client seed"));
     var sv: UaChannel = ua_channel(false, UA_POLICY_BASIC256SHA256, UA_MODE_SIGN_ENCRYPT, Vec::new(), ua_no_private_key(), Vec::new(), str_bytes("server seed"));
-    val cn: Vec<i64> = ua_channel_nonce(& mut cl);
-    val p1: UaOpnResponse = ua_channel_issue(& mut sv, & opn_q(cn, false), 7, 1700000000000, 600000);
-    ua_channel_install(& mut cl, & p1, 1700000000000);
+    val cn: Vec<i64> = ua_channel_nonce(&mut cl);
+    val p1: UaOpnResponse = ua_channel_issue(&mut sv, &opn_q(cn, false), 7, 1700000000000, 600000);
+    ua_channel_install(&mut cl, &p1, 1700000000000);
     println("nonces " + hx(cn) + " " + hx(p1.nonce));
-    val msg: Vec<Vec<i64>> = ua_sym_seal(& mut cl, "MSG", 1, & str_bytes("hello, secure channel"), 8192);
+    val msg: Vec<Vec<i64>> = ua_sym_seal(&mut cl, "MSG", 1, &str_bytes("hello, secure channel"), 8192);
     println("secured chunk: " + hx(msg.get(0)));
     var bad: Vec<i64> = msg.get(0);
     bad.set(40, bad.get(40) ^ 1);
     var badl: Vec<Vec<i64>> = Vec::new();
     badl.push(bad);
-    val ot: UaOpened = ua_sym_open(& mut sv, & badl);
-    val o1: UaOpened = ua_sym_open(& mut sv, & msg);
+    val ot: UaOpened = ua_sym_open(&mut sv, &badl);
+    val o1: UaOpened = ua_sym_open(&mut sv, &msg);
     println("server opened: " + str_from_bytes(o1.body) + " seq " + int_to_str(o1.seq) + " token " + int_to_str(o1.token_id));
-    val orp: UaOpened = ua_sym_open(& mut sv, & msg);
+    val orp: UaOpened = ua_sym_open(&mut sv, &msg);
     println("tampered: " + ot.error + "; replayed: " + orp.error);
     var big: Vec<i64> = Vec::new();
     var i: i64 = 0;
@@ -271,7 +273,7 @@ fn secure_part() {
         big.push(i & 255);
         i = i + 1;
     }
-    val chunks: Vec<Vec<i64>> = ua_sym_seal(& mut cl, "MSG", 2, & big, 96);
+    val chunks: Vec<Vec<i64>> = ua_sym_seal(&mut cl, "MSG", 2, &big, 96);
     var longest: i64 = 0;
     i = 0;
     while i < chunks.len() {
@@ -280,46 +282,47 @@ fn secure_part() {
         }
         i = i + 1;
     }
-    val ob: UaOpened = ua_sym_open(& mut sv, & chunks);
+    val ob: UaOpened = ua_sym_open(&mut sv, &chunks);
     println("chunked: " + int_to_str(chunks.len()) + " chunks of at most " + int_to_str(longest) + " bytes, joined " + yes(ob.ok && hx(ob.body) == hx(big)));
     // renewal
-    val cn2: Vec<i64> = ua_channel_nonce(& mut cl);
-    val p2: UaOpnResponse = ua_channel_issue(& mut sv, & opn_q(cn2, true), 7, 1700000400000, 600000);
-    ua_channel_install(& mut cl, & p2, 1700000400000);
-    val r1: Vec<Vec<i64>> = ua_sym_seal(& mut sv, "MSG", 2, & str_bytes("old"), 8192);
-    val a1: UaOpened = ua_sym_open(& mut cl, & r1);
-    val q2: Vec<Vec<i64>> = ua_sym_seal(& mut cl, "MSG", 3, & str_bytes("new"), 8192);
-    val a2: UaOpened = ua_sym_open(& mut sv, & q2);
-    val r2: Vec<Vec<i64>> = ua_sym_seal(& mut sv, "MSG", 3, & str_bytes("new"), 8192);
-    val a3: UaOpened = ua_sym_open(& mut cl, & r2);
+    val cn2: Vec<i64> = ua_channel_nonce(&mut cl);
+    val p2: UaOpnResponse = ua_channel_issue(&mut sv, &opn_q(cn2, true), 7, 1700000400000, 600000);
+    ua_channel_install(&mut cl, &p2, 1700000400000);
+    val r1: Vec<Vec<i64>> = ua_sym_seal(&mut sv, "MSG", 2, &str_bytes("old"), 8192);
+    val a1: UaOpened = ua_sym_open(&mut cl, &r1);
+    val q2: Vec<Vec<i64>> = ua_sym_seal(&mut cl, "MSG", 3, &str_bytes("new"), 8192);
+    val a2: UaOpened = ua_sym_open(&mut sv, &q2);
+    val r2: Vec<Vec<i64>> = ua_sym_seal(&mut sv, "MSG", 3, &str_bytes("new"), 8192);
+    val a3: UaOpened = ua_sym_open(&mut cl, &r2);
     println("renew: client token " + int_to_str(cl.token_id) + ", server answers with " + int_to_str(a1.token_id) + " (accepted " + yes(a1.ok) + "), switches to 2 on the client's message: " + int_to_str(a3.token_id) + " (accepted " + yes(a2.ok && a3.ok) + ")");
     // Sign mode: signed, not encrypted
     var sc: UaChannel = ua_channel(true, UA_POLICY_BASIC256SHA256, UA_MODE_SIGN, Vec::new(), ua_no_private_key(), Vec::new(), str_bytes("c2"));
     var ss: UaChannel = ua_channel(false, UA_POLICY_BASIC256SHA256, UA_MODE_SIGN, Vec::new(), ua_no_private_key(), Vec::new(), str_bytes("s2"));
-    val sn: Vec<i64> = ua_channel_nonce(& mut sc);
-    val sp: UaOpnResponse = ua_channel_issue(& mut ss, & opn_q(sn, false), 9, 0, 600000);
-    ua_channel_install(& mut sc, & sp, 0);
-    val sm: Vec<Vec<i64>> = ua_sym_seal(& mut sc, "MSG", 1, & str_bytes("signed"), 8192);
-    val so: UaOpened = ua_sym_open(& mut ss, & sm);
+    val sn: Vec<i64> = ua_channel_nonce(&mut sc);
+    val sp: UaOpnResponse = ua_channel_issue(&mut ss, &opn_q(sn, false), 9, 0, 600000);
+    ua_channel_install(&mut sc, &sp, 0);
+    val sm: Vec<Vec<i64>> = ua_sym_seal(&mut sc, "MSG", 1, &str_bytes("signed"), 8192);
+    val so: UaOpened = ua_sym_open(&mut ss, &sm);
     println("sign only: ok " + yes(so.ok) + ", readable body " + yes(str_contains(hx(sm.get(0)), hx(str_bytes("signed")))));
     // SecurityPolicy None: OPN in clear
     var nc: UaChannel = ua_channel(true, UA_POLICY_NONE, UA_MODE_NONE, Vec::new(), ua_no_private_key(), Vec::new(), str_bytes("n"));
     var ns: UaChannel = ua_channel(false, UA_POLICY_NONE, UA_MODE_NONE, Vec::new(), ua_no_private_key(), Vec::new(), str_bytes("m"));
-    val nb: Vec<i64> = ua_encode_opn_request(& opn_q(Vec::new(), false));
-    val nm: Vec<i64> = ua_opn_seal(& mut nc, 1, & nb);
-    val no: UaOpened = ua_opn_open(& mut ns, nm);
+    val nb: Vec<i64> = ua_encode_opn_request(&opn_q(Vec::new(), false));
+    val nm: Vec<i64> = ua_opn_seal(&mut nc, 1, &nb);
+    val no: UaOpened = ua_opn_open(&mut ns, nm);
     println("policy None OPN: " + str_slice(hx(nm), 0, 8) + " opened " + yes(no.ok) + " body same " + yes(hx(no.body) == hx(nb)));
-    val dq: UaOpnRequest = ua_decode_opn_request(ua_encode_opn_request(& opn_q(cn2, true)));
-    val dr: UaOpnResponse = ua_decode_opn_response(ua_encode_opn_response(& p2));
+    val dq: UaOpnRequest = ua_decode_opn_request(ua_encode_opn_request(&opn_q(cn2, true)));
+    val dr: UaOpnResponse = ua_decode_opn_response(ua_encode_opn_response(&p2));
     println("opn request: renew " + yes(dq.renew) + " mode " + int_to_str(dq.mode) + " nonce " + int_to_str(dq.nonce.len()) + " lifetime " + int_to_str(dq.lifetime) + "; response channel " + int_to_str(dr.channel_id) + " token " + int_to_str(dr.token_id) + " result " + int_to_str(dr.hdr.result));
     // session services
     val csq: UaCreateSessionRequest = UaCreateSessionRequest {
-        hdr: ua_request_header(ua_node_num(0, 0), 0, 10), app_uri: "urn:fides:client", app_name: "client", endpoint_url: "opc.tcp://localhost:4840", session_name: "fides",
-        nonce: rep(7, 32), cert: Vec::new(), timeout: 60000.0, max_response: 0, error: "",
+        hdr: ua_request_header(ua_node_num(0, 0), 0, 10), app_uri: "urn:fides:client", app_name: "client", endpoint_url: "opc.tcp://localhost:4840", session_name: "fides", nonce: rep(7, 32), cert: Vec::new(), timeout: 60000.0, max_response: 0, error: "",
     };
-    val csd: UaCreateSessionRequest = ua_decode_create_session_request(ua_encode_create_session_request(& csq));
+    val csd: UaCreateSessionRequest = ua_decode_create_session_request(ua_encode_create_session_request(&csq));
     println("create session: " + csd.app_uri + " " + csd.endpoint_url + " " + csd.session_name + " nonce " + int_to_str(csd.nonce.len()) + " timeout " + float_to_str(csd.timeout) + csd.error);
-    var ep: UaEndpoint = UaEndpoint { url: "opc.tcp://localhost:4840", server_uri: "urn:fides:server", cert: Vec::new(), mode: UA_MODE_NONE, policy: UA_POLICY_NONE, token_ids: Vec::new(), token_types: Vec::new(), token_policies: Vec::new(), level: 1 };
+    var ep: UaEndpoint = UaEndpoint {
+        url: "opc.tcp://localhost:4840", server_uri: "urn:fides:server", cert: Vec::new(), mode: UA_MODE_NONE, policy: UA_POLICY_NONE, token_ids: Vec::new(), token_types: Vec::new(), token_policies: Vec::new(), level: 1
+    };
     ep.token_ids.push("anon");
     ep.token_types.push(UA_TOKEN_ANONYMOUS);
     ep.token_policies.push("");
@@ -327,28 +330,30 @@ fn secure_part() {
     ep.token_types.push(UA_TOKEN_USERNAME);
     ep.token_policies.push(UA_POLICY_NONE);
     var csr: UaCreateSessionResponse = UaCreateSessionResponse {
-        hdr: UaResponseHeader { timestamp: 0, handle: 10, result: UA_GOOD }, session_id: ua_node_num(1, 9), auth_token: ua_node_guid(1, "72962B91-FA75-4AE6-8D28-B404DC7DAF63"),
-        timeout: 60000.0, nonce: rep(9, 32), cert: Vec::new(), endpoints: Vec::new(), sig_alg: "", signature: Vec::new(), max_request: 0, error: "",
+        hdr: UaResponseHeader {
+            timestamp: 0, handle: 10, result: UA_GOOD
+        }, session_id: ua_node_num(1, 9), auth_token: ua_node_guid(1, "72962B91-FA75-4AE6-8D28-B404DC7DAF63"), timeout: 60000.0, nonce: rep(9, 32), cert: Vec::new(), endpoints: Vec::new(), sig_alg: "", signature: Vec::new(), max_request: 0, error: "",
     };
     csr.endpoints.push(ep);
-    val crd: UaCreateSessionResponse = ua_decode_create_session_response(ua_encode_create_session_response(& csr));
+    val crd: UaCreateSessionResponse = ua_decode_create_session_response(ua_encode_create_session_response(&csr));
     val e0: UaEndpoint = crd.endpoints.get(0);
-    println("create session response: session " + ua_nodeid_text(& crd.session_id) + " token " + ua_nodeid_text(& crd.auth_token) + " endpoints " + int_to_str(crd.endpoints.len()) + " tokens " + e0.token_ids.get(0) + "(" + int_to_str(e0.token_types.get(0)) + ") " + e0.token_ids.get(1) + "(" + int_to_str(e0.token_types.get(1)) + ") max " + int_to_str(crd.max_request) + crd.error);
+    println("create session response: session " + ua_nodeid_text(&crd.session_id) + " token " + ua_nodeid_text(&crd.auth_token) + " endpoints " + int_to_str(crd.endpoints.len()) + " tokens " + e0.token_ids.get(0) + "(" + int_to_str(e0.token_types.get(0)) + ") " + e0.token_ids.get(1) + "(" + int_to_str(e0.token_types.get(1)) + ") max " + int_to_str(crd.max_request) + crd.error);
     var aq: UaActivateSessionRequest = UaActivateSessionRequest {
-        hdr: ua_request_header(crd.auth_token, 0, 11), sig_alg: "", signature: Vec::new(), locales: Vec::new(), token_type: UA_USERNAME_TOKEN_ID,
-        policy_id: "user", user: "alice", password: str_bytes("secret"), enc_alg: "", error: "",
+        hdr: ua_request_header(crd.auth_token, 0, 11), sig_alg: "", signature: Vec::new(), locales: Vec::new(), token_type: UA_USERNAME_TOKEN_ID, policy_id: "user", user: "alice", password: str_bytes("secret"), enc_alg: "", error: "",
     };
     aq.locales.push("en");
-    val ad: UaActivateSessionRequest = ua_decode_activate_session_request(ua_encode_activate_session_request(& aq));
+    val ad: UaActivateSessionRequest = ua_decode_activate_session_request(ua_encode_activate_session_request(&aq));
     aq.token_type = UA_ANONYMOUS_TOKEN_ID;
     aq.policy_id = "anon";
-    val an: UaActivateSessionRequest = ua_decode_activate_session_request(ua_encode_activate_session_request(& aq));
+    val an: UaActivateSessionRequest = ua_decode_activate_session_request(ua_encode_activate_session_request(&aq));
     var encs: str = ad.enc_alg;
     if encs == "" {
         encs = "none";
     }
     println("activate: user " + ad.user + " password " + str_from_bytes(ad.password) + " enc " + encs + ad.error + "; anonymous policy " + an.policy_id + an.error);
-    val chq: UaRequestHeader = ua_decode_close_session_request(ua_encode_close_session_request(& ua_request_header(crd.auth_token, 0, 12), true));
-    val chr: UaResponseHeader = ua_decode_response_header(ua_encode_close_session_response(& UaResponseHeader { timestamp: 0, handle: chq.handle, result: UA_GOOD }), UA_CLOSE_SESSION_RESPONSE_ID);
+    val chq: UaRequestHeader = ua_decode_close_session_request(ua_encode_close_session_request(&ua_request_header(crd.auth_token, 0, 12), true));
+    val chr: UaResponseHeader = ua_decode_response_header(ua_encode_close_session_response(&UaResponseHeader {
+        timestamp: 0, handle: chq.handle, result: UA_GOOD
+    }), UA_CLOSE_SESSION_RESPONSE_ID);
     println("close session: handle " + int_to_str(chr.handle) + " result " + int_to_str(chr.result));
 }

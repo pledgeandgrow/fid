@@ -2,11 +2,11 @@
 // Expected output:
 // boundary: [simple boundary]
 // rfc 2046:
-//   ok=true parts=2 
+//   ok=true parts=2
 //   [0] name= filename= type=text/plain data="This is implicitly typed plain US-ASCII text.\r\nIt does NOT end with a linebreak."
 //   [1] name= filename= type=text/plain; charset=us-ascii data="This is explicitly typed plain US-ASCII text.\r\nIt DOES end with a linebreak.\r\n"
 // form-data:
-//   ok=true parts=2 
+//   ok=true parts=2
 //   [0] name=submit-name filename= type=text/plain data="Larry"
 //   [1] name=files filename=file1.txt type=text/plain data="... contents of file1.txt ..."
 //   find files: 1 header: form-data; name="files"; filename="file1.txt"
@@ -29,9 +29,11 @@ use encoding;
 use vec;
 use string;
 
-fn crlf(s: str) -> Vec<i64> { return str_bytes(str_replace(s, "\n", "\r\n")); }
+fn crlf(s: str) -> Vec<i64> {
+    return str_bytes(str_replace(s, "\n", "\r\n"));
+}
 
-fn show(b: & MpBody) {
+fn show(b: &MpBody) {
     println("  ok=" + bool_to_str(b.ok) + " parts=" + int_to_str(b.parts.len()) + " " + b.error);
     var i: i64 = 0;
     while i < b.parts.len() {
@@ -57,24 +59,37 @@ fn chunked(body: Vec<i64>, boundary: str, size: i64) -> str {
     while off < body.len() {
         var chunk: Vec<i64> = Vec::new();
         var k: i64 = 0;
-        while k < size && off + k < body.len() { chunk.push(body.get(off + k)); k = k + 1; }
+        while k < size && off + k < body.len() {
+            chunk.push(body.get(off + k));
+            k = k + 1;
+        }
         off = off + size;
-        val evs: Vec<MpEvent> = mp_feed(& mut s, chunk);
+        val evs: Vec<MpEvent> = mp_feed(&mut s, chunk);
         var i: i64 = 0;
         while i < evs.len() {
             val e: MpEvent = evs.get(i);
             events = events + 1;
-            if e.kind == MP_PART_START { starts = starts + 1; cur = Vec::new(); }
+            if e.kind == MP_PART_START {
+                starts = starts + 1;
+                cur = Vec::new();
+            }
             if e.kind == MP_DATA {
                 var j: i64 = 0;
-                while j < e.data.len() { cur.push(e.data.get(j)); j = j + 1; }
+                while j < e.data.len() {
+                    cur.push(e.data.get(j));
+                    j = j + 1;
+                }
             }
-            if e.kind == MP_PART_END { datas.push(hex_encode_bytes(cur)); }
-            if e.kind == MP_END { ended = true; }
+            if e.kind == MP_PART_END {
+                datas.push(hex_encode_bytes(cur));
+            }
+            if e.kind == MP_END {
+                ended = true;
+            }
             i = i + 1;
         }
     }
-    val fin: Vec<MpEvent> = mp_finish(& mut s);
+    val fin: Vec<MpEvent> = mp_finish(&mut s);
     return "parts " + int_to_str(starts) + " ended " + bool_to_str(ended && fin.len() == 0) + " digest " + str_join(datas, "/");
 }
 
@@ -85,32 +100,38 @@ fn main() -> i64 {
     println("boundary: [" + mp_boundary_of(ct) + "]");
     println("rfc 2046:");
     val m: MpBody = mp_parse(mixed, mp_boundary_of(ct));
-    show(& m);
+    show(&m);
 
     // the HTML 4.01 / RFC 2388 form example
     val form: Vec<i64> = crlf("--AaB03x\nContent-Disposition: form-data; name=\"submit-name\"\n\nLarry\n--AaB03x\nContent-Disposition: form-data; name=\"files\"; filename=\"file1.txt\"\nContent-Type: text/plain\n\n... contents of file1.txt ...\n--AaB03x--\n");
     println("form-data:");
     val f: MpBody = mp_parse(form, mp_boundary_of("multipart/form-data; boundary=AaB03x"));
-    show(& f);
-    println("  find files: " + int_to_str(mp_find_part(& f, "files")) + " header: " + mp_header(& f.parts.get(1), "Content-Disposition"));
+    show(&f);
+    println("  find files: " + int_to_str(mp_find_part(&f, "files")) + " header: " + mp_header(&f.parts.get(1), "Content-Disposition"));
 
     // build: a field and a binary file holding a near-boundary sequence
     var bin: Vec<i64> = Vec::new();
     var i: i64 = 0;
-    while i < 256 { bin.push(i); i = i + 1; }
+    while i < 256 {
+        bin.push(i);
+        i = i + 1;
+    }
     // prefixes of the delimiter, never the whole of it
     val tricky: Vec<i64> = str_bytes("\r\n--Xy not the end\r\n-\r\n--X");
     i = 0;
-    while i < tricky.len() { bin.push(tricky.get(i)); i = i + 1; }
+    while i < tricky.len() {
+        bin.push(tricky.get(i));
+        i = i + 1;
+    }
     var parts: Vec<MpPart> = Vec::new();
     parts.push(mp_field("title", "Report \"Q3\""));
     parts.push(mp_file("upload", "data.bin", "application/octet-stream", bin));
     val boundary: str = "XyZ";
-    println("boundary XyZ ok: " + bool_to_str(mp_boundary_ok(& parts, boundary)));
+    println("boundary XyZ ok: " + bool_to_str(mp_boundary_ok(&parts, boundary)));
     var clash: Vec<MpPart> = Vec::new();
     clash.push(mp_field("x", "a\r\n--XyZ b"));
-    println("boundary in data ok: " + bool_to_str(mp_boundary_ok(& clash, boundary)));
-    val built: Vec<i64> = mp_build(& parts, boundary);
+    println("boundary in data ok: " + bool_to_str(mp_boundary_ok(&clash, boundary)));
+    val built: Vec<i64> = mp_build(&parts, boundary);
     println("built: " + int_to_str(built.len()) + " bytes, content-type " + mp_content_type(boundary));
     println("head: " + json_like(str_from_bytes(mp_take_n(built, 97))));
     val back: MpBody = mp_parse(built, boundary);
@@ -138,6 +159,9 @@ fn main() -> i64 {
 fn mp_take_n(b: Vec<i64>, n: i64) -> Vec<i64> {
     var o: Vec<i64> = Vec::new();
     var i: i64 = 0;
-    while i < n && i < b.len() { o.push(b.get(i)); i = i + 1; }
+    while i < n && i < b.len() {
+        o.push(b.get(i));
+        i = i + 1;
+    }
     return o;
 }
