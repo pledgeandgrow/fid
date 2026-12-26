@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """FC58: shared C-driver inputs, including Windows CRT math linking."""
 import argparse
+import _ctypes
+import ctypes
 import os
 from pathlib import Path
 import re
@@ -67,6 +69,15 @@ fn main() -> i64 {
     return 0;
 }
 ''', encoding='utf-8')
+        # Library sources export their API without an executable entry point.
+        library_source = tmp / 'library.fd'
+        library_source.write_text('''use math;
+
+@export
+fn fc58_root(x: i64) -> i64 {
+    return math_sqrt(x as f64) as i64;
+}
+''', encoding='utf-8')
         log = tmp / 'cc.log'
         # The CC name selects the driver's MSVC-compatible flags.
         wrapper = tmp / 'clang-driver.sh'
@@ -81,7 +92,7 @@ fn main() -> i64 {
         library = tmp / 'math.dll'
         for label, arguments in (
                 ('ccompile', ['ccompile', source, '-o', executable]),
-                ('ccompile --lib', ['ccompile', source, '--lib', '-o', library])):
+                ('ccompile --lib', ['ccompile', library_source, '--lib', '-o', library])):
             log.write_text('', encoding='utf-8')
             proc = run([fid] + arguments, env=env)
             if proc.returncode:
@@ -106,7 +117,24 @@ fn main() -> i64 {
             print('FAIL FC58 Windows executable: rc=%r stdout=%r stderr=%r' %
                   (proc.returncode, proc.stdout, proc.stderr))
             return 1
-    print('fc58 C driver: PASS (Windows executable and DLL drivers omit -lm)')
+        dll = ctypes.CDLL(str(library))
+        try:
+            function = dll.fc58_root
+            function.argtypes = [ctypes.c_int64]
+            function.restype = ctypes.c_int64
+            result = function(25)
+        except AttributeError:
+            print('FAIL FC58 Windows DLL: fc58_root is not exported')
+            return 1
+        finally:
+            function = None
+            if dll is not None:
+                _ctypes.FreeLibrary(dll._handle)
+            dll = None
+        if result != 5:
+            print('FAIL FC58 Windows DLL: fc58_root returned %r' % result)
+            return 1
+    print('fc58 C driver: PASS (Windows executable and DLL use CRT math without -lm)')
     return 0
 
 

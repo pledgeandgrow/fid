@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Local AI50 integration: one Fides library from ctypes, C and Fides.
 
-Builds tests/projects/embed/mathlib.fd through the existing `fid ccompile
---lib` route, then loads it with all three consumers. This proves only the
-host on which it is run; it does not prove the new emit format aliases or the
-other operating systems. CC follows normal compiler command conventions.
+Builds tests/projects/embed/mathlib.fd through `fid ccompile --lib`, or through
+`fid emit --dll/--so/--dylib` with --alias, then loads it with all three
+consumers. This proves only the host and target on which it is run. CC follows
+normal compiler command conventions.
 """
 from __future__ import annotations
 
@@ -68,6 +68,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fid", default=str(ROOT / "release" / ("fid.exe" if os.name == "nt" else "fid")))
     parser.add_argument("--out", default=str(ROOT / "build" / "aiml-open" / "shared-library"))
+    parser.add_argument("--alias", action="store_true",
+                        help="exercise emit --dll/--so/--dylib instead of ccompile --lib")
     args = parser.parse_args()
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -84,7 +86,12 @@ def main() -> int:
         host = out / "host"
         consumer = out / "fides-consumer"
     fid = str(Path(args.fid).resolve())
-    run([fid, "ccompile", str(EMBED / "mathlib.fd"), "--lib", "--target", host_target(),
+    route = "ccompile"
+    library_flag = "--lib"
+    if args.alias:
+        route = "emit"
+        library_flag = "--dylib" if sys.platform == "darwin" else ("--dll" if os.name == "nt" else "--so")
+    run([fid, route, str(EMBED / "mathlib.fd"), library_flag, "--target", host_target(),
          "-o", str(library)], cwd=ROOT)
     header = out / "mathlib.h"
     if not header.is_file():
@@ -110,6 +117,8 @@ def main() -> int:
     link_env = dict(os.environ)
     if os.name == "nt":
         link_env["LIB"] = str(out) + (os.pathsep + link_env["LIB"] if link_env.get("LIB") else "")
+    else:
+        link_env["FID_LIB_PATH"] = str(out) + (os.pathsep + link_env["FID_LIB_PATH"] if link_env.get("FID_LIB_PATH") else "")
     run([fid, "ccompile", str(ROOT / "tests" / "tooling" / "shared_library_consumer.fd"),
          "--target", host_target(), "-o", str(consumer)], cwd=ROOT, env=link_env)
     completed = run([str(consumer)], cwd=ROOT,
