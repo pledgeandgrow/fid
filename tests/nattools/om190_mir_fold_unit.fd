@@ -1,0 +1,80 @@
+// OM190: source-level coverage of the shared MIR fold. Generic arithmetic
+// identities stay with the canonical mid-end; machine-lowering compare,
+// branch, panic and extension folds remain in nat_ir.
+//   release/fid-dev.exe run tests/nattools/om190_mir_fold_unit.fd
+use core;
+use vec;
+use compiler::mir;
+use compiler::nat_ir;
+
+fn check(ok: bool, message: str) {
+    if !ok {
+        println("om190 FAIL: " + message);
+        p_exit(1);
+    }
+}
+
+fn inst(op: i64, r0: i64, r1: i64, r2: i64, i0: i64) -> MInst {
+    return mi_new(op, r0, r1, r2, i0, 0, 0);
+}
+
+fn generic_identities_stay() {
+    var mir: Vec<MInst> = Vec::new();
+    mir.push(inst(MO_LI, 64, 0, 0, 0));
+    mir.push(inst(MO_ADD, 66, 65, 64, 0));
+    mir.push(inst(MO_SUB, 67, 65, 65, 0));
+    mir.push(inst(MO_LI, 68, 0, 0, 1));
+    mir.push(inst(MO_MUL, 69, 65, 68, 0));
+    mir.push(inst(MO_DIV, 70, 65, 68, 0));
+    check(nat_mir_fold_unit(&mut mir, -1) == 0, "generic identities changed");
+    check(mir.len() == 6, "generic identity sequence length");
+    check(mir.get(1).op == MO_ADD, "ADD x,0 stayed arithmetic");
+    check(mir.get(2).op == MO_SUB, "SUB x,x stayed arithmetic");
+    check(mir.get(4).op == MO_MUL, "MUL x,1 stayed arithmetic");
+    check(mir.get(5).op == MO_DIV, "DIV x,1 stayed arithmetic");
+}
+
+fn lowering_folds_remain() {
+    var cmp: Vec<MInst> = Vec::new();
+    cmp.push(inst(MO_LI, 64, 0, 0, 2));
+    cmp.push(inst(MO_LI, 65, 0, 0, 3));
+    cmp.push(inst(MO_SETCC, 66, 64, 65, NCC_LT));
+    check(nat_mir_fold_unit(&mut cmp, -1) == 1, "known compare folds");
+    check(cmp.get(2).op == MO_LI && cmp.get(2).i0 == 1, "compare result");
+
+    var branch: Vec<MInst> = Vec::new();
+    branch.push(inst(MO_LI, 64, 0, 0, 0));
+    branch.push(inst(MO_BNEZ, 64, 0, 0, 9));
+    check(nat_mir_fold_unit(&mut branch, -1) == 1, "untaken branch folds");
+    check(branch.len() == 1, "untaken branch removed");
+
+    var jump: Vec<MInst> = Vec::new();
+    jump.push(inst(MO_LI, 64, 0, 0, 0));
+    jump.push(inst(MO_BEQZ, 64, 0, 0, 7));
+    jump.push(inst(MO_PLACE, 0, 0, 0, 7));
+    check(nat_mir_fold_unit(&mut jump, -1) == 1, "taken branch folds");
+    check(jump.get(1).op == MO_JMP && jump.get(1).i0 == 7, "branch became jump");
+
+    var panic: Vec<MInst> = Vec::new();
+    panic.push(inst(MO_LI, 64, 0, 0, 0));
+    panic.push(inst(MO_PANICIF, 64, 0, 0, 0));
+    check(nat_mir_fold_unit(&mut panic, -1) == 1, "known-zero panic folds");
+    check(panic.len() == 1, "known-zero panic removed");
+
+    var ext: Vec<MInst> = Vec::new();
+    ext.push(inst(MO_EXT, 70, 65, 0, NEXT_SB));
+    ext.push(inst(MO_EXT, 71, 70, 0, NEXT_SW));
+    check(nat_mir_fold_unit(&mut ext, -1) == 1, "redundant extension folds");
+    check(ext.get(1).op == MO_MOV && ext.get(1).r1 == 70, "extension became move");
+
+    var zero: Vec<MInst> = Vec::new();
+    zero.push(inst(MO_PANICIF, 0, 0, 0, 0));
+    check(nat_mir_fold_unit(&mut zero, 0) == 1 && zero.len() == 0,
+        "architectural zero register remains known");
+}
+
+fn main() {
+    generic_identities_stay();
+    lowering_folds_remain();
+    println("om190 MIR fold source unit: PASS");
+}

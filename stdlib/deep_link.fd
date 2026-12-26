@@ -249,17 +249,17 @@ fn dl_try(rt: &DlRoute, u: &DlUrl) -> DlMatch {
     while i < rt.parts.len() {
         val p: str = rt.parts.get(i);
         if str_starts_with(p, "*") {
-            var tail: str = "";
+            var tail: StringBuilder = StringBuilder::new();
             var k: i64 = i;
             while k < u.segments.len() {
                 if k > i {
-                    tail = tail + "/";
+                    tail.append_str("/");
                 }
-                tail = tail + u.segments.get(k);
+                tail.append_str(u.segments.get(k));
                 k = k + 1;
             }
             m.keys.push(str_slice(p, 1, str_len(p)));
-            m.vals.push(tail);
+            m.vals.push(tail.to_str());
             m.ok = true;
             m.name = rt.name;
             m.score = score;
@@ -380,19 +380,23 @@ pub fn dl_build(r: &DlRouter, name: str, keys: Vec<str>, vals: Vec<str>) -> str 
                 }
                 j = j + 1;
             }
-            var q: str = "";
+            var query_started: bool = false;
             k = 0;
             while k < keys.len() {
                 if !used.get(k) {
-                    q = q + (if str_len(q) == 0 {
-                        "?"
-                    } else {
+                    sb_out.append_str(if query_started {
                         "&"
-                    }) + url_encode_component(keys.get(k)) + "=" + url_encode_component(vals.get(k));
+                    } else {
+                        "?"
+                    });
+                    query_started = true;
+                    sb_out.append_str(url_encode_component(keys.get(k)));
+                    sb_out.append_str("=");
+                    sb_out.append_str(url_encode_component(vals.get(k)));
                 }
                 k = k + 1;
             }
-            return sb_out.to_str() + q;
+            return sb_out.to_str();
         }
         i = i + 1;
     }
@@ -408,36 +412,39 @@ fn dl_json_str(s: str) -> str {
 /// The AASA path pattern of a route: parameters become "*" (one
 /// segment: "?" patterns cannot say that, "*" is what Apple documents).
 pub fn dl_aasa_path(rt: &DlRoute) -> str {
-    var p: str = "";
+    var p: StringBuilder = StringBuilder::new();
     var i: i64 = 0;
     while i < rt.parts.len() {
         val s: str = rt.parts.get(i);
+        p.append_str("/");
         if str_starts_with(s, ":") || str_starts_with(s, "*") {
-            p = p + "/*";
+            p.append_str("*");
         } else {
-            p = p + "/" + s;
+            p.append_str(s);
         }
         i = i + 1;
     }
-    if str_len(p) == 0 {
-        p = "/";
+    if p.len() == 0 {
+        p.append_str("/");
     }
-    return p;
+    return p.to_str();
 }
 
 /// The apple-app-site-association file for the https routes on `host`:
 /// excluded paths first (the first matching component wins).
 pub fn dl_aasa(r: &DlRouter, app_ids: Vec<str>, host: str) -> str {
-    var ids: str = "[";
+    var ids_out: StringBuilder = StringBuilder::new();
+    ids_out.append_str("[");
     var i: i64 = 0;
     while i < app_ids.len() {
         if i > 0 {
-            ids = ids + ",";
+            ids_out.append_str(",");
         }
-        ids = ids + dl_json_str(app_ids.get(i));
+        ids_out.append_str(dl_json_str(app_ids.get(i)));
         i = i + 1;
     }
-    ids = ids + "]";
+    ids_out.append_str("]");
+    val ids: str = ids_out.to_str();
     var comps: Vec<str> = Vec::new();
     var pass: i64 = 0;
     while pass < 2 {
@@ -445,28 +452,32 @@ pub fn dl_aasa(r: &DlRouter, app_ids: Vec<str>, host: str) -> str {
         while i < r.routes.len() {
             val rt: DlRoute = r.routes.get(i);
             if rt.scheme == "https" && dl_host_matches(rt.host, host) && (rt.exclude == (pass == 0)) {
-                var c: str = "{\"/\":" + dl_json_str(dl_aasa_path(&rt));
+                var c: StringBuilder = StringBuilder::new();
+                c.append_str("{\"/\":");
+                c.append_str(dl_json_str(dl_aasa_path(&rt)));
                 if rt.exclude {
-                    c = c + ",\"exclude\":true";
+                    c.append_str(",\"exclude\":true");
                 } else {
-                    c = c + ",\"comment\":" + dl_json_str(rt.name);
+                    c.append_str(",\"comment\":");
+                    c.append_str(dl_json_str(rt.name));
                 }
-                comps.push(c + "}");
+                c.append_str("}");
+                comps.push(c.to_str());
             }
             i = i + 1;
         }
         pass = pass + 1;
     }
-    var cs: str = "";
+    var cs: StringBuilder = StringBuilder::new();
     i = 0;
     while i < comps.len() {
         if i > 0 {
-            cs = cs + ",";
+            cs.append_str(",");
         }
-        cs = cs + comps.get(i);
+        cs.append_str(comps.get(i));
         i = i + 1;
     }
-    return "{\"applinks\":{\"details\":[{\"appIDs\":" + ids + ",\"components\":[" + cs + "]}]},\"webcredentials\":{\"apps\":" + ids + "}}";
+    return "{\"applinks\":{\"details\":[{\"appIDs\":" + ids + ",\"components\":[" + cs.to_str() + "]}]},\"webcredentials\":{\"apps\":" + ids + "}}";
 }
 
 // ─── assetlinks.json ───────────────────────────────────────────────────
@@ -521,63 +532,73 @@ fn dl_xml_attr(s: str) -> str {
 pub fn dl_android_path_attr(rt: &DlRoute) -> str {
     var has_param: bool = false;
     var only_tail: bool = true;
-    var lit: str = "";
-    var pat: str = "";
+    var lit: StringBuilder = StringBuilder::new();
+    var pat: StringBuilder = StringBuilder::new();
     var i: i64 = 0;
     while i < rt.parts.len() {
         val s: str = rt.parts.get(i);
         if str_starts_with(s, ":") {
             has_param = true;
             only_tail = false;
-            pat = pat + "/.*";
+            pat.append_str("/.*");
         } else if str_starts_with(s, "*") {
             has_param = true;
-            pat = pat + "/.*";
+            pat.append_str("/.*");
         } else {
-            lit = lit + "/" + s;
-            pat = pat + "/" + str_replace(s, ".", "\\\\.");
+            lit.append_str("/");
+            lit.append_str(s);
+            pat.append_str("/");
+            pat.append_str(str_replace(s, ".", "\\\\."));
         }
         i = i + 1;
     }
+    val lit_empty: bool = lit.len() == 0;
+    val lit_s: str = lit.to_str();
     if !has_param {
-        return "android:path=\"" + dl_xml_attr(if str_len(lit) == 0 {
+        return "android:path=\"" + dl_xml_attr(if lit_empty {
             "/"
         } else {
-            lit
+            lit_s
         }) + "\"";
     }
     if only_tail {
-        return "android:pathPrefix=\"" + dl_xml_attr(lit + "/") + "\"";
+        return "android:pathPrefix=\"" + dl_xml_attr(lit_s + "/") + "\"";
     }
-    return "android:pathPattern=\"" + dl_xml_attr(pat) + "\"";
+    return "android:pathPattern=\"" + dl_xml_attr(pat.to_str()) + "\"";
 }
 
 /// One <intent-filter> per route (excluded routes are left out).
 pub fn dl_intent_filters(r: &DlRouter) -> str {
-    var out: str = "";
+    var out: StringBuilder = StringBuilder::new();
     var i: i64 = 0;
     while i < r.routes.len() {
         val rt: DlRoute = r.routes.get(i);
         if !rt.exclude {
             val web: bool = rt.scheme == "https" || rt.scheme == "http";
-            out = out + "<intent-filter" + (if web {
-                " android:autoVerify=\"true\""
-            } else {
-                ""
-            }) + ">\n";
-            out = out + "    <action android:name=\"android.intent.action.VIEW\" />\n";
-            out = out + "    <category android:name=\"android.intent.category.DEFAULT\" />\n";
-            out = out + "    <category android:name=\"android.intent.category.BROWSABLE\" />\n";
-            out = out + "    <data android:scheme=\"" + dl_xml_attr(rt.scheme) + "\" />\n";
+            out.append_str("<intent-filter");
+            if web {
+                out.append_str(" android:autoVerify=\"true\"");
+            }
+            out.append_str(">\n");
+            out.append_str("    <action android:name=\"android.intent.action.VIEW\" />\n");
+            out.append_str("    <category android:name=\"android.intent.category.DEFAULT\" />\n");
+            out.append_str("    <category android:name=\"android.intent.category.BROWSABLE\" />\n");
+            out.append_str("    <data android:scheme=\"");
+            out.append_str(dl_xml_attr(rt.scheme));
+            out.append_str("\" />\n");
             if str_len(rt.host) > 0 {
-                out = out + "    <data android:host=\"" + dl_xml_attr(rt.host) + "\" />\n";
+                out.append_str("    <data android:host=\"");
+                out.append_str(dl_xml_attr(rt.host));
+                out.append_str("\" />\n");
             }
             if rt.parts.len() > 0 {
-                out = out + "    <data " + dl_android_path_attr(&rt) + " />\n";
+                out.append_str("    <data ");
+                out.append_str(dl_android_path_attr(&rt));
+                out.append_str(" />\n");
             }
-            out = out + "</intent-filter>\n";
+            out.append_str("</intent-filter>\n");
         }
         i = i + 1;
     }
-    return out;
+    return out.to_str();
 }

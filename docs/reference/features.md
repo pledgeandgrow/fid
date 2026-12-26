@@ -30,6 +30,8 @@ a limit named in the row; ❌ not implemented.
 | WASM/WASI (`fid wasm`) | ✅ | Run under Node in the suite lane |
 | Cortex-M Thumb-2, UEFI, multiboot, `--bare` | ⚠️ | Built; bare and kernel images checked under QEMU where it is installed |
 | Cross-compilation through C | ✅ | `ccompile --target` with `zig cc` ([cross-compilation.md](cross-compilation.md)) |
+| Shared libraries (`--dll`, `--so`, `--dylib`) | ⚠️ | Windows x64 DLL verified through Python `ctypes`, C and Fides consumers; Linux/macOS shared-library execution remains unrun |
+| CPython abi3 extension wheels (`build --pyext`) | ⚠️ | Scalar limited-API wheel built, installed and imported on Windows x64; arrays and other platform targets are not yet supported/verified |
 | GPU (`fid gpu --target spirv\|ptx`) | ⚠️ | Generates code; not part of the suite |
 | `build-x86` (compatibility alias) | ✅ | Uses `emit --target x86_64-linux` and the machine layer |
 | Self-hosting | ✅ | `RELEASE=1 scripts/bootstrap.sh`: 3 stages, stage 2 == stage 3; `NATIVE=1` does the same through `fid emit` ([selfhost.md](selfhost.md)) |
@@ -98,7 +100,7 @@ a limit named in the row; ❌ not implemented.
 | `@linear` types | ✅ | §8.7 |
 | Use-after-free detection | ✅ | `fid run --checked-alloc`; `fid emit --checked-alloc` (tests/checked_alloc) |
 | Stack traces on panic, stack overflow report | ✅ | Compiled code walks the machine stack; the interpreter keeps its own |
-| A panic ends the program | ⚠️ | No unwinding, no per-task isolation |
+| Panic behavior and task isolation | ⚠️ | No unwinding. Native Windows (`pe_ir`) confines an ordinary panic to its task/thread and propagates it through `await`; the C backend still ends the program, and CPU faults in a task are not isolated |
 
 ## Effects, capabilities, concurrency
 
@@ -135,6 +137,7 @@ a limit named in the row; ❌ not implemented.
 | `layer` / `model` with `forward` | ✅ | §2.11 |
 | `grad(w) { … backward(loss) }` reverse-mode autodiff, `@differentiable` | ✅ | §11 |
 | `@kernel`, `thread_id(dim)` and workgroup builtins | ⚠️ | §11; on the CPU `thread_id` is 0 |
+| WGSL/MSL/HLSL generation (`stdlib/gpu_codegen.fd`, `stdlib/gpu_engine.fd`) and host GPU seams | ⚠️ | Deterministic f32 vector add, ordered reduction, row-major GEMM, softmax, RMS norm and SGD source plus CPU twins; host-side Vulkan compute ABI builders, CUDA dynamic-driver bindings and a CPU-only region model; no shader compilation or GPU dispatch yet |
 | Quantization (`q8`, `q4`, `~>`, `@quantized`, `stdlib/quant.fd`) | ✅ | §11 |
 | `@checkpoint`, `@dp(epsilon=N)`, `@shard`, `@adapter` | ✅ | §11; `@shard`'s collectives run single-rank ([tensor-parallel.md](tensor-parallel.md)) |
 

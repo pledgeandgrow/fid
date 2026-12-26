@@ -1,0 +1,234 @@
+// OM174/175/176/177/178/182/185: current-source C vertical slices.
+// FID_OM174_C and FID_OM174_PLAIN_C optionally receive generated fixtures.
+use core;
+use file;
+use compiler::ir;
+use compiler::codegen_c;
+
+fn add_param(f: &mut IrFunction, ty: IrType) -> i64 {
+    var id: i64 = IrFunction_new_value(f, ValueMeta_new(ty));
+    f.params.push(ValueIdType_new(id, ty));
+    return id;
+}
+
+fn narrow_thread_target() -> IrFunction {
+    var f: IrFunction = IrFunction_new("om174_narrow", IrType::I8);
+    var _env: i64 = add_param(&mut f, IrType::Ptr(Box::new(IrType::U8)));
+    var x: i64 = add_param(&mut f, IrType::I8);
+    var one: i64 = IrFunction_emit(&mut f, Inst::ConstInt(1, IrType::I8));
+    var result: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Add, x, one, IrType::I8));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(result)));
+    return f;
+}
+
+fn exact_callee() -> IrFunction {
+    var f: IrFunction = IrFunction_new("om176_callee", IrType::I64);
+    var _env: i64 = add_param(&mut f, IrType::Ptr(Box::new(IrType::U8)));
+    var x: i64 = add_param(&mut f, IrType::I64);
+    var seven: i64 = IrFunction_emit(&mut f, Inst::ConstInt(7, IrType::I64));
+    var result: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Add, x, seven, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(result)));
+    return f;
+}
+
+fn str_equal_body() -> IrFunction {
+    var f: IrFunction = IrFunction_new("p_str_equal", IrType::Bool);
+    var _env: i64 = add_param(&mut f, IrType::I64);
+    var _a: i64 = add_param(&mut f, IrType::I64);
+    var _b: i64 = add_param(&mut f, IrType::I64);
+    return f;
+}
+
+fn vec_typed_body() -> IrFunction {
+    var f: IrFunction = IrFunction_new("Vec_new_typed", IrType::I64);
+    var _env: i64 = add_param(&mut f, IrType::I64);
+    var _code: i64 = add_param(&mut f, IrType::I64);
+    var _tid: i64 = add_param(&mut f, IrType::I64);
+    return f;
+}
+
+fn add_to_sum(f: &mut IrFunction, sum: i64, value: i64) -> i64 {
+    return IrFunction_emit(f, Inst::BinOp(BinOp::Add, sum, value, IrType::I64));
+}
+
+fn main_body(threaded: bool, mutable_reference: bool) -> IrFunction {
+    var f: IrFunction = IrFunction_new("main", IrType::I64);
+    var _env: i64 = add_param(&mut f, IrType::Ptr(Box::new(IrType::U8)));
+    var sum: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    if threaded {
+        var name: i64 = IrFunction_emit(&mut f, Inst::ConstStr("om174_narrow"));
+        var nargs: i64 = IrFunction_emit(&mut f, Inst::ConstInt(1, IrType::I64));
+        var arg: i64 = IrFunction_emit(&mut f, Inst::ConstInt(41, IrType::I64));
+        var spawn_args: Vec<i64> = Vec::new();
+        spawn_args.push(name);
+        spawn_args.push(nargs);
+        spawn_args.push(arg);
+        var future: i64 = IrFunction_emit(&mut f,
+            Inst::Call("p_thread_spawn", spawn_args, IrType::I64, EffectSet_new()));
+        var poll_args: Vec<i64> = Vec::new();
+        poll_args.push(future);
+        var joined: i64 = IrFunction_emit(&mut f,
+            Inst::Call("p_future_poll", poll_args, IrType::I64, EffectSet_new()));
+        sum = add_to_sum(&mut f, sum, joined);
+    }
+
+    // A local one-word environment with an exact ConstFnRef at field zero.
+    var eight: i64 = IrFunction_emit(&mut f, Inst::ConstInt(8, IrType::I64));
+    var alloc_args: Vec<i64> = Vec::new();
+    alloc_args.push(eight);
+    var closure: i64 = IrFunction_emit(&mut f,
+        Inst::Call("p_malloc", alloc_args, IrType::Ptr(Box::new(IrType::U8)), EffectSet_new()));
+    var zero: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    var field: i64 = IrFunction_emit(&mut f, Inst::GetElemPtr(closure, zero, IrType::I64));
+    var reference: i64 = IrFunction_emit(&mut f, Inst::ConstFnRef("om176_callee"));
+    IrFunction_emit(&mut f, Inst::Store(field, reference, OptIrType::None));
+    if mutable_reference {
+        IrFunction_emit(&mut f, Inst::Store(field, zero, OptIrType::None));
+    }
+    var five: i64 = IrFunction_emit(&mut f, Inst::ConstInt(5, IrType::I64));
+    var call_args: Vec<i64> = Vec::new();
+    call_args.push(five);
+    var called: i64 = IrFunction_emit(&mut f,
+        Inst::CallPtr(closure, call_args, IrType::I64, EffectSet_new(), true));
+    sum = add_to_sum(&mut f, sum, called);
+    var close_free_args: Vec<i64> = Vec::new();
+    close_free_args.push(closure);
+    IrFunction_emit(&mut f, Inst::Call("p_free", close_free_args, IrType::Void, EffectSet_new()));
+
+    // Constant code and tid specialize the runtime wrapper and fixed allocation.
+    var env0: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    var code: i64 = IrFunction_emit(&mut f, Inst::ConstInt(1, IrType::I64));
+    var tid: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    var vec_args: Vec<i64> = Vec::new();
+    vec_args.push(env0);
+    vec_args.push(code);
+    vec_args.push(tid);
+    var vec: i64 = IrFunction_emit(&mut f,
+        Inst::Call("Vec_new_typed", vec_args, IrType::I64, EffectSet_new()));
+    var three: i64 = IrFunction_emit(&mut f, Inst::ConstInt(3, IrType::I64));
+    var code_addr: i64 = IrFunction_emit(&mut f, Inst::GetElemPtr(vec, three, IrType::I64));
+    var loaded_code: i64 = IrFunction_emit(&mut f, Inst::Load(code_addr, IrType::I64));
+    sum = add_to_sum(&mut f, sum, loaded_code);
+    var vec_free_args: Vec<i64> = Vec::new();
+    vec_free_args.push(vec);
+    IrFunction_emit(&mut f, Inst::Call("p_free", vec_free_args, IrType::Void, EffectSet_new()));
+
+    // Distinct allocations with equal UTF-8 bytes exercise equality and concat.
+    var h: i64 = IrFunction_emit(&mut f, Inst::ConstStr("h"));
+    var tail: i64 = IrFunction_emit(&mut f, Inst::ConstStr("éllo"));
+    var concat_args: Vec<i64> = Vec::new();
+    concat_args.push(h);
+    concat_args.push(tail);
+    var copied: i64 = IrFunction_emit(&mut f,
+        Inst::Call("p_str_concat", concat_args, IrType::Ptr(Box::new(IrType::U8)), EffectSet_new()));
+    var whole: i64 = IrFunction_emit(&mut f, Inst::ConstStr("héllo"));
+    var eq_args: Vec<i64> = Vec::new();
+    eq_args.push(env0);
+    eq_args.push(whole);
+    eq_args.push(copied);
+    var equal: i64 = IrFunction_emit(&mut f,
+        Inst::Call("p_str_equal", eq_args, IrType::Bool, EffectSet_new()));
+    var equal_word: i64 = IrFunction_emit(&mut f,
+        Inst::IntExtend(equal, IrType::Bool, IrType::I64));
+    sum = add_to_sum(&mut f, sum, equal_word);
+    var str_free_args: Vec<i64> = Vec::new();
+    str_free_args.push(copied);
+    IrFunction_emit(&mut f,
+        Inst::Call("p_str_free_c", str_free_args, IrType::Void, EffectSet_new()));
+
+    var println_args: Vec<i64> = Vec::new();
+    println_args.push(env0);
+    println_args.push(whole);
+    IrFunction_emit(&mut f,
+        Inst::Call("println", println_args, IrType::I64, EffectSet_new()));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(sum)));
+    return f;
+}
+
+fn fixture(threaded: bool, mutable_reference: bool) -> IrModule {
+    var m: IrModule = IrModule_new();
+    IrModule_add_function(&mut m, narrow_thread_target());
+    IrModule_add_function(&mut m, exact_callee());
+    IrModule_add_function(&mut m, str_equal_body());
+    IrModule_add_function(&mut m, vec_typed_body());
+    IrModule_add_function(&mut m, main_body(threaded, mutable_reference));
+    return m;
+}
+
+fn plain_fixture() -> IrModule {
+    var m: IrModule = IrModule_new();
+    var f: IrFunction = IrFunction_new("main", IrType::I64);
+    var _env: i64 = add_param(&mut f, IrType::Ptr(Box::new(IrType::U8)));
+    var zero: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(zero)));
+    IrModule_add_function(&mut m, f);
+    return m;
+}
+
+fn write_c(c: str, variable: str) -> i64 {
+    match env_var(variable) {
+        Option::Some(path) => {
+            if file::file_write(path, c) != 0 {
+                println("FAIL could not write " + path);
+                return 1;
+            }
+        }
+        Option::None => {}
+    }
+    return 0;
+}
+
+fn main() -> i64 {
+    var generator: CCodeGen = CCodeGen_new();
+    var c: str = CCodeGen_generate(&mut generator, fixture(true, false));
+    var failures: i64 = 0;
+    if !str_contains(c, "static int8_t om174_narrow(void* v0, int8_t v1)")
+            || !str_contains(c, "static int64_t __p_wt_om174_narrow(void* e, int64_t a1)")
+            || !str_contains(c, "p_thread_register(\"om174_narrow\", (int64_t(*)())__p_wt_om174_narrow);") {
+        println("FAIL exact internal ABI or word boundary wrapper missing");
+        failures = failures + 1;
+    }
+    if !str_contains(c, "int64_t* __vh = (int64_t*)__p_malloc_uninit40();")
+            || !str_contains(c, "__vh[3] = 1LL; __vh[4] = 0LL;") {
+        println("FAIL constant Vec wrapper/allocation specialization missing");
+        failures = failures + 1;
+    }
+    if !str_contains(c, "OM176 exact om176_callee: direct typed call")
+            || str_contains(c, "strcmp(_fn_name, \"om176_callee\")") {
+        println("FAIL exact function reference still uses name dispatch");
+        failures = failures + 1;
+    }
+    if !str_contains(c, "return strcmp(__a, __b) == 0;") {
+        println("FAIL typed string equality body missing");
+        failures = failures + 1;
+    }
+    if !str_contains(c, "p_print_str_line(")
+            || !str_contains(c, "static inline void p_print_str_line") {
+        println("FAIL typed println direct-write wrapper missing");
+        failures = failures + 1;
+    }
+    var mutable_generator: CCodeGen = CCodeGen_new();
+    var mutable_c: str = CCodeGen_generate(&mut mutable_generator, fixture(false, true));
+    if str_contains(mutable_c, "OM176 exact om176_callee: direct typed call") {
+        println("FAIL mutable function reference was treated as exact");
+        failures = failures + 1;
+    }
+    if !str_contains(c, "#define P_MT_ACTIVE()")
+            || !str_contains(c, "P_MT_PUBLISH(); if (pthread_create") {
+        println("FAIL atomic lazy thread publication missing");
+        failures = failures + 1;
+    }
+    failures = failures + write_c(c, "FID_OM174_C");
+
+    var plain_generator: CCodeGen = CCodeGen_new();
+    var plain: str = CCodeGen_generate(&mut plain_generator, plain_fixture());
+    if str_contains(plain, "P_MT_PUBLISH(); if (pthread_create") {
+        println("FAIL non-threaded program publishes thread state");
+        failures = failures + 1;
+    }
+    failures = failures + write_c(plain, "FID_OM174_PLAIN_C");
+    if failures == 0 {
+        println("om174-om185 C vertical unit: PASS");
+    }
+    return failures;
+}

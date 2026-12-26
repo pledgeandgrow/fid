@@ -22,13 +22,10 @@ use compiler::opt_range;
 pub var g_peir_debug_build: bool = false;
 
 pub fn peir_zeros(n: i64) -> Vec<i64> {
-    var v: Vec<i64> = Vec::new();
-    var i: i64 = 0;
-    while i < n {
-        v.push(0);
-        i = i + 1;
+    if n <= 0 {
+        return Vec::new();
     }
-    return v;
+    return Vec::filled(n, 0);
 }
 
 /// The values of one function a counted loop looks at (peir_unchecked_ops).
@@ -71,7 +68,11 @@ pub fn peir_inst_pos(f: &IrFunction, id: i64) -> i64 {
 }
 
 pub fn peir_load_of(f: &IrFunction, id: i64, ptr: i64) -> bool {
-    match peir_inst_of(f, id) {
+    val ip_103: i64 = peir_inst_pos(f, id);
+    if ip_103 < 0 {
+        return false;
+    }
+    match f.insts.get(ip_103).inst {
         Inst::Load(p, _) => {
             return p == ptr;
         }
@@ -83,29 +84,37 @@ pub fn peir_load_of(f: &IrFunction, id: i64, ptr: i64) -> bool {
 
 // Could this instruction make a Vec shorter?
 pub fn peir_may_shorten(f: &IrFunction, id: i64) -> bool {
-    match peir_inst_of(f, id) {
-        Inst::Call(name, _, _, _) => {
-            // FC116: a function of the module that, transitively, writes
-            // only its own locals and calls only these (peir_note_vec_safe)
-            if g_peir_vsafe != 0 && HashMap_contains(g_peir_vsafe, name) {
+    // SAFETY: code generation's worker threads read this only: the thread that
+    // starts them wrote it before (peir_analysis_prime, pe_par_threads).
+    unsafe {
+        val ip_102: i64 = peir_inst_pos(f, id);
+        if ip_102 < 0 {
+            return false;
+        }
+        match f.insts.get(ip_102).inst {
+            Inst::Call(name, _, _, _) => {
+                // FC116: a function of the module that, transitively, writes
+                // only its own locals and calls only these (peir_note_vec_safe)
+                if g_peir_vsafe != 0 && HashMap_contains(g_peir_vsafe, name) {
+                    return false;
+                }
+                return !peir_call_keeps_lens(name);
+            }
+            Inst::CallPtr(_, _, _, _, _) => {
+                return true;
+            }
+            Inst::DynCall(_, _, _, _, _) => {
+                return true;
+            }
+            Inst::Asm(_, _, _, _) => {
+                return true;
+            }
+            Inst::Backward(_) => {
+                return true;
+            }
+            _ => {
                 return false;
             }
-            return !peir_call_keeps_lens(name);
-        }
-        Inst::CallPtr(_, _, _, _, _) => {
-            return true;
-        }
-        Inst::DynCall(_, _, _, _, _) => {
-            return true;
-        }
-        Inst::Asm(_, _, _, _) => {
-            return true;
-        }
-        Inst::Backward(_) => {
-            return true;
-        }
-        _ => {
-            return false;
         }
     }
 }
@@ -146,6 +155,11 @@ fn peir_call_keeps_lens(name: str) -> bool {
 
 /// Name -> 1 for the functions above (0: none).
 var g_peir_vsafe: i64 = 0;
+
+/// FC116: is a call to `name` known to keep every Vec's length?
+pub fn peir_vec_safe(name: str) -> bool {
+    return g_peir_vsafe != 0 && HashMap_contains(g_peir_vsafe, name);
+}
 
 pub fn peir_vsafe_clear() {
     g_peir_vsafe = 0;
@@ -327,17 +341,23 @@ fn peir_same_ptr_depth(f: &IrFunction, a: i64, b: i64, depth: i64) -> bool {
     if depth <= 0 {
         return false;
     }
-    match peir_inst_of(f, a) {
-        Inst::GetFieldPtr(ab, af, _) => {
-            match peir_inst_of(f, b) {
-                Inst::GetFieldPtr(bb, bf, _) => {
-                    return af == bf && peir_same_ptr_depth(f, ab, bb, depth - 1);
-                }
-                _ => {
+    val ip_101: i64 = peir_inst_pos(f, a);
+    if ip_101 >= 0 {
+        match f.insts.get(ip_101).inst {
+            Inst::GetFieldPtr(ab, af, _) => {
+                val ip_100: i64 = peir_inst_pos(f, b);
+                if ip_100 >= 0 {
+                    match f.insts.get(ip_100).inst {
+                        Inst::GetFieldPtr(bb, bf, _) => {
+                            return af == bf && peir_same_ptr_depth(f, ab, bb, depth - 1);
+                        }
+                        _ => {
+                        }
+                    }
                 }
             }
-        }
-        _ => {
+            _ => {
+            }
         }
     }
     return false;
@@ -349,7 +369,11 @@ fn peir_same_ptr(f: &IrFunction, a: i64, b: i64) -> bool {
 
 pub fn peir_same_vec(f: &IrFunction, a: i64, b: i64, body: Vec<i64>, facts: PeirLoopFacts) -> bool {
     if a == b {
-        match peir_inst_of(f, a) {
+        val ip_99: i64 = peir_inst_pos(f, a);
+        if ip_99 < 0 {
+            return true;
+        }
+        match f.insts.get(ip_99).inst {
             Inst::Load(_, _) => {
             }
             Inst::GetFieldPtr(_, _, _) => {
@@ -361,18 +385,24 @@ pub fn peir_same_vec(f: &IrFunction, a: i64, b: i64, body: Vec<i64>, facts: Peir
     }
     var pa: i64 = a;
     var pb: i64 = b;
-    match peir_inst_of(f, a) {
-        Inst::Load(p, _) => {
-            pa = p;
-        }
-        _ => {
+    val ip_98: i64 = peir_inst_pos(f, a);
+    if ip_98 >= 0 {
+        match f.insts.get(ip_98).inst {
+            Inst::Load(p, _) => {
+                pa = p;
+            }
+            _ => {
+            }
         }
     }
-    match peir_inst_of(f, b) {
-        Inst::Load(p, _) => {
-            pb = p;
-        }
-        _ => {
+    val ip_97: i64 = peir_inst_pos(f, b);
+    if ip_97 >= 0 {
+        match f.insts.get(ip_97).inst {
+            Inst::Load(p, _) => {
+                pb = p;
+            }
+            _ => {
+            }
         }
     }
     if !peir_same_ptr(f, pa, pb) {
@@ -382,13 +412,16 @@ pub fn peir_same_vec(f: &IrFunction, a: i64, b: i64, body: Vec<i64>, facts: Peir
     if pa >= 0 && pa < facts.plain.len() {
         ok = facts.plain.get(pa) != 0;
     }
-    match peir_inst_of(f, pa) {
-        // A field address derived from the same SSA base and field path
-        // denotes the same Vec even when each source access made a new ID.
-        Inst::GetFieldPtr(_, _, _) => {
-            ok = true;
-        }
-        _ => {
+    val ip_96: i64 = peir_inst_pos(f, pa);
+    if ip_96 >= 0 {
+        match f.insts.get(ip_96).inst {
+            // A field address derived from the same SSA base and field path
+            // denotes the same Vec even when each source access made a new ID.
+            Inst::GetFieldPtr(_, _, _) => {
+                ok = true;
+            }
+            _ => {
+            }
         }
     }
     var i: i64 = 0;
@@ -457,7 +490,11 @@ pub fn peir_unchecked_ops(f: &IrFunction, nvals: i64) -> Vec<i64> {
 }
 
 pub fn peir_is_len(f: &IrFunction, id: i64) -> bool {
-    match peir_inst_of(f, id) {
+    val ip_95: i64 = peir_inst_pos(f, id);
+    if ip_95 < 0 {
+        return false;
+    }
+    match f.insts.get(ip_95).inst {
         Inst::Call(name, _, _, _) => {
             return name == "Vec_len" || name == "p_vec_len";
         }
@@ -598,9 +635,17 @@ fn peir_rot_same(f: &IrFunction, a: i64, pa: i64, b: i64, pb: i64, body: Vec<i64
     if depth > 3 {
         return false;
     }
-    match peir_inst_of(f, a) {
+    val ip_94: i64 = peir_inst_pos(f, a);
+    if ip_94 < 0 {
+        return false;
+    }
+    match f.insts.get(ip_94).inst {
         Inst::Load(xa, _) => {
-            match peir_inst_of(f, b) {
+            val ip_93: i64 = peir_inst_pos(f, b);
+            if ip_93 < 0 {
+                return false;
+            }
+            match f.insts.get(ip_93).inst {
                 Inst::Load(xb, _) => {
                     if xa != xb || xa < 0 || xa >= facts.plain.len() || facts.plain.get(xa) == 0 {
                         return false;
@@ -626,7 +671,11 @@ fn peir_rot_same(f: &IrFunction, a: i64, pa: i64, b: i64, pb: i64, body: Vec<i64
             }
         }
         Inst::Call(na, aa, _, _) => {
-            match peir_inst_of(f, b) {
+            val ip_92: i64 = peir_inst_pos(f, b);
+            if ip_92 < 0 {
+                return false;
+            }
+            match f.insts.get(ip_92).inst {
                 Inst::Call(nb, ab, _, _) => {
                     if !peir_is_len(f, a) || !peir_is_len(f, b) || aa.len() == 0 || ab.len() == 0 || na != nb {
                         return false;
@@ -639,23 +688,33 @@ fn peir_rot_same(f: &IrFunction, a: i64, pa: i64, b: i64, pb: i64, body: Vec<i64
             }
         }
         Inst::BinOp(opa, a1, ka, ta) => {
-            match peir_inst_of(f, b) {
+            val ip_91: i64 = peir_inst_pos(f, b);
+            if ip_91 < 0 {
+                return false;
+            }
+            match f.insts.get(ip_91).inst {
                 Inst::BinOp(opb, b1, kb, tb) => {
                     if !binop_eq(opa, BinOp::Sub) || !binop_eq(opb, BinOp::Sub) || !ir_type_eq(ta, IrType::I64) || !ir_type_eq(tb, IrType::I64) {
                         return false;
                     }
                     var same_k: bool = false;
-                    match peir_inst_of(f, ka) {
-                        Inst::ConstInt(va, _) => {
-                            match peir_inst_of(f, kb) {
-                                Inst::ConstInt(vb, _) => {
-                                    same_k = va == vb;
-                                }
-                                _ => {
+                    val ip_90: i64 = peir_inst_pos(f, ka);
+                    if ip_90 >= 0 {
+                        match f.insts.get(ip_90).inst {
+                            Inst::ConstInt(va, _) => {
+                                val ip_89: i64 = peir_inst_pos(f, kb);
+                                if ip_89 >= 0 {
+                                    match f.insts.get(ip_89).inst {
+                                        Inst::ConstInt(vb, _) => {
+                                            same_k = va == vb;
+                                        }
+                                        _ => {
+                                        }
+                                    }
                                 }
                             }
-                        }
-                        _ => {
+                            _ => {
+                            }
                         }
                     }
                     return same_k && peir_rot_same(f, a1, pa, b1, pb, body, facts, depth + 1);
@@ -700,7 +759,11 @@ fn peir_rotated_test(f: &IrFunction, head: i64, body: Vec<i64>, preds: Vec<Vec<i
             return -1;
         }
         var c: i64 = -1;
-        match peir_inst_of(f, ids.get(ids.len() - 1)) {
+        val ip_88: i64 = peir_inst_pos(f, ids.get(ids.len() - 1));
+        if ip_88 < 0 {
+            return -1;
+        }
+        match f.insts.get(ip_88).inst {
             Inst::Branch(bc, t, e) => {
                 if t < 0 || t >= index.len() || e < 0 || e >= index.len() {
                     return -1;
@@ -717,7 +780,11 @@ fn peir_rotated_test(f: &IrFunction, head: i64, body: Vec<i64>, preds: Vec<Vec<i
         var opk: i64 = -1;
         var l: i64 = -1;
         var r: i64 = -1;
-        match peir_inst_of(f, c) {
+        val ip_87: i64 = peir_inst_pos(f, c);
+        if ip_87 < 0 {
+            return -1;
+        }
+        match f.insts.get(ip_87).inst {
             Inst::BinOp(op, a, b, _) => {
                 if binop_eq(op, BinOp::Lt) {
                     opk = 1;
@@ -748,7 +815,11 @@ fn peir_rotated_test(f: &IrFunction, head: i64, body: Vec<i64>, preds: Vec<Vec<i
         }
         c_op = opk;
         var ls: i64 = -1;
-        match peir_inst_of(f, l) {
+        val ip_86: i64 = peir_inst_pos(f, l);
+        if ip_86 < 0 {
+            return -1;
+        }
+        match f.insts.get(ip_86).inst {
             Inst::Load(lp, lty) => {
                 if !ir_type_eq(lty, IrType::I64) {
                     return -1;
@@ -800,25 +871,28 @@ fn peir_rotated_test(f: &IrFunction, head: i64, body: Vec<i64>, preds: Vec<Vec<i
 /// uses only facts local to the instruction, never assumptions.
 fn peir_nonneg_addend(f: &IrFunction, v: i64, out: &mut Vec<i64>) -> bool {
     out.clear();
-    match peir_inst_of(f, v) {
-        Inst::ConstInt(c, _) => {
-            if c >= 0 {
-                out.push(c);
-                out.push(c);
-                return true;
+    val ip_85: i64 = peir_inst_pos(f, v);
+    if ip_85 >= 0 {
+        match f.insts.get(ip_85).inst {
+            Inst::ConstInt(c, _) => {
+                if c >= 0 {
+                    out.push(c);
+                    out.push(c);
+                    return true;
+                }
             }
-        }
-        Inst::IntExtend(_, from, _) => {
-            if peir_type_range(from, out) && out.get(0) >= 0 {
-                return true;
+            Inst::IntExtend(_, from, _) => {
+                if peir_type_range(from, out) && out.get(0) >= 0 {
+                    return true;
+                }
             }
-        }
-        Inst::IntTrunc(_, _, to) => {
-            if peir_type_range(to, out) && out.get(0) >= 0 {
-                return true;
+            Inst::IntTrunc(_, _, to) => {
+                if peir_type_range(to, out) && out.get(0) >= 0 {
+                    return true;
+                }
             }
-        }
-        _ => {
+            _ => {
+            }
         }
     }
     out.clear();
@@ -940,17 +1014,20 @@ pub fn peir_counted_loop(f: &IrFunction, head: i64, n: i64, succs: Vec<Vec<i64>>
     var cond: i64 = -1;
     var then_b: i64 = -1;
     var else_b: i64 = -1;
-    match peir_inst_of(f, head_ids.get(head_ids.len() - 1)) {
-        Inst::Branch(c, t, e) => {
-            cond = c;
-            if t < index.len() {
-                then_b = index.get(t);
+    val ip_84: i64 = peir_inst_pos(f, head_ids.get(head_ids.len() - 1));
+    if ip_84 >= 0 {
+        match f.insts.get(ip_84).inst {
+            Inst::Branch(c, t, e) => {
+                cond = c;
+                if t < index.len() {
+                    then_b = index.get(t);
+                }
+                if e < index.len() {
+                    else_b = index.get(e);
+                }
             }
-            if e < index.len() {
-                else_b = index.get(e);
+            _ => {
             }
-        }
-        _ => {
         }
     }
     // ME23: a rotated loop (iropt_me.fd ime_rotate) tests on every edge
@@ -972,7 +1049,11 @@ pub fn peir_counted_loop(f: &IrFunction, head: i64, n: i64, succs: Vec<Vec<i64>>
     var left: i64 = -1;
     var right: i64 = -1;
     var le_test: bool = false;
-    match peir_inst_of(f, cond) {
+    val ip_83: i64 = peir_inst_pos(f, cond);
+    if ip_83 < 0 {
+        return;
+    }
+    match f.insts.get(ip_83).inst {
         Inst::BinOp(op, l, r, _) => {
             match op {
                 BinOp::Lt => {
@@ -1024,7 +1105,11 @@ pub fn peir_counted_loop(f: &IrFunction, head: i64, n: i64, succs: Vec<Vec<i64>>
         }
     }
     var slot: i64 = -1;
-    match peir_inst_of(f, left) {
+    val ip_82: i64 = peir_inst_pos(f, left);
+    if ip_82 < 0 {
+        return;
+    }
+    match f.insts.get(ip_82).inst {
         Inst::Load(p, ty) => {
             match ty {
                 IrType::I64 => {
@@ -1083,7 +1168,11 @@ pub fn peir_counted_loop(f: &IrFunction, head: i64, n: i64, succs: Vec<Vec<i64>>
     if inside != 1 || (store_block == head && !rotated) {
         return;
     }
-    match peir_inst_of(f, value) {
+    val ip_81: i64 = peir_inst_pos(f, value);
+    if ip_81 < 0 {
+        return;
+    }
+    match f.insts.get(ip_81).inst {
         Inst::BinOp(op, x, one, ty) => {
             match op {
                 BinOp::Add => {
@@ -1105,7 +1194,11 @@ pub fn peir_counted_loop(f: &IrFunction, head: i64, n: i64, succs: Vec<Vec<i64>>
             // ME25 (Nov 16): any step from 1 to 2^20, not only 1. With i <
             // right at the test, i >= 0 and i stepping up, every index the
             // body reads before the step is in [0, right), whatever the step
-            match peir_inst_of(f, one) {
+            val ip_80: i64 = peir_inst_pos(f, one);
+            if ip_80 < 0 {
+                return;
+            }
+            match f.insts.get(ip_80).inst {
                 Inst::ConstInt(c, _) => {
                     if c < 1 || c > 1048576 {
                         return;
@@ -1192,7 +1285,11 @@ pub fn peir_counted_loop(f: &IrFunction, head: i64, n: i64, succs: Vec<Vec<i64>>
         return;
     }
     var vec_val: i64 = -1;
-    match peir_inst_of(f, len_call) {
+    val ip_79: i64 = peir_inst_pos(f, len_call);
+    if ip_79 < 0 {
+        return;
+    }
+    match f.insts.get(ip_79).inst {
         Inst::Call(_, args, _, _) => {
             if args.len() == 0 {
                 return;
@@ -1209,11 +1306,14 @@ pub fn peir_counted_loop(f: &IrFunction, head: i64, n: i64, succs: Vec<Vec<i64>>
     // The Vec's own slot (when it is a loaded local): re-storing it between
     // the len and the loop measures another Vec
     var vslot: i64 = -1;
-    match peir_inst_of(f, vec_val) {
-        Inst::Load(vp, _) => {
-            vslot = vp;
-        }
-        _ => {
+    val ip_78: i64 = peir_inst_pos(f, vec_val);
+    if ip_78 >= 0 {
+        match f.insts.get(ip_78).inst {
+            Inst::Load(vp, _) => {
+                vslot = vp;
+            }
+            _ => {
+            }
         }
     }
     var len_block: i64 = facts.block_of.get(len_call);
@@ -1318,29 +1418,32 @@ pub fn peir_counted_loop(f: &IrFunction, head: i64, n: i64, succs: Vec<Vec<i64>>
                 if !abad && ain == 1 && areset && avalue >= 0 {
                     var ainc: i64 = 0 - 1;
                     var aok: bool = false;
-                    match peir_inst_of(f, avalue) {
-                        Inst::BinOp(aop, ax, ay, aty) => {
-                            match aop {
-                                BinOp::Add => {
-                                    match aty {
-                                        IrType::I64 => {
-                                            if peir_load_of(f, ax, aslot) {
-                                                ainc = ay;
-                                                aok = true;
-                                            } else if peir_load_of(f, ay, aslot) {
-                                                ainc = ax;
-                                                aok = true;
+                    val ip_77: i64 = peir_inst_pos(f, avalue);
+                    if ip_77 >= 0 {
+                        match f.insts.get(ip_77).inst {
+                            Inst::BinOp(aop, ax, ay, aty) => {
+                                match aop {
+                                    BinOp::Add => {
+                                        match aty {
+                                            IrType::I64 => {
+                                                if peir_load_of(f, ax, aslot) {
+                                                    ainc = ay;
+                                                    aok = true;
+                                                } else if peir_load_of(f, ay, aslot) {
+                                                    ainc = ax;
+                                                    aok = true;
+                                                }
+                                            }
+                                            _ => {
                                             }
                                         }
-                                        _ => {
-                                        }
+                                    }
+                                    _ => {
                                     }
                                 }
-                                _ => {
-                                }
                             }
-                        }
-                        _ => {
+                            _ => {
+                            }
                         }
                     }
                     if aok {
@@ -1367,36 +1470,39 @@ pub fn peir_counted_loop(f: &IrFunction, head: i64, n: i64, succs: Vec<Vec<i64>>
             var k: i64 = 0;
             while k < ids.len() {
                 var id: i64 = ids.get(k);
-                match peir_inst_of(f, id) {
-                    Inst::Call(name, args, _, _) => {
-                        var at: i64 = -1;
-                        if (name == "Vec_get" || name == "p_vec_get") && args.len() >= 2 {
-                            at = args.len() - 2;
-                        }
-                        if (name == "Vec_set" || name == "p_vec_set") && args.len() >= 3 {
-                            at = args.len() - 3;
-                        }
-                        if at >= 0 && peir_same_vec(f, args.get(at), vec_val, body, facts) {
-                            // LF7: the index is i, or i + e / i - e: before
-                            // the step i is in [start_min, L - d - 1], so
-                            // i + e is in bounds when start_min + e >= 0
-                            // and e <= d (and cannot overflow)
-                            var li: Vec<i64> = peir_loop_index(f, args.get(at + 1), slot);
-                            var ld: i64 = li.get(0);
-                            var off: i64 = li.get(1);
-                            if ld >= 0 && start_min + off >= 0 && off <= len_d {
-                                var lb: i64 = facts.block_of.get(ld);
-                                var lk: i64 = facts.at.get(ld);
-                                if after.get(lb) == 0 && !(lb == store_block && lk > store_at) {
-                                    out.set(id, out.get(id) | 1);
-                                    if li.get(2) >= 0 {
-                                        out.set(li.get(2), out.get(li.get(2)) | 1);
+                val ip_76: i64 = peir_inst_pos(f, id);
+                if ip_76 >= 0 {
+                    match f.insts.get(ip_76).inst {
+                        Inst::Call(name, args, _, _) => {
+                            var at: i64 = -1;
+                            if (name == "Vec_get" || name == "p_vec_get") && args.len() >= 2 {
+                                at = args.len() - 2;
+                            }
+                            if (name == "Vec_set" || name == "p_vec_set") && args.len() >= 3 {
+                                at = args.len() - 3;
+                            }
+                            if at >= 0 && peir_same_vec(f, args.get(at), vec_val, body, facts) {
+                                // LF7: the index is i, or i + e / i - e: before
+                                // the step i is in [start_min, L - d - 1], so
+                                // i + e is in bounds when start_min + e >= 0
+                                // and e <= d (and cannot overflow)
+                                var li: Vec<i64> = peir_loop_index(f, args.get(at + 1), slot);
+                                var ld: i64 = li.get(0);
+                                var off: i64 = li.get(1);
+                                if ld >= 0 && start_min + off >= 0 && off <= len_d {
+                                    var lb: i64 = facts.block_of.get(ld);
+                                    var lk: i64 = facts.at.get(ld);
+                                    if after.get(lb) == 0 && !(lb == store_block && lk > store_at) {
+                                        out.set(id, out.get(id) | 1);
+                                        if li.get(2) >= 0 {
+                                            out.set(li.get(2), out.get(li.get(2)) | 1);
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    _ => {
+                        _ => {
+                        }
                     }
                 }
                 k = k + 1;
@@ -1419,55 +1525,61 @@ fn peir_loop_index(f: &IrFunction, idx: i64, slot: i64) -> Vec<i64> {
         res.set(0, idx);
         return res;
     }
-    match peir_inst_of(f, idx) {
-        Inst::BinOp(op, a, b, ty) => {
-            match ty {
-                IrType::I64 => {
-                }
-                _ => {
-                    return res;
-                }
-            }
-            var is_add: bool = false;
-            match op {
-                BinOp::Add => {
-                    is_add = true;
-                }
-                BinOp::Sub => {
-                }
-                _ => {
-                    return res;
-                }
-            }
-            var ld: i64 = -1;
-            var cst: i64 = -1;
-            if peir_load_of(f, a, slot) {
-                ld = a;
-                cst = b;
-            } else if is_add && peir_load_of(f, b, slot) {
-                ld = b;
-                cst = a;
-            }
-            if ld < 0 {
-                return res;
-            }
-            match peir_inst_of(f, cst) {
-                Inst::ConstInt(e, _) => {
-                    if e >= 0 - 1048576 && e <= 1048576 {
-                        res.set(0, ld);
-                        if is_add {
-                            res.set(1, e);
-                        } else {
-                            res.set(1, 0 - e);
-                        }
-                        res.set(2, idx);
+    val ip_75: i64 = peir_inst_pos(f, idx);
+    if ip_75 >= 0 {
+        match f.insts.get(ip_75).inst {
+            Inst::BinOp(op, a, b, ty) => {
+                match ty {
+                    IrType::I64 => {
+                    }
+                    _ => {
+                        return res;
                     }
                 }
-                _ => {
+                var is_add: bool = false;
+                match op {
+                    BinOp::Add => {
+                        is_add = true;
+                    }
+                    BinOp::Sub => {
+                    }
+                    _ => {
+                        return res;
+                    }
+                }
+                var ld: i64 = -1;
+                var cst: i64 = -1;
+                if peir_load_of(f, a, slot) {
+                    ld = a;
+                    cst = b;
+                } else if is_add && peir_load_of(f, b, slot) {
+                    ld = b;
+                    cst = a;
+                }
+                if ld < 0 {
+                    return res;
+                }
+                val ip_74: i64 = peir_inst_pos(f, cst);
+                if ip_74 >= 0 {
+                    match f.insts.get(ip_74).inst {
+                        Inst::ConstInt(e, _) => {
+                            if e >= 0 - 1048576 && e <= 1048576 {
+                                res.set(0, ld);
+                                if is_add {
+                                    res.set(1, e);
+                                } else {
+                                    res.set(1, 0 - e);
+                                }
+                                res.set(2, idx);
+                            }
+                        }
+                        _ => {
+                        }
+                    }
                 }
             }
-        }
-        _ => {
+            _ => {
+            }
         }
     }
     return res;
@@ -1483,66 +1595,75 @@ fn peir_len_minus(f: &IrFunction, v: i64, body: Vec<i64>, facts: PeirLoopFacts) 
     res.push(-1);
     res.push(0);
     var x: i64 = v;
-    match peir_inst_of(f, v) {
-        Inst::Load(p, _) => {
-            if p < 0 || p >= facts.plain.len() || facts.plain.get(p) == 0 {
-                return res;
-            }
-            var count: i64 = 0;
-            var sv: i64 = -1;
-            var i: i64 = 0;
-            while i < facts.st_ptr.len() {
-                if facts.st_ptr.get(i) == p {
-                    count = count + 1;
-                    if body.get(facts.st_block.get(i)) == 0 {
-                        sv = facts.st_value.get(i);
-                    }
+    val ip_73: i64 = peir_inst_pos(f, v);
+    if ip_73 >= 0 {
+        match f.insts.get(ip_73).inst {
+            Inst::Load(p, _) => {
+                if p < 0 || p >= facts.plain.len() || facts.plain.get(p) == 0 {
+                    return res;
                 }
-                i = i + 1;
+                var count: i64 = 0;
+                var sv: i64 = -1;
+                var i: i64 = 0;
+                while i < facts.st_ptr.len() {
+                    if facts.st_ptr.get(i) == p {
+                        count = count + 1;
+                        if body.get(facts.st_block.get(i)) == 0 {
+                            sv = facts.st_value.get(i);
+                        }
+                    }
+                    i = i + 1;
+                }
+                if count != 1 || sv < 0 {
+                    return res;
+                }
+                x = sv;
             }
-            if count != 1 || sv < 0 {
-                return res;
+            _ => {
             }
-            x = sv;
-        }
-        _ => {
         }
     }
     if peir_is_len(f, x) {
         res.set(0, x);
         return res;
     }
-    match peir_inst_of(f, x) {
-        Inst::BinOp(op, a, c, ty) => {
-            match op {
-                BinOp::Sub => {
-                }
-                _ => {
-                    return res;
-                }
-            }
-            match ty {
-                IrType::I64 => {
-                }
-                _ => {
-                    return res;
-                }
-            }
-            if !peir_is_len(f, a) {
-                return res;
-            }
-            match peir_inst_of(f, c) {
-                Inst::ConstInt(d, _) => {
-                    if d >= 0 && d <= 1048576 {
-                        res.set(0, a);
-                        res.set(1, d);
+    val ip_72: i64 = peir_inst_pos(f, x);
+    if ip_72 >= 0 {
+        match f.insts.get(ip_72).inst {
+            Inst::BinOp(op, a, c, ty) => {
+                match op {
+                    BinOp::Sub => {
+                    }
+                    _ => {
+                        return res;
                     }
                 }
-                _ => {
+                match ty {
+                    IrType::I64 => {
+                    }
+                    _ => {
+                        return res;
+                    }
+                }
+                if !peir_is_len(f, a) {
+                    return res;
+                }
+                val ip_71: i64 = peir_inst_pos(f, c);
+                if ip_71 >= 0 {
+                    match f.insts.get(ip_71).inst {
+                        Inst::ConstInt(d, _) => {
+                            if d >= 0 && d <= 1048576 {
+                                res.set(0, a);
+                                res.set(1, d);
+                            }
+                        }
+                        _ => {
+                        }
+                    }
                 }
             }
-        }
-        _ => {
+            _ => {
+            }
         }
     }
     return res;
@@ -1550,33 +1671,39 @@ fn peir_len_minus(f: &IrFunction, v: i64, body: Vec<i64>, facts: PeirLoopFacts) 
 
 /// LF7: `v` is `a - 1` (an i64 subtraction of the constant 1): `a`, or -1.
 fn peir_minus_one_of(f: &IrFunction, v: i64) -> i64 {
-    match peir_inst_of(f, v) {
-        Inst::BinOp(op, a, one, ty) => {
-            match op {
-                BinOp::Sub => {
-                }
-                _ => {
-                    return -1;
-                }
-            }
-            match ty {
-                IrType::I64 => {
-                }
-                _ => {
-                    return -1;
-                }
-            }
-            match peir_inst_of(f, one) {
-                Inst::ConstInt(c, _) => {
-                    if c == 1 {
-                        return a;
+    val ip_70: i64 = peir_inst_pos(f, v);
+    if ip_70 >= 0 {
+        match f.insts.get(ip_70).inst {
+            Inst::BinOp(op, a, one, ty) => {
+                match op {
+                    BinOp::Sub => {
+                    }
+                    _ => {
+                        return -1;
                     }
                 }
-                _ => {
+                match ty {
+                    IrType::I64 => {
+                    }
+                    _ => {
+                        return -1;
+                    }
+                }
+                val ip_69: i64 = peir_inst_pos(f, one);
+                if ip_69 >= 0 {
+                    match f.insts.get(ip_69).inst {
+                        Inst::ConstInt(c, _) => {
+                            if c == 1 {
+                                return a;
+                            }
+                        }
+                        _ => {
+                        }
+                    }
                 }
             }
-        }
-        _ => {
+            _ => {
+            }
         }
     }
     return -1;
@@ -1587,29 +1714,32 @@ fn peir_minus_one_of(f: &IrFunction, v: i64) -> i64 {
 /// with `b - 1`. -1 when r is neither.
 fn peir_le_bound(f: &IrFunction, r: i64, body: Vec<i64>, facts: PeirLoopFacts) -> i64 {
     var v: i64 = r;
-    match peir_inst_of(f, r) {
-        Inst::Load(p, _) => {
-            if p < 0 || p >= facts.plain.len() || facts.plain.get(p) == 0 {
-                return -1;
-            }
-            var count: i64 = 0;
-            var sv: i64 = -1;
-            var i: i64 = 0;
-            while i < facts.st_ptr.len() {
-                if facts.st_ptr.get(i) == p {
-                    count = count + 1;
-                    if body.get(facts.st_block.get(i)) == 0 {
-                        sv = facts.st_value.get(i);
-                    }
+    val ip_68: i64 = peir_inst_pos(f, r);
+    if ip_68 >= 0 {
+        match f.insts.get(ip_68).inst {
+            Inst::Load(p, _) => {
+                if p < 0 || p >= facts.plain.len() || facts.plain.get(p) == 0 {
+                    return -1;
                 }
-                i = i + 1;
+                var count: i64 = 0;
+                var sv: i64 = -1;
+                var i: i64 = 0;
+                while i < facts.st_ptr.len() {
+                    if facts.st_ptr.get(i) == p {
+                        count = count + 1;
+                        if body.get(facts.st_block.get(i)) == 0 {
+                            sv = facts.st_value.get(i);
+                        }
+                    }
+                    i = i + 1;
+                }
+                if count != 1 || sv < 0 {
+                    return -1;
+                }
+                v = sv;
             }
-            if count != 1 || sv < 0 {
-                return -1;
+            _ => {
             }
-            v = sv;
-        }
-        _ => {
         }
     }
     return peir_minus_one_of(f, v);
@@ -1680,7 +1810,11 @@ fn peir_counted_down(f: &IrFunction, head: i64, n: i64, succs: Vec<Vec<i64>>, pr
     var cond: i64 = -1;
     var then_b: i64 = -1;
     var else_b: i64 = -1;
-    match peir_inst_of(f, head_ids.get(head_ids.len() - 1)) {
+    val ip_67: i64 = peir_inst_pos(f, head_ids.get(head_ids.len() - 1));
+    if ip_67 < 0 {
+        return;
+    }
+    match f.insts.get(ip_67).inst {
         Inst::Branch(c, t, e) => {
             cond = c;
             if t < index.len() {
@@ -1702,7 +1836,11 @@ fn peir_counted_down(f: &IrFunction, head: i64, n: i64, succs: Vec<Vec<i64>>, pr
     var left: i64 = -1;
     var kconst: i64 = -1;
     var strict: bool = false;
-    match peir_inst_of(f, cond) {
+    val ip_66: i64 = peir_inst_pos(f, cond);
+    if ip_66 < 0 {
+        return;
+    }
+    match f.insts.get(ip_66).inst {
         Inst::BinOp(op, l, r, _) => {
             match op {
                 BinOp::Gt => {
@@ -1734,7 +1872,11 @@ fn peir_counted_down(f: &IrFunction, head: i64, n: i64, succs: Vec<Vec<i64>>, pr
         }
     }
     var kmin: i64 = 0;
-    match peir_inst_of(f, kconst) {
+    val ip_65: i64 = peir_inst_pos(f, kconst);
+    if ip_65 < 0 {
+        return;
+    }
+    match f.insts.get(ip_65).inst {
         Inst::ConstInt(c, _) => {
             if c < 0 - 1 || c > 1048576 {
                 return;
@@ -1752,7 +1894,11 @@ fn peir_counted_down(f: &IrFunction, head: i64, n: i64, succs: Vec<Vec<i64>>, pr
         }
     }
     var slot: i64 = -1;
-    match peir_inst_of(f, left) {
+    val ip_64: i64 = peir_inst_pos(f, left);
+    if ip_64 < 0 {
+        return;
+    }
+    match f.insts.get(ip_64).inst {
         Inst::Load(p, ty) => {
             match ty {
                 IrType::I64 => {
@@ -1849,7 +1995,11 @@ fn peir_counted_down(f: &IrFunction, head: i64, n: i64, succs: Vec<Vec<i64>>, pr
     // after the test; LF7: by any constant c in 1..2^20 (i >= kmin >= 0
     // there, so i - c cannot overflow)
     var step_c: i64 = 1;
-    match peir_inst_of(f, value) {
+    val ip_63: i64 = peir_inst_pos(f, value);
+    if ip_63 < 0 {
+        return;
+    }
+    match f.insts.get(ip_63).inst {
         Inst::BinOp(op, x, one, ty) => {
             match op {
                 BinOp::Sub => {
@@ -1872,7 +2022,11 @@ fn peir_counted_down(f: &IrFunction, head: i64, n: i64, succs: Vec<Vec<i64>>, pr
             if vb == head || body.get(vb) == 0 {
                 return;
             }
-            match peir_inst_of(f, one) {
+            val ip_62: i64 = peir_inst_pos(f, one);
+            if ip_62 < 0 {
+                return;
+            }
+            match f.insts.get(ip_62).inst {
                 Inst::ConstInt(c, _) => {
                     if c < 1 || c > 1048576 {
                         return;
@@ -1893,7 +2047,11 @@ fn peir_counted_down(f: &IrFunction, head: i64, n: i64, succs: Vec<Vec<i64>>, pr
         return;
     }
     var vec_val: i64 = -1;
-    match peir_inst_of(f, len_call) {
+    val ip_61: i64 = peir_inst_pos(f, len_call);
+    if ip_61 < 0 {
+        return;
+    }
+    match f.insts.get(ip_61).inst {
         Inst::Call(_, args, _, _) => {
             if args.len() == 0 {
                 return;
@@ -1905,11 +2063,14 @@ fn peir_counted_down(f: &IrFunction, head: i64, n: i64, succs: Vec<Vec<i64>>, pr
         }
     }
     var vslot: i64 = -1;
-    match peir_inst_of(f, vec_val) {
-        Inst::Load(vp, _) => {
-            vslot = vp;
-        }
-        _ => {
+    val ip_60: i64 = peir_inst_pos(f, vec_val);
+    if ip_60 >= 0 {
+        match f.insts.get(ip_60).inst {
+            Inst::Load(vp, _) => {
+                vslot = vp;
+            }
+            _ => {
+            }
         }
     }
     if !peir_len_stable(f, len_call, vslot, head, body, succs, preds, n, facts) {
@@ -1940,55 +2101,58 @@ fn peir_counted_down(f: &IrFunction, head: i64, n: i64, succs: Vec<Vec<i64>>, pr
             var k: i64 = 0;
             while k < ids.len() {
                 var id: i64 = ids.get(k);
-                match peir_inst_of(f, id) {
-                    Inst::Call(name, args, _, _) => {
-                        var at: i64 = -1;
-                        if (name == "Vec_get" || name == "p_vec_get") && args.len() >= 2 {
-                            at = args.len() - 2;
-                        }
-                        if (name == "Vec_set" || name == "p_vec_set") && args.len() >= 3 {
-                            at = args.len() - 3;
-                        }
-                        // LF7: the index is i + o (peir_loop_index); i is
-                        // in [kmin, L - d] at the test
-                        var li: Vec<i64> = Vec::new();
-                        if at >= 0 && peir_same_vec(f, args.get(at), vec_val, body, facts) {
-                            li = peir_loop_index(f, args.get(at + 1), slot);
-                        }
-                        if li.len() == 3 && li.get(0) >= 0 {
-                            var ld: i64 = li.get(0);
-                            var off: i64 = li.get(1);
-                            var lb: i64 = facts.block_of.get(ld);
-                            var lk: i64 = facts.at.get(ld);
-                            var ok: bool = false;
-                            if lb != head && body.get(lb) != 0 {
-                                var is_after: bool = false;
-                                var is_before: bool = false;
-                                if lb == store_block {
-                                    is_after = lk > store_at;
-                                    is_before = lk < store_at;
-                                } else {
-                                    is_after = before.get(lb) == 0 && after.get(lb) != 0;
-                                    is_before = after.get(lb) == 0;
+                val ip_59: i64 = peir_inst_pos(f, id);
+                if ip_59 >= 0 {
+                    match f.insts.get(ip_59).inst {
+                        Inst::Call(name, args, _, _) => {
+                            var at: i64 = -1;
+                            if (name == "Vec_get" || name == "p_vec_get") && args.len() >= 2 {
+                                at = args.len() - 2;
+                            }
+                            if (name == "Vec_set" || name == "p_vec_set") && args.len() >= 3 {
+                                at = args.len() - 3;
+                            }
+                            // LF7: the index is i + o (peir_loop_index); i is
+                            // in [kmin, L - d] at the test
+                            var li: Vec<i64> = Vec::new();
+                            if at >= 0 && peir_same_vec(f, args.get(at), vec_val, body, facts) {
+                                li = peir_loop_index(f, args.get(at + 1), slot);
+                            }
+                            if li.len() == 3 && li.get(0) >= 0 {
+                                var ld: i64 = li.get(0);
+                                var off: i64 = li.get(1);
+                                var lb: i64 = facts.block_of.get(ld);
+                                var lk: i64 = facts.at.get(ld);
+                                var ok: bool = false;
+                                if lb != head && body.get(lb) != 0 {
+                                    var is_after: bool = false;
+                                    var is_before: bool = false;
+                                    if lb == store_block {
+                                        is_after = lk > store_at;
+                                        is_before = lk < store_at;
+                                    } else {
+                                        is_after = before.get(lb) == 0 && after.get(lb) != 0;
+                                        is_before = after.get(lb) == 0;
+                                    }
+                                    if is_after {
+                                        // read after the decrement: i - c + o
+                                        ok = kmin - step_c + off >= 0 && off <= len_d + step_c - 1;
+                                    }
+                                    if is_before {
+                                        // read before it: i + o
+                                        ok = kmin + off >= 0 && off <= len_d - 1;
+                                    }
                                 }
-                                if is_after {
-                                    // read after the decrement: i - c + o
-                                    ok = kmin - step_c + off >= 0 && off <= len_d + step_c - 1;
-                                }
-                                if is_before {
-                                    // read before it: i + o
-                                    ok = kmin + off >= 0 && off <= len_d - 1;
+                                if ok {
+                                    out.set(id, out.get(id) | 1);
+                                    if li.get(2) >= 0 {
+                                        out.set(li.get(2), out.get(li.get(2)) | 1);
+                                    }
                                 }
                             }
-                            if ok {
-                                out.set(id, out.get(id) | 1);
-                                if li.get(2) >= 0 {
-                                    out.set(li.get(2), out.get(li.get(2)) | 1);
-                                }
-                            }
                         }
-                    }
-                    _ => {
+                        _ => {
+                        }
                     }
                 }
                 k = k + 1;
@@ -2003,7 +2167,11 @@ fn peir_stores_to(f: &IrFunction, id: i64, p: i64) -> bool {
     if p < 0 {
         return false;
     }
-    match peir_inst_of(f, id) {
+    val ip_58: i64 = peir_inst_pos(f, id);
+    if ip_58 < 0 {
+        return false;
+    }
+    match f.insts.get(ip_58).inst {
         Inst::Store(sp, _, _) => {
             return peir_same_ptr(f, sp, p);
         }
@@ -2050,19 +2218,22 @@ fn peir_quiet_inst(inst: Inst) -> bool {
 /// The conditions `c` is the conjunction of (`a && b` is And(a, b)).
 fn peir_conjuncts(f: &IrFunction, c: i64, out: &mut Vec<i64>, depth: i64) {
     if depth < 8 {
-        match peir_inst_of(f, c) {
-            Inst::BinOp(op, a, b, _) => {
-                match op {
-                    BinOp::And => {
-                        peir_conjuncts(f, a, out, depth + 1);
-                        peir_conjuncts(f, b, out, depth + 1);
-                        return;
-                    }
-                    _ => {
+        val ip_57: i64 = peir_inst_pos(f, c);
+        if ip_57 >= 0 {
+            match f.insts.get(ip_57).inst {
+                Inst::BinOp(op, a, b, _) => {
+                    match op {
+                        BinOp::And => {
+                            peir_conjuncts(f, a, out, depth + 1);
+                            peir_conjuncts(f, b, out, depth + 1);
+                            return;
+                        }
+                        _ => {
+                        }
                     }
                 }
-            }
-            _ => {
+                _ => {
+                }
             }
         }
     }
@@ -2153,18 +2324,21 @@ fn peir_entry_guard(f: &IrFunction, head: i64, body: Vec<i64>, slot: i64, right:
             }
             k = k + 1;
         }
-        match peir_inst_of(f, ids.get(ids.len() - 1)) {
-            Inst::Branch(c, t, e) => {
-                if t != e && t >= 0 && t < index.len() && index.get(t) == into {
-                    conds.push(c);
-                    cblk.push(cur);
+        val ip_56: i64 = peir_inst_pos(f, ids.get(ids.len() - 1));
+        if ip_56 >= 0 {
+            match f.insts.get(ip_56).inst {
+                Inst::Branch(c, t, e) => {
+                    if t != e && t >= 0 && t < index.len() && index.get(t) == into {
+                        conds.push(c);
+                        cblk.push(cur);
+                        going = quiet;
+                    }
+                }
+                Inst::Jump(_) => {
                     going = quiet;
                 }
-            }
-            Inst::Jump(_) => {
-                going = quiet;
-            }
-            _ => {
+                _ => {
+                }
             }
         }
         if going {
@@ -2185,25 +2359,28 @@ fn peir_entry_guard(f: &IrFunction, head: i64, body: Vec<i64>, slot: i64, right:
     }
     // the bound's slot, when the loop reloads it: never stored in the loop
     var pn: i64 = -1;
-    match peir_inst_of(f, right) {
-        Inst::Load(rp, _) => {
-            if facts.plain.get(rp) != 0 {
-                pn = rp;
-                var si: i64 = 0;
-                while si < facts.st_ptr.len() {
-                    if facts.st_ptr.get(si) == rp && body.get(facts.st_block.get(si)) != 0 {
-                        pn = -1;
+    val ip_55: i64 = peir_inst_pos(f, right);
+    if ip_55 >= 0 {
+        match f.insts.get(ip_55).inst {
+            Inst::Load(rp, _) => {
+                if facts.plain.get(rp) != 0 {
+                    pn = rp;
+                    var si: i64 = 0;
+                    while si < facts.st_ptr.len() {
+                        if facts.st_ptr.get(si) == rp && body.get(facts.st_block.get(si)) != 0 {
+                            pn = -1;
+                        }
+                        si = si + 1;
                     }
-                    si = si + 1;
-                }
-                if pn < 0 {
+                    if pn < 0 {
+                        return res;
+                    }
+                } else {
                     return res;
                 }
-            } else {
-                return res;
             }
-        }
-        _ => {
+            _ => {
+            }
         }
     }
     var cs: Vec<i64> = Vec::new();
@@ -2219,46 +2396,52 @@ fn peir_entry_guard(f: &IrFunction, head: i64, body: Vec<i64>, slot: i64, right:
     var ci: i64 = 0;
     while ci < cs.len() {
         var gids: Vec<i64> = f.blocks.get(csb.get(ci)).instructions;
-        match peir_inst_of(f, cs.get(ci)) {
-            Inst::BinOp(op, a, b, _) => {
-                var lo_side: i64 = -1;
-                var k_side: i64 = -1;
-                var n_side: i64 = -1;
-                var l_side: i64 = -1;
-                match op {
-                    BinOp::GtEq => {
-                        lo_side = a;
-                        k_side = b;
-                        l_side = a;
-                        n_side = b;
-                    }
-                    BinOp::LtEq => {
-                        lo_side = b;
-                        k_side = a;
-                        n_side = a;
-                        l_side = b;
-                    }
-                    _ => {
-                    }
-                }
-                // i >= k, k a constant >= 0
-                if lo_side >= 0 && peir_guard_same(f, gids, lo_side, -2, slot) {
-                    match peir_inst_of(f, k_side) {
-                        Inst::ConstInt(kv, _) => {
-                            if kv >= 0 {
-                                res.set(0, 1);
-                            }
+        val ip_54: i64 = peir_inst_pos(f, cs.get(ci));
+        if ip_54 >= 0 {
+            match f.insts.get(ip_54).inst {
+                Inst::BinOp(op, a, b, _) => {
+                    var lo_side: i64 = -1;
+                    var k_side: i64 = -1;
+                    var n_side: i64 = -1;
+                    var l_side: i64 = -1;
+                    match op {
+                        BinOp::GtEq => {
+                            lo_side = a;
+                            k_side = b;
+                            l_side = a;
+                            n_side = b;
+                        }
+                        BinOp::LtEq => {
+                            lo_side = b;
+                            k_side = a;
+                            n_side = a;
+                            l_side = b;
                         }
                         _ => {
                         }
                     }
+                    // i >= k, k a constant >= 0
+                    if lo_side >= 0 && peir_guard_same(f, gids, lo_side, -2, slot) {
+                        val ip_53: i64 = peir_inst_pos(f, k_side);
+                        if ip_53 >= 0 {
+                            match f.insts.get(ip_53).inst {
+                                Inst::ConstInt(kv, _) => {
+                                    if kv >= 0 {
+                                        res.set(0, 1);
+                                    }
+                                }
+                                _ => {
+                                }
+                            }
+                        }
+                    }
+                    // right <= L
+                    if l_side >= 0 && peir_is_len(f, l_side) && peir_guard_same(f, gids, n_side, right, pn) {
+                        res.set(1, l_side);
+                    }
                 }
-                // right <= L
-                if l_side >= 0 && peir_is_len(f, l_side) && peir_guard_same(f, gids, n_side, right, pn) {
-                    res.set(1, l_side);
+                _ => {
                 }
-            }
-            _ => {
             }
         }
         ci = ci + 1;
@@ -2383,13 +2566,16 @@ fn peir_guard_len_fresh(f: &IrFunction, succs: Vec<Vec<i64>>, preds: Vec<Vec<i64
         if peir_may_shorten(f, sid) {
             return false;
         }
-        match peir_inst_of(f, sid) {
-            Inst::Store(p, _, _) => {
-                if p == pv {
-                    return false;
+        val ip_52: i64 = peir_inst_pos(f, sid);
+        if ip_52 >= 0 {
+            match f.insts.get(ip_52).inst {
+                Inst::Store(p, _, _) => {
+                    if p == pv {
+                        return false;
+                    }
                 }
-            }
-            _ => {
+                _ => {
+                }
             }
         }
         k = k + 1;
@@ -2414,13 +2600,16 @@ fn peir_guard_len_fresh(f: &IrFunction, succs: Vec<Vec<i64>>, preds: Vec<Vec<i64
                 if peir_may_shorten(f, id) {
                     return false;
                 }
-                match peir_inst_of(f, id) {
-                    Inst::Store(p, _, _) => {
-                        if p == pv {
-                            return false;
+                val ip_51: i64 = peir_inst_pos(f, id);
+                if ip_51 >= 0 {
+                    match f.insts.get(ip_51).inst {
+                        Inst::Store(p, _, _) => {
+                            if p == pv {
+                                return false;
+                            }
                         }
-                    }
-                    _ => {
+                        _ => {
+                        }
                     }
                 }
                 i = i + 1;
@@ -2443,17 +2632,20 @@ pub fn peir_guard_ops(f: &IrFunction, n: i64, succs: Vec<Vec<i64>>, preds: Vec<V
         var t_edge: i64 = -1;
         var e_edge: i64 = -1;
         if ids.len() > 0 {
-            match peir_inst_of(f, ids.get(ids.len() - 1)) {
-                Inst::Branch(c, t, e) => {
-                    cond = c;
-                    if t < index.len() {
-                        t_edge = index.get(t);
+            val ip_50: i64 = peir_inst_pos(f, ids.get(ids.len() - 1));
+            if ip_50 >= 0 {
+                match f.insts.get(ip_50).inst {
+                    Inst::Branch(c, t, e) => {
+                        cond = c;
+                        if t < index.len() {
+                            t_edge = index.get(t);
+                        }
+                        if e < index.len() {
+                            e_edge = index.get(e);
+                        }
                     }
-                    if e < index.len() {
-                        e_edge = index.get(e);
+                    _ => {
                     }
-                }
-                _ => {
                 }
             }
         }
@@ -2466,34 +2658,37 @@ pub fn peir_guard_ops(f: &IrFunction, n: i64, succs: Vec<Vec<i64>>, preds: Vec<V
         if cond >= 0 && t_edge >= 0 && e_edge >= 0 {
             var i_l: i64 = -1;
             var i_r: i64 = -1;
-            match peir_inst_of(f, cond) {
-                Inst::BinOp(op, l, r, _) => {
-                    match op {
-                        BinOp::Lt => {
-                            i_l = l;
-                            i_r = r;
-                            edge = t_edge;
-                        }
-                        BinOp::GtEq => {
-                            i_l = l;
-                            i_r = r;
-                            edge = e_edge;
-                        }
-                        BinOp::Gt => {
-                            i_l = r;
-                            i_r = l;
-                            edge = t_edge;
-                        }
-                        BinOp::LtEq => {
-                            i_l = r;
-                            i_r = l;
-                            edge = e_edge;
-                        }
-                        _ => {
+            val ip_49: i64 = peir_inst_pos(f, cond);
+            if ip_49 >= 0 {
+                match f.insts.get(ip_49).inst {
+                    Inst::BinOp(op, l, r, _) => {
+                        match op {
+                            BinOp::Lt => {
+                                i_l = l;
+                                i_r = r;
+                                edge = t_edge;
+                            }
+                            BinOp::GtEq => {
+                                i_l = l;
+                                i_r = r;
+                                edge = e_edge;
+                            }
+                            BinOp::Gt => {
+                                i_l = r;
+                                i_r = l;
+                                edge = t_edge;
+                            }
+                            BinOp::LtEq => {
+                                i_l = r;
+                                i_r = l;
+                                edge = e_edge;
+                            }
+                            _ => {
+                            }
                         }
                     }
-                }
-                _ => {
+                    _ => {
+                    }
                 }
             }
             if edge >= 0 && i_l >= 0 {
@@ -2501,66 +2696,24 @@ pub fn peir_guard_ops(f: &IrFunction, n: i64, succs: Vec<Vec<i64>>, preds: Vec<V
                 // re-store it) or a Load of a plain i64 slot (stores to it
                 // inside the region are checked below).
                 idx_val = i_l;
-                match peir_inst_of(f, i_l) {
-                    Inst::Load(p, ty) => {
-                        var ok_slot: bool = false;
-                        match ty {
-                            IrType::I64 => {
-                                if facts.plain.get(p) != 0 {
-                                    ok_slot = true;
-                                }
-                            }
-                            _ => {
-                            }
-                        }
-                        if ok_slot {
-                            slot = p;
-                        } else {
-                            idx_val = -1;
-                        }
-                    }
-                    _ => {
-                    }
-                }
-            }
-            if idx_val >= 0 {
-                if peir_is_len(f, i_r) {
-                    len_call = i_r;
-                } else {
-                    match peir_inst_of(f, i_r) {
-                        Inst::Load(p2, _) => {
-                            if facts.plain.get(p2) != 0 {
-                                var cnt: i64 = 0;
-                                var si: i64 = 0;
-                                while si < facts.st_ptr.len() {
-                                    if facts.st_ptr.get(si) == p2 {
-                                        cnt = cnt + 1;
-                                        var sv: i64 = facts.st_value.get(si);
-                                        var sb: i64 = facts.st_block.get(si);
-                                        if cnt == 1 && peir_is_len(f, sv) && (sb == b || dom.get(b).get(sb) == 1) {
-                                            var pv: i64 = -1;
-                                            match peir_inst_of(f, sv) {
-                                                Inst::Call(_, a2, _, _) => {
-                                                    if a2.len() > 0 {
-                                                        match peir_inst_of(f, a2.get(a2.len() - 1)) {
-                                                            Inst::Load(p3, _) => {
-                                                                pv = p3;
-                                                            }
-                                                            _ => {
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                                _ => {
-                                                }
-                                            }
-                                            if peir_guard_len_fresh(f, succs, preds, dom, b, facts, si, pv, n) {
-                                                len_call = sv;
-                                            }
-                                        }
+                val ip_48: i64 = peir_inst_pos(f, i_l);
+                if ip_48 >= 0 {
+                    match f.insts.get(ip_48).inst {
+                        Inst::Load(p, ty) => {
+                            var ok_slot: bool = false;
+                            match ty {
+                                IrType::I64 => {
+                                    if facts.plain.get(p) != 0 {
+                                        ok_slot = true;
                                     }
-                                    si = si + 1;
                                 }
+                                _ => {
+                                }
+                            }
+                            if ok_slot {
+                                slot = p;
+                            } else {
+                                idx_val = -1;
                             }
                         }
                         _ => {
@@ -2568,16 +2721,73 @@ pub fn peir_guard_ops(f: &IrFunction, n: i64, succs: Vec<Vec<i64>>, preds: Vec<V
                     }
                 }
             }
+            if idx_val >= 0 {
+                if peir_is_len(f, i_r) {
+                    len_call = i_r;
+                } else {
+                    val ip_47: i64 = peir_inst_pos(f, i_r);
+                    if ip_47 >= 0 {
+                        match f.insts.get(ip_47).inst {
+                            Inst::Load(p2, _) => {
+                                if facts.plain.get(p2) != 0 {
+                                    var cnt: i64 = 0;
+                                    var si: i64 = 0;
+                                    while si < facts.st_ptr.len() {
+                                        if facts.st_ptr.get(si) == p2 {
+                                            cnt = cnt + 1;
+                                            var sv: i64 = facts.st_value.get(si);
+                                            var sb: i64 = facts.st_block.get(si);
+                                            if cnt == 1 && peir_is_len(f, sv) && (sb == b || dom.get(b).get(sb) == 1) {
+                                                var pv: i64 = -1;
+                                                val ip_46: i64 = peir_inst_pos(f, sv);
+                                                if ip_46 >= 0 {
+                                                    match f.insts.get(ip_46).inst {
+                                                        Inst::Call(_, a2, _, _) => {
+                                                            if a2.len() > 0 {
+                                                                val ip_45: i64 = peir_inst_pos(f, a2.get(a2.len() - 1));
+                                                                if ip_45 >= 0 {
+                                                                    match f.insts.get(ip_45).inst {
+                                                                        Inst::Load(p3, _) => {
+                                                                            pv = p3;
+                                                                        }
+                                                                        _ => {
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        _ => {
+                                                        }
+                                                    }
+                                                }
+                                                if peir_guard_len_fresh(f, succs, preds, dom, b, facts, si, pv, n) {
+                                                    len_call = sv;
+                                                }
+                                            }
+                                        }
+                                        si = si + 1;
+                                    }
+                                }
+                            }
+                            _ => {
+                            }
+                        }
+                    }
+                }
+            }
         }
         var vec_val: i64 = -1;
         if len_call >= 0 {
-            match peir_inst_of(f, len_call) {
-                Inst::Call(_, args, _, _) => {
-                    if args.len() > 0 {
-                        vec_val = args.get(args.len() - 1);
+            val ip_44: i64 = peir_inst_pos(f, len_call);
+            if ip_44 >= 0 {
+                match f.insts.get(ip_44).inst {
+                    Inst::Call(_, args, _, _) => {
+                        if args.len() > 0 {
+                            vec_val = args.get(args.len() - 1);
+                        }
                     }
-                }
-                _ => {
+                    _ => {
+                    }
                 }
             }
         }
@@ -2618,38 +2828,41 @@ pub fn peir_guard_ops(f: &IrFunction, n: i64, succs: Vec<Vec<i64>>, preds: Vec<V
                         var k: i64 = 0;
                         while k < ids3.len() {
                             var id: i64 = ids3.get(k);
-                            match peir_inst_of(f, id) {
-                                Inst::Call(name, args, _, _) => {
-                                    var at: i64 = -1;
-                                    if (name == "Vec_get" || name == "p_vec_get") && args.len() >= 2 {
-                                        at = args.len() - 2;
-                                    }
-                                    if (name == "Vec_set" || name == "p_vec_set") && args.len() >= 3 {
-                                        at = args.len() - 3;
-                                    }
-                                    // BG83: args.get(at + 1) only for a Vec_get/
-                                    // Vec_set (at >= 0): any other call with no
-                                    // arguments made args.get(0) panic
-                                    var idx_ok: bool = false;
-                                    if at >= 0 {
-                                        idx_ok = args.get(at + 1) == idx_val;
-                                        if !idx_ok && slot >= 0 {
-                                            idx_ok = peir_load_of(f, args.get(at + 1), slot);
+                            val ip_43: i64 = peir_inst_pos(f, id);
+                            if ip_43 >= 0 {
+                                match f.insts.get(ip_43).inst {
+                                    Inst::Call(name, args, _, _) => {
+                                        var at: i64 = -1;
+                                        if (name == "Vec_get" || name == "p_vec_get") && args.len() >= 2 {
+                                            at = args.len() - 2;
+                                        }
+                                        if (name == "Vec_set" || name == "p_vec_set") && args.len() >= 3 {
+                                            at = args.len() - 3;
+                                        }
+                                        // BG83: args.get(at + 1) only for a Vec_get/
+                                        // Vec_set (at >= 0): any other call with no
+                                        // arguments made args.get(0) panic
+                                        var idx_ok: bool = false;
+                                        if at >= 0 {
+                                            idx_ok = args.get(at + 1) == idx_val;
+                                            if !idx_ok && slot >= 0 {
+                                                idx_ok = peir_load_of(f, args.get(at + 1), slot);
+                                            }
+                                        }
+                                        var nonnegative: bool = false;
+                                        if at >= 0 {
+                                            nonnegative = (out.get(args.get(at + 1)) & 2) != 0
+                                                || opt_range_nonnegative(opt_value_range(f, args.get(at + 1)));
+                                        }
+                                        // Witness: this dominated guard edge proves index < len;
+                                        // the shared range lattice proves index >= 0; the region
+                                        // scan above proves that neither index nor Vec length changes.
+                                        if at >= 0 && idx_ok && peir_same_vec(f, args.get(at), vec_val, dvec, facts) && nonnegative {
+                                            out.set(id, out.get(id) | 1);
                                         }
                                     }
-                                    var nonnegative: bool = false;
-                                    if at >= 0 {
-                                        nonnegative = (out.get(args.get(at + 1)) & 2) != 0
-                                            || opt_range_nonnegative(opt_value_range(f, args.get(at + 1)));
+                                    _ => {
                                     }
-                                    // Witness: this dominated guard edge proves index < len;
-                                    // the shared range lattice proves index >= 0; the region
-                                    // scan above proves that neither index nor Vec length changes.
-                                    if at >= 0 && idx_ok && peir_same_vec(f, args.get(at), vec_val, dvec, facts) && nonnegative {
-                                        out.set(id, out.get(id) | 1);
-                                    }
-                                }
-                                _ => {
                                 }
                             }
                             k = k + 1;
@@ -3216,40 +3429,43 @@ fn peir_sf_edge(f: &IrFunction, r: &mut PeirRanges, index: &Vec<i64>, q: i64, b:
     if pids.len() == 0 {
         return true;
     }
-    match peir_inst_of(f, pids.get(pids.len() - 1)) {
-        Inst::Branch(cond, tb, eb) => {
-            var taken: i64 = 0 - 1;
-            if tb >= 0 && tb < index.len() && index.get(tb) == b {
-                taken = 1;
-            }
-            if eb >= 0 && eb < index.len() && index.get(eb) == b {
-                if taken == 1 {
-                    taken = 0 - 1;
-                } else {
-                    taken = 0;
+    val ip_42: i64 = peir_inst_pos(f, pids.get(pids.len() - 1));
+    if ip_42 >= 0 {
+        match f.insts.get(ip_42).inst {
+            Inst::Branch(cond, tb, eb) => {
+                var taken: i64 = 0 - 1;
+                if tb >= 0 && tb < index.len() && index.get(tb) == b {
+                    taken = 1;
                 }
-            }
-            if taken >= 0 {
-                r.ref_v = 0 - 1;
-                r.ref_loc = 0 - 1;
-                r.ref_live = false;
-                peir_range_refine(f, r, cond, taken == 1, q);
-                if r.ref_lo <= r.ref_hi {
-                    if r.ref_v >= 0 {
-                        out.push(1);
-                        out.push(r.ref_v);
-                        out.push(r.ref_lo);
-                        out.push(r.ref_hi);
-                    } else if r.ref_loc >= 0 && r.ref_live {
-                        out.push(0);
-                        out.push(r.ref_loc);
-                        out.push(r.ref_lo);
-                        out.push(r.ref_hi);
+                if eb >= 0 && eb < index.len() && index.get(eb) == b {
+                    if taken == 1 {
+                        taken = 0 - 1;
+                    } else {
+                        taken = 0;
+                    }
+                }
+                if taken >= 0 {
+                    r.ref_v = 0 - 1;
+                    r.ref_loc = 0 - 1;
+                    r.ref_live = false;
+                    peir_range_refine(f, r, cond, taken == 1, q);
+                    if r.ref_lo <= r.ref_hi {
+                        if r.ref_v >= 0 {
+                            out.push(1);
+                            out.push(r.ref_v);
+                            out.push(r.ref_lo);
+                            out.push(r.ref_hi);
+                        } else if r.ref_loc >= 0 && r.ref_live {
+                            out.push(0);
+                            out.push(r.ref_loc);
+                            out.push(r.ref_lo);
+                            out.push(r.ref_hi);
+                        }
                     }
                 }
             }
-        }
-        _ => {
+            _ => {
+            }
         }
     }
     return true;
@@ -3531,31 +3747,34 @@ fn peir_edge_fact(f: &IrFunction, r: &mut PeirRanges, index: &Vec<i64>, pb: i64,
         return;
     }
     var from_end: bool = false;
-    match peir_inst_of(f, pids.get(pids.len() - 1)) {
-        Inst::Jump(_) => {
-            // entered from `pb` by a jump: its facts hold here too
-            from_end = true;
-        }
-        Inst::Branch(cond, tb, eb) => {
-            var taken: i64 = -1;
-            if tb >= 0 && tb < index.len() && index.get(tb) == b {
-                taken = 1;
+    val ip_41: i64 = peir_inst_pos(f, pids.get(pids.len() - 1));
+    if ip_41 >= 0 {
+        match f.insts.get(ip_41).inst {
+            Inst::Jump(_) => {
+                // entered from `pb` by a jump: its facts hold here too
+                from_end = true;
             }
-            if eb >= 0 && eb < index.len() && index.get(eb) == b {
-                if taken == 1 {
-                    taken = -1;
-                } else {
-                    taken = 0;
+            Inst::Branch(cond, tb, eb) => {
+                var taken: i64 = -1;
+                if tb >= 0 && tb < index.len() && index.get(tb) == b {
+                    taken = 1;
                 }
+                if eb >= 0 && eb < index.len() && index.get(eb) == b {
+                    if taken == 1 {
+                        taken = -1;
+                    } else {
+                        taken = 0;
+                    }
+                }
+                if taken >= 0 {
+                    peir_range_refine(f, r, cond, taken == 1, pb);
+                }
+                // a branch that says nothing about a range keeps what held
+                // before it
+                from_end = inherit && r.ref_v < 0 && !(r.ref_loc >= 0 && r.ref_live);
             }
-            if taken >= 0 {
-                peir_range_refine(f, r, cond, taken == 1, pb);
+            _ => {
             }
-            // a branch that says nothing about a range keeps what held
-            // before it
-            from_end = inherit && r.ref_v < 0 && !(r.ref_loc >= 0 && r.ref_live);
-        }
-        _ => {
         }
     }
     if from_end && x_done.get(pb) == 1 {
@@ -3663,21 +3882,12 @@ fn peir_range_scan(f: &IrFunction, r: &mut PeirRanges, single_pred: &Vec<i64>, p
     // The refinement in force at the end of each block scanned so far: a
     // block whose only way in is a jump from one of them keeps it
     var nb: i64 = f.blocks.len();
-    var x_v: Vec<i64> = Vec::new();
-    var x_loc: Vec<i64> = Vec::new();
-    var x_lo: Vec<i64> = Vec::new();
-    var x_hi: Vec<i64> = Vec::new();
-    var x_live: Vec<i64> = Vec::new();
+    var x_v: Vec<i64> = Vec::filled(nb, -1);
+    var x_loc: Vec<i64> = Vec::filled(nb, -1);
+    var x_lo: Vec<i64> = peir_zeros(nb);
+    var x_hi: Vec<i64> = peir_zeros(nb);
+    var x_live: Vec<i64> = peir_zeros(nb);
     var x_done: Vec<i64> = peir_zeros(nb);
-    var xb: i64 = 0;
-    while xb < nb {
-        x_v.push(-1);
-        x_loc.push(-1);
-        x_lo.push(0);
-        x_hi.push(0);
-        x_live.push(0);
-        xb = xb + 1;
-    }
     // LF8: every fact in force at the end of each block scanned so far
     // (the range set): flat (kind, id, lo, hi) entries, from x_s0 (words)
     // x_sn of them per block
@@ -4274,34 +4484,40 @@ fn peir_range_refine(f: &IrFunction, r: &mut PeirRanges, cond: i64, taken: bool,
             }
             // the variable side: a local's load, or any value; prefer a load
             var vload: bool = false;
-            match peir_inst_of(f, l) {
-                Inst::Load(p, _) => {
-                    vload = p >= 0 && p < r.plain.len() && r.plain.get(p) == 1;
-                }
-                _ => {
+            val ip_40: i64 = peir_inst_pos(f, l);
+            if ip_40 >= 0 {
+                match f.insts.get(ip_40).inst {
+                    Inst::Load(p, _) => {
+                        vload = p >= 0 && p < r.plain.len() && r.plain.get(p) == 1;
+                    }
+                    _ => {
+                    }
                 }
             }
             // OP24: `p * p OP n` keeps p * p on the variable side (its
             // bound becomes a fact on p below), not n
             if !vload && peir_square_local(f, r, l, cond) < 0 {
-                match peir_inst_of(f, rr) {
-                    Inst::Load(p2, _) => {
-                        if p2 >= 0 && p2 < r.plain.len() && r.plain.get(p2) == 1 {
-                            // flip: w OP' v
-                            v = rr;
-                            w = l;
-                            if kind == 0 {
-                                kind = 2;
-                            } else if kind == 1 {
-                                kind = 3;
-                            } else if kind == 2 {
-                                kind = 0;
-                            } else if kind == 3 {
-                                kind = 1;
+                val ip_39: i64 = peir_inst_pos(f, rr);
+                if ip_39 >= 0 {
+                    match f.insts.get(ip_39).inst {
+                        Inst::Load(p2, _) => {
+                            if p2 >= 0 && p2 < r.plain.len() && r.plain.get(p2) == 1 {
+                                // flip: w OP' v
+                                v = rr;
+                                w = l;
+                                if kind == 0 {
+                                    kind = 2;
+                                } else if kind == 1 {
+                                    kind = 3;
+                                } else if kind == 2 {
+                                    kind = 0;
+                                } else if kind == 3 {
+                                    kind = 1;
+                                }
                             }
                         }
-                    }
-                    _ => {
+                        _ => {
+                        }
                     }
                 }
             }
@@ -4345,21 +4561,24 @@ fn peir_range_refine(f: &IrFunction, r: &mut PeirRanges, cond: i64, taken: bool,
             }
             r.ref_lo = nl;
             r.ref_hi = nh;
-            match peir_inst_of(f, v) {
-                Inst::Load(p3, _) => {
-                    // BG158 (Nov 24): the fact is on the local only while it
-                    // still holds what was loaded: the load in the branching
-                    // block pb, no store to p3 after it (`x < (if reset { x
-                    // = 100; ten } else { ten })` loads x before the store
-                    // and branches after it). Otherwise the fact is on the
-                    // loaded value (below).
-                    if p3 >= 0 && p3 < r.plain.len() && r.plain.get(p3) == 1 && peir_load_holds_at_end(f, pb, v, p3) {
-                        r.ref_loc = p3;
-                        r.ref_live = true;
-                        return;
+            val ip_38: i64 = peir_inst_pos(f, v);
+            if ip_38 >= 0 {
+                match f.insts.get(ip_38).inst {
+                    Inst::Load(p3, _) => {
+                        // BG158 (Nov 24): the fact is on the local only while it
+                        // still holds what was loaded: the load in the branching
+                        // block pb, no store to p3 after it (`x < (if reset { x
+                        // = 100; ten } else { ten })` loads x before the store
+                        // and branches after it). Otherwise the fact is on the
+                        // loaded value (below).
+                        if p3 >= 0 && p3 < r.plain.len() && r.plain.get(p3) == 1 && peir_load_holds_at_end(f, pb, v, p3) {
+                            r.ref_loc = p3;
+                            r.ref_live = true;
+                            return;
+                        }
                     }
-                }
-                _ => {
+                    _ => {
+                    }
                 }
             }
             // OP24: `p * p < n` (or <=, ==) bounds the local p itself:
@@ -4385,13 +4604,16 @@ fn peir_range_refine(f: &IrFunction, r: &mut PeirRanges, cond: i64, taken: bool,
 
 /// OP24: the plain local `x` loads, or -1.
 fn peir_plain_load_slot(f: &IrFunction, r: &PeirRanges, x: i64) -> i64 {
-    match peir_inst_of(f, x) {
-        Inst::Load(p, ty) => {
-            if p >= 0 && p < r.plain.len() && r.plain.get(p) == 1 && ir_type_eq(ty, IrType::I64) {
-                return p;
+    val ip_37: i64 = peir_inst_pos(f, x);
+    if ip_37 >= 0 {
+        match f.insts.get(ip_37).inst {
+            Inst::Load(p, ty) => {
+                if p >= 0 && p < r.plain.len() && r.plain.get(p) == 1 && ir_type_eq(ty, IrType::I64) {
+                    return p;
+                }
             }
-        }
-        _ => {
+            _ => {
+            }
         }
     }
     return 0 - 1;
@@ -4412,13 +4634,16 @@ fn peir_load_holds_at_end(f: &IrFunction, pb: i64, v: i64, p: i64) -> bool {
         if id == v {
             seen = true;
         } else if seen {
-            match peir_inst_of(f, id) {
-                Inst::Store(sp, _, _) => {
-                    if sp == p {
-                        return false;
+            val ip_36: i64 = peir_inst_pos(f, id);
+            if ip_36 >= 0 {
+                match f.insts.get(ip_36).inst {
+                    Inst::Store(sp, _, _) => {
+                        if sp == p {
+                            return false;
+                        }
                     }
-                }
-                _ => {
+                    _ => {
+                    }
                 }
             }
         }
@@ -4440,18 +4665,21 @@ fn peir_square_local(f: &IrFunction, r: &PeirRanges, v: i64, cond: i64) -> i64 {
     }
     var x: i64 = 0 - 1;
     var y: i64 = 0 - 1;
-    match peir_inst_of(f, v) {
-        Inst::BinOp(op, a, b2, _) => {
-            if op == BinOp::Mul {
-                x = a;
-                y = b2;
-                px = peir_plain_load_slot(f, r, a);
-                if px >= 0 && peir_plain_load_slot(f, r, b2) != px {
-                    px = 0 - 1;
+    val ip_35: i64 = peir_inst_pos(f, v);
+    if ip_35 >= 0 {
+        match f.insts.get(ip_35).inst {
+            Inst::BinOp(op, a, b2, _) => {
+                if op == BinOp::Mul {
+                    x = a;
+                    y = b2;
+                    px = peir_plain_load_slot(f, r, a);
+                    if px >= 0 && peir_plain_load_slot(f, r, b2) != px {
+                        px = 0 - 1;
+                    }
                 }
             }
-        }
-        _ => {
+            _ => {
+            }
         }
     }
     if px < 0 {
@@ -4464,11 +4692,14 @@ fn peir_square_local(f: &IrFunction, r: &PeirRanges, v: i64, cond: i64) -> i64 {
         var n: i64 = ids.len();
         if n > 0 {
             var ends: bool = false;
-            match peir_inst_of(f, ids.get(n - 1)) {
-                Inst::Branch(c, _, _) => {
-                    ends = c == cond;
-                }
-                _ => {
+            val ip_34: i64 = peir_inst_pos(f, ids.get(n - 1));
+            if ip_34 >= 0 {
+                match f.insts.get(ip_34).inst {
+                    Inst::Branch(c, _, _) => {
+                        ends = c == cond;
+                    }
+                    _ => {
+                    }
                 }
             }
             if ends {
@@ -4492,13 +4723,16 @@ fn peir_square_local(f: &IrFunction, r: &PeirRanges, v: i64, cond: i64) -> i64 {
                         }
                     }
                     if first >= 0 {
-                        match peir_inst_of(f, id) {
-                            Inst::Store(sp, _, _) => {
-                                if sp == px {
-                                    ok = false;
+                        val ip_33: i64 = peir_inst_pos(f, id);
+                        if ip_33 >= 0 {
+                            match f.insts.get(ip_33).inst {
+                                Inst::Store(sp, _, _) => {
+                                    if sp == px {
+                                        ok = false;
+                                    }
                                 }
-                            }
-                            _ => {
+                                _ => {
+                                }
                             }
                         }
                     }
@@ -4631,16 +4865,19 @@ fn peir_dom_new(f: &IrFunction, r: &PeirRanges, cfg: &IroCfg, on: bool) -> PeirD
         var ids: Vec<i64> = f.blocks.get(b).instructions;
         var k: i64 = 0;
         while k < ids.len() {
-            match peir_inst_of(f, ids.get(k)) {
-                Inst::Store(p, _, _) => {
-                    if p >= 0 && p < nv && r.plain.get(p) == 1 {
-                        d.st_b.push(b);
-                        d.st_k.push(k);
-                        d.st_next.push(d.st_head.get(p));
-                        d.st_head.set(p, d.st_b.len() - 1);
+            val ip_32: i64 = peir_inst_pos(f, ids.get(k));
+            if ip_32 >= 0 {
+                match f.insts.get(ip_32).inst {
+                    Inst::Store(p, _, _) => {
+                        if p >= 0 && p < nv && r.plain.get(p) == 1 {
+                            d.st_b.push(b);
+                            d.st_k.push(k);
+                            d.st_next.push(d.st_head.get(p));
+                            d.st_head.set(p, d.st_b.len() - 1);
+                        }
                     }
-                }
-                _ => {
+                    _ => {
+                    }
                 }
             }
             k = k + 1;
@@ -4945,14 +5182,17 @@ fn peir_lf_end(f: &IrFunction, r: &PeirRanges, single: &Vec<i64>, x0: i64, p: i6
         var ids: Vec<i64> = f.blocks.get(x).instructions;
         var k: i64 = ids.len() - 1;
         while k >= 0 {
-            match peir_inst_of(f, ids.get(k)) {
-                Inst::Store(sp, sv, _) => {
-                    if sp == p {
-                        peir_lf_vr(r, sv, out);
-                        return;
+            val ip_31: i64 = peir_inst_pos(f, ids.get(k));
+            if ip_31 >= 0 {
+                match f.insts.get(ip_31).inst {
+                    Inst::Store(sp, sv, _) => {
+                        if sp == p {
+                            peir_lf_vr(r, sv, out);
+                            return;
+                        }
                     }
-                }
-                _ => {
+                    _ => {
+                    }
                 }
             }
             k = k - 1;
@@ -5009,20 +5249,23 @@ fn peir_lf_need(f: &IrFunction, r: &PeirRanges, single: &Vec<i64>, preds: &Vec<V
             var ids: Vec<i64> = f.blocks.get(b).instructions;
             var k: i64 = 0;
             while k < ids.len() {
-                match peir_inst_of(f, ids.get(k)) {
-                    Inst::Store(sp, sv, _) => {
-                        if sp == p {
-                            t.clear();
-                            peir_lf_vr(r, sv, &mut t);
-                            if t.get(0) < lo {
-                                lo = t.get(0);
-                            }
-                            if t.get(1) > hi {
-                                hi = t.get(1);
+                val ip_30: i64 = peir_inst_pos(f, ids.get(k));
+                if ip_30 >= 0 {
+                    match f.insts.get(ip_30).inst {
+                        Inst::Store(sp, sv, _) => {
+                            if sp == p {
+                                t.clear();
+                                peir_lf_vr(r, sv, &mut t);
+                                if t.get(0) < lo {
+                                    lo = t.get(0);
+                                }
+                                if t.get(1) > hi {
+                                    hi = t.get(1);
+                                }
                             }
                         }
-                    }
-                    _ => {
+                        _ => {
+                        }
                     }
                 }
                 k = k + 1;
@@ -5193,36 +5436,39 @@ fn peir_lf_update(f: &IrFunction, r: &PeirRanges, single: &Vec<i64>, preds: &Vec
                     var ids: Vec<i64> = f.blocks.get(bb).instructions;
                     var k: i64 = 0;
                     while k < ids.len() && picked < want && tries < 8 {
-                        match peir_inst_of(f, ids.get(k)) {
-                            Inst::Store(sp, _, _) => {
-                                if sp >= 0 && sp < r.plain.len() && r.plain.get(sp) == 1 && !peir_lf_tried(lf, h, sp) {
-                                    tries = tries + 1;
-                                    lf.tried_h.push(h);
-                                    lf.tried_p.push(sp);
-                                    if peir_lf_need(f, r, single, preds, h, &body, sp, &mut t) {
-                                        if (t.get(0) > r.loc_lo.get(sp) || t.get(1) < r.loc_hi.get(sp)) && t.get(2) <= t.get(3) {
-                                            // start from the ways in
-                                            if lf.h_loc.get(h) < 0 {
-                                                lf.h_loc.set(h, sp);
-                                                lf.h_lo.set(h, t.get(2));
-                                                lf.h_hi.set(h, t.get(3));
-                                                lf.h_grow.set(h, 0);
-                                                lf.h_nar.set(h, 0);
-                                            } else {
-                                                lf.m_h.push(h);
-                                                lf.m_p.push(sp);
-                                                lf.m_lo.push(t.get(2));
-                                                lf.m_hi.push(t.get(3));
-                                                lf.m_grow.push(0);
-                                                lf.m_nar.push(0);
+                        val ip_29: i64 = peir_inst_pos(f, ids.get(k));
+                        if ip_29 >= 0 {
+                            match f.insts.get(ip_29).inst {
+                                Inst::Store(sp, _, _) => {
+                                    if sp >= 0 && sp < r.plain.len() && r.plain.get(sp) == 1 && !peir_lf_tried(lf, h, sp) {
+                                        tries = tries + 1;
+                                        lf.tried_h.push(h);
+                                        lf.tried_p.push(sp);
+                                        if peir_lf_need(f, r, single, preds, h, &body, sp, &mut t) {
+                                            if (t.get(0) > r.loc_lo.get(sp) || t.get(1) < r.loc_hi.get(sp)) && t.get(2) <= t.get(3) {
+                                                // start from the ways in
+                                                if lf.h_loc.get(h) < 0 {
+                                                    lf.h_loc.set(h, sp);
+                                                    lf.h_lo.set(h, t.get(2));
+                                                    lf.h_hi.set(h, t.get(3));
+                                                    lf.h_grow.set(h, 0);
+                                                    lf.h_nar.set(h, 0);
+                                                } else {
+                                                    lf.m_h.push(h);
+                                                    lf.m_p.push(sp);
+                                                    lf.m_lo.push(t.get(2));
+                                                    lf.m_hi.push(t.get(3));
+                                                    lf.m_grow.push(0);
+                                                    lf.m_nar.push(0);
+                                                }
+                                                picked = picked + 1;
+                                                changed = true;
                                             }
-                                            picked = picked + 1;
-                                            changed = true;
                                         }
                                     }
                                 }
-                            }
-                            _ => {
+                                _ => {
+                                }
                             }
                         }
                         k = k + 1;
@@ -5261,35 +5507,39 @@ fn peir_off_list() -> str {
 }
 
 fn peir_range_switches() -> i64 {
-    if g_peir_rsw_global >= 0 {
-        return g_peir_rsw_global;
+    // SAFETY: code generation's worker threads read this only: the thread that
+    // starts them wrote it before (peir_analysis_prime, pe_par_threads).
+    unsafe {
+        if g_peir_rsw_global >= 0 {
+            return g_peir_rsw_global;
+        }
+        if g_peir_rsw_hold && g_peir_rsw >= 0 {
+            g_peir_rsw_global = g_peir_rsw;
+            return g_peir_rsw;
+        }
+        val list: str = peir_off_list();
+        var m: i64 = 0;
+        if !str_contains(list, ",rangejoin,") {
+            m = m | 1;
+        }
+        if !str_contains(list, ",rangeset,") {
+            m = m | 2;
+        }
+        if !str_contains(list, ",rangedom,") {
+            m = m | 4;
+        }
+        if !str_contains(list, ",rangeloop,") {
+            m = m | 8;
+        }
+        if !str_contains(list, ",rangerows,") {
+            m = m | 16;
+        }
+        g_peir_rsw_global = m;
+        if g_peir_rsw_hold {
+            g_peir_rsw = m;
+        }
+        return m;
     }
-    if g_peir_rsw_hold && g_peir_rsw >= 0 {
-        g_peir_rsw_global = g_peir_rsw;
-        return g_peir_rsw;
-    }
-    val list: str = peir_off_list();
-    var m: i64 = 0;
-    if !str_contains(list, ",rangejoin,") {
-        m = m | 1;
-    }
-    if !str_contains(list, ",rangeset,") {
-        m = m | 2;
-    }
-    if !str_contains(list, ",rangedom,") {
-        m = m | 4;
-    }
-    if !str_contains(list, ",rangeloop,") {
-        m = m | 8;
-    }
-    if !str_contains(list, ",rangerows,") {
-        m = m | 16;
-    }
-    g_peir_rsw_global = m;
-    if g_peir_rsw_hold {
-        g_peir_rsw = m;
-    }
-    return m;
 }
 
 /// FC120: row `row` of a per-value list of ids (PeirRanges vzero_stores,
@@ -5329,10 +5579,10 @@ pub fn peir_range_ops(f: &IrFunction, nvals: i64, out: &mut Vec<i64>) {
     while i < nvals {
         r.lo.push(PEIR_I64_MIN);
         r.hi.push(PEIR_I64_MAX);
-        r.loc_lo.push(PEIR_I64_MIN);
-        r.loc_hi.push(PEIR_I64_MAX);
         i = i + 1;
     }
+    r.loc_lo = Vec::filled(nvals, PEIR_I64_MIN);
+    r.loc_hi = Vec::filled(nvals, PEIR_I64_MAX);
     // Locals only loads and stores of whole i64 values use
     i = 0;
     while i < f.insts.len() {
@@ -5354,15 +5604,14 @@ pub fn peir_range_ops(f: &IrFunction, nvals: i64, out: &mut Vec<i64>) {
     var ops: Vec<i64> = Vec::new();
     i = 0;
     while i < f.insts.len() {
-        var inst: Inst = f.insts.get(i).inst;
         ops.clear();
-        peir_inst_operands(inst, &mut ops);
+        peir_inst_operands(f.insts.get(i).inst, &mut ops);
         var o: i64 = 0;
         while o < ops.len() {
             var v: i64 = ops.get(o);
             if v >= 0 && v < nvals && r.plain.get(v) == 1 {
                 var ok: bool = false;
-                match inst {
+                match f.insts.get(i).inst {
                     Inst::Load(p, lty) => {
                         ok = p == v && ir_type_eq(lty, IrType::I64);
                     }
@@ -5378,7 +5627,7 @@ pub fn peir_range_ops(f: &IrFunction, nvals: i64, out: &mut Vec<i64>) {
             }
             o = o + 1;
         }
-        match inst {
+        match f.insts.get(i).inst {
             Inst::Store(p, sv, _) => {
                 st_ptr.push(p);
                 st_val.push(sv);
@@ -5462,15 +5711,9 @@ pub fn peir_range_ops(f: &IrFunction, nvals: i64, out: &mut Vec<i64>) {
         // LF10: the parameters' ranges from every call (when known)
         peir_prm_seed(f, &mut r);
         peir_range_scan(f, &mut r, &single, &jpreds, joins, &index, &scan_order, &mut dummy, false, &mut dom, &lf_none);
-        var newlo: Vec<i64> = Vec::new();
-        var newhi: Vec<i64> = Vec::new();
+        var newlo: Vec<i64> = Vec::filled(nvals, PEIR_I64_MAX);
+        var newhi: Vec<i64> = Vec::filled(nvals, PEIR_I64_MIN);
         var has: Vec<i64> = peir_zeros(nvals);
-        i = 0;
-        while i < nvals {
-            newlo.push(PEIR_I64_MAX);
-            newhi.push(PEIR_I64_MIN);
-            i = i + 1;
-        }
         var keep_lo: Vec<i64> = peir_zeros(nvals);
         var keep_hi: Vec<i64> = peir_zeros(nvals);
         var s: i64 = 0;
@@ -5482,34 +5725,40 @@ pub fn peir_range_ops(f: &IrFunction, nvals: i64, out: &mut Vec<i64>) {
                 var self_step: bool = false;
                 var up: bool = false;
                 var down: bool = false;
-                match peir_inst_of(f, sv) {
-                    Inst::BinOp(sop, sl, sr, _) => {
-                        var from_self: bool = false;
-                        match peir_inst_of(f, sl) {
-                            Inst::Load(lp, _) => {
-                                from_self = lp == p;
+                val ip_28: i64 = peir_inst_pos(f, sv);
+                if ip_28 >= 0 {
+                    match f.insts.get(ip_28).inst {
+                        Inst::BinOp(sop, sl, sr, _) => {
+                            var from_self: bool = false;
+                            val ip_27: i64 = peir_inst_pos(f, sl);
+                            if ip_27 >= 0 {
+                                match f.insts.get(ip_27).inst {
+                                    Inst::Load(lp, _) => {
+                                        from_self = lp == p;
+                                    }
+                                    _ => {
+                                    }
+                                }
                             }
-                            _ => {
+                            if from_self && !wraps {
+                                match sop {
+                                    BinOp::Add => {
+                                        self_step = true;
+                                        up = peir_rng_get_lo(&r, sr) >= 0;
+                                        down = peir_rng_get_hi(&r, sr) <= 0;
+                                    }
+                                    BinOp::Sub => {
+                                        self_step = true;
+                                        up = peir_rng_get_hi(&r, sr) <= 0;
+                                        down = peir_rng_get_lo(&r, sr) >= 0;
+                                    }
+                                    _ => {
+                                    }
+                                }
                             }
                         }
-                        if from_self && !wraps {
-                            match sop {
-                                BinOp::Add => {
-                                    self_step = true;
-                                    up = peir_rng_get_lo(&r, sr) >= 0;
-                                    down = peir_rng_get_hi(&r, sr) <= 0;
-                                }
-                                BinOp::Sub => {
-                                    self_step = true;
-                                    up = peir_rng_get_hi(&r, sr) <= 0;
-                                    down = peir_rng_get_lo(&r, sr) >= 0;
-                                }
-                                _ => {
-                                }
-                            }
+                        _ => {
                         }
-                    }
-                    _ => {
                     }
                 }
                 if self_step {
@@ -5550,24 +5799,32 @@ pub fn peir_range_ops(f: &IrFunction, nvals: i64, out: &mut Vec<i64>) {
             }
             s = s + 1;
         }
-        peir_filled_lengths(f, nvals, &mut r);
+        var moved: bool = peir_filled_lengths(f, nvals, &mut r);
         i = 0;
         while i < nvals {
             if r.plain.get(i) == 1 {
+                var blo: i64 = PEIR_I64_MIN;
+                var bhi: i64 = PEIR_I64_MAX;
                 if has.get(i) == 1 && keep_lo.get(i) == 0 {
-                    r.loc_lo.set(i, newlo.get(i));
-                } else {
-                    r.loc_lo.set(i, PEIR_I64_MIN);
+                    blo = newlo.get(i);
                 }
                 if has.get(i) == 1 && keep_hi.get(i) == 0 {
-                    r.loc_hi.set(i, newhi.get(i));
-                } else {
-                    r.loc_hi.set(i, PEIR_I64_MAX);
+                    bhi = newhi.get(i);
+                }
+                if r.loc_lo.get(i) != blo || r.loc_hi.get(i) != bhi {
+                    r.loc_lo.set(i, blo);
+                    r.loc_hi.set(i, bhi);
+                    moved = true;
                 }
             }
             i = i + 1;
         }
         round = round + 1;
+        // the locals' bounds and the Vecs' lengths are all a round hands to
+        // the next: when neither moved, it would find the same again
+        if !moved {
+            break;
+        }
     }
     // LF8: scan with the loop headers' assumptions until a scan finds every
     // one held (peir_lf_update); when that takes too many scans, none
@@ -5625,11 +5882,10 @@ pub fn peir_range_ops(f: &IrFunction, nvals: i64, out: &mut Vec<i64>) {
     // [0, PEIR_I64_MAX], eliminating negative-index bounds checks.
     var vl: i64 = 0;
     while vl < f.insts.len() {
-        var ve: ValueIdInst = f.insts.get(vl);
-        match ve.inst {
+        match f.insts.get(vl).inst {
             Inst::Call(cn, _, _, _) => {
                 if cn == "Vec_len" {
-                    var vid: i64 = ve.id;
+                    var vid: i64 = f.insts.get(vl).id;
                     if vid >= 0 && vid < nvals {
                         r.lo.set(vid, 0);
                         r.hi.set(vid, PEIR_I64_MAX);
@@ -5642,14 +5898,18 @@ pub fn peir_range_ops(f: &IrFunction, nvals: i64, out: &mut Vec<i64>) {
     }
     peir_range_scan(f, &mut r, &single, &jpreds, joins, &index, &scan_order, out, true, &mut dom, &lf);
     // DB8: explain_checks reads the ranges to say why a check stayed
-    if g_peir_keep_ranges {
-        g_peir_kept_lo = r.lo;
-        g_peir_kept_hi = r.hi;
+    // SAFETY: with g_peir_keep_ranges set code generation has no worker
+    // threads (pe_ir.fd pe_par_threads); else nothing is written.
+    unsafe {
+        if g_peir_keep_ranges {
+            g_peir_kept_lo = r.lo;
+            g_peir_kept_hi = r.hi;
+        }
     }
 }
 
 /// DB8: when set, peir_range_ops keeps its final value ranges here.
-var g_peir_keep_ranges: bool = false;
+pub var g_peir_keep_ranges: bool = false;
 var g_peir_kept_lo: Vec<i64> = Vec::new();
 var g_peir_kept_hi: Vec<i64> = Vec::new();
 
@@ -5728,22 +5988,28 @@ fn peir_vec_keeps_len(name: str) -> bool {
 
 /// Is `v` the result of Vec_filled_typed?
 fn peir_is_filled_call(f: &IrFunction, v: i64) -> bool {
-    match peir_inst_of(f, v) {
-        Inst::Call(name, _, _, _) => {
-            return name == "Vec_filled_typed";
-        }
-        _ => {
+    val ip_26: i64 = peir_inst_pos(f, v);
+    if ip_26 >= 0 {
+        match f.insts.get(ip_26).inst {
+            Inst::Call(name, _, _, _) => {
+                return name == "Vec_filled_typed";
+            }
+            _ => {
+            }
         }
     }
     return false;
 }
 
 fn peir_is_vec_new_call(f: &IrFunction, v: i64) -> bool {
-    match peir_inst_of(f, v) {
-        Inst::Call(name, _, _, _) => {
-            return name == "Vec_init_typed" || name == "Vec_new_typed" || name == "Vec_new";
-        }
-        _ => {
+    val ip_25: i64 = peir_inst_pos(f, v);
+    if ip_25 >= 0 {
+        match f.insts.get(ip_25).inst {
+            Inst::Call(name, _, _, _) => {
+                return name == "Vec_init_typed" || name == "Vec_new_typed" || name == "Vec_new";
+            }
+            _ => {
+            }
         }
     }
     return false;
@@ -5754,21 +6020,24 @@ fn peir_is_vec_init_call(f: &IrFunction, v: i64) -> bool {
 }
 
 fn peir_vec_init_len(f: &IrFunction, r: &PeirRanges, v: i64) -> i64 {
-    match peir_inst_of(f, v) {
-        Inst::Call(name, args, _, _) => {
-            var at: i64 = -1;
-            if name == "Vec_filled_typed" {
-                at = 1;
-            } else if name == "Vec_init_typed" {
-                at = 2;
-            } else if name == "Vec_new" || name == "Vec_new_typed" {
-                return 0;
+    val ip_24: i64 = peir_inst_pos(f, v);
+    if ip_24 >= 0 {
+        match f.insts.get(ip_24).inst {
+            Inst::Call(name, args, _, _) => {
+                var at: i64 = -1;
+                if name == "Vec_filled_typed" {
+                    at = 1;
+                } else if name == "Vec_init_typed" {
+                    at = 2;
+                } else if name == "Vec_new" || name == "Vec_new_typed" {
+                    return 0;
+                }
+                if at >= 0 && args.len() > at {
+                    return peir_rng_get_lo(r, args.get(at));
+                }
             }
-            if at >= 0 && args.len() > at {
-                return peir_rng_get_lo(r, args.get(at));
+            _ => {
             }
-        }
-        _ => {
         }
     }
     return -1;
@@ -5776,14 +6045,17 @@ fn peir_vec_init_len(f: &IrFunction, r: &PeirRanges, v: i64) -> i64 {
 
 /// Is `v` a zero constant?
 fn peir_is_zero_const(f: &IrFunction, v: i64) -> bool {
-    match peir_inst_of(f, v) {
-        Inst::ConstInt(c, _) => {
-            return c == 0;
-        }
-        Inst::ConstNull(_) => {
-            return true;
-        }
-        _ => {
+    val ip_23: i64 = peir_inst_pos(f, v);
+    if ip_23 >= 0 {
+        match f.insts.get(ip_23).inst {
+            Inst::ConstInt(c, _) => {
+                return c == 0;
+            }
+            Inst::ConstNull(_) => {
+                return true;
+            }
+            _ => {
+            }
         }
     }
     return false;
@@ -5976,14 +6248,10 @@ fn peir_filled_vecs(f: &IrFunction, nvals: i64, r: &mut PeirRanges) {
 }
 
 /// The least known length of each stable Vec initializer (-1: unknown).
-fn peir_filled_lengths(f: &IrFunction, nvals: i64, r: &mut PeirRanges) {
-    var least: Vec<i64> = Vec::new();
+fn peir_filled_lengths(f: &IrFunction, nvals: i64, r: &mut PeirRanges) -> bool {
+    var least: Vec<i64> = Vec::filled(nvals, PEIR_I64_MAX);
+    var changed: bool = false;
     var i: i64 = 0;
-    while i < nvals {
-        least.push(PEIR_I64_MAX);
-        i = i + 1;
-    }
-    i = 0;
     while i < f.insts.len() {
         match f.insts.get(i).inst {
             Inst::Store(p, sv, _) => {
@@ -6007,24 +6275,31 @@ fn peir_filled_lengths(f: &IrFunction, nvals: i64, r: &mut PeirRanges) {
     }
     i = 0;
     while i < nvals {
+        var now: i64 = -1;
         if r.vstable.get(i) == 1 && least.get(i) != PEIR_I64_MAX {
-            r.vlen.set(i, least.get(i));
-        } else {
-            r.vlen.set(i, -1);
+            now = least.get(i);
+        }
+        if r.vlen.get(i) != now {
+            r.vlen.set(i, now);
+            changed = true;
         }
         i = i + 1;
     }
+    return changed;
 }
 
 /// The stable initialized Vec local that `v` is loaded from, or -1.
 fn peir_filled_slot(f: &IrFunction, r: &PeirRanges, v: i64) -> i64 {
-    match peir_inst_of(f, v) {
-        Inst::Load(p, _) => {
-            if p >= 0 && p < r.vstable.len() && r.vstable.get(p) == 1 && r.vlen.get(p) >= 0 {
-                return p;
+    val ip_22: i64 = peir_inst_pos(f, v);
+    if ip_22 >= 0 {
+        match f.insts.get(ip_22).inst {
+            Inst::Load(p, _) => {
+                if p >= 0 && p < r.vstable.len() && r.vstable.get(p) == 1 && r.vlen.get(p) >= 0 {
+                    return p;
+                }
             }
-        }
-        _ => {
+            _ => {
+            }
         }
     }
     return -1;
@@ -6273,25 +6548,29 @@ pub fn peir_prm_facts(name: str) -> Vec<i64> {
 
 /// LF10: start `f`'s i64 parameters at the ranges every call gives them.
 fn peir_prm_seed(f: &IrFunction, r: &mut PeirRanges) {
-    if g_peir_prm_map == 0 || !HashMap_contains(g_peir_prm_map, f.name) {
-        return;
-    }
-    var base: i64 = HashMap_get(g_peir_prm_map, f.name) - 1;
-    if base < 0 || base >= g_peir_prm_np.len() || g_peir_prm_np.get(base) != f.params.len() {
-        return;
-    }
-    var k: i64 = 0;
-    while k < f.params.len() {
-        var e: i64 = base + k;
-        if e >= g_peir_prm_id.len() || g_peir_prm_fn.get(e) != base {
+    // SAFETY: code generation's worker threads read this only: the thread that
+    // starts them wrote it before (peir_analysis_prime, pe_par_threads).
+    unsafe {
+        if g_peir_prm_map == 0 || !HashMap_contains(g_peir_prm_map, f.name) {
             return;
         }
-        var p: ValueIdType = f.params.get(k);
-        if g_peir_prm_id.get(e) >= 0 && g_peir_prm_id.get(e) == p.id && p.id < r.lo.len() && ir_type_eq(p.ty, IrType::I64) {
-            r.lo.set(p.id, g_peir_prm_lo.get(e));
-            r.hi.set(p.id, g_peir_prm_hi.get(e));
+        var base: i64 = HashMap_get(g_peir_prm_map, f.name) - 1;
+        if base < 0 || base >= g_peir_prm_np.len() || g_peir_prm_np.get(base) != f.params.len() {
+            return;
         }
-        k = k + 1;
+        var k: i64 = 0;
+        while k < f.params.len() {
+            var e: i64 = base + k;
+            if e >= g_peir_prm_id.len() || g_peir_prm_fn.get(e) != base {
+                return;
+            }
+            var p: ValueIdType = f.params.get(k);
+            if g_peir_prm_id.get(e) >= 0 && g_peir_prm_id.get(e) == p.id && p.id < r.lo.len() && ir_type_eq(p.ty, IrType::I64) {
+                r.lo.set(p.id, g_peir_prm_lo.get(e));
+                r.hi.set(p.id, g_peir_prm_hi.get(e));
+            }
+            k = k + 1;
+        }
     }
 }
 
@@ -6341,28 +6620,32 @@ fn peir_ret_wanted() -> bool {
 /// LF10: narrow the i64 result `id` of a call to `name` to the range every
 /// return of that function gives (when known).
 fn peir_ret_seed(f: &IrFunction, r: &mut PeirRanges, id: i64, name: str) {
-    if g_peir_ret_map == 0 || id < 0 || id >= r.lo.len() {
-        return;
+    // SAFETY: code generation's worker threads read this only: the thread that
+    // starts them wrote it before (peir_analysis_prime, pe_par_threads).
+    unsafe {
+        if g_peir_ret_map == 0 || id < 0 || id >= r.lo.len() {
+            return;
+        }
+        if !HashMap_contains(g_peir_ret_map, name) {
+            return;
+        }
+        if !peir_rng_i64(f, id) {
+            return;
+        }
+        var e: i64 = HashMap_get(g_peir_ret_map, name) - 1;
+        if e < 0 || e >= g_peir_ret_lo.len() || e >= g_peir_ret_hi.len() {
+            return;
+        }
+        var l: i64 = g_peir_ret_lo.get(e);
+        var h: i64 = g_peir_ret_hi.get(e);
+        if r.lo.get(id) > l {
+            l = r.lo.get(id);
+        }
+        if r.hi.get(id) < h {
+            h = r.hi.get(id);
+        }
+        peir_rng_put(r, id, l, h);
     }
-    if !HashMap_contains(g_peir_ret_map, name) {
-        return;
-    }
-    if !peir_rng_i64(f, id) {
-        return;
-    }
-    var e: i64 = HashMap_get(g_peir_ret_map, name) - 1;
-    if e < 0 || e >= g_peir_ret_lo.len() || e >= g_peir_ret_hi.len() {
-        return;
-    }
-    var l: i64 = g_peir_ret_lo.get(e);
-    var h: i64 = g_peir_ret_hi.get(e);
-    if r.lo.get(id) > l {
-        l = r.lo.get(id);
-    }
-    if r.hi.get(id) < h {
-        h = r.hi.get(id);
-    }
-    peir_rng_put(r, id, l, h);
 }
 
 /// LF10: the range of what `g` returns, from the value ranges `klo`/`khi`
@@ -6377,29 +6660,32 @@ fn peir_ret_join(g: &IrFunction, klo: &Vec<i64>, khi: &Vec<i64>, out: &mut Vec<i
         var ids: Vec<i64> = g.blocks.get(b).instructions;
         var k: i64 = 0;
         while k < ids.len() {
-            match peir_inst_of(g, ids.get(k)) {
-                Inst::Return(rv) => {
-                    var l: i64 = PEIR_I64_MIN;
-                    var h: i64 = PEIR_I64_MAX;
-                    match rv {
-                        OptValueId::Some(v) => {
-                            if v >= 0 && v < klo.len() && v < khi.len() {
-                                l = klo.get(v);
-                                h = khi.get(v);
+            val ip_21: i64 = peir_inst_pos(g, ids.get(k));
+            if ip_21 >= 0 {
+                match g.insts.get(ip_21).inst {
+                    Inst::Return(rv) => {
+                        var l: i64 = PEIR_I64_MIN;
+                        var h: i64 = PEIR_I64_MAX;
+                        match rv {
+                            OptValueId::Some(v) => {
+                                if v >= 0 && v < klo.len() && v < khi.len() {
+                                    l = klo.get(v);
+                                    h = khi.get(v);
+                                }
+                            }
+                            OptValueId::None => {
                             }
                         }
-                        OptValueId::None => {
+                        seen = true;
+                        if l < lo {
+                            lo = l;
+                        }
+                        if h > hi {
+                            hi = h;
                         }
                     }
-                    seen = true;
-                    if l < lo {
-                        lo = l;
+                    _ => {
                     }
-                    if h > hi {
-                        hi = h;
-                    }
-                }
-                _ => {
                 }
             }
             k = k + 1;
@@ -7026,48 +7312,57 @@ fn explain_alloc_kind(inst: Inst) -> str {
 /// What a p_region_word call of the lowering means for allocations
 /// (proposal 0005, FID_REGION_ARENA=1), or "" for anything else.
 fn explain_region_note(f: &IrFunction, id: i64) -> str {
-    match peir_inst_of(f, id) {
-        Inst::Call(n, args, _, _) => {
-            if n != "p_region_word" || args.len() != 2 {
+    val ip_20: i64 = peir_inst_pos(f, id);
+    if ip_20 >= 0 {
+        match f.insts.get(ip_20).inst {
+            Inst::Call(n, args, _, _) => {
+                if n != "p_region_word" || args.len() != 2 {
+                    return "";
+                }
+                var op: i64 = 0 - 1;
+                var x: i64 = 0;
+                val ip_19: i64 = peir_inst_pos(f, args.get(0));
+                if ip_19 >= 0 {
+                    match f.insts.get(ip_19).inst {
+                        Inst::ConstInt(c, _) => {
+                            op = c;
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                val ip_18: i64 = peir_inst_pos(f, args.get(1));
+                if ip_18 >= 0 {
+                    match f.insts.get(ip_18).inst {
+                        Inst::ConstInt(c2, _) => {
+                            x = c2;
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                if op == 7 {
+                    return "region begins: what it allocates comes from its arena, released at once at its end";
+                }
+                if op == 8 {
+                    return "region ends: its arena is released at once";
+                }
+                if op == 3 && x < 0 {
+                    return "the next call may keep values where no region's end reaches (a global, a channel, a task, C code): it runs with no region current, and its region drops its values one by one";
+                }
+                if op == 3 {
+                    return "this statement keeps or changes something declared outside the region: what it keeps is copied out of the region, and the region drops its values one by one at its end";
+                }
+                if op == 6 {
+                    return "a return, `?` or break leaves the regions: the value it hands out is copied out of them";
+                }
+                if op == 11 {
+                    return "a `?` whose Result type is unknown here: its regions' memory is kept (never freed) so the error stays valid";
+                }
                 return "";
             }
-            var op: i64 = 0 - 1;
-            var x: i64 = 0;
-            match peir_inst_of(f, args.get(0)) {
-                Inst::ConstInt(c, _) => {
-                    op = c;
-                }
-                _ => {
-                }
+            _ => {
             }
-            match peir_inst_of(f, args.get(1)) {
-                Inst::ConstInt(c2, _) => {
-                    x = c2;
-                }
-                _ => {
-                }
-            }
-            if op == 7 {
-                return "region begins: what it allocates comes from its arena, released at once at its end";
-            }
-            if op == 8 {
-                return "region ends: its arena is released at once";
-            }
-            if op == 3 && x < 0 {
-                return "the next call may keep values where no region's end reaches (a global, a channel, a task, C code): it runs with no region current, and its region drops its values one by one";
-            }
-            if op == 3 {
-                return "this statement keeps or changes something declared outside the region: what it keeps is copied out of the region, and the region drops its values one by one at its end";
-            }
-            if op == 6 {
-                return "a return, `?` or break leaves the regions: the value it hands out is copied out of them";
-            }
-            if op == 11 {
-                return "a `?` whose Result type is unknown here: its regions' memory is kept (never freed) so the error stays valid";
-            }
-            return "";
-        }
-        _ => {
         }
     }
     return "";
@@ -7359,7 +7654,11 @@ fn explain_strip(f: &IrFunction, v: i64) -> i64 {
     var x: i64 = v;
     var k: i64 = 0;
     while k < 8 {
-        match peir_inst_of(f, x) {
+        val ip_17: i64 = peir_inst_pos(f, x);
+        if ip_17 < 0 {
+            return x;
+        }
+        match f.insts.get(ip_17).inst {
             Inst::BitCast(s, _, _) => {
                 x = s;
             }
@@ -7425,7 +7724,11 @@ fn explain_place(f: &IrFunction, p0: i64) -> str {
     if explain_is_param(f, p) {
         return "the place a reference parameter points to";
     }
-    match peir_inst_of(f, p) {
+    val ip_16: i64 = peir_inst_pos(f, p);
+    if ip_16 < 0 {
+        return "memory";
+    }
+    match f.insts.get(ip_16).inst {
         Inst::GetFieldPtr(_, _, _) => {
             return "a struct field";
         }
@@ -7458,7 +7761,11 @@ fn explain_clone_source(f: &IrFunction, v0: i64) -> str {
     if str_len(own) > 0 {
         return "`" + own + "` still owns the value";
     }
-    match peir_inst_of(f, v) {
+    val ip_15: i64 = peir_inst_pos(f, v);
+    if ip_15 < 0 {
+        return "the value still has another owner";
+    }
+    match f.insts.get(ip_15).inst {
         Inst::Load(p, _) => {
             var pl: str = explain_place(f, p);
             if str_len(explain_local_name(f, explain_strip(f, p))) > 0 {
@@ -7488,13 +7795,16 @@ fn explain_stored_into(f: &IrFunction, b: i64, k: i64, slot: i64) -> i64 {
     var ids: Vec<i64> = f.blocks.get(b).instructions;
     var j: i64 = k - 1;
     while j >= 0 {
-        match peir_inst_of(f, ids.get(j)) {
-            Inst::Store(p, sv, _) => {
-                if explain_strip(f, p) == slot {
-                    return sv;
+        val ip_14: i64 = peir_inst_pos(f, ids.get(j));
+        if ip_14 >= 0 {
+            match f.insts.get(ip_14).inst {
+                Inst::Store(p, sv, _) => {
+                    if explain_strip(f, p) == slot {
+                        return sv;
+                    }
                 }
-            }
-            _ => {
+                _ => {
+                }
             }
         }
         j = j - 1;
@@ -7650,20 +7960,23 @@ pub fn explain_at_line(f: &IrFunction, id: i64) -> str {
 }
 
 fn explain_is_const(f: &IrFunction, v: i64) -> bool {
-    match peir_inst_of(f, v) {
-        Inst::ConstInt(_, _) => {
-            return true;
-        }
-        Inst::ConstBool(_) => {
-            return true;
-        }
-        Inst::ConstFloat(_, _) => {
-            return true;
-        }
-        Inst::ConstNull(_) => {
-            return true;
-        }
-        _ => {
+    val ip_13: i64 = peir_inst_pos(f, v);
+    if ip_13 >= 0 {
+        match f.insts.get(ip_13).inst {
+            Inst::ConstInt(_, _) => {
+                return true;
+            }
+            Inst::ConstBool(_) => {
+                return true;
+            }
+            Inst::ConstFloat(_, _) => {
+                return true;
+            }
+            Inst::ConstNull(_) => {
+                return true;
+            }
+            _ => {
+            }
         }
     }
     return false;
@@ -7738,7 +8051,11 @@ fn explain_branch_leaf(f: &IrFunction, v: i64, depth: i64) -> str {
     var inst: Inst = peir_inst_of(f, v);
     match inst {
         Inst::Load(p, _) => {
-            match peir_inst_of(f, p) {
+            val ip_12: i64 = peir_inst_pos(f, p);
+            if ip_12 < 0 {
+                return "alias constraint: it reads memory through v" + int_to_str(p) + ", which a store or a call may change";
+            }
+            match f.insts.get(ip_12).inst {
                 Inst::GlobalAddr(g, _) => {
                     return "alias constraint: it reads global " + g + ", which any call or task may write";
                 }
@@ -7850,13 +8167,17 @@ var g_iro_cfg_gen: i64 = 0;  // the `gen` of the cached CFG (0: none yet)
 /// and loop tree here, the use lists in iropt.fd)? false with
 /// FID_IROPT_OFF=cfgcache, which turns every one of these caches off.
 pub fn iro_cache_on() -> bool {
-    if g_iro_cfg_mode == 0 {
-        g_iro_cfg_mode = 1;
-        if iro_named_off(p_getenv("FID_IROPT_OFF"), "cfgcache") {
-            g_iro_cfg_mode = 2;
+    // SAFETY: code generation's worker threads read this only: the thread that
+    // starts them wrote it before (peir_analysis_prime, pe_par_threads).
+    unsafe {
+        if g_iro_cfg_mode == 0 {
+            g_iro_cfg_mode = 1;
+            if iro_named_off(p_getenv("FID_IROPT_OFF"), "cfgcache") {
+                g_iro_cfg_mode = 2;
+            }
         }
+        return g_iro_cfg_mode == 1;
     }
-    return g_iro_cfg_mode == 1;
 }
 
 /// How many CFGs `iro_cfg` built, and how many it handed back unchanged.
@@ -7925,35 +8246,52 @@ fn iro_cfg_same_key(a: Vec<i64>, b: Vec<i64>) -> bool {
     return true;
 }
 
+/// Set while several threads generate code (pe_ir.fd PeirGen_gen_par): the
+/// analyses below then keep nothing in module variables.
+pub var g_iro_par: bool = false;
+
+/// Work out what the analyses read from the environment once and keep.
+pub fn peir_analysis_prime() -> i64 {
+    var _c: bool = iro_cache_on();
+    return peir_range_switches();
+}
+
 pub fn iro_cfg(f: &IrFunction) -> IroCfg {
-    if !iro_cache_on() {
+    // SAFETY: with g_iro_par set (several threads) nothing is kept: this
+    // returns before it reads or writes the caches.
+    unsafe {
+        if g_iro_par {
+            return iro_cfg_build(f);
+        }
+        if !iro_cache_on() {
+            g_iro_cfg_builds = g_iro_cfg_builds + 1;
+            return iro_cfg_build(f);
+        }
+        var key: Vec<i64> = iro_cfg_key(f);
+        if g_iro_cfg_n >= 0 && iro_cfg_same_key(key, g_iro_cfg_key) {
+            g_iro_cfg_reused = g_iro_cfg_reused + 1;
+            return IroCfg {
+                n: g_iro_cfg_n, index: g_iro_cfg_index, succs: g_iro_cfg_succs, preds: g_iro_cfg_preds, rpo: g_iro_cfg_rpo, rpo_num: g_iro_cfg_rpo_num, idom: g_iro_cfg_idom, tin: g_iro_cfg_tin, tout: g_iro_cfg_tout, gen: g_iro_cfg_gen
+            };
+        }
+        var cfg: IroCfg = iro_cfg_build(f);
         g_iro_cfg_builds = g_iro_cfg_builds + 1;
-        return iro_cfg_build(f);
+        // a new CFG: what was cached with the old one (its loop tree) no
+        // longer matches (iro_loops compares `gen`)
+        g_iro_cfg_gen = g_iro_cfg_gen + 1;
+        cfg.gen = g_iro_cfg_gen;
+        g_iro_cfg_key = key;
+        g_iro_cfg_n = cfg.n;
+        g_iro_cfg_index = cfg.index;
+        g_iro_cfg_succs = cfg.succs;
+        g_iro_cfg_preds = cfg.preds;
+        g_iro_cfg_rpo = cfg.rpo;
+        g_iro_cfg_rpo_num = cfg.rpo_num;
+        g_iro_cfg_idom = cfg.idom;
+        g_iro_cfg_tin = cfg.tin;
+        g_iro_cfg_tout = cfg.tout;
+        return cfg;
     }
-    var key: Vec<i64> = iro_cfg_key(f);
-    if g_iro_cfg_n >= 0 && iro_cfg_same_key(key, g_iro_cfg_key) {
-        g_iro_cfg_reused = g_iro_cfg_reused + 1;
-        return IroCfg {
-            n: g_iro_cfg_n, index: g_iro_cfg_index, succs: g_iro_cfg_succs, preds: g_iro_cfg_preds, rpo: g_iro_cfg_rpo, rpo_num: g_iro_cfg_rpo_num, idom: g_iro_cfg_idom, tin: g_iro_cfg_tin, tout: g_iro_cfg_tout, gen: g_iro_cfg_gen
-        };
-    }
-    var cfg: IroCfg = iro_cfg_build(f);
-    g_iro_cfg_builds = g_iro_cfg_builds + 1;
-    // a new CFG: what was cached with the old one (its loop tree) no
-    // longer matches (iro_loops compares `gen`)
-    g_iro_cfg_gen = g_iro_cfg_gen + 1;
-    cfg.gen = g_iro_cfg_gen;
-    g_iro_cfg_key = key;
-    g_iro_cfg_n = cfg.n;
-    g_iro_cfg_index = cfg.index;
-    g_iro_cfg_succs = cfg.succs;
-    g_iro_cfg_preds = cfg.preds;
-    g_iro_cfg_rpo = cfg.rpo;
-    g_iro_cfg_rpo_num = cfg.rpo_num;
-    g_iro_cfg_idom = cfg.idom;
-    g_iro_cfg_tin = cfg.tin;
-    g_iro_cfg_tout = cfg.tout;
-    return cfg;
 }
 
 /// The CFG of `f`, built (what `iro_cfg` returns when nothing is cached).
@@ -7990,25 +8328,28 @@ fn iro_cfg_build(f: &IrFunction) -> IroCfg {
     while b < n {
         var ids: Vec<i64> = f.blocks.get(b).instructions;
         if ids.len() > 0 {
-            match peir_inst_of(f, ids.get(ids.len() - 1)) {
-                Inst::Jump(t) => {
-                    peir_add_edge(&mut succs, &mut preds, index, b, t);
-                }
-                Inst::Branch(_, t, e) => {
-                    peir_add_edge(&mut succs, &mut preds, index, b, t);
-                    if e != t {
-                        peir_add_edge(&mut succs, &mut preds, index, b, e);
+            val ip_11: i64 = peir_inst_pos(f, ids.get(ids.len() - 1));
+            if ip_11 >= 0 {
+                match f.insts.get(ip_11).inst {
+                    Inst::Jump(t) => {
+                        peir_add_edge(&mut succs, &mut preds, index, b, t);
                     }
-                }
-                Inst::Switch(_, _, sw_t, sw_d) => {
-                    var swb: Vec<i64> = switch_succ_blocks(sw_t, sw_d);
-                    var swi: i64 = 0;
-                    while swi < swb.len() {
-                        peir_add_edge(&mut succs, &mut preds, index, b, swb.get(swi));
-                        swi = swi + 1;
+                    Inst::Branch(_, t, e) => {
+                        peir_add_edge(&mut succs, &mut preds, index, b, t);
+                        if e != t {
+                            peir_add_edge(&mut succs, &mut preds, index, b, e);
+                        }
                     }
-                }
-                _ => {
+                    Inst::Switch(_, _, sw_t, sw_d) => {
+                        var swb: Vec<i64> = switch_succ_blocks(sw_t, sw_d);
+                        var swi: i64 = 0;
+                        while swi < swb.len() {
+                            peir_add_edge(&mut succs, &mut preds, index, b, swb.get(swi));
+                            swi = swi + 1;
+                        }
+                    }
+                    _ => {
+                    }
                 }
             }
         }
@@ -8208,12 +8549,15 @@ pub fn iro_loop_body(lt: &IroLoops, h: i64) -> Vec<i64> {
 
 /// The i64 constant `id` holds (any integer ConstInt), into `out[0]`.
 fn iro_iv_const(f: &IrFunction, id: i64, out: &mut Vec<i64>) -> bool {
-    match peir_inst_of(f, id) {
-        Inst::ConstInt(v, _) => {
-            out.set(0, v);
-            return true;
-        }
-        _ => {
+    val ip_10: i64 = peir_inst_pos(f, id);
+    if ip_10 >= 0 {
+        match f.insts.get(ip_10).inst {
+            Inst::ConstInt(v, _) => {
+                out.set(0, v);
+                return true;
+            }
+            _ => {
+            }
         }
     }
     return false;
@@ -8221,21 +8565,24 @@ fn iro_iv_const(f: &IrFunction, id: i64, out: &mut Vec<i64>) -> bool {
 
 /// Is `id` a Load of local `loc` that block index `bi` holds?
 fn iro_iv_load_in(f: &IrFunction, id: i64, loc: i64, bi: i64) -> bool {
-    match peir_inst_of(f, id) {
-        Inst::Load(p, _) => {
-            if p != loc {
-                return false;
-            }
-            var ids: Vec<i64> = f.blocks.get(bi).instructions;
-            var k: i64 = 0;
-            while k < ids.len() {
-                if ids.get(k) == id {
-                    return true;
+    val ip_9: i64 = peir_inst_pos(f, id);
+    if ip_9 >= 0 {
+        match f.insts.get(ip_9).inst {
+            Inst::Load(p, _) => {
+                if p != loc {
+                    return false;
                 }
-                k = k + 1;
+                var ids: Vec<i64> = f.blocks.get(bi).instructions;
+                var k: i64 = 0;
+                while k < ids.len() {
+                    if ids.get(k) == id {
+                        return true;
+                    }
+                    k = k + 1;
+                }
             }
-        }
-        _ => {
+            _ => {
+            }
         }
     }
     return false;
@@ -8298,22 +8645,25 @@ pub fn iro_iv_bounded(f: &IrFunction, cfg: &IroCfg, body: Vec<i64>, head: i64, p
     }
     var cond: i64 = -1;
     var stay_true: bool = false;
-    match peir_inst_of(f, hids.get(hids.len() - 1)) {
-        Inst::Branch(cv, t, e) => {
-            if t >= 0 && t < cfg.index.len() && e >= 0 && e < cfg.index.len() {
-                var ti: i64 = cfg.index.get(t);
-                var ei: i64 = cfg.index.get(e);
-                if ti >= 0 && ei >= 0 {
-                    var in_t: bool = body.get(ti) == 1;
-                    var in_e: bool = body.get(ei) == 1;
-                    if in_t != in_e {
-                        cond = cv;
-                        stay_true = in_t;
+    val ip_8: i64 = peir_inst_pos(f, hids.get(hids.len() - 1));
+    if ip_8 >= 0 {
+        match f.insts.get(ip_8).inst {
+            Inst::Branch(cv, t, e) => {
+                if t >= 0 && t < cfg.index.len() && e >= 0 && e < cfg.index.len() {
+                    var ti: i64 = cfg.index.get(t);
+                    var ei: i64 = cfg.index.get(e);
+                    if ti >= 0 && ei >= 0 {
+                        var in_t: bool = body.get(ti) == 1;
+                        var in_e: bool = body.get(ei) == 1;
+                        if in_t != in_e {
+                            cond = cv;
+                            stay_true = in_t;
+                        }
                     }
                 }
             }
-        }
-        _ => {
+            _ => {
+            }
         }
     }
     if cond < 0 {
@@ -8323,36 +8673,39 @@ pub fn iro_iv_bounded(f: &IrFunction, cfg: &IroCfg, body: Vec<i64>, head: i64, p
     var op: i64 = -1;
     var kk: Vec<i64> = Vec::new();
     kk.push(0);
-    match peir_inst_of(f, cond) {
-        Inst::BinOp(bop, a, b, _) => {
-            var o: i64 = -1;
-            if binop_eq(bop, BinOp::Lt) {
-                o = 0;
-            } else if binop_eq(bop, BinOp::LtEq) {
-                o = 1;
-            } else if binop_eq(bop, BinOp::Gt) {
-                o = 2;
-            } else if binop_eq(bop, BinOp::GtEq) {
-                o = 3;
-            }
-            if o >= 0 {
-                if iro_iv_load_in(f, a, loc, head) && iro_iv_const(f, b, &mut kk) {
-                    op = o;
-                } else if iro_iv_load_in(f, b, loc, head) && iro_iv_const(f, a, &mut kk) {
-                    // K op L is L op' K
-                    if o == 0 {
-                        op = 2;
-                    } else if o == 1 {
-                        op = 3;
-                    } else if o == 2 {
-                        op = 0;
-                    } else {
-                        op = 1;
+    val ip_7: i64 = peir_inst_pos(f, cond);
+    if ip_7 >= 0 {
+        match f.insts.get(ip_7).inst {
+            Inst::BinOp(bop, a, b, _) => {
+                var o: i64 = -1;
+                if binop_eq(bop, BinOp::Lt) {
+                    o = 0;
+                } else if binop_eq(bop, BinOp::LtEq) {
+                    o = 1;
+                } else if binop_eq(bop, BinOp::Gt) {
+                    o = 2;
+                } else if binop_eq(bop, BinOp::GtEq) {
+                    o = 3;
+                }
+                if o >= 0 {
+                    if iro_iv_load_in(f, a, loc, head) && iro_iv_const(f, b, &mut kk) {
+                        op = o;
+                    } else if iro_iv_load_in(f, b, loc, head) && iro_iv_const(f, a, &mut kk) {
+                        // K op L is L op' K
+                        if o == 0 {
+                            op = 2;
+                        } else if o == 1 {
+                            op = 3;
+                        } else if o == 2 {
+                            op = 0;
+                        } else {
+                            op = 1;
+                        }
                     }
                 }
             }
-        }
-        _ => {
+            _ => {
+            }
         }
     }
     if op < 0 {
@@ -8383,17 +8736,20 @@ pub fn iro_iv_bounded(f: &IrFunction, cfg: &IroCfg, body: Vec<i64>, head: i64, p
         var sids: Vec<i64> = f.blocks.get(scan).instructions;
         var z: i64 = sids.len() - 1;
         while z >= 0 && !found {
-            match peir_inst_of(f, sids.get(z)) {
-                Inst::Store(p, sv, _) => {
-                    if p == loc {
-                        if !iro_iv_const(f, sv, &mut kk) {
-                            return false;
+            val ip_6: i64 = peir_inst_pos(f, sids.get(z));
+            if ip_6 >= 0 {
+                match f.insts.get(ip_6).inst {
+                    Inst::Store(p, sv, _) => {
+                        if p == loc {
+                            if !iro_iv_const(f, sv, &mut kk) {
+                                return false;
+                            }
+                            c0 = kk.get(0);
+                            found = true;
                         }
-                        c0 = kk.get(0);
-                        found = true;
                     }
-                }
-                _ => {
+                    _ => {
+                    }
                 }
             }
             z = z - 1;
@@ -8453,26 +8809,33 @@ pub fn iro_loops_reused() -> i64 {
 /// costs one walk per loop), so passes without loops do not pay for it;
 /// the last one found is kept with its CFG's `gen` (OP3).
 pub fn iro_loops(cfg: &IroCfg) -> IroLoops {
-    if cfg.gen > 0 && cfg.gen == g_iro_loops_gen {
-        g_iro_loops_reused = g_iro_loops_reused + 1;
-        return IroLoops {
-            headers: g_iro_loops_headers, latches: g_iro_loops_latches, head_of: g_iro_loops_head_of, parent: g_iro_loops_parent, depth: g_iro_loops_depth, found: g_iro_loops_found, bodies: g_iro_loops_bodies, body_at: g_iro_loops_body_at
-        };
+    // SAFETY: with g_iro_par set (several threads) nothing is kept: this
+    // returns before it reads or writes the caches.
+    unsafe {
+        if g_iro_par {
+            return iro_loops_build(cfg);
+        }
+        if cfg.gen > 0 && cfg.gen == g_iro_loops_gen {
+            g_iro_loops_reused = g_iro_loops_reused + 1;
+            return IroLoops {
+                headers: g_iro_loops_headers, latches: g_iro_loops_latches, head_of: g_iro_loops_head_of, parent: g_iro_loops_parent, depth: g_iro_loops_depth, found: g_iro_loops_found, bodies: g_iro_loops_bodies, body_at: g_iro_loops_body_at
+            };
+        }
+        var lt: IroLoops = iro_loops_build(cfg);
+        g_iro_loops_builds = g_iro_loops_builds + 1;
+        if cfg.gen > 0 {
+            g_iro_loops_gen = cfg.gen;
+            g_iro_loops_headers = lt.headers;
+            g_iro_loops_latches = lt.latches;
+            g_iro_loops_head_of = lt.head_of;
+            g_iro_loops_parent = lt.parent;
+            g_iro_loops_depth = lt.depth;
+            g_iro_loops_found = lt.found;
+            g_iro_loops_bodies = lt.bodies;
+            g_iro_loops_body_at = lt.body_at;
+        }
+        return lt;
     }
-    var lt: IroLoops = iro_loops_build(cfg);
-    g_iro_loops_builds = g_iro_loops_builds + 1;
-    if cfg.gen > 0 {
-        g_iro_loops_gen = cfg.gen;
-        g_iro_loops_headers = lt.headers;
-        g_iro_loops_latches = lt.latches;
-        g_iro_loops_head_of = lt.head_of;
-        g_iro_loops_parent = lt.parent;
-        g_iro_loops_depth = lt.depth;
-        g_iro_loops_found = lt.found;
-        g_iro_loops_bodies = lt.bodies;
-        g_iro_loops_body_at = lt.body_at;
-    }
-    return lt;
 }
 
 /// The loop tree of `cfg`, found (what `iro_loops` returns uncached).
@@ -8638,14 +9001,26 @@ pub fn iro_cli_off() -> str {
 /// fresh from the env each call.
 var g_iro_off_cli: str = "";
 var g_iro_off_cli_done: bool = false;
+// passes off because the library and the program are compiled apart
+// (prelib.fd PL_PASSES_OFF), as if --no-pass named them
+var g_iro_off_lib: str = "";
+
+pub fn iro_set_lib_off(names: str) {
+    g_iro_off_lib = names;
+    g_iro_off_cli_done = false;
+}
 
 fn iro_off_cli_cached() -> str {
-    if g_iro_off_cli_done {
+    // SAFETY: code generation's worker threads read this only: the thread that
+    // starts them wrote it before (peir_analysis_prime, pe_par_threads).
+    unsafe {
+        if g_iro_off_cli_done {
+            return g_iro_off_cli;
+        }
+        g_iro_off_cli = iro_cli_off() + g_iro_off_lib;
+        g_iro_off_cli_done = true;
         return g_iro_off_cli;
     }
-    g_iro_off_cli = iro_cli_off();
-    g_iro_off_cli_done = true;
-    return g_iro_off_cli;
 }
 
 /// Is pass `name` named by the off list `env` (a comma list, may be null or
@@ -8708,7 +9083,11 @@ fn peir_ct_root(func: &IrFunction, v: i64) -> i64 {
     var cur: i64 = v;
     var steps: i64 = 0;
     while steps < 64 {
-        match peir_inst_of(func, cur) {
+        val ip_5: i64 = peir_inst_pos(func, cur);
+        if ip_5 < 0 {
+            return -1;
+        }
+        match func.insts.get(ip_5).inst {
             Inst::Alloca(_, _) => {
                 return cur;
             }
@@ -8740,11 +9119,14 @@ fn peir_ct_mem_key(func: &IrFunction, p: i64) -> str {
     if root < 0 {
         return "";
     }
-    match peir_inst_of(func, root) {
-        Inst::GlobalAddr(gname, _) => {
-            return "g:" + gname;
-        }
-        _ => {
+    val ip_4: i64 = peir_inst_pos(func, root);
+    if ip_4 >= 0 {
+        match func.insts.get(ip_4).inst {
+            Inst::GlobalAddr(gname, _) => {
+                return "g:" + gname;
+            }
+            _ => {
+            }
         }
     }
     return "a:" + int_to_str(root);
@@ -8914,80 +9296,83 @@ pub fn peir_ct_check(func: &IrFunction, name: str) -> Vec<str> {
         while ii < ids.len() {
             var id: i64 = ids.get(ii);
             var t: bool = false;
-            match peir_inst_of(func, id) {
-                Inst::BinOp(_, l, r, _) => {
-                    t = peir_ct_sec(&secret, l) || peir_ct_sec(&secret, r);
-                }
-                Inst::UnaryOp(_, x, _) => {
-                    t = peir_ct_sec(&secret, x);
-                }
-                Inst::BitCast(x, _, _) => {
-                    t = peir_ct_sec(&secret, x);
-                }
-                Inst::IntExtend(x, _, _) => {
-                    t = peir_ct_sec(&secret, x);
-                }
-                Inst::IntTrunc(x, _, _) => {
-                    t = peir_ct_sec(&secret, x);
-                }
-                Inst::IntToFloat(x, _, _) => {
-                    t = peir_ct_sec(&secret, x);
-                }
-                Inst::FloatToInt(x, _, _) => {
-                    t = peir_ct_sec(&secret, x);
-                }
-                Inst::GetFieldPtr(p, _, _) => {
-                    t = peir_ct_sec(&secret, p);
-                }
-                Inst::GetElemPtr(p, ix, _) => {
-                    t = peir_ct_sec(&secret, p) || peir_ct_sec(&secret, ix);
-                }
-                Inst::Load(p, _) => {
-                    t = peir_ct_sec(&secret, p) || peir_ct_mem_secret(func, mem, p);
-                }
-                Inst::Store(sptr, sval, _) => {
-                    if peir_ct_sec(&secret, sval) || peir_ct_mem_secret(func, mem, sval) {
-                        if peir_ct_mem_mark(func, mem, sptr) {
-                            changed = true;
+            val ip_3: i64 = peir_inst_pos(func, id);
+            if ip_3 >= 0 {
+                match func.insts.get(ip_3).inst {
+                    Inst::BinOp(_, l, r, _) => {
+                        t = peir_ct_sec(&secret, l) || peir_ct_sec(&secret, r);
+                    }
+                    Inst::UnaryOp(_, x, _) => {
+                        t = peir_ct_sec(&secret, x);
+                    }
+                    Inst::BitCast(x, _, _) => {
+                        t = peir_ct_sec(&secret, x);
+                    }
+                    Inst::IntExtend(x, _, _) => {
+                        t = peir_ct_sec(&secret, x);
+                    }
+                    Inst::IntTrunc(x, _, _) => {
+                        t = peir_ct_sec(&secret, x);
+                    }
+                    Inst::IntToFloat(x, _, _) => {
+                        t = peir_ct_sec(&secret, x);
+                    }
+                    Inst::FloatToInt(x, _, _) => {
+                        t = peir_ct_sec(&secret, x);
+                    }
+                    Inst::GetFieldPtr(p, _, _) => {
+                        t = peir_ct_sec(&secret, p);
+                    }
+                    Inst::GetElemPtr(p, ix, _) => {
+                        t = peir_ct_sec(&secret, p) || peir_ct_sec(&secret, ix);
+                    }
+                    Inst::Load(p, _) => {
+                        t = peir_ct_sec(&secret, p) || peir_ct_mem_secret(func, mem, p);
+                    }
+                    Inst::Store(sptr, sval, _) => {
+                        if peir_ct_sec(&secret, sval) || peir_ct_mem_secret(func, mem, sval) {
+                            if peir_ct_mem_mark(func, mem, sptr) {
+                                changed = true;
+                            }
                         }
                     }
-                }
-                Inst::StructCopy(cdst, csrc, _) => {
-                    if peir_ct_sec(&secret, csrc) || peir_ct_mem_secret(func, mem, csrc) {
-                        if peir_ct_mem_mark(func, mem, cdst) {
-                            changed = true;
+                    Inst::StructCopy(cdst, csrc, _) => {
+                        if peir_ct_sec(&secret, csrc) || peir_ct_mem_secret(func, mem, csrc) {
+                            if peir_ct_mem_mark(func, mem, cdst) {
+                                changed = true;
+                            }
                         }
                     }
-                }
-                Inst::Call(callee, cargs, _, _) => {
-                    var any: bool = peir_ct_args_secret(func, &secret, mem, cargs);
-                    if any {
-                        if !peir_ct_is_len(callee) {
+                    Inst::Call(callee, cargs, _, _) => {
+                        var any: bool = peir_ct_args_secret(func, &secret, mem, cargs);
+                        if any {
+                            if !peir_ct_is_len(callee) {
+                                t = true;
+                            }
+                            if peir_ct_args_mark(func, mem, cargs) {
+                                changed = true;
+                            }
+                        }
+                    }
+                    Inst::CallPtr(fptr, pargs, _, _, _) => {
+                        var pany: bool = peir_ct_sec(&secret, fptr) || peir_ct_args_secret(func, &secret, mem, pargs);
+                        if pany {
                             t = true;
-                        }
-                        if peir_ct_args_mark(func, mem, cargs) {
-                            changed = true;
-                        }
-                    }
-                }
-                Inst::CallPtr(fptr, pargs, _, _, _) => {
-                    var pany: bool = peir_ct_sec(&secret, fptr) || peir_ct_args_secret(func, &secret, mem, pargs);
-                    if pany {
-                        t = true;
-                        if peir_ct_args_mark(func, mem, pargs) {
-                            changed = true;
+                            if peir_ct_args_mark(func, mem, pargs) {
+                                changed = true;
+                            }
                         }
                     }
-                }
-                Inst::DynCall(_, _, dargs, _, _) => {
-                    if peir_ct_args_secret(func, &secret, mem, dargs) {
-                        t = true;
-                        if peir_ct_args_mark(func, mem, dargs) {
-                            changed = true;
+                    Inst::DynCall(_, _, dargs, _, _) => {
+                        if peir_ct_args_secret(func, &secret, mem, dargs) {
+                            t = true;
+                            if peir_ct_args_mark(func, mem, dargs) {
+                                changed = true;
+                            }
                         }
                     }
-                }
-                _ => {
+                    _ => {
+                    }
                 }
             }
             if t && id >= 0 && id < nvals && secret.get(id) == 0 {
@@ -9002,50 +9387,56 @@ pub fn peir_ct_check(func: &IrFunction, name: str) -> Vec<str> {
     while ci < ids.len() {
         var cid: i64 = ids.get(ci);
         var what: str = "";
-        match peir_inst_of(func, cid) {
-            Inst::Branch(cond, _, _) => {
-                if peir_ct_sec(&secret, cond) {
-                    what = "conditional branch on secret data";
-                }
-            }
-            Inst::BinOp(op, l, r, ty) => {
-                var is_div: bool = false;
-                match op {
-                    BinOp::Div => {
-                        is_div = true;
-                    }
-                    BinOp::Mod => {
-                        is_div = true;
-                    }
-                    _ => {
+        val ip_2: i64 = peir_inst_pos(func, cid);
+        if ip_2 >= 0 {
+            match func.insts.get(ip_2).inst {
+                Inst::Branch(cond, _, _) => {
+                    if peir_ct_sec(&secret, cond) {
+                        what = "conditional branch on secret data";
                     }
                 }
-                if is_div && (peir_ct_sec(&secret, l) || peir_ct_sec(&secret, r)) {
-                    if ir_type_is_float(ty) {
-                        what = "float division of secret data (variable latency)";
-                    } else {
-                        // A signed division by a constant >= 2 is a multiply
-                        var by_const: bool = false;
-                        match peir_inst_of(func, r) {
-                            Inst::ConstInt(d, _) => {
-                                by_const = d >= 2 && !peir_ct_unsigned(ty);
-                            }
-                            _ => {
-                            }
+                Inst::BinOp(op, l, r, ty) => {
+                    var is_div: bool = false;
+                    match op {
+                        BinOp::Div => {
+                            is_div = true;
                         }
-                        if !by_const {
-                            what = "integer division of secret data (variable latency)";
+                        BinOp::Mod => {
+                            is_div = true;
+                        }
+                        _ => {
                         }
                     }
+                    if is_div && (peir_ct_sec(&secret, l) || peir_ct_sec(&secret, r)) {
+                        if ir_type_is_float(ty) {
+                            what = "float division of secret data (variable latency)";
+                        } else {
+                            // A signed division by a constant >= 2 is a multiply
+                            var by_const: bool = false;
+                            val ip_1: i64 = peir_inst_pos(func, r);
+                            if ip_1 >= 0 {
+                                match func.insts.get(ip_1).inst {
+                                    Inst::ConstInt(d, _) => {
+                                        by_const = d >= 2 && !peir_ct_unsigned(ty);
+                                    }
+                                    _ => {
+                                    }
+                                }
+                            }
+                            if !by_const {
+                                what = "integer division of secret data (variable latency)";
+                            }
+                        }
+                    }
                 }
-            }
-            Inst::CallPtr(_, _, _, _, _) => {
-                what = "indirect call (closure or function value)";
-            }
-            Inst::DynCall(_, _, _, _, _) => {
-                what = "indirect call (dyn method)";
-            }
-            _ => {
+                Inst::CallPtr(_, _, _, _, _) => {
+                    what = "indirect call (closure or function value)";
+                }
+                Inst::DynCall(_, _, _, _, _) => {
+                    what = "indirect call (dyn method)";
+                }
+                _ => {
+                }
             }
         }
         if what != "" {

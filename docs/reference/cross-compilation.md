@@ -18,10 +18,11 @@ which route, and what each target's image and runtime do;
 | `x86_64-windows` / `windows-x64` | pe_ir, runtime stdlib/pe_runtime/ | a PE; `@cfg` sees Windows |
 | `x86_64-windows` with `--nat` | the machine layer over kernel32 (linux_runtime/win.fd) | a PE |
 | `aarch64-ios` / `ios-arm64`, `aarch64-ios-simulator` / `iossim-arm64`, `x86_64-ios-simulator` | the machine layer, linux_runtime/ios.fd | a Mach-O for iOS (2) or the simulator (7) |
-| `aarch64-android[<api>]` / `android-arm64`, NDK's `aarch64-linux-android<api>`, `x86_64-android` | the machine layer, linux_runtime/ | a static PIE with `.note.android.ident` |
+| `aarch64-android[<api>]` / `android-arm64`, NDK's `aarch64-linux-android<api>`, `x86_64-android` | the machine layer, linux_runtime/ | a static PIE without C imports, or a bionic-linked PIE with them; `.note.android.ident` |
 | `x86_64-freebsd` / `freebsd-x64`, `aarch64-freebsd` | the machine layer, linux_runtime/freebsd.fd | a static ELF branded for FreeBSD |
-| `x86_64-openbsd` / `openbsd-x64`, `aarch64-openbsd` | the machine layer; no OpenBSD runtime | an error naming XT53 (below) |
-| `aarch64-windows` / `windows-arm64` | none yet | an error naming XT14 (below) |
+| `x86_64-openbsd` / `openbsd-x64`, `aarch64-openbsd` | the machine layer, linux_runtime/openbsd.fd | a libc-linked dynamic ELF (current source; no OpenBSD run yet) |
+| `x86_64-netbsd` / `netbsd-x64`, `aarch64-netbsd` | the machine layer, linux_runtime/netbsd.fd | a direct-syscall ELF with NetBSD ident/PaX notes (current source; no NetBSD run yet) |
+| `aarch64-windows` / `windows-arm64` | the machine layer, linux_runtime/win.fd | experimental ARM64 PE; hosted execution is still a validation gate |
 | `thumbv7m-none`, `thumbv7m-linux` | compiler/nat_thumb.fd | an ELF32 for a Cortex-M board or ARM Linux (below) |
 | `aarch64-uefi`, `riscv64-uefi`; `--uefi` for x86-64 | machine layer; pe_ir | a UEFI application ([uefi.md](uefi.md)) |
 
@@ -84,8 +85,8 @@ App Store rules ([Apple's guidelines](https://developer.apple.com/app-store/revi
 | Public API only | partly (XT79): the iOS import table and runtime use pthread conditions instead of private `__ulock_*`; current-source semantic checks pass, with no device run |
 | Sandbox | partly (XT79): process creation is refused and app-owned paths come from the launch environment; no simulator/device validation |
 | Signing | partly (XT81): certificate-backed detached CMS, SHA-256 CodeDirectory and XML/DER entitlements pass independent OpenSSL checks; no codesign or device validation |
-| Packaging | not met (XT82): no `.app` bundle or `.ipa` |
-| Libraries | partly: `extern "C" link` is checked against the macOS SDK |
+| Packaging | partly (XT82): tools/app_bundle.fd writes checked `.app`/`.ipa` layouts; no `fid app` driver, simctl install or signed App Store submission |
+| Libraries | partly: `extern "C" link` is checked against the macOS SDK; stdlib/uikit.fd has fake-host delegate/window checks but no UIKit launch |
 
 Set `FID_MAC_SIGN_KEY` and `FID_MAC_SIGN_CERT` together to replace the ad-hoc
 CMS blob with a certificate-backed detached signature. The key is an
@@ -98,13 +99,16 @@ or device acceptance.
 
 ## Windows on ARM64
 
-`--target aarch64-windows` belongs to the machine layer, which writes x86-64
-PEs only, and pe_ir is x86-64 only; the build stops with an error naming
-XT14 (ARM64 PE headers) and XT15-XT18 (calling convention, unwind data,
-imports, runtime). `ccompile --target aarch64-windows` builds one through
-zig, and an x86-64 PE runs under Windows on ARM's emulation.
+Current compiler source routes `--target aarch64-windows` through the machine
+layer's ARM64 PE writer and linux_runtime/win.fd. It includes ARM64 import/IAT
+stubs, vectored exception entry, x18-based TLS, PDB records and callback
+adapters. Full ARM64 `.pdata`/`.xdata`, native ABI/fault/TLS/SIMD validation and
+a target-built `fid` running `run`, `check` and `emit` remain open. The
+`windows-arm64` job wires native and C suite lanes, but no newly observed green
+hosted run promotes the target. `ccompile --target aarch64-windows` remains the
+C route through zig, and an x86-64 PE can run under Windows on ARM emulation.
 
-## Android, FreeBSD, OpenBSD
+## Android, FreeBSD, OpenBSD and NetBSD
 
 These go to the machine layer (main.fd `nat_elf_target_os`), whose ELF
 writer brands the image (`g_nat_elf_os`); a Linux image is unchanged. The
@@ -117,23 +121,47 @@ PT_NOTE and SHT_NOTE.
 | `*-openbsd` | 0 | `.note.openbsd.ident`, `OpenBSD`, 0 | `PT_OPENBSD_NOBTCFI`; code R+X and data RW in separate PT_LOADs (W^X; `FID_NAT_OFF=wxsplit` gives one RWX segment and `PT_OPENBSD_WXNEEDED`) |
 | `*-android<api>` | 0 | `.note.android.ident`, `Android`, API level (34 by default; 21-99) | the Linux ones: ET_DYN, PT_GNU_STACK |
 
-- **Android** runs the Linux runtime's raw system calls. The image is a
-  static PIE (ET_DYN, no PT_INTERP) whose `_start` applies its own load bias
-  (`ng_gen_pie_reloc`); `--no-pie` is an error. `@cfg` sees `linux`.
-  tests/android/adb-test.sh builds the suite, pushes it to a booted emulator
-  or device, runs it with `adb shell` and compares with `fid run`.
+- **Android** uses the Linux runtime for a static PIE when the program has no C
+  imports. With C imports, current source emits an ET_DYN bionic image using
+  `/system/bin/linker64`, `DT_NEEDED` entries for the required libc/libm/libdl/
+  liblog libraries, `DF_1_PIE` and no text relocations; bionic's reserved TLS
+  slots are preserved. The Dec 25 independent writer fixtures passed, but no
+  Android linker or bionic function has run, so dynamic behavior is unverified.
+  `@cfg` sees `linux`. tests/android/adb-test.sh builds the suite, pushes it to
+  a booted emulator or device, runs it with `adb shell` and compares with
+  `fid run`.
 - **FreeBSD** has its own runtime (linux_runtime/freebsd.fd: FreeBSD's
   system call numbers, errors in the carry flag). `@cfg` sees `freebsd`.
   tests/nattools/xt_freebsd_vm_check.sh boots FreeBSD 15.1 under QEMU
   (x86_64, or `ARCH=aarch64`) and compares output and exit codes.
-- **OpenBSD** takes system calls only from libc, so images need the dynamic
-  libc link of XT53 and a runtime (XT55); the build stops naming XT53.
-  `FID_IMAGE_ONLY=1` writes the branded image over the Linux runtime so its
-  headers can be checked; it does not run there.
-- A program calling C functions is refused on all three (the machine layer
-  links them for glibc's loader only; bionic is XT65). RISC-V is refused.
+- **OpenBSD** current source uses linux_runtime/openbsd.fd over libc, never a
+  raw system call, and writes a dynamic ELF with `/usr/libexec/ld.so` and the
+  configurable `FID_OPENBSD_LIBC` soname (default `libc.so.104.0`). Files,
+  processes, clocks, pthread/futex, sockets and kqueue are present in source.
+  `tests/nattools/xt53_openbsd_check.sh` passed the Dec 25 writer and independent
+  ELF checks; no OpenBSD kernel or process has run them.
+- **NetBSD** current source uses direct system calls in linux_runtime/netbsd.fd,
+  including LWP threads/parking and kqueue. Its target wiring and ELF notes have
+  source checks only; a compiler containing them has not produced a NetBSD VM
+  run in this pass.
+- FreeBSD and NetBSD still refuse C imports. RISC-V is refused on these OS
+  targets. OpenBSD uses its libc boundary and Android uses bionic as described
+  above.
 
 Checked by `tests/nattools/xt_elf_notes_check.sh` on any host.
+
+The generic suite handoff also accepts all four OpenBSD/NetBSD x86-64/AArch64
+target names:
+
+```bash
+NATIVE=1 BUILD_ONLY=1 OUT=build/bsd/openbsd bash scripts/cross-test.sh x86_64-openbsd
+# Copy build/bsd/openbsd-native to the matching BSD, run its run-all.sh there,
+# copy it back, then:
+NATIVE=1 COMPARE_ONLY=1 OUT=build/bsd/openbsd bash scripts/cross-test.sh x86_64-openbsd
+```
+
+`tests/tooling/xt63-bsd-route-check.sh` checks all four handoffs with stand-in
+binaries. Its Dec 25 pass is driver evidence, not a BSD VM suite result.
 
 ## WebAssembly (`fid wasm`, WASI preview 1)
 
@@ -173,9 +201,42 @@ stay). Memory grows and never shrinks: wasi.fd reuses what munmap gives back
 `Panic: out of memory (<n> bytes requested)`, exit 1; `FID_MEM_LIMIT` works
 (exit 125).
 
+Tasks default to 128 KiB of usable stack on WASI and have no guard mapping:
+`mprotect` cannot protect linear-memory pages, so a native-style guard would
+only consume committed memory. `p_co_stack` can explicitly select another size.
+Other native targets retain their `PE_GUARD` mapping and 256 KiB default.
+
 Checks: `tests/wasm/wasi-check.sh` (one program per group, under Node and
 wasmtime when on PATH), `tests/wasm/memory-check.sh`,
 `tests/wasm/size-check.sh`, `scripts/wasm-test.sh` (the suite).
+
+### Browser, JavaScript and shared memory (current source, not yet runtime-validated)
+
+Current compiler source accepts `--target wasm32-browser` and writes a sibling
+`.wasm.mjs` loader without a bundler. The loader provides console output, DOM
+text updates, UTF-8 memory helpers and calls in either direction; `extern "js"`
+imports and numeric `@export` adapters are handled in compiler/wasm.fd.
+`wasm32-wasi-threads` and `wasm32-browser-threads` emit shared memory with a
+maximum and atomic load/store/add/compare-exchange instructions.
+`stdlib/wasm_worker_host.mjs` is only a minimal numeric-entry worker host, not
+the full Fides scheduler or a WASI filesystem.
+
+The Dec 25 `tests/nattools/xt33_wasm_check.sh` run passed the source adapter
+unit, the loader fixture (Number, BigInt, JavaScript import, UTF-8 and memory)
+and an independent eight-Node-Worker atomic-add fixture. No compiler containing
+this source emitted a Fides browser image in that run, no browser exercised the
+DOM path, and `spawn`/concurrent waits remain unintegrated. These targets are
+therefore experimental rather than tier 1.
+
+### WASI preview 2 / components (scaffolding only)
+
+`compiler/wasm_component.fd` contains component binary primitives and
+`stdlib/wasi_preview2_worlds.wit` names filesystem, socket and HTTP interfaces.
+The independent Dec 25 parser accepted the generated test components. However,
+`wasm32-wasip2` is still rejected: core instantiation, Canonical ABI adapters,
+component exports, stdlib/net.fd/http.fd bindings and execution on a WASI 0.2
+runtime are not implemented. A preview-1 core module is not relabelled as a
+preview-2 component.
 
 ## Cortex-M (ARMv7-M, `thumbv7m-*`)
 
@@ -232,8 +293,9 @@ main.fd: `x86_64-linux-musl`, `x86_64-windows-gnu`, `aarch64-macos`,
 `wasm32-wasi`, `x86_64-freebsd`, ...). `fid` bundles no C toolchain.
 Without zig it looks for `<t>-gcc` or `<t>-clang` on PATH, else warns and
 falls back to the host's compiler, which builds for the host; use
-`fid build --target <t>` then. Only the C route reaches `aarch64-windows`;
-zig has no libc for OpenBSD or Android, so `ccompile` stops there.
+`fid build --target <t>` then. The machine layer also has an experimental
+native `aarch64-windows` route; zig remains the C route. Zig has no libc for
+OpenBSD or Android, so `ccompile` stops there.
 `ccompile` with no `--target` uses the host's C compiler (CC, else gcc,
 clang, zig cc).
 

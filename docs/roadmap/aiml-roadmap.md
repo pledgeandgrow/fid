@@ -274,7 +274,7 @@ PyTorch, and the GEMM is within 2 times OpenBLAS.
       Open: the bar on zig cc and on emit; KC, MC and NC tuned on an idle
       machine.
 
-- [ ] AI17. AVX-512 (M).
+- [~] AI17. AVX-512 (M).
       Under `--cpu x86-64-v4`: loads and stores of 512 bits, masked tails
       instead of scalar remainder loops; one binary that runs on old and
       new CPUs by choosing at run time.
@@ -283,6 +283,16 @@ PyTorch, and the GEMM is within 2 times OpenBLAS.
       Done when: the gain is on the scoreboard on a CPU with AVX-512
       (Intel's SDE emulator if none is at hand), and the bits are those of
       AI12.
+      Dec 25, partial: `release/fid.exe` passes
+      `tests/nattools/avx512_dispatch_unit.fd` (13 feature-predicate cases)
+      and `avx512_enc_unit.fd` (nine architectural EVEX byte sequences,
+      including compressed and disp32 memory operands). These tests execute
+      no AVX-512 instruction. `simd_avx512.fd` does not execute CPUID/XGETBV,
+      `ng_x64_avx512()` has no call site, vector planning is still capped at
+      32 bytes, 512-bit load/store/arithmetic paths and masked tails are not
+      wired, and tails remain scalar. No AVX-512 execution or performance
+      result was obtained on this machine's Ryzen 7 250; runtime dispatch,
+      AI12 bit equality and the scoreboard gate remain open.
 
 - [~] AI18. A work pool for tensors (M).
       A parallel loop over row blocks on one pool per process; nested
@@ -1042,7 +1052,7 @@ OpenAI-compatible API.
 Proof at the end: `pip install` a wheel, import it, hand it a NumPy array,
 get the result without a copy.
 
-- [ ] AI50. Shared libraries (M).
+- [~] AI50. Shared libraries (M).
       `fid emit --dll`, `--so` and `--dylib`: the `extern "C"` functions of
       a module exported, with a C header the compiler writes; the runtime
       starts when the library loads.
@@ -1051,8 +1061,19 @@ get the result without a copy.
       Done when: a library of three functions loads from Python's
       `ctypes`, from a C program and from another Fides program on
       Windows, Linux and macOS.
+      Dec 25, partial: compiler source adds `--dll`, `--so` and `--dylib`
+      to `emit`/`build`/`ccompile`, with target-format validation, routed
+      through the existing C shared-library generator. The installed
+      `release/fid.exe` predates those aliases, so no alias invocation is
+      claimed. Its existing `ccompile --lib` route was tested on Windows
+      x64 by `tests/tooling/shared-library-check.py`: Python `ctypes`
+      (`add`, `greet`/`fides_str_free`, `fides_call`), the C host's complete
+      expected output, and a separate Fides program's linked C-ABI call all
+      pass. The test uses `cc_clang_windows.py` to adapt the old release's
+      obsolete Windows link flags. Linux, macOS, and the new CLI routes in a
+      rebuilt compiler remain open.
 
-- [ ] AI51. A CPython extension (L).
+- [~] AI51. A CPython extension (L).
       `fid build --pyext module.fd`: a module against the stable ABI
       (abi3) with a method table; arguments of i64, f64, str, bool and
       arrays (AI52); a Python exception where Fides returns an error or
@@ -1065,6 +1086,20 @@ get the result without a copy.
       Done when: `pip install` of a wheel and `import` call a Fides
       function on the five platforms, and a guide page takes a newcomer
       through it.
+      Dec 25, partial: `tools/fides_pyext.py` builds CPython limited-API
+      3.8 extensions and canonical `cp38-abi3-*` wheels through
+      `fides_call`; compiler source adds `fid build module.fd --pyext`.
+      Signed and unsigned 64/32-bit integers, f64/f32, bool, str and void
+      are supported. The GIL is released around every Fides call, a panic
+      becomes `RuntimeError`, returned strings are freed with
+      `fides_str_free`, and arrays are explicitly refused for AI52 rather
+      than copied. Five dependency-free unit tests pass. On Windows x64,
+      `pyext-wheel-check.py` built
+      `pyext_math-0.0.0-cp38-abi3-win_amd64.whl`, installed it with real
+      `pip install --target --no-index --no-deps`, imported it, and passed
+      scalar, string, bool, float and panic checks. The other four platform
+      legs, CI wheel builds, arrays, and the source-only compiler CLI route
+      remain open.
 
 - [~] AI52. NumPy arrays without a copy (M).
       The buffer protocol on a Fides tensor (`__array_interface__`) and
@@ -1624,85 +1659,6 @@ trained in Fides, and a run that resumes bit for bit.
       `impl Module` is generated (the test writes it); a design is in the nn
       agent's report (parent session, Nov 28).
 
-- [x] AI84. Classical machine learning (L).
-      `stdlib/learn.fd`: linear and logistic regression, k-means,
-      k-nearest neighbours, PCA, a decision tree, a random forest, naive
-      Bayes, a Gaussian mixture; and the metrics: accuracy, precision,
-      recall, F1, ROC-AUC, a confusion matrix, R² and RMSE.
-      Done when: each equals scikit-learn on fixed datasets (bit for bit
-      where the algorithm is deterministic, within a stated tolerance
-      otherwise), with a cross-validation harness.
-      Partly done Nov 29: stdlib/learn.fd — linear and ridge regression
-      (the normal equations in one LU), logistic regression (full-batch
-      gradient descent), k-means (Lloyd, first-k-rows seeding),
-      k-nearest neighbours, and the metrics accuracy/precision/recall/F1/
-      confusion matrix/R²/RMSE. tests/ml/oracle/gen_learn.py (scikit-learn)
-      and tests/ml/test_learn.fd: 71 cases pass with ev6-fid4 on emit —
-      linear/ridge coefficients, intercepts and predictions equal to
-      sklearn's within 1e-9, k-means centroids and labels equal from the
-      same seeding, knn predictions equal, the metrics bit-near; the
-      logistic loss converges to within 1e-3 of sklearn's (gradient
-      descent decays ~1/t on separable data, lbfgs is second-order — the
-      exact check is the training accuracy). Later Nov 29: ROC-AUC (the
-      Mann-Whitney rank statistic, average ties as scipy) and Gaussian
-      naive Bayes matched to sklearn's GaussianNB (the var_smoothing
-      floor included); and the cross-validation harness: kfold_size/
-      kfold_start (sklearn's contiguous KFold geometry — bare cv=k in
-      cross_val_score is StratifiedKFold for a classifier, the oracle
-      passes KFold explicitly) and knn_cross_val, matching sklearn's
-      per-fold scores exactly on overlapping data (0.5, 1.0, 0.5, 0.25:
-      errors in three of four folds, so the check is not vacuous) —
-      108 cases pass on emit and ccompile. Later Nov 29: PCA verified —
-      centering, the UNBIASED 1/(n-1) covariance (sklearn's
-      explained_variance_ is unbiased, not 1/n), a Jacobi
-      eigendecomposition (the rotation angle pairs (app-aqq)/2apq in
-      this rotation convention), and the signs as sklearn's svd_flip
-      actually computes them: from the largest-magnitude entry of U —
-      the centered data projected on the component — not of the
-      component row. 117 cases pass on emit and ccompile, bit for bit.
-      Correction, later Nov 29: the svd_flip note above is wrong — sklearn's
-      PCA calls it with u_based_decision=FALSE (measured: the U rule
-      predicts the wrong sign where the two disagree); the sign is the
-      largest-magnitude entry of the component. And the decision tree:
-      CART with gini as sklearn's splitter does it — the inputs as f32
-      (values distinct in f64 merge in f32, changing the candidates),
-      midpoints of adjacent distinct values, the first strictly-best
-      split, majority leaves, sklearn's node layout and leaf sentinels.
-      Every node's feature, threshold, children and class equal to
-      sklearn's on the fixed data — the oracle data is seed 3, seed 42
-      had an exact decrease tie (implementation-defined even for
-      sklearn). 165 cases pass on emit and ccompile, bit for bit.
-      Open: random forest, Gaussian mixture.
-      Dec 4 (written; the new cases run in a scratch program): stdlib/learn.fd gets the two missing algorithms. The random forest (`rf_fit_with` with given bootstrap rows and feature orders, `rf_fit(seed)` with the stdlib's RngState; `tree_fit_weighted` copies sklearn's weighted best-split search, `tree_fit` unchanged) equals sklearn's RandomForestClassifier(max_features=None, max_depth=3, 5 trees): trees bit for bit, predict_proba within 1e-12, predict exact. The full-covariance Gaussian mixture (`gmm_fit_from`, `gmm_fit`, EM with sklearn's stopping rule) equals GaussianMixture started from the same KMeans centres: weights, means and covariances within 1e-6, iteration count, lower bound and labels exact. tests/ml/oracle/gen_learn.py has "forest" and "gmm" cases (regenerated with scikit-learn 1.9.1; the 13 earlier cases unchanged) and tests/ml/test_learn.fd checks them; both files pass `fid check`. The new cases pass with their data inlined (8.6 s on `fid run`); the whole test_learn.fd did not finish within 300 s on the interpreter (it was checked on emit and ccompile before). Still needed: run test_learn.fd on emit and ccompile; a forest with max_features < d is not compared (sklearn's tree RNG is not reproduced), and `gmm_fit` with learn.fd's own k-means has no oracle case; then [x].
-      Dec 18 (build/goal-triage-1218/fid-patch/fid-29.exe, a
-      one-stage build of Dec 18): tests/ml/test_learn.fd prints
-      `PASS learn 605 of 605 cases` and exits 0 on ccompile, emit
-      and --nat; under `fid run` it does not end in 300 s (the
-      interpreter, as on Dec 4). Left: a forest with max_features
-      below d and an oracle case for `gmm_fit` with learn.fd's own
-      k-means.
-      Dec 24 (release/fid.exe 0.8.9+dev, exe:ebfa51cd19229d9b):
-      both remaining oracle slices are covered. "forest_sqrt" gives
-      rf_fit_with sklearn's five bootstrap draws and its selected
-      feature first in each of 22 split-search orders, with
-      max_features = sqrt(3) = 1: every node field, threshold and
-      class, all predictions, and probabilities within 1e-12.
-      "gmm_own_kmeans" round-robins separated Gaussian blocks so the
-      first three rows seed different clusters; kmeans centroids and
-      40 labels are exact, gmm_fit's weights, means, covariances,
-      lower bound and score are within 1e-6, labels are exact, and
-      convergence is checked at tol 1e-8. Its exact iteration count
-      is rounding-sensitive (sklearn 4, fid 2), so the original
-      "gmm" case retains the exact n_iter assertion. Regenerated
-      with scikit-learn 1.9.0 and numpy 2.4.4: all 14 previous oracle
-      cases are unchanged, 16 total. `fid check` passes and emit
-      prints `PASS learn 1052 of 1052 cases`. The new ccompile
-      attempt is environmentally blocked before C compilation:
-      zig/cross-compiler absent, and the gcc fallback tries to run
-      SOURCE_DATE_EPOCH as a cmd command; no C-backend success is
-      claimed for the added cases. Both algorithmic open clauses
-      from Dec 18 are now covered.
-
 - [~] AI85. The data pipeline (L).
       A `Dataset` trait with map, filter, shuffle, batch, decoding in
       parallel (AI18) and prefetch; readers for MNIST (IDX), CIFAR-10, tar
@@ -1781,7 +1737,7 @@ kernels written in Fides.
       ptxas/JIT execution or spirv-val run is claimed. thread_id lowering is
       unchanged, so the overall goal stays partial.
 
-- [ ] AI88. Running a kernel: Vulkan (L).
+- [~] AI88. Running a kernel: Vulkan (L).
       `kern.launch([n], args)`: an instance, a device with a compute queue,
       the shader module from the SPIR-V of AI87, a pipeline, buffers, a
       descriptor set, the dispatch, the read back; on the FFI bindings of
@@ -1789,16 +1745,34 @@ kernels written in Fides.
       Done when: a vector addition, a reduction and a GEMM give the results
       of the CPU on the driver of this machine, and in CI on a software
       Vulkan (lavapipe on Linux).
+      Dec 25: the new `gpu_codegen.fd` source generator does not emit SPIR-V
+      or launch Vulkan, and no vector add, reduction or GEMM ran on a driver.
+      Device visibility from `vulkaninfo --summary` is not execution proof;
+      `nvidia-smi` failed to initialize NVML. This goal remains open.
+      Dec 26, host-ABI slice only: `stdlib/vulkan.fd` now builds shader-module,
+      descriptor, compute-pipeline, command-buffer, fence, submission and
+      shader-write-to-host-read barrier images with explicit x64 layouts.
+      `tests/ml/test_gpu_runtime.fd` passes 77 combined Vulkan/CUDA/region
+      host-side checks on `run` and Windows `emit`; the existing Vulkan
+      regression also passes on both lanes. These checks call no Vulkan
+      function. Instance/device selection, pipeline creation, dispatch,
+      read-back, CPU comparisons, lavapipe CI and `spirv-val` remain unrun.
 
-- [ ] AI89. Running a kernel: Metal (L).
+- [~] AI89. Running a kernel: Metal (L).
       MSL for the `@kernel` functions, compiled from source at run time;
       buffers and a dispatch through the Objective-C messages of
       `stdlib/metal.fd` (which has the pipeline, the encoder and the
       dispatch).
       Done when: the three kernels of AI88 give the results of the CPU on a
       macOS runner (`macos-native.yml`).
+      Dec 25, source-generation slice only: `stdlib/gpu_codegen.fd` emits
+      deterministic MSL for explicit f32 vector addition, ordered reduction
+      and row-major GEMM specifications. Six NumPy-oracle cases pass on the
+      Fides CPU twins and six dumped `.metal` files pass static structural
+      checks. This is not arbitrary `@kernel` IR lowering; no Metal shader
+      compiler, macOS runner, buffer, pipeline or dispatch was exercised.
 
-- [ ] AI90. Running a kernel: CUDA (L).
+- [~] AI90. Running a kernel: CUDA (L).
       The PTX of `fid gpu` loaded with the driver API (`nvcuda.dll`,
       `libcuda.so`); shared memory, a barrier, the shuffles of a warp.
       This machine has an NVIDIA GeForce RTX 5060 Laptop GPU beside an
@@ -1808,31 +1782,64 @@ kernels written in Fides.
       Done when: the kernels run on that GPU, and the driver's JIT log (or
       `ptxas -v` where the CUDA toolkit is installed) accepts every kernel
       of `tests/ml/gpu` with the register counts recorded.
+      Dec 25: no driver load, JIT, `ptxas`, dispatch or read-back ran;
+      `ptxas` is absent and NVML initialization failed. Remains open.
+      Dec 26, dynamic-driver seam only: `stdlib/cuda.fd` resolves
+      `nvcuda.dll`/`libcuda.so` through `dynlib`, probes the compute symbols,
+      and exposes typed initialization, device-count, module-load,
+      function-lookup, launch and context-synchronize calls plus launch
+      validation. Its host-side validation checks pass on `run` and Windows
+      `emit` as part of `test_gpu_runtime.fd`'s 77 cases, but call no driver
+      function. Context creation, PTX JIT, an actual launch, read-back,
+      `ptxas` acceptance and register counts remain open.
 
-- [ ] AI91. Running a kernel: WebGPU (M-L).
+- [~] AI91. Running a kernel: WebGPU (M-L).
       WGSL for the `@kernel` functions, run in Node and in a browser
       through `fid wasm`; the bindings of `stdlib/webgpu.fd` (a compute
       pipeline, `dispatchWorkgroups`) as the other way in.
       Done when: `tests/ml/gpu/webgpu-run.mjs` runs the kernels in CI where
       a WebGPU implementation is installed.
+      Dec 25, source-generation slice only: `gpu_codegen.fd` emits WGSL for
+      the three explicit f32 specifications, with dispatch sizing and ordered
+      CPU twins. Six NumPy-oracle cases and six dumped `.wgsl` static checks
+      pass on `run` and Windows `emit`. No WGSL validator, Node, browser,
+      WebGPU pipeline or device execution was exercised.
 
-- [ ] AI92. Running a kernel: D3D12 (L).
+- [~] AI92. Running a kernel: D3D12 (L).
       HLSL compiled at build time by DXC (the compiler does not sign DXIL);
       a root signature and a compute pipeline (`stdlib/d3d12.fd` has the
       builders); UAV barriers; the dispatch through the COM calls of the
       module.
       Done when: the kernels run on the device of this machine, and the
       numbers stand next to those of Vulkan (AI88).
+      Dec 25, source-generation slice only: `gpu_codegen.fd` emits HLSL for
+      the three explicit f32 specifications. Six NumPy-oracle cases and six
+      dumped `.hlsl` static checks pass. DXC is absent; no DXIL, root
+      signature, pipeline, barrier, dispatch, read-back or timing exists.
 
-- [ ] AI93. GPU kernels for the engine (L).
+- [~] AI93. GPU kernels for the engine (L).
       The elementwise and the fused operations (AI20); reductions; a tiled
       GEMM in shared memory, with cuBLAS through FFI as the fast path where
       it exists; softmax; RMS norm; attention.
       Done when: each equals its CPU kernel within 1e-4; the throughput of
       the GEMM is recorded against cuBLAS; the 0.5B model generates on the
       GPU.
+      Dec 25: three standalone generated-source examples do not implement
+      the engine's elementwise/fused set, tiled shared-memory GEMM, softmax,
+      RMS norm or attention. No device result, cuBLAS comparison or model
+      generation exists. Remains open.
+      Dec 26, generated-source and CPU-oracle slice: `stdlib/gpu_engine.fd`
+      emits WGSL, MSL and HLSL for stable row-wise softmax, RMS normalization
+      and in-place SGD, with validation, dispatch sizing, source dumping and
+      ordered CPU twins. Six NumPy cases pass: softmax and RMS use 1e-5
+      relative/absolute tolerances, and SGD compares exact f32 bits.
+      `engine-check.sh` passes 135 dump-lane checks and 18 static source-file
+      checks on both `run` and Windows `emit`. These are standalone kernels,
+      not engine integration; no shader compiler or GPU ran. Elementwise and
+      fused engine operations, tiled shared-memory GEMM, attention, device
+      equality, cuBLAS timing and 0.5B generation remain open.
 
-- [ ] AI94. Devices: `cpu` and `gpu` blocks, device regions (L).
+- [~] AI94. Devices: `cpu` and `gpu` blocks, device regions (L).
       The form was settled with the user on Nov 28. Where code runs is said
       by a block: `gpu [n] { … }`, with an optional other branch
       `cpu { … }` for a machine without a GPU; `gpu fn` is what `@kernel`
@@ -1857,21 +1864,49 @@ kernels written in Fides.
       waits for its work and frees its memory (the device allocator is back
       to zero); a model moved from CPU to GPU gives the CPU's logits within
       1e-3.
+      Dec 25: no device-block execution, escape diagnostics, device-region
+      lifetime accounting or model migration was implemented or tested.
+      Remains open.
+      Dec 26, CPU lifecycle model only: `stdlib/gpu_region.fd` models
+      budgeted allocations, queued work, wait-before-free accounting, escape
+      refusal and zero live bytes after a successful close. Its checks pass
+      on `run` and Windows `emit` within `test_gpu_runtime.fd`'s 77 combined
+      cases. This is not compiler `region gpu` support or a device allocator:
+      no `gpu {}`/`cpu {}` execution, ten compile-error escape tests, real
+      device allocation, or migrated-model logit comparison exists.
 
-- [ ] AI95. Kernel checks (M).
+- [~] AI95. Kernel checks (M).
       Every GPU kernel has a twin on the CPU, and the two are compared on
       every lane that has a GPU (a software one in CI); `--validate` covers
       kernels; an environment variable dumps the SPIR-V, the PTX, the MSL,
       the WGSL and the HLSL.
       Done when: `tests/ml/gpu/check.sh` is green on lavapipe (Linux), on
       the macOS runner, and on the drivers of this machine.
+      Dec 25, local harness only: `tests/ml/test_gpu_codegen.fd` checks 101
+      cases on `run` and Windows `emit`, including exact NumPy f32 result
+      bits for six CPU-twin cases, invalid inputs and dispatch sizes.
+      `FIDES_GPU_DUMP_DIR` writes WGSL, MSL and HLSL;
+      `tests/ml/gpu/codegen-check.sh` independently checks 18 files' entry
+      points, buffer/order markers, bounds and balanced delimiters. These
+      are static source checks, not shader validation or device comparisons.
+      SPIR-V/PTX dumping, `--validate`, GPU lanes and the required
+      `tests/ml/gpu/check.sh` remain open.
 
-- [ ] AI96. A training step on the GPU (L).
+- [~] AI96. A training step on the GPU (L).
       The gradients of AI66 as GPU kernels; the optimizer on the device,
       with no round trip per step; an MLP trained on the GPU.
       Convolutions of the class of cuDNN are not in this roadmap.
       Done when: MNIST reaches 97% from an MLP trained on a GPU in a stated
       time, with no copy between host and device inside an epoch (counted).
+      Dec 25: no GPU gradient, optimizer, training step, MNIST run or copy
+      accounting exists. Remains open.
+      Dec 26, SGD source and CPU oracle only: `gpu_engine.fd` generates
+      in-place SGD in WGSL, MSL and HLSL and provides an ordered CPU twin.
+      NumPy cases of lengths 1 and 17 compare exact f32 result bits and pass
+      on `run` and Windows `emit`; generated files receive static structure
+      checks only. No GPU gradient kernels, device optimizer state, complete
+      training step, MLP/MNIST accuracy or timing, or per-epoch host/device
+      copy accounting exists.
 
 ## J. Edge, robots, the plant floor, and the proof (AI97–AI100)
 
@@ -1951,7 +1986,7 @@ these four goals put a model beside that code.
       the test on the C and native backends, a row in
       examples/README.md; then [x].
 
-- [ ] AI100. The proof, written down (M).
+- [~] AI100. The proof, written down (M).
       One page (under `docs/perf`, and on the website): the 0.5B model in
       f32, in q8_0 and in q4_0 — tokens per second, time to the first
       token, the size of the binary, the memory at 1, 16 and 64 concurrent
@@ -1964,6 +1999,15 @@ these four goals put a model beside that code.
       Done when: every number comes from a script in the tree that somebody
       else can run, and a person who did not write the guide followed it to
       the end.
+      Dec 25, partial: `docs/perf/aiml-proof.md` records only the commands
+      and observed results for AI17, AI50, AI51 and the GPU source generator.
+      The shared-library and Python guides now document the implemented
+      scalar abi3 route and its limits; the Python/ML guide distinguishes
+      ONNX execution, generated Fides source and LLM serving, and the
+      positioning page no longer says training is absent. The full 0.5B
+      f32/q8_0/q4_0 and llama.cpp/ONNX Runtime comparison, training and
+      kernel scoreboards, website publication, and an independent newcomer
+      walkthrough were not produced. AI100 therefore remains partial.
 
 ## Order
 

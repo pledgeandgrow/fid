@@ -410,70 +410,6 @@ week), L (several weeks), XL (months). Each goal names where it lands.
 
 ## Track TG — Thin targets: selection and encoders (20)
 
-- [x] TG5. A disassembler for our own output (`fid disasm`), table-driven from the
-      same encoder descriptions, so the two cannot drift (L).
-      Nov 16: compiler/disasm.fd decodes what nat_enc.fd (and nat_ir.fd's raw
-      words) emit on x86-64 (prefixes, REX, VEX BMI2/FMA, ModRM/SIB/rip,
-      ALU, shifts, mov/lea/movzx/movsx, setcc/jcc, SSE2/4.1), AArch64 and
-      RISC-V 64 (with Zba/Zbb), anything else as `.word`/`.byte`;
-      `fid disasm <file.fd> [--target <t>] [--fn f]` (no file written),
-      `fid disasm <ELF or PE>` by symbol, `--raw --arch <a>`.
-      scripts/disasm-check.sh compares it with llvm-objdump (x86-64:
-      instruction boundaries; AArch64/RISC-V: no word left undecoded).
-      Nov 17: the table is done: compiler/disasm.fd "The encoding forms:
-      one table" (docs/reference/image-writer.md), checked by
-      tests/nattools/enc_table_unit.fd; scripts/disasm-check.sh now pads
-      with nops for llvm-objdump (tests/nattools/disasm_pad.py) and sends
-      each listed instruction back through clang's assembler.
-      Left: nat_enc.fd's encoders reading the same table (the EFW_*
-      constants) instead of their own constants.
-      Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
-      partly — compiler/disasm.fd decodes from one table (enc_table_unit
-      ok); disasm-check: x86-64 instruction starts agree with objdump,
-      AArch64 and RISC-V round trips all ok, but the x86-64 round trip fails
-      on 3 tests (`shl rbx, 1` emitted as C1 /n 1 reassembles as D1 /n).
-      Left: nat_enc.fd's encoders still use their own words (no EFW_ use),
-      and that round trip (emit D1 or accept the alternative).
-      Nov 22: the round trip half done — x64_shift_imm emits the D1 /ext
-      form for n == 1 (one byte shorter, the canonical form clang gives
-      `C1 /ext 1` back as); disasm already decodes D1. Validated with a
-      built -O0 fid: enc-oracle 1192 forms 0 mismatches, and a 40-step
-      shift loop prints the same on pe_ir, --nat and the interpreter.
-      The EFW_ unification is still open (nat_enc.fd uses its own
-      constants, disasm.fd has all 411 EFW_ references).
-      Dec 24: image disassembly now filters symbols before making code
-      extents. ELF accepts STT_FUNC, plus STT_NOTYPE in an SHF_EXECINSTR
-      section, and excludes sized STT_OBJECT data. PE/COFF accepts only
-      section 1 (.text), type 0x20 symbols and skips auxiliary records.
-      The new tests/nattools/disasm_image_unit.fd constructs synthetic ELF
-      and PE images covering accepted functions and labels, rejected data
-      symbols, whole-image listings and named lookups. A native pre-fix run
-      failed exactly five checks: "ELF object symbol is not disassembled",
-      "ELF object lookup reports no function", "COFF non-function .text
-      symbol is not disassembled", "COFF symbol outside .text is not
-      disassembled", and "COFF data lookup reports no function". The
-      post-fix native x86_64-windows run exited 0 with "disasm image symbols
-      ok". The native enc_table_unit run printed "table ok", "a64 ok" and
-      "rv64 ok", then exited 1 with "no row `bt {rm}, {ib}`": the checked-in
-      test requests that row while the checked-in table has
-      "bt {rms}, {ib}"; that template mismatch is in unchanged code.
-      No llvm-objdump comparison was run because it was unavailable. The
-      encoder-side EFW_ unification remains open; nat_enc.fd was not touched.
-      Dec 24 (later): the encoder side is now shared too. The 174 EFW_ fixed
-      words moved unchanged into dependency-free compiler/enc_forms.fd, imported
-      by both disasm.fd and nat_enc.fd; nat_enc's AArch64 and RISC-V encoders
-      consume those constants (including derived alias, shift, load/store,
-      branch, floating-point and atomic forms), while rv_r/rv_i/rv_s retain
-      their public API for nat_asm.fd. A static comparison against HEAD's
-      decoder table found all 174 names and values identical. The native
-      x86_64-windows FID_VERIFY=1 enc_table_unit run prints "table ok", "a64
-      ok", "rv64 ok" and "x64 ok" and exits 0; the test now covers sh1add,
-      sh2add and sh3add and uses the table's canonical "bt {rms}, {ib}" row.
-      The first run caught and fixed an incorrect sh2add refactor before the
-      green run. disasm_image_unit also builds natively with FID_VERIFY=1,
-      prints "disasm image symbols ok" and exits 0. This closes the remaining
-      EFW_ unification; the earlier x86-64 shift round-trip fix and decoder
-      image checks are unchanged. No llvm-objdump rerun was available here.
 - [~] TG11. SIMD as MIR vector operations: SSE2/AVX2, NEON, RVV, for the `simd`
       module and loops the vectorizer picks (XL).
       Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
@@ -2028,7 +1964,7 @@ it replaces that file's lowering.
       session's run: whole-program rounds over every function).
 - [>] CN39. Compile memory is measured and bounded (M). → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
 
-- [ ] CN41. Stage 1 fits the CI runner (M).
+- [~] CN41. Stage 1 fits the CI runner (M).
       Today: `scripts/build-units.sh` orders the units under 24 GB of
       memory; about 30 minutes a stage on a 16 GB runner; a unit over the
       limit goes down the -O2, -O1, -O0 ladder. `Build fid (one stage)`
@@ -2043,6 +1979,31 @@ it replaces that file's lowering.
       once stage 0 is a compiler with CN34's change, its `check
       compiler/main.fd` (every build script's stage0-check step) skips the
       23 s of lowering for the lock check.
+      Dec 25: the acceptance gate is now real, but the performance goal is
+      not met. `FID_BUILD_REQUIRE_O2=1` rejects SPLIT_OPT below -O2, stops
+      before the -O1/-O0 ladder, and rejects the monolithic -O0 fallback;
+      an ordinary development build keeps the old recovery behavior. A
+      successful split build's last output line is now the units summary.
+      main.yml's Linux x64 (zig and gcc), Linux arm64 and macOS arm64/x64
+      one-stage steps set that variable and have a 20-minute step timeout;
+      its static job runs build-selfhost-split-fail-check.sh. The repaired
+      fake-stage0/fake-cc test passes all seven cases (transient -O2 retry,
+      default -O1 recovery, strict rejection before -O1, persistent unit
+      failure, strict/default monolithic fallback behavior, and an explicit
+      SPLIT_OPT=-O1 mismatch); bash -n,
+      main.yml YAML parsing, the 24-job count check, docs-check and
+      git diff --check are clean. No heavy build was run.
+      Hosted evidence read through the public GitHub API on Dec 25: push run
+      51324573424 (14cb274f, Dec 23) had successful but over-budget build
+      steps — Linux x64 11:48:14–12:18:57 UTC (1,843 s), macOS x64
+      12:09:07–13:04:26 (3,319 s), macOS arm64 11:51:29–13:13:07
+      (4,898 s). The preceding pushes 51162959506 and 51074851351 likewise
+      had Linux x64 steps of 1,855 s and 1,907 s and macOS x64 steps of
+      3,430 s and 3,341 s, so neither the time limit nor three consecutive
+      qualifying pushes is established. Left: reduce the actual hosted
+      compile time with every unit at -O2, then obtain three consecutive
+      pushes whose newly strict Linux and macOS steps finish under 20
+      minutes. Keep partly done.
 - [~] CN42. Diagnostics after an edit in under 200 ms at 100k lines (M).
       Today: the language server publishes diagnostics after a save. At
       100k lines `fid check` took 70 s on the Nov 16 build (BM6); after an

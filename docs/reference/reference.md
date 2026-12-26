@@ -168,11 +168,16 @@ claimed by this table.
   keyword and treats it as an ordinary name everywhere
   (`s1_4_move_name_in_2027.fd`). In either edition it may still name a
   function or a variable.
-- `yield` is a keyword in edition 2026 only, where any use of it is an error
-  that says what to write instead (§10.2). Edition 2027 has no `yield`: in a
-  file of edition 2027 (`#[edition(2027)]`, `--edition=2027`, or ark.toml's
-  `edition`) it is an ordinary name (`lexer.fd:lex_edition_words`; CN68,
-  `s1_4_yield_name_in_2027.fd`, `s1_4_yield_reserved_in_2026.fd`).
+- `yield` is a keyword in edition 2026 only. The former `yield e` form and
+  other expression-position uses are errors that say what to write instead
+  (§10.2). Declaration and field names still follow the general word-keyword
+  rule below: an unused `val yield`, `fn yield` or `yield` field is valid,
+  but an expression consisting of `yield` is rejected
+  (`s1_4_yield_declaration_names_in_2026.fd`,
+  `s1_4_yield_reserved_in_2026.fd`). Edition 2027 has no `yield` keyword: in
+  a file of edition 2027 (`#[edition(2027)]`, `--edition=2027`, or ark.toml's
+  `edition`) it is an ordinary name everywhere (`lexer.fd:lex_edition_words`;
+  CN68, `s1_4_yield_name_in_2027.fd`).
 - `kernel` is used only as the annotation `@kernel`.
 - The word keywords (all but the type names) may also be used as the name of a
   function, method, parameter, field or local variable (`expect_ident_or_keyword`,
@@ -1009,8 +1014,10 @@ Consequences:
   reads `e(args)` as `{ val __pcall_k = e; __pcall_k(args) }`
   (`parse_postfix`; `test_fix_call_result_call.fd`). A `(` on the next line
   starts a new statement.
-- `await e`, `spawn e` and `yield e` take a prefix-level operand:
-  `await a + await b` is `(await a) + (await b)`.
+- `await e` and `spawn e` take a prefix-level operand:
+  `await a + await b` is `(await a) + (await b)`. `yield e` is not an
+  expression: edition 2026 rejects it and edition 2027 treats `yield` as an
+  ordinary name (§10.2).
 - `a @ b` is the matrix product, `a.matmul(b)` (§4.2). The `@` stands on the
   line of its left operand: an `@` that starts a line opens an annotation
   (`s4_2_tensor_matmul_operator.fd`).
@@ -1108,8 +1115,8 @@ Consequences:
   (`parser.fd:pd_array_lit_type`, CN58).
 - `(e)` and the tuple `(a, b, …)`.
 - `{ stmts; expr }`: a block; its value is its last expression statement.
-- `if`, `match`, closures, `try { }`, `await`, `spawn`, `yield`, `comptime`:
-  below.
+- `if`, `match`, closures, `try { }`, `await`, `spawn`, `comptime`:
+  below. `yield` is not a primary expression (§10.2).
 - `asm!("template", in("reg") expr, out("reg") expr, clobber("reg"))`: inline
   assembly. The value is `i64` with an `out` operand, otherwise `void`. The C
   backend emits it as a comment; the native Windows backend encodes it. In the
@@ -1861,8 +1868,19 @@ region's end with an arena (below; `Lowerer_rc_scope_close`,
 `Inst::RegionEnd`), otherwise with the scope around it. Anything else
 allocated in a region lives on while something owns it.
 
-**Nothing uses a region's memory after its end** (CN53). What is checked,
-on every backend:
+**Nothing uses a region's memory after its end** (CN53). Region lifetimes
+use the static lexical-depth relation in `compiler/escape.fd`: a local's
+storage outlives every block and region nested in its declaring scope. A
+reference or raw-pointer target may retain a local root only when the target's
+scope is no deeper than that root, so outer storage may be borrowed inside a
+nested region but inner storage may not be retained outside it. A function
+result may retain a parameter-tied root, but not a root to a function local.
+Casting a reference to a raw pointer changes the handle's type, not its root,
+and cannot bypass these checks (`om162_region_lifetime_unit.fd`,
+`s8_6_nested_region_lifetimes.fd`,
+`s8_6_cast_ref_leaves_region_rejected.fd`). Owned values leaving a region are
+a separate case: ownership and, with an arena, copy-out keep them valid as
+described below. What is checked, on every backend:
 
 - A reference into a region may not leave it: not by a variable, field or
   closure declared outside, a `return`, a `break` or `continue`, a channel
@@ -2132,9 +2150,12 @@ Which handler (CN69):
   same `T`, so a `T` holding a `str`, `Vec`, map, `Rc` or `Box` (whose
   counts are not atomic) is rejected; `Arc<Mutex<T>>` is the way to share
   it (`s10_1_spawn_arc_sync_ok.fd`, `s10_1_spawn_arc_not_sync_rejected.fd`,
-  CN51). The function
-  `spawn` starts is named; `spawn k()` with `k` a variable holding a
-  function value is rejected.
+  CN51). The spawned callee is normally a named function. A closure literal,
+  or a local bound directly to one, may be spawned only when every capture is
+  `@send` and has no owner count the two threads would share
+  (`s10_1_spawn_closure_value_rejected.fd`, despite its historical name, and
+  `s10_1_spawn_closure_nonsend.fd`). Any other function-typed local or global
+  is rejected because its captures are not known (§10.6).
 - No task is left behind (CA6, `docs/reference/tasks.md`):
   a `spawn f(x)` is accepted only when its handle is read later in the
   function (awaited, joined, passed on, returned or stored:
@@ -2226,10 +2247,14 @@ val r = await compute_value(1);
   impl is not supported.
   The stdlib module `task` provides `task_go`, `task_yield`, `task_run`,
   `task_sleep`, `task_result`, …
-- `yield` is reserved in edition 2026: Fid has no generators, and `yield e`
-  is a parse error (CN51) that says what to write instead (a Vec, a
-  channel, `task_yield()`). In edition 2027 `yield` is an ordinary name (§1.4,
-  CN68).
+- Fides deliberately has no generators (CN68). `yield` is reserved in edition
+  2026 expression position, where the former `yield e` form and other uses
+  are parse errors that say what to write instead: collect values in a Vec,
+  send each on a channel, or call `task_yield()` to let other tasks run.
+  Declaration and field names follow §1.4's general word-keyword rule and do
+  not suspend or produce anything. The alternatives serve different intents;
+  `task_yield()` only schedules and does not produce a value or suspend a
+  generator. In edition 2027 `yield` is an ordinary name everywhere (§1.4).
 
 ### 10.3 parallel
 
@@ -2410,15 +2435,21 @@ Thread-locals (CN79, `@thread_local var`, §2.7) are each thread's own:
   function that main and a task both call may not use a thread-local, and
   an `async fn` that runs to its end at its call (§10.2) counts as a task.
 
-Function values (BG256): a function value is not `@send`, since its type
-does not say what it captures. It is rejected as an argument of a spawned
+Function values (BG256): an arbitrary function value is not `@send`, since its
+type does not say what it captures. It is rejected as an argument of a spawned
 call and as a variable the `spawn` expression names
-(`s10_1_fn_value_spawn_rejected.fd`), and `spawn k()` with `k` a local or
-global holding a function value is rejected
-(`s10_1_spawn_closure_value_rejected.fd`). Spawn a named function and pass
-what the closure captures as arguments. For this reason stdlib
-`parallel`'s higher-order helpers (`par_map`, `par_for_each`,
-`par_reduce`, `par_sum_by`) run on the calling thread.
+(`s10_1_fn_value_spawn_rejected.fd`). `spawn k()` is accepted only when `k` is
+a closure literal or a local bound directly to one and every capture is
+`@send` with no owner count shared between the threads; an `i64` capture is
+accepted (`s10_1_spawn_closure_value_rejected.fd`, a historical filename), a
+raw-pointer capture is rejected (`s10_1_spawn_closure_nonsend.fd`), and a
+string capture is rejected (`test_spawn_closure_capture_fail.fd`). A local or
+global holding a named function or an unknown closure is rejected
+(`test_spawn_fn_value_local_fail.fd`, `test_spawn_fn_value_global_fail.fd`).
+Spawn a named function and pass the captured data as arguments when the
+closure cannot be inspected. Stdlib `parallel`'s higher-order helpers
+(`par_map`, `par_for_each`, `par_reduce`, `par_sum_by`) run on the calling
+thread.
 
 ### 10.7 Output of threads and tasks
 

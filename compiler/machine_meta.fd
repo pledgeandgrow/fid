@@ -37,79 +37,106 @@ pub fn machine_meta_requested() -> bool {
 }
 
 pub fn machine_meta_active() -> bool {
-    return g_machine_meta_path != "";
+    // SAFETY: code generation's worker threads read this only: the thread that
+    // starts them wrote it before (peir_analysis_prime, pe_par_threads).
+    unsafe {
+        return g_machine_meta_path != "";
+    }
 }
 
 /// `frame_bytes` is the actual final prologue allocation plus the call's return
 /// address and the saved RBP. Interrupt handlers have a different convention
 /// and are recorded as unsupported rather than described by this formula.
 pub fn machine_frame_start(name: str, frame_bytes: i64, normal_frame: bool) {
-    if !machine_meta_active() {
-        return;
+    // SAFETY: never on code generation's worker threads (pe_ir.fd
+    // pe_par_threads leaves such builds and functions on one thread).
+    unsafe {
+        if !machine_meta_active() {
+            return;
+        }
+        var reason: str = "";
+        if !normal_frame {
+            reason = "interrupt prologue is outside the normal Windows frame convention";
+        }
+        g_machine_meta_current = g_machine_meta_frames.len();
+        g_machine_meta_frames.push(MachineFrameMeta {
+            name: name, frame_bytes: frame_bytes, calls: Vec::new(),
+            supported: normal_frame, indirect: false, reason: reason,
+        });
     }
-    var reason: str = "";
-    if !normal_frame {
-        reason = "interrupt prologue is outside the normal Windows frame convention";
-    }
-    g_machine_meta_current = g_machine_meta_frames.len();
-    g_machine_meta_frames.push(MachineFrameMeta {
-        name: name, frame_bytes: frame_bytes, calls: Vec::new(),
-        supported: normal_frame, indirect: false, reason: reason,
-    });
 }
 
 pub fn machine_frame_end() {
-    g_machine_meta_current = -1;
+    // SAFETY: never on code generation's worker threads (pe_ir.fd
+    // pe_par_threads leaves such builds and functions on one thread).
+    unsafe {
+        // (written on a change only: threads generating code come here too)
+        if g_machine_meta_current != -1 {
+            g_machine_meta_current = -1;
+        }
+    }
 }
 
 /// Record an emitted direct call. Tail jumps never come through this hook.
 /// Repeated sites are one edge, which is all the acyclic deepest-path analysis
 /// needs and keeps the JSON deterministic and compact.
 pub fn machine_frame_call(callee: str) {
-    if !machine_meta_active() || g_machine_meta_current < 0 {
-        return;
-    }
-    var row: MachineFrameMeta = g_machine_meta_frames.get(g_machine_meta_current);
-    var i: i64 = 0;
-    var found: bool = false;
-    while i < row.calls.len() {
-        if row.calls.get(i) == callee {
-            found = true;
+    // SAFETY: never on code generation's worker threads (pe_ir.fd
+    // pe_par_threads leaves such builds and functions on one thread).
+    unsafe {
+        if !machine_meta_active() || g_machine_meta_current < 0 {
+            return;
         }
-        i = i + 1;
+        var row: MachineFrameMeta = g_machine_meta_frames.get(g_machine_meta_current);
+        var i: i64 = 0;
+        var found: bool = false;
+        while i < row.calls.len() {
+            if row.calls.get(i) == callee {
+                found = true;
+            }
+            i = i + 1;
+        }
+        if !found {
+            row.calls.push(callee);
+        }
+        g_machine_meta_frames.set(g_machine_meta_current, row);
     }
-    if !found {
-        row.calls.push(callee);
-    }
-    g_machine_meta_frames.set(g_machine_meta_current, row);
 }
 
 /// Conservatively exclude constructs for which the closed direct-graph formula
 /// is not sufficient. Unknown callees remain in `calls` and are also rejected
 /// by the independent analyzer.
 pub fn machine_frame_unsupported(reason: str) {
-    if !machine_meta_active() || g_machine_meta_current < 0 {
-        return;
+    // SAFETY: never on code generation's worker threads (pe_ir.fd
+    // pe_par_threads leaves such builds and functions on one thread).
+    unsafe {
+        if !machine_meta_active() || g_machine_meta_current < 0 {
+            return;
+        }
+        var row: MachineFrameMeta = g_machine_meta_frames.get(g_machine_meta_current);
+        row.supported = false;
+        if row.reason == "" {
+            row.reason = reason;
+        }
+        g_machine_meta_frames.set(g_machine_meta_current, row);
     }
-    var row: MachineFrameMeta = g_machine_meta_frames.get(g_machine_meta_current);
-    row.supported = false;
-    if row.reason == "" {
-        row.reason = reason;
-    }
-    g_machine_meta_frames.set(g_machine_meta_current, row);
 }
 
 pub fn machine_frame_indirect(reason: str) {
-    if !machine_meta_active() || g_machine_meta_current < 0 {
-        return;
+    // SAFETY: never on code generation's worker threads (pe_ir.fd
+    // pe_par_threads leaves such builds and functions on one thread).
+    unsafe {
+        if !machine_meta_active() || g_machine_meta_current < 0 {
+            return;
+        }
+        var row: MachineFrameMeta = g_machine_meta_frames.get(g_machine_meta_current);
+        row.indirect = true;
+        row.supported = false;
+        if row.reason == "" {
+            row.reason = reason;
+        }
+        g_machine_meta_frames.set(g_machine_meta_current, row);
     }
-    var row: MachineFrameMeta = g_machine_meta_frames.get(g_machine_meta_current);
-    row.indirect = true;
-    row.supported = false;
-    if row.reason == "" {
-        row.reason = reason;
-    }
-    g_machine_meta_frames.set(g_machine_meta_current, row);
 }
 
 /// Write only after successful code generation. The caller turns a nonempty

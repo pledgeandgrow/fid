@@ -218,7 +218,7 @@ Where it is (`nc_path_pick`):
 | `FID_FNCACHE=<file>` | that file |
 | `FID_FNCACHE=mem`, or `fid serve` | this process's memory |
 | `FID_FNCACHE=0`/`off`/`no`/`none`/`false`, `--no-cache`, `--no-fncache`, `FIDES_NO_CACHE=1` | none |
-| an object file, `--stats`, `--remarks`, `dump-mir`, `FID_NAT_DUMP`, `FID_VERIFY`, `FID_NAT_PAR` | none unless `FID_FNCACHE` asks |
+| an object file, `--stats`, `--remarks`, `dump-mir`, `FID_NAT_DUMP`, `FID_VERIFY` | none unless `FID_FNCACHE` asks |
 | otherwise | `<output>.fides-fncache` beside the `-o` output |
 
 An entry is used when the file's salt and the function's key match. The
@@ -251,35 +251,47 @@ scripts/repro-check.sh.
 
 ### Parallel code generation on the machine layer
 
-`FID_NAT_PAR=N` emits the functions on N threads; the image is the serial
-one byte for byte.
+`FID_NAT_PAR=N` runs MIR preparation and register allocation on N workers.
+Without the function cache it also emits functions on those workers; with
+the cache, misses are prepared in parallel but replay, capture and emission
+stay serial. The image is the serial one byte for byte.
 
 | `FID_NAT_PAR` | What runs |
 |---|---|
-| unset, empty, `0` | serial emission (the default) |
+| unset, empty | 4 workers (the default) |
+| `0` | serial preparation and emission |
 | `1` | the workers' code on the main thread |
 | `2` .. `16` | that many threads |
 | anything else | 4 threads |
 
-Not with the per-function cache. `ng_mir_finish` records, allocates and
-folds every function as before, then hands each to `ng_par_add`.
-`ng_par_finish` makes the tail-call taint marks (`ng_tail_pre`) on the
-main thread in placement order, splits the jobs into chunks of about equal
-size (`ng_par_chunks`), gives each thread its own generator
-(`ng_par_gen`) and emits each job into buffers of its own with every
-other label unplaced. The main thread joins the buffers in placement
-order (`ng_par_join`) and emits again in place a function whose bytes
-depend on where it starts (`ng_par_redo`: an x86-64 loop head padded to
-16 bytes, a RISC-V short call). `--stats` prints one `[par]` line.
+Preparation uses dependency waves of cache misses whose earlier callees have
+already been committed or replayed. Direct calls, closure target sets and
+address dependencies are considered; cycles and forward references keep the
+serial conservative behavior. Each worker owns its `NatGen`, MIR and
+allocation buffers, diagnostics and local label space. Results and clobber
+masks are committed at their original serial positions, and worker labels
+are remapped there after any intervening cache replay. MIR dump modes and
+the split-allocation unit hook keep serial preparation.
+
+Without the cache, `ng_par_finish` makes the tail-call taint marks on the
+main thread in placement order, splits emission jobs into chunks of about
+equal size (`ng_par_chunks`) and gives each thread its own generator
+(`ng_par_gen`). Workers emit into buffers of their own with every other
+label unplaced. The main thread joins the buffers in placement order
+(`ng_par_join`) and emits again in place a function whose bytes depend on
+where it starts (`ng_par_redo`: an x86-64 loop head padded to 16 bytes, a
+RISC-V short call). `--stats` prints one `[par]` line.
 
 Rules for code a worker runs: it writes no module global (what one
-function's emission keeps lives in `NatGen`); a `NatGen` field emission
-reads must be copied in `ng_par_gen`; the only map it writes is
+function's preparation or emission keeps lives in `NatGen`); shared maps are
+read-only after the wave starts; the only generator map emission writes is
 `pl_keys`, fresh per job. tests/nattools/par_emit_globals.py checks the
-first rule statically (`--self-test` plants violations);
-tests/nattools/par_emit_check.sh compares serial, `FID_NAT_PAR=1` and
-threaded images on every target (`PAR_BIG=1` also times
-`compiler/main.fd`); tests/bootstrap/test_par_gen_threads.fd checks the
+first two rules statically (`--self-test` plants violations);
+tests/nattools/fc8_par_alloc_check.sh compares 0/1/4-worker images with the
+cache off, cold, warm and partially invalidated, including verified
+splitting and block-parameter allocation (its `FC8_BENCH=1` mode times a
+larger current-source fixture). tests/nattools/par_emit_check.sh compares
+emission on every target; tests/bootstrap/test_par_gen_threads.fd checks the
 ownership pattern on every backend.
 
 ## Checking the compiler's own output

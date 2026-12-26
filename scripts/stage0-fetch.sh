@@ -55,8 +55,16 @@ if [ ! -f "$pin" ]; then
     [ "${1:-}" = --pin-file ] && { echo "$pin"; exit 1; }
     echo "stage0-fetch: no pin file $pin"; exit 1; }
 fi
-# --pin-file: only print the pin file that applies to this host
-# (bootstrap.sh checks release/stage0/fid against it, BG359)
+# --pin-file / --asset / --url: print this host's pin, asset name or download
+# URL without fetching. release_chain.py records the URL with the seed hash.
+if [ "${1:-}" = --asset ]; then
+  echo "$asset"
+  exit 0
+fi
+if [ "${1:-}" = --url ]; then
+  echo "https://github.com/pledgeandgrow/fid/releases/download/$REF/$asset"
+  exit 0
+fi
 if [ "${1:-}" = --pin-file ]; then
   echo "$pin"
   exit 0

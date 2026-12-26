@@ -118,8 +118,8 @@ Machine-layer checks:
   [docs/verification/kill-switches.md](docs/verification/kill-switches.md),
   and the design is in
   [docs/reference/machine-layer.md](docs/reference/machine-layer.md).
-- The C path (`ccompile`, `dump-c`) runs no IR optimizer by default;
-  `--iropt`, `FID_C_IROPT=1` or `--fid-opt aggressive` enables it.
+- The C path (`ccompile`, `dump-c`) runs the validated IR optimizer by default;
+  `--no-iropt` or `FID_C_IROPT=0` restores the old pipeline for A/B comparison.
 
 ### Other commands
 

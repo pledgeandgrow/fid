@@ -84,7 +84,7 @@ solution; then that each starter compiles (and does not already print the
 answer) or is rejected with the right error, that each `_fail.fd` is
 rejected, and that each solution prints `expected.txt`. `--playground`
 runs the solutions marked `playground: yes` through the playground's own
-compiler (`tests/course/playground_run.mjs`: Node, and the website
-checkout's `public/playground/fidesc.wasm` beside this repository). After
+compiler (`tests/course/playground_run.mjs`: Node and the self-hosted
+`build/playground/fid.wasm` bundle; see `docs/playground/README.md`). After
 changing a starter, run `--links` and paste the new links into its sheet.
 Run the check whenever `fid` changes and before each term.

@@ -17,11 +17,34 @@
 #
 #   FID=<compiler>   default release/fid.exe
 #   CC=<c compiler>  default zig cc; NO_CC=1 skips the ccompile runs
+#   TARGET=<target>  optional ccompile --target (for example x86_64-linux)
+#   X=<suffix>       executable suffix; defaults from TARGET (.exe for Windows)
 # Exit status: the number of failed checks.
 set -u
 cd "$(dirname "$0")/../.."
 FID=${FID:-release/fid.exe}
 export CC=${CC:-zig cc}
+TARGET=${TARGET:-}
+target_flags=()
+if [ -n "$TARGET" ]; then
+    target_flags=(--target "$TARGET")
+fi
+if [ -z "${X+x}" ]; then
+    case "$TARGET" in
+        ""|*windows*) X=.exe ;;
+        *) X="" ;;
+    esac
+fi
+run_exe() {
+    if [ "$TARGET" = "x86_64-linux" ] && command -v cygpath > /dev/null 2>&1 \
+            && [ "$(wsl.exe -e sh -c 'echo wsl-ok' 2>/dev/null | tr -d '\r\0')" = wsl-ok ]; then
+        local p
+        p=$(cygpath -m "$1")
+        wsl.exe -e bash -c 'p=$(wslpath -a "$1"); cd "$(dirname "$p")"; exec "./$(basename "$p")"' _ "$p"
+    else
+        "$1"
+    fi
+}
 # A native fid interprets tasks eagerly and otherwise emits a diagnostic note
 # into stderr; it is not part of either program's observable output.
 export FID_ITASK_QUIET=1
@@ -56,11 +79,11 @@ same_output() {
     fi
     "$FID" run "$f" > "$TMP/$tag.run" 2>&1
     local rs=$?
-    if ! "$FID" ccompile "$f" -o "$TMP/$tag.exe" > "$TMP/$tag.cc" 2>&1; then
+    if ! "$FID" ccompile "$f" "${target_flags[@]}" -o "$TMP/$tag$X" > "$TMP/$tag.cc" 2>&1; then
         bad "$tag: ccompile failed (pruned)"; head -5 "$TMP/$tag.cc"
         return 1
     fi
-    "$TMP/$tag.exe" > "$TMP/$tag.out" 2>&1
+    run_exe "$TMP/$tag$X" > "$TMP/$tag.out" 2>&1
     local cs=$?
     if [ $rs -ne $cs ] || ! cmp -s "$TMP/$tag.run" "$TMP/$tag.out"; then
         bad "$tag: the pruned C build differs from fid run (exit $cs vs $rs)"
@@ -146,6 +169,51 @@ else
     bad "dyn-call: no ZzSquare area method in the C"; head -5 "$TMP/dyn.all"
 fi
 same_output "$TMP/dyn.fd" dyn-call
+
+# A trait, implementation, constructor and dyn caller all live in an imported
+# module. The main program has no concrete method call that could root the
+# implementation accidentally.
+mkdir -p "$TMP/dynlib"
+cat > "$TMP/dynlib/shape.fd" <<'FD'
+module shape;
+
+pub cap Shape {
+    fn area(self) -> i64;
+}
+
+pub struct Square {
+    side: i64,
+}
+
+impl Shape for Square {
+    pub fn area(self: Square) -> i64 {
+        return self.side * self.side;
+    }
+}
+
+pub fn make() -> dyn Shape {
+    return Square { side: 8 } as dyn Shape;
+}
+
+pub fn measure(s: dyn Shape) -> i64 {
+    return s.area();
+}
+FD
+cat > "$TMP/dynlib/main.fd" <<'FD'
+use shape;
+
+fn main() -> i64 {
+    println(shape::measure(shape::make()));
+    return 0;
+}
+FD
+"$FID" explain "$TMP/dynlib/main.fd" --reach-all > "$TMP/dynlib.all" 2>&1
+if grep -q "Square.*area\|area.*Square" "$TMP/dynlib.all"; then
+    ok "library-dyn-call: the imported impl's method is in the C"
+else
+    bad "library-dyn-call: no imported Square area method in the C"; head -5 "$TMP/dynlib.all"
+fi
+same_output "$TMP/dynlib/main.fd" library-dyn-call
 
 # --- 4. a C callback (qsort): the suite's own test
 check_in tests/bootstrap/test_c_callback.fd descending c-callback
@@ -273,11 +341,13 @@ else
 fi
 if [ "$NO_CC" != "1" ]; then
     "$FID" run "$TMP/built.fd" > "$TMP/built.run" 2>&1
-    if FID_C_REGISTER_ALL=1 "$FID" ccompile "$TMP/built.fd" -o "$TMP/built.exe" > /dev/null 2>&1 \
-        && "$TMP/built.exe" > "$TMP/built.out" 2>&1 && cmp -s "$TMP/built.run" "$TMP/built.out"; then
+    if FID_C_REGISTER_ALL=1 "$FID" ccompile "$TMP/built.fd" "${target_flags[@]}" -o "$TMP/built$X" > "$TMP/built.cc" 2>&1 \
+        && run_exe "$TMP/built$X" > "$TMP/built.out" 2>&1 && cmp -s "$TMP/built.run" "$TMP/built.out"; then
         ok "escape hatch: the register-all C build prints what fid run prints"
     else
         bad "escape hatch: the register-all C build differs from fid run"
+        if [ -s "$TMP/built.cc" ]; then head -5 "$TMP/built.cc"; fi
+        if [ -f "$TMP/built.out" ]; then diff "$TMP/built.run" "$TMP/built.out" | head -5; fi
     fi
 fi
 

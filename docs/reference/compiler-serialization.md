@@ -19,9 +19,16 @@ current compilation.
 | iropt memo | `CACHE_IMC_*` | compiler identity |
 
 `aw_cache_header` writes three signed 64-bit words in little-endian order:
-magic, version and provenance. The payload starts at byte 24. The constants
-preserve the existing on-disk values; introducing the registry does not change
-cache bytes.
+magic, version and provenance. The payload starts at byte 24. Introducing the
+registry preserved the then-existing AST/IR values and wire bytes. Two Dec 25
+changes deliberately bump `CACHE_IMC_VERSION`: 2 to 3 for the optimizer-entry
+checksum, 3 to 5 for packed entries (`imc_pack`: each word as a mask of its
+nonzero bytes, then those bytes) that hold the source files of copied code.
+Dec 26 adds validated branch/switch weights to the raw serialized `IrFunction`:
+`CACHE_IR_VERSION` and `CACHE_IMC_VERSION` move from 5 to 6 and the standalone
+IR file schema is 9. `CACHE_MEC_VERSION` stays 1 because that memo stores deltas,
+not raw function payloads. Old affected artifacts are rejected; AST wire bytes
+remain unchanged.
 
 `ar_cache_header` consumes the same three words. Wrong magic, wrong version,
 wrong provenance and every truncated header set `ArBuf.ok` to false and return
@@ -34,6 +41,26 @@ The formats contain no native pointers or process-local numeric symbol/type
 IDs. Replaying lowered IR re-interns names into the destination module.
 Writers use deterministic vector order; import and IR writers use a temporary
 file and rename where their existing format provides atomic replacement.
+
+## Compact writers and optimizer checksums
+
+`AwBuf` normally owns a compact byte vector (`Vec_new_bytes`). `aw_i64`,
+`aw_str` and `aw_bytes` use word or bulk operations on that representation.
+Directly constructed public `AwBuf` values whose `bytes` field is an ordinary
+`Vec::new()` remain supported through the former bytewise fallback; readers
+accept both representations. The fallback fixes the previous
+`Vec_append_word: not a byte Vec` panic without changing encoded bytes.
+
+IMC entry checksums mix whole words and then the trailing bytes. Schema
+version 3 makes that representation change explicit instead of accepting
+version-2 artifacts under a different checksum rule.
+
+`tests/tooling/mm_serialization_bytes_unit.fd` compares compact and ordinary
+writers with the legacy bytewise encoding at every word alignment, including
+signed and extreme words. It also checks binary strings and every truncated
+string length, plus compact/plain slice sources and destinations.
+`mm-cache-schema-check.sh` includes this fixture on its applicable execution
+paths.
 
 ## Bounded cache replay
 
@@ -99,11 +126,19 @@ cache warmup; its report requires actual hits and cold/warm byte parity.
 
 `tests/tooling/mm_cache_schema_unit.fd` checks exact bytes, payload position,
 all truncation lengths, wrong magic/version/provenance, repeated writes and
-concurrent readers. `tests/tooling/mm-cache-schema-check.sh` runs that unit on
-the interpreter and native backends, under leak instrumentation, and checks
-stdlib/import cold-warm-off C parity and malformed-header source fallback.
-The format-specific cache gates remain responsible for entry-level corruption
-and backend behavior.
+concurrent readers. `tests/tooling/mm-cache-schema-check.sh` runs that unit and
+the byte-format fixture on the interpreter and native backends, under leak
+instrumentation when a C toolchain is available, and checks stdlib/import
+cold-warm-off C parity and malformed-header source fallback. The
+format-specific cache gates remain responsible for entry-level corruption and
+backend behavior.
+
+On Dec 25 the new byte fixture passed on the interpreter and on explicit
+Windows `pe_ir` and `--nat` emission with `FID_IROPT_OFF=vecdata`. No C or
+leak-instrumented leg could run because no C toolchain was available. The old
+release compiler's default native `vecdata` path is invalid for compact byte
+vectors, so these focused native results must not be read as default-native or
+current-main validation.
 
 ## Remaining work
 

@@ -973,3 +973,209 @@
       does a listed name the body no longer
       calls; SELFTEST=1 removes one and looks
       for the failure.
+
+<!-- archived Dec 26 2026 by scripts/roadmap-archive.py -->
+
+## The machine layer (nat_ir, mir, nat_thumb, reach, pgo)
+
+- [x] FC13. Give Cortex-M floats, and make `--cpu cortex-m4/m7` mean something (L, feature).
+      `nat_cpu_check` (nat_ir.fd ~34573) accepts cortex-m4/m7 but nat_thumb never reads `g_nat_cpu`; every float operation is a `th_unsupported` panic (nat_thumb.fd:864, 994, 1477, 1533-1537, 1579).
+      Done when: a float test prints the run output under qemu-arm on both thumb targets, and `--cpu cortex-m4` changes the code (VFP), or FPU cores are rejected. Related: PL5.
+      Dec 24: took the explicit rejection alternative. `nat_cpu_check` now rejects cortex-m4/m7 with a diagnostic that Thumb VFP is not implemented, instead of silently emitting the M3 integer-only image; cortex-m3, armv7-m and baseline remain accepted. `release/fid.exe run tests/tooling/fc13_cortex_m_cpu_unit.fd --target x86_64-windows`: PASS; `check compiler/nat_ir.fd`: no errors. Thumb floating-point operations remain unsupported, so no qemu float run is claimed or needed for the rejection alternative.
+
+### Found while fixing the Nov 25 batch (TL2/TL4/TL5, the six bugs) (bugs)
+
+- [x] BG243. **`tests/tooling/dbg_decl_lines_check` fails: an inlined
+      function has no DWARF subprogram**, so its declaration line is missing
+      from the debug info. Found Nov 25 (TL5). Same cause on pe_ir: `fid emit
+      -g` without `--debug` inlines `scale`/`area` in test_pe_dbg_vars.fd,
+      so lines 29, 30 and 35 have no `.debug_line` row and a breakpoint
+      there is never hit (pe_dbg_vars_check.sh: 10 passed, 1 failed, the
+      same with the Nov 25 stage 0, so not new). `--debug -g` passes every
+      check (25/25 values through the DWARF, 22/22 through the PDB).
+      Confidence: high.
+      Dec: `dbg_decl_lines_check.py` passes on a fid built from this
+      tree ? 5 targets (x86_64/aarch64/riscv64-linux, aarch64/x86_64-macos)
+      x 5 functions, 0 failed, plus the FID_NAT_OFF=declline fallback.
+      Still open below: nat_ir/inline2 inline recording, PDB S_INLINESITE.
+      Nov 27 evening batch: iropt.fd records inline sites (g_iro_inl_sites);
+      pe_ir.fd nops with line rows for folded inlined lines,
+      DW_TAG_inlined_subroutine (pe_ir_enc.fd/nat_enc.fd abbrevs 21-22);
+      FID_PE_OFF=dbginl; pe_dbg_vars_check.sh extended. Left: nat_ir and
+      inline2 do not record inlines; no PDB S_INLINESITE. Not verified: the
+      compiler with these changes was not built (stopped; another agent takes
+      it over), so compiler-side fixes have not run.
+      Nov 29: the pe_ir half verified with the fid built from the tree
+      (build/cur/fid.exe): tests/nattools/pe_dbg_vars_check.sh is 18
+      passed, 1 failed — the one failure is unrelated (fid run of
+      pe_inl_nops_unit.fd trips the interpreter's race check on the
+      compiler's own lexer parallel workers). Every debug-info check
+      passes: gdb breaks at line 29 of the inlined scale with the
+      backtrace showing it inlined in main, llvm-dwarfdump --verify
+      accepts the -g build with the inlined call described, the
+      abstract subprogram plus DW_TAG_inlined_subroutine per call
+      decode, and FID_PE_OFF=dbginl reproduces the pre-fix absence
+      of rows exactly. Still left: nat_ir and inline2 do not record
+      inlines; no PDB S_INLINESITE.
+      Nov 29: inline2 now records its inlined calls as well —
+      iropt_me.fd ime_inline_site notes each site (caller, callee,
+      call line, the copies' id:line list, what follows) into
+      g_iro_inl_sites through iro_inl_note (iro_line_of/iro_inl_note
+      are pub now), so both inliners feed the pe_ir debug records.
+      Still left: nat_ir records nothing (the machine layer): the
+      consumer side is complete (nat_enc.fd g_nat_dbg_inl, abbrevs
+      21-22, offsets relative to the function start) and nat_ir does
+      iterate lowering with the source IR instruction ids in hand
+      (nat_ir.fd ~8791), so a precise port exists: tag mir
+      instructions with their inline record when the source id is in
+      the copy lists, carry it through selection and the allocator to
+      emission, and write the byte ranges as pe_ir does. No PDB
+      S_INLINESITE either.
+      Nov 30: the nat_ir work for it (ng_inl_setup/ng_inl_load/
+      ng_inl_note) failed the race check (E082): ng_inl_decl_line built
+      g_ng_decl_map lazily from a worker's generator. The map is now
+      built by ng_inl_decl_init on the main thread (from ng_inl_setup),
+      and the workers read g_ng_decl_map and g_ng_inl_fndata inside
+      `unsafe` with a SAFETY note, as nat_ir's other read-only globals.
+      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
+      tree, `fid 0.8.9+dev`): tests/nattools/dbg_decl_lines_check.py: 5
+      targets, 0 failed (the machine layer). tests/nattools/pe_dbg_vars_check.sh:
+      19 passed, 1 failed, the `-g` debugger run: `@main_print` (line 55) and
+      `@main_sum` (line 60) have no row in .debug_line, are hit 0 times, 0 of
+      14 expected values. The Dec 8 release/fid-dev.exe on the same script:
+      14 passed, 2 failed (`emit -g` stops in iropt_native). So the pe_ir `-g`
+      half fails on the current tree; it passed on Nov 29 (build/cur/fid.exe).
+      Left: find what changed (pe_ir.fd, the inliner's line rows), then PDB
+      S_INLINESITE.
+      Dec 18, the cause (tests/nattools/pe_dbg_vars_check.sh fails one
+      check): lines 55 and 60 of test_pe_dbg_vars.fd are copy statements
+      (`var shown: i64 = total;`). pe_ir writes a .debug_line row only where
+      an instruction of a new source line generated code, and the mid-end's
+      `ssa` pass folds those single-use copies away, so no instruction
+      carries lines 54, 55 or 60. Not the row logic and not ssa.fd: the
+      binaries of Nov 28 (fid-0.8.7-backup.exe) and Dec 1 (fid-cn81.exe) pass
+      the check, those of Dec 5 (fid-ci-current.exe, fid-ci-chan-fix.exe)
+      fail with the same three lines, so a pass before ssa changed its input
+      between the two (a5f5cfe2 is the likely commit). With FID_IROPT_OFF=ssa
+      the whole check passes (20 ok). Proposed, not built: under -g `ssa`
+      stays off (a g_ime_dbg_build flag main.fd sets), as dalloca already
+      does for a named local.
+      Dec 18 (a compiler built from HEAD bcb61b2d plus the fix, one
+      stage with zig cc: build/goal-triage-1218/patchbuild/fid-dev.exe):
+      under -g (or FID_PE_DEBUG) the mid-end's ssa pass stays off
+      (iropt_me.fd g_ime_dbg_build, which main.fd sets;
+      FID_IROPT_OFF=ssa does the same by hand), so a statement that is
+      only a copy keeps the store its .debug_line row needs.
+      tests/nattools/pe_dbg_vars_check.sh: 20 passed, 0 failed, the -g
+      debugger run included. tests/nattools/dbg_decl_lines_check.py: 5
+      targets, 0 failed. Left: what the notes above still name, the
+      PDB's inline sites.
+      Dec 24: the remaining implementations are now in the tree and have
+      focused evidence. nat_ir's ng_inl_setup/ng_inl_load/ng_inl_note feed
+      typed NatDbgInline records; the new tests/nattools/nat_inl_unit.fd
+      builds a stand-in module through nat_generate_elf and checks the
+      callee, declaration line 6, call line 3, a non-empty machine-code
+      range, and the no-record fallback. compiler/pdb.fd now writes
+      LF_FUNC_ID, S_INLINESITE and DEBUG_S_INLINEELINES. On the current
+      release compiler, pe_dwarf_inl_unit plus pe_dwarf_inl_check decodes
+      two inline calls and passes llvm-dwarfdump --verify; the optimized
+      test_pe_dbg_vars PE passes pe_dbg_run_check, including its inline
+      checks; pe_pdb_inline_check with LLVM 21.1.0 and dbghelp resolves
+      one scale and two area inline frames (3 sites). [x].
+
+<!-- archived Dec 26 2026 by scripts/roadmap-archive.py -->
+
+## Lowering and the IR (lower, ir, ssa, irverify, ir_ser)
+
+- [x] FC27. Close the leaks lowering documents as deliberate (M, bug).
+      lower.fd:16254-16257 (a dyn call's struct result), :21491-21496 (an untyped Result at a region exit keeps its regions forever), :24118-24121 (a future awaited twice).
+      Done when: three new tests/leaks programs covering them free every block. Related: CN54.
+      Dec 24 audit: the three ownership fixes and their required fixtures are already in HEAD (3acf7ebf): fc27_region_try_untyped, fc27_await_twice and fc27_dyn_struct_result cover untyped Result region exit, repeated await and dynamic struct results. No duplicate source fix was added. The installed release compiler generated C for all three; WSL cc with `P_LEAKS=1` compiled and ran each with exact expected output and `fid --leaks: every block was freed`. This completes the three behavioral leak probes through the available compiler. Left: central rebuild/gate validation with a current-tree compiler before treating the source integration as closed.
+      Dec 26: the formal `NATIVE=x86_64-windows RUNNER= scripts/leak-check.sh` gate passes all three programs with both `release/fid-dev.exe` and the current-tree `build/selfhost-fc26-equality/fid-dev.exe`: successful execution and `every block was freed`, 3 programs, 0 failed for each compiler. The same current-tree programs also pass ordinary C through WSL GCC and `pe_ir`; the first two pass `--nat`, while the dynamic-result `--nat` build remains a separate backend failure and is not needed for this goal's three-leak criterion. [x].
+
+## Found by the Dec 18 pass on the small roadmap goals
+
+- [x] BG514. A comparison of two integer literals is typed by the
+  narrower one (S, wrong rejection). `fn main() { if 87 > 214 {
+  println(1); } }` does not compile: error[E079], "the literal
+  does not fit in i8" (`if 200 > 100000`: i16), while `87 > 100`
+  and `87 + 214` do. reference.md 3.4 says a literal without a
+  context takes the smallest type that holds it, and that an
+  expression of only literals is an i64; for a comparison the
+  compiler applies the first. Found Dec 18 by
+  tests/tools/fuzz_nightly/check.sh (seed 8 of its `kept` run:
+  the generator's model prints 15822, the compiler refuses the
+  program), the same on release/fid.exe (0.8.8) and two builds
+  of Dec 18. Repro: the line above under `fid check`. Left: the
+  rule first (i64 for a comparison of two literals, as for `+`),
+  then the comparison's typing in the type checker.
+      Dec 24: both literal-only operands now get an i64 hint; a literal
+      compared with a typed operand keeps the existing adaptation rule.
+      `release/fid.exe check compiler/typechecker.fd --target
+      x86_64-windows`: no errors (80.921 s). `release/fid.exe run
+      tests/tooling/bg514_literal_comparison_unit.fd --target
+      x86_64-windows`: PASS, covering 87 > 214, 200 < 100000,
+      100 + 100 < 100000, -32769 < -200 and a typed-i8 comparison.
+      Added tests/conformance/s3_4_literal_comparison_i64.fd (five output
+      checks). Left: run that conformance test with a fid built from this
+      tree; release/fid.exe predates the fix and this lane built no compiler.
+      Dec 26: `s3_4_literal_comparison_i64.fd` prints the same five expected results with `release/fid-dev.exe` and the current-tree `build/selfhost-fc26-equality/fid-dev.exe` on `run`, generated C compiled by WSL GCC, `pe_ir` and `--nat`: all 8 compiler/backend executions pass. The known-good compiler also passes `bg514_literal_comparison_unit.fd`; the current-tree compiler's failure on that compiler-internal harness is the separate self-host integration blocker, while the actual conformance reproducer passes on every backend. [x].
+- [x] BG515. A file read into bytes costs one word per byte in a
+  vector that doubles (M, slow and large). `fs_read_bytes`
+  gives a `Vec<i64>` with one element per byte: 8 bytes for
+  each byte of the file, in a vector whose capacity is the
+  next power of two. Measured Dec 18
+  (tests/ml/parquet-load.sh, bench/peakmem.py) on a
+  100,036,571-byte Parquet file: reading it and nothing else
+  peaks at 1,608.4 MiB on ccompile and 1,545.6 MiB on emit
+  (1,024 MiB for the final capacity, and the half-size buffer
+  it grew from), and the load of its columns peaks at the
+  same. compiler/main.fd (527,425 bytes) is read into 8 MiB.
+  The C runtime's `p_file_read_bytes` also read one byte at
+  a time (`fgetc`, then `p_vec_push`: a lock and a call per
+  byte): 1,246 ms, against 619 on emit, whose runtimes read
+  64 KB blocks. pyarrow reads the file in 1,061 ms with
+  849.2 MiB. Dec 18: the time half is written (64 KB blocks
+  in the C runtime, as `p_file_read_at` reads; with the
+  build of build/goal-triage-1218, not yet run). Left: the
+  memory half, a way to size a Vec before filling it (core
+  has no `Vec_reserve`, and the C runtime's `__p_vec_grow`
+  owns the layout) or a byte buffer for the readers; then
+  the time and the peak in a test.
+      Dec 18 (build/goal-triage-1218/fid-head/fid.exe):
+      the time half. p_file_read_bytes reads 64 KB
+      at a time: the 100 MB file is read in 441 ms
+      by the clock of the program (1,246 before,
+      619 on emit), and the byte tests pass on
+      ccompile and emit (test_files_spec,
+      test_lib_fs, test_lib_fs_copy,
+      test_bg467_read_at_large, test_npy,
+      test_png). The peak is as before, 1,608.4
+      MiB: the memory half is left.
+      Dec 24: the memory half is written. `Vec_new_bytes` keeps the public
+      `Vec<i64>` API but stores element code 1 (one byte per element) and
+      reserves the known file size once; `Vec_append_bytes` bulk-copies each
+      64 KB read. The C, PE, Linux and interpreter paths use it, and the PE
+      reader now frees its 64 KB temporary. The native regression passes on
+      Windows emit, Windows `--nat` and x86_64-linux under WSL: code 1,
+      65,539 bytes, capacity 65,539, byte-exact round trip, missing-file and
+      growth cases. Native `test_files_spec` passes. The new peak check on an
+      8 MiB file passes repeatedly: 12,076-12,464 KiB compact versus
+      70,552-70,560 KiB for the word/doubling control; observed read times
+      were 37.4-325.3 ms compact and 99.6-345.3 ms control on the shared,
+      loaded machine, so no quiet timing claim is made. `check` is clean for
+      core, codegen_c.fd and interp.fd. Left: execute the C and `fid run`
+      paths with a compiler built from this tree (the C lane also needs a C
+      compiler); this lane used release/fid.exe only for the native stdlib
+      runtime tests, so the compiler-side changes are not marked done.
+      Dec 26: `bg515_read_bytes_peak.fd` passes compact and word/doubling-control output checks with both `release/fid-dev.exe` and the current-tree `build/selfhost-fc26-equality/fid-dev.exe` on `run`, generated C through WSL GCC, `pe_ir` and `--nat`. With the current-tree compiler the C peaks are 10,112 KiB compact versus 101,196 KiB control; known-good C gives 9,984 versus 101,216 KiB. The formal Windows peak gate also passes with both compilers: current-tree 12,144 KiB compact versus 70,636 KiB control, known-good 12,144 versus 70,628 KiB. Compact reads are below half the control peak on every measured C/Windows gate; wall times are recorded in `build/validation-easy20/bg515/results.json` and are not quiet-machine performance claims. This completes the previously missing current-tree C and `fid run` validation. [x].
+
+<!-- archived Dec 26 2026 by scripts/roadmap-archive.py -->
+
+## The checkers (typechecker, borrowck, escape, secrecy, cowcheck, lockcheck, mono, checks)
+
+- [x] FC48. Merge the two lock-order analyses (M, health).
+      typechecker.fd:11921-12656 (`lo_*`, AST) and lockcheck.fd (IR) both find lock cycles and name field locks differently (lockcheck merges a struct's mutex fields, lockcheck.fd:248-251).
+      Done when: one code path reports "Deadlock error", every lock-order test passes, and a field-lock cycle test passes on it. Related: CA4, BG413, CN52.
+      Dec 24: the typed-AST analysis is the single active reporter. TypeChecker_verify_lock_order honors FID_LOCKCHECK=off; compiler.fd no longer imports lockcheck, c_lockcheck_errors is a compatibility shim returning no duplicate diagnostics, and cmd_check no longer lowers locking programs for a second IR analysis. New test_fc48_field_lock_cycle_fail.fd names the LEFT.mu/RIGHT.mu cycle; fc48_lock_order_unit.fd passes both normally and with FID_LOCKCHECK=off. `check` is clean for typechecker.fd, compiler.fd and main.fd. Left: run the complete lock-order suite with a current-tree compiler; compiler/lockcheck.fd remains as unused source for now.
+      Dec 26: the complete 11-program lock-order selection passes with both `release/fid-dev.exe` and the current-tree `build/selfhost-fc26-equality/fid-dev.exe`: five accepted programs run successfully and all six cycle programs are rejected with `Deadlock error`, including the LEFT.mu/RIGHT.mu field cycle. Direct `FID_LOCKCHECK=off` checks of that field-cycle program also pass with both compilers, proving the single analysis's switch without relying on the compiler-internal unit that hits the unrelated self-host parser miscompile. This completes the one-reporter, full lock-suite and field-cycle criteria. [x].

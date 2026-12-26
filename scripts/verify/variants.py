@@ -187,8 +187,8 @@ MUTANTS = [
     # licm: the locals a loop stores are not seen, so their loads are
     # hoisted out of it (test_opt_licm)
     ("licm-stores-unseen", ("compiler/iropt.fd",
-                            "stored.set(p, 1);",
-                            "stored.set(p, 0);"), ["emit"]),
+                            "if p >= 0 && p < stored.len() {\n                                stored.set(p, 1);",
+                            "if p >= 0 && p < stored.len() {\n                                stored.set(p, 0);"), ["emit"]),
     # tailcall: the arguments go into the parameter slots in reverse order
     # (test_opt_tailcall)
     ("tailcall-args-reversed", ("compiler/iropt.fd",

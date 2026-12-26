@@ -1,0 +1,187 @@
+// Focused OM206/OM209/OM210/OM218/OM219 algorithm and adversarial tests.
+use core;
+use compiler::opt_capability;
+use compiler::opt_concurrency;
+use compiler::opt_task;
+use compiler::opt_speculation;
+use compiler::opt_package;
+
+fn check(condition: bool, message: str, failures: &mut i64) {
+    if !condition {
+        println("FAIL " + message);
+        *failures = *failures + 1;
+    }
+}
+
+fn cap_node(event: OptCapabilityEvent, capability: i64, next: i64, alternate: i64) -> OptCapabilityNode {
+    return OptCapabilityNode { event: event, capability: capability, next: next, alternate: alternate };
+}
+
+fn live3(a: i64, b: i64, c: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    if a >= 0 { out.push(a); }
+    if b >= 0 { out.push(b); }
+    if c >= 0 { out.push(c); }
+    return out;
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+
+    // A successful check proves the capability on its fallthrough. A revoke on
+    // only one branch prevents elimination at the join.
+    var caps: Vec<OptCapabilityNode> = Vec::new();
+    caps.push(cap_node(OptCapabilityEvent::Check, 0, 1, -1));
+    caps.push(cap_node(OptCapabilityEvent::Check, 0, 2, -1));
+    caps.push(cap_node(OptCapabilityEvent::Other, 0, 3, 4));
+    caps.push(cap_node(OptCapabilityEvent::Revoke, 0, 5, -1));
+    caps.push(cap_node(OptCapabilityEvent::Other, 0, 5, -1));
+    caps.push(cap_node(OptCapabilityEvent::Check, 0, -1, -1));
+    var cap_plan: OptCapabilityPlan = opt_capability_analyze(&caps, 1);
+    check(cap_plan.ok && !cap_plan.redundant.get(0) && cap_plan.redundant.get(1)
+        && !cap_plan.redundant.get(5), "capability branch/revoke must-join", &mut failures);
+
+    // Both incoming paths establish the fact: one by acquisition, one by check.
+    caps.set(3, cap_node(OptCapabilityEvent::Acquire, 0, 5, -1));
+    caps.set(4, cap_node(OptCapabilityEvent::Check, 0, 5, -1));
+    cap_plan = opt_capability_analyze(&caps, 1);
+    check(cap_plan.ok && cap_plan.redundant.get(5), "capability acquire/check join", &mut failures);
+
+    // A back edge containing revocation invalidates the apparent straight-line
+    // proof; an unknown call and sandbox restoration do the same.
+    var loop_caps: Vec<OptCapabilityNode> = Vec::new();
+    loop_caps.push(cap_node(OptCapabilityEvent::Check, 0, 1, -1));
+    loop_caps.push(cap_node(OptCapabilityEvent::Other, 0, 2, 3));
+    loop_caps.push(cap_node(OptCapabilityEvent::Revoke, 0, 1, -1));
+    loop_caps.push(cap_node(OptCapabilityEvent::Check, 0, -1, -1));
+    cap_plan = opt_capability_analyze(&loop_caps, 1);
+    check(cap_plan.ok && !cap_plan.redundant.get(3), "capability loop back-edge revoke", &mut failures);
+    loop_caps.set(2, cap_node(OptCapabilityEvent::UnknownCall, 0, 1, -1));
+    cap_plan = opt_capability_analyze(&loop_caps, 1);
+    check(cap_plan.ok && !cap_plan.redundant.get(3), "capability unknown-call invalidation", &mut failures);
+    loop_caps.set(2, cap_node(OptCapabilityEvent::SandboxRestore, 0, 1, -1));
+    cap_plan = opt_capability_analyze(&loop_caps, 1);
+    check(cap_plan.ok && !cap_plan.redundant.get(3), "capability sandbox-restore invalidation", &mut failures);
+    loop_caps.set(2, cap_node(OptCapabilityEvent::Acquire, 0, 1, -1));
+    cap_plan = opt_capability_analyze(&loop_caps, 1);
+    check(cap_plan.ok && cap_plan.redundant.get(3), "capability loop invariant proof", &mut failures);
+
+    var plain_read: OptConcurrentEvent = opt_concurrent_event(OptConcurrentEventKind::Load,
+        OptMemoryOrder::Plain, 1, false, 0);
+    var plain_write: OptConcurrentEvent = opt_concurrent_event(OptConcurrentEventKind::Store,
+        OptMemoryOrder::Plain, 1, true, 0);
+    var other_read: OptConcurrentEvent = opt_concurrent_event(OptConcurrentEventKind::Load,
+        OptMemoryOrder::Plain, 2, false, 0);
+    check(opt_concurrency_can_reorder(&plain_read, &plain_read), "independent reads commute", &mut failures);
+    check(opt_concurrency_can_reorder(&plain_read, &plain_write) == false, "same-location read/write blocked", &mut failures);
+    check(opt_concurrency_can_reorder(&plain_write, &other_read), "different plain locations commute", &mut failures);
+    var relaxed: OptConcurrentEvent = opt_concurrent_event(OptConcurrentEventKind::AtomicStore,
+        OptMemoryOrder::Relaxed, 3, true, 0);
+    check(opt_concurrency_can_reorder(&relaxed, &other_read), "relaxed atomic is not a fence", &mut failures);
+    var acquire: OptConcurrentEvent = opt_concurrent_event(OptConcurrentEventKind::AtomicLoad,
+        OptMemoryOrder::Acquire, 3, false, 0);
+    var release: OptConcurrentEvent = opt_concurrent_event(OptConcurrentEventKind::AtomicStore,
+        OptMemoryOrder::Release, 3, true, 0);
+    check(opt_concurrency_can_reorder(&acquire, &other_read) == false, "acquire ordering", &mut failures);
+    check(opt_concurrency_can_reorder(&other_read, &release) == false, "release ordering", &mut failures);
+    var spawn_event: OptConcurrentEvent = opt_concurrent_event(OptConcurrentEventKind::Spawn,
+        OptMemoryOrder::Plain, -1, false, 0);
+    var join_event: OptConcurrentEvent = opt_concurrent_event(OptConcurrentEventKind::Join,
+        OptMemoryOrder::Plain, -1, false, 0);
+    check(opt_concurrency_can_reorder(&spawn_event, &other_read) == false
+        && opt_concurrency_can_reorder(&other_read, &join_event) == false, "spawn/join happens-before barriers", &mut failures);
+    var effect: OptConcurrentEvent = opt_concurrent_event(OptConcurrentEventKind::Effect,
+        OptMemoryOrder::Plain, -1, false, 4);
+    check(opt_concurrency_can_reorder(&effect, &other_read) == false, "nonzero effects are ordered", &mut failures);
+
+    var static_entry: OptTaskEntry = OptTaskEntry { function_id: 7, lookup_name: "" };
+    var dynamic_entry: OptTaskEntry = OptTaskEntry { function_id: -1, lookup_name: "worker" };
+    var bad_entry: OptTaskEntry = OptTaskEntry { function_id: 7, lookup_name: "worker" };
+    check(opt_task_entry_is_static(&static_entry) && opt_task_entry_is_static(&dynamic_entry) == false
+        && opt_task_entry_is_static(&bad_entry) == false, "static versus genuinely dynamic spawn entry", &mut failures);
+    var values: Vec<OptTaskValue> = Vec::new();
+    values.push(OptTaskValue { size: 8, align: 8 });
+    values.push(OptTaskValue { size: 8, align: 8 });
+    values.push(OptTaskValue { size: 8, align: 8 });
+    values.push(OptTaskValue { size: 8, align: 8 });
+    var live: Vec<Vec<i64>> = Vec::new();
+    live.push(live3(0, 1, -1));
+    live.push(live3(1, 2, -1));
+    live.push(live3(3, -1, -1));
+    var frame: OptTaskFramePlan = opt_task_plan_frame(&values, &live);
+    check(frame.ok && frame.slots.len() == 2 && frame.frame_size == 16
+        && frame.value_slots.get(0) == 0 && frame.value_slots.get(1) == 1
+        && frame.value_slots.get(2) == 0 && frame.value_slots.get(3) == 0,
+        "task frame deterministic liveness-based slot reuse", &mut failures);
+    live.get(0).push(3);
+    frame = opt_task_plan_frame(&values, &live);
+    check(frame.ok && frame.value_slots.get(3) != frame.value_slots.get(0),
+        "colive task values cannot share frame slot", &mut failures);
+    live.get(0).push(99);
+    frame = opt_task_plan_frame(&values, &live);
+    check(!frame.ok, "invalid task liveness rejected", &mut failures);
+
+    var spec: OptSpeculationPlan = opt_speculation_plan(OptSpeculationKind::Devirtualize,
+        1, 2, 3, 4, 100, 95, 10, 9, 10);
+    check(spec.enabled, "profile threshold enables explicit guard plan", &mut failures);
+    check(opt_speculation_cost_acceptable(&spec, 1, 2, 6, 4), "speculation expected-cost accounting", &mut failures);
+    var execution: OptSpeculationExecution = opt_speculation_execute(&spec, true, 42, 7);
+    check(execution.value == 42 && !execution.used_fallback && execution.wrong_speculations == 0,
+        "correct speculation takes fast path", &mut failures);
+    execution = opt_speculation_execute(&spec, false, 42, 7);
+    check(execution.value == 7 && execution.used_fallback && execution.guards == 1
+        && execution.wrong_speculations == 1, "wrong speculation always falls back", &mut failures);
+    var disabled: OptSpeculationPlan = opt_speculation_plan(OptSpeculationKind::ValueSpecialize,
+        1, 2, 3, 4, 0, 0, 10, 9, 10);
+    execution = opt_speculation_execute(&disabled, true, 42, 7);
+    check(!disabled.enabled && execution.value == 7 && execution.guards == 0
+        && execution.wrong_speculations == 0, "disabled speculation emits no guard", &mut failures);
+    check(opt_spec_sat_mul(OPT_SPEC_I64_MAX, 2) == OPT_SPEC_I64_MAX
+        && opt_spec_sat_add(OPT_SPEC_I64_MAX, 1) == OPT_SPEC_I64_MAX,
+        "speculation cost arithmetic saturates", &mut failures);
+    var huge: OptSpeculationPlan = opt_speculation_plan(OptSpeculationKind::TypeSpecialize,
+        1, 2, 3, 4, OPT_SPEC_I64_MAX, OPT_SPEC_I64_MAX, 0,
+        OPT_SPEC_I64_MAX, OPT_SPEC_I64_MAX);
+    check(huge.enabled, "profile threshold avoids multiplication overflow", &mut failures);
+
+    var symbol: OptPackageSymbol = OptPackageSymbol {
+        name: "pkg::f", type_hash: 1234, effects: 0,
+        typed_ir: "typed-ir:f(i64)->i64", direct_target: "pkg::f",
+        allow_inline: true, allow_devirtualize: true, externally_visible: false
+    };
+    var package: OptPackage = OptPackage { format_version: OPT_PACKAGE_FORMAT_VERSION,
+        compiler_abi: "x86_64-windows-v4", ir_version: 9, module_name: "pkg",
+        source_hash: 9988, symbols: Vec::new() };
+    package.symbols.push(symbol);
+    var encoded: str = opt_package_encode(&package);
+    var decoded: OptPackageDecode = opt_package_decode(encoded);
+    check(decoded.ok && opt_package_encode(&decoded.package) == encoded,
+        "typed package deterministic roundtrip", &mut failures);
+    var cut: i64 = 0;
+    var truncation_ok: bool = true;
+    while cut < encoded.len() {
+        if opt_package_decode(str_slice(encoded, 0, cut)).ok { truncation_ok = false; }
+        cut = cut + 1;
+    }
+    check(truncation_ok && opt_package_decode(encoded + "x").ok == false
+        && opt_package_decode("99999999999999999999:x").ok == false,
+        "every package truncation, overflowing length and trailing byte rejected", &mut failures);
+    check(opt_package_compatible(&decoded.package, "x86_64-windows-v4", 9)
+        && opt_package_compatible(&decoded.package, "other-abi", 9) == false
+        && opt_package_compatible(&decoded.package, "x86_64-windows-v4", 10) == false,
+        "package ABI/IR compatibility", &mut failures);
+    var got: OptPackageSymbol = decoded.package.symbols.get(0);
+    check(opt_package_inline_legal(&decoded.package, &got, "x86_64-windows-v4", 9, 1234)
+        && opt_package_inline_legal(&decoded.package, &got, "x86_64-windows-v4", 9, 999) == false
+        && opt_package_devirtualize_legal(&decoded.package, &got, "x86_64-windows-v4", 9)
+        && opt_package_prune_legal(&got, false) && opt_package_prune_legal(&got, true) == false,
+        "typed package inline/devirtualize/prune legality", &mut failures);
+    decoded.package.format_version = 2;
+    check(opt_package_inline_legal(&decoded.package, &got, "x86_64-windows-v4", 9, 1234) == false,
+        "package format version mismatch blocks optimization", &mut failures);
+
+    if failures == 0 {
+        println("om206/209/210/218/219 optimizer algorithms: PASS");
+    }
+    return failures;
+}

@@ -1,0 +1,126 @@
+// OM197: explicit, order-sensitive cache inputs for optimized artifacts.
+// A key is built by domain separation rather than by concatenating strings.
+// Every enabled pass, its configuration and every fallback decision contributes
+// to the key; an artifact hash is checked again before its bytes are reused.
+module compiler::opt_cache;
+use core;
+
+pub const OPT_CACHE_KEY_VERSION: i64 = 1;
+
+pub struct OptCacheKey {
+    pub hash: i64,
+    pub words: i64,
+    pub sealed: bool,
+}
+
+@wrapping
+fn opt_cache_mix(h: i64, v: i64) -> i64 {
+    var x: i64 = (h ^ v) * 1099511628211;
+    return x ^ (x >> 29);
+}
+
+pub fn opt_cache_key_begin(compiler_identity: str, artifact_kind: str) -> OptCacheKey {
+    var key: OptCacheKey = OptCacheKey {
+        hash: opt_cache_mix(OPT_CACHE_KEY_VERSION, 8834263827529598795),
+        words: 0, sealed: false
+    };
+    opt_cache_key_text(&mut key, compiler_identity);
+    opt_cache_key_text(&mut key, artifact_kind);
+    return key;
+}
+
+pub fn opt_cache_key_word(key: &mut OptCacheKey, value: i64) {
+    if key.sealed {
+        return;
+    }
+    key.hash = opt_cache_mix(key.hash, value);
+    key.words = key.words + 1;
+}
+
+/// Length and bytes are mixed separately: ("ab", "c") and ("a", "bc")
+/// cannot become the same input merely because their concatenations agree.
+pub fn opt_cache_key_text(key: &mut OptCacheKey, value: str) {
+    opt_cache_key_word(key, str_len(value));
+    var i: i64 = 0;
+    while i < str_len(value) {
+        opt_cache_key_word(key, str_byte_at(value, i) & 255);
+        i = i + 1;
+    }
+}
+
+/// The exact enabled pass sequence, including repetition. Disabled passes do
+/// not affect the key, but a configuration value for an enabled pass must be
+/// supplied separately with opt_cache_key_text/word by that pass.
+pub fn opt_cache_key_pipeline(key: &mut OptCacheKey, names: &Vec<str>, enabled: &Vec<bool>) {
+    var count: i64 = 0;
+    var i: i64 = 0;
+    while i < names.len() {
+        if i < enabled.len() && enabled.get(i) {
+            opt_cache_key_word(key, 1);
+            opt_cache_key_word(key, i);
+            opt_cache_key_text(key, names.get(i));
+            count = count + 1;
+        }
+        i = i + 1;
+    }
+    opt_cache_key_word(key, count);
+}
+
+pub fn opt_cache_key_fallback(key: &mut OptCacheKey, pass_name: str, reason: str, output_hash: i64) {
+    opt_cache_key_word(key, 127);
+    opt_cache_key_text(key, pass_name);
+    opt_cache_key_text(key, reason);
+    opt_cache_key_word(key, output_hash);
+}
+
+pub fn opt_cache_key_seal(key: &mut OptCacheKey) -> i64 {
+    if !key.sealed {
+        opt_cache_key_word(key, key.words);
+        key.sealed = true;
+    }
+    return key.hash;
+}
+
+/// One optimized unit's provenance. output_hash protects against a damaged or
+/// replaced artifact even when its lookup key and all input stamps match.
+pub struct OptPassStamp {
+    pub unit_name: str,
+    pub pipeline_hash: i64,
+    pub input_hash: i64,
+    pub dependency_hash: i64,
+    pub output_hash: i64,
+    pub fallback_hash: i64,
+}
+
+pub fn opt_pass_stamp(unit_name: str, pipeline_hash: i64, input_hash: i64,
+        dependency_hash: i64, output_hash: i64, fallback_hash: i64) -> OptPassStamp {
+    return OptPassStamp {
+        unit_name: unit_name, pipeline_hash: pipeline_hash, input_hash: input_hash,
+        dependency_hash: dependency_hash, output_hash: output_hash,
+        fallback_hash: fallback_hash
+    };
+}
+
+pub fn opt_pass_stamp_matches(cached: &OptPassStamp, expected: &OptPassStamp,
+        artifact_hash: i64, verification: bool) -> bool {
+    if verification {
+        // Verification deliberately recomputes the unit instead of trusting a
+        // hit. The caller may compare the freshly produced hash afterwards.
+        return false;
+    }
+    return cached.unit_name == expected.unit_name
+        && cached.pipeline_hash == expected.pipeline_hash
+        && cached.input_hash == expected.input_hash
+        && cached.dependency_hash == expected.dependency_hash
+        && cached.fallback_hash == expected.fallback_hash
+        && cached.output_hash == expected.output_hash
+        && artifact_hash == expected.output_hash;
+}
+
+/// A fallback is a different pipeline product, never a licence to reuse the
+/// primary product. The fallback hash therefore participates in every match.
+pub fn opt_cache_fallback_reusable(cached: &OptPassStamp, expected: &OptPassStamp,
+        artifact_hash: i64) -> bool {
+    return expected.fallback_hash != 0
+        && opt_pass_stamp_matches(cached, expected, artifact_hash, false);
+}

@@ -9,9 +9,9 @@
 //               the rest)
 //   ME22        loops in canonical form: a preheader, one latch, exits
 //               only loop blocks reach
-//   ME23        induction variables: in an @wrapping function, or where
-//               the loop's test bounds i (OP10), i * c in a loop becomes a
-//               second variable stepped with i
+//   ME23        the canonical induction-variable transform is iropt.fd's
+//               `iv`; `ivsr` remains a compatibility switch and statistics
+//               label, with no second implementation in this module
 //   ME24        full unrolling of a one-block loop of a few iterations
 //               known when it is entered; partial unrolling (by 4 or 2)
 //               of a longer one whose trip count the factor divides
@@ -65,6 +65,7 @@ use vec;
 use string;
 use compiler::ast;
 use compiler::ir;
+use compiler::prelib;
 use compiler::checks;
 use compiler::ssa;
 use compiler::tv;
@@ -316,13 +317,16 @@ fn ime_vs(map: &Vec<i64>, v: Vec<i64>) -> Vec<i64> {
 /// Extract the Vec argument from a Vec_get(vec, i) call instruction.
 /// Returns -1 when `id` is not a Vec_get call.
 fn ime_get_vec_arg(f: &IrFunction, id: i64) -> i64 {
-    match peir_inst_of(f, id) {
-        Inst::Call(cn, args, _, _) => {
-            if cn == "Vec_get" && args.len() >= 2 {
-                return args.get(args.len() - 2);
+    val ip_29: i64 = peir_inst_pos(f, id);
+    if ip_29 >= 0 {
+        match f.insts.get(ip_29).inst {
+            Inst::Call(cn, args, _, _) => {
+                if cn == "Vec_get" && args.len() >= 2 {
+                    return args.get(args.len() - 2);
+                }
             }
+            _ => {}
         }
-        _ => {}
     }
     return -1;
 }
@@ -508,13 +512,16 @@ fn ime_type(f: &IrFunction, id: i64) -> IrType {
 
 /// The constant `id` holds, as OptI64 (i64 constants only).
 fn ime_const(f: &IrFunction, id: i64) -> OptI64 {
-    match peir_inst_of(f, id) {
-        Inst::ConstInt(v, t) => {
-            if ir_type_eq(t, IrType::I64) {
-                return OptI64::Some(v);
+    val ip_28: i64 = peir_inst_pos(f, id);
+    if ip_28 >= 0 {
+        match f.insts.get(ip_28).inst {
+            Inst::ConstInt(v, t) => {
+                if ir_type_eq(t, IrType::I64) {
+                    return OptI64::Some(v);
+                }
             }
-        }
-        _ => {
+            _ => {
+            }
         }
     }
     return OptI64::None;
@@ -534,17 +541,20 @@ fn ime_recompute_preds(f: &mut IrFunction) {
         var ids: Vec<i64> = f.blocks.get(b).instructions;
         if ids.len() > 0 {
             var from: i64 = f.blocks.get(b).id;
-            match peir_inst_of(f, ids.get(ids.len() - 1)) {
-                Inst::Jump(t) => {
-                    ime_add_pred(f, &mut preds, t, from);
-                }
-                Inst::Branch(_, t, e) => {
-                    ime_add_pred(f, &mut preds, t, from);
-                    if e != t {
-                        ime_add_pred(f, &mut preds, e, from);
+            val ipm_56: i64 = peir_inst_pos(f, ids.get(ids.len() - 1));
+            if ipm_56 >= 0 {
+                match f.insts.get(ipm_56).inst {
+                    Inst::Jump(t) => {
+                        ime_add_pred(f, &mut preds, t, from);
                     }
-                }
-                _ => {
+                    Inst::Branch(_, t, e) => {
+                        ime_add_pred(f, &mut preds, t, from);
+                        if e != t {
+                            ime_add_pred(f, &mut preds, e, from);
+                        }
+                    }
+                    _ => {
+                    }
                 }
             }
         }
@@ -789,40 +799,43 @@ fn ime_callee_ok(g: &IrFunction) -> bool {
         }
         var k: i64 = 0;
         while k < blk.instructions.len() {
-            match peir_inst_of(g, blk.instructions.get(k)) {
-                Inst::Asm(_, _, _, _) => {
-                    return false;
-                }
-                Inst::RegionBegin(_, _, _, _) => {
-                    return false;
-                }
-                Inst::RegionEnd(_, _, _) => {
-                    return false;
-                }
-                Inst::PersistLoad(_, _, _) => {
-                    return false;
-                }
-                Inst::PersistSave(_, _) => {
-                    return false;
-                }
-                Inst::GradBegin(_) => {
-                    return false;
-                }
-                Inst::Backward(_) => {
-                    return false;
-                }
-                // OM77: an indirect dispatch is a trace boundary. Keeping it
-                // out of mid-end inlining lets the C generator's P_NOINLINE
-                // attribute preserve the caller in optimized stack traces.
-                Inst::CallPtr(_, _, _, _, _) => {
-                    return false;
-                }
-                Inst::Call(cn, _, _, _) => {
-                    if cn == g.name || ime_panic_frame(g.name, cn) {
+            val ip_27: i64 = peir_inst_pos(g, blk.instructions.get(k));
+            if ip_27 >= 0 {
+                match g.insts.get(ip_27).inst {
+                    Inst::Asm(_, _, _, _) => {
                         return false;
                     }
-                }
-                _ => {
+                    Inst::RegionBegin(_, _, _, _) => {
+                        return false;
+                    }
+                    Inst::RegionEnd(_, _, _) => {
+                        return false;
+                    }
+                    Inst::PersistLoad(_, _, _) => {
+                        return false;
+                    }
+                    Inst::PersistSave(_, _) => {
+                        return false;
+                    }
+                    Inst::GradBegin(_) => {
+                        return false;
+                    }
+                    Inst::Backward(_) => {
+                        return false;
+                    }
+                    // OM77: an indirect dispatch is a trace boundary. Keeping it
+                    // out of mid-end inlining lets the C generator's P_NOINLINE
+                    // attribute preserve the caller in optimized stack traces.
+                    Inst::CallPtr(_, _, _, _, _) => {
+                        return false;
+                    }
+                    Inst::Call(cn, _, _, _) => {
+                        if cn == g.name || ime_panic_frame(g.name, cn) {
+                            return false;
+                        }
+                    }
+                    _ => {
+                    }
                 }
             }
             k = k + 1;
@@ -1258,17 +1271,20 @@ fn ime_inline_cost_limit(f: &IrFunction, args: &Vec<i64>, in_loop: bool, once: b
     }
     var a: i64 = 0;
     while a < args.len() {
-        match peir_inst_of(f, args.get(a)) {
-            Inst::ConstInt(_, _) => {
-                limit = limit + g_ime_lim_bonus;
-            }
-            Inst::ConstBool(_) => {
-                limit = limit + g_ime_lim_bonus;
-            }
-            Inst::ConstFnRef(_) => {
-                limit = limit + g_ime_lim_bonus;
-            }
-            _ => {
+        val ip_26: i64 = peir_inst_pos(f, args.get(a));
+        if ip_26 >= 0 {
+            match f.insts.get(ip_26).inst {
+                Inst::ConstInt(_, _) => {
+                    limit = limit + g_ime_lim_bonus;
+                }
+                Inst::ConstBool(_) => {
+                    limit = limit + g_ime_lim_bonus;
+                }
+                Inst::ConstFnRef(_) => {
+                    limit = limit + g_ime_lim_bonus;
+                }
+                _ => {
+                }
             }
         }
         a = a + 1;
@@ -1334,18 +1350,24 @@ fn ime_inline_function(module: &IrModule, f: &mut IrFunction, names: i64, sites:
                             var cost: i64 = memo.get(2 * gi);
                             var callee_ok: bool = memo.get(2 * gi + 1) == 1;
                             var once: bool = sites.get(gi) == 1;
-                            if !have_depth {
+                            // the loop depth is found only for a call it
+                            // decides (the loop tree is the scan's cost)
+                            var nominal: i64 = ime_inline_cost_limit(f, &args, false, once);
+                            var cheap: bool = ime_inline_weigh(cn, cost, nominal, f.name, f.blocks.get(b).id);
+                            val nominal_in: i64 = ime_inline_cost_limit(f, &args, true, once);
+                            val by_depth: bool = callee_ok && nominal_in != nominal
+                                && ime_inline_weigh(cn, cost, nominal_in, f.name, f.blocks.get(b).id) != cheap;
+                            if by_depth && !have_depth {
                                 var lcfg: IroCfg = ime_cfg(f);
                                 var lt: IroLoops = iro_loops(&lcfg);
                                 depth = lt.depth;
                                 have_depth = true;
                             }
-                            var in_loop: bool = b < depth.len() && depth.get(b) > 0;
-                            var nominal: i64 = ime_inline_cost_limit(f, &args, in_loop, once);
-                            var cheap: bool = cost <= nominal;
                             // OP5/OM129: profile weights use opt_policy's
                             // common decision, including cold and very-hot.
-                            cheap = ime_inline_weigh(cn, cost, nominal, f.name, f.blocks.get(b).id);
+                            if by_depth && b < depth.len() && depth.get(b) > 0 {
+                                cheap = !cheap;
+                            }
                             // OP5: the module's and the caller's growth
                             var charge: i64 = cost;
                             if once {
@@ -1403,8 +1425,8 @@ fn ime_inline_function(module: &IrModule, f: &mut IrFunction, names: i64, sites:
     return any;
 }
 
-/// OM129: inline2 and the single-block inliner share target cold/hot limits.
-/// The nominal allowance retains inline2's callsite shape and constant-arg
+/// OM129: the general inliner uses shared target cold/hot limits.
+/// The nominal allowance retains the callsite shape and constant-arg
 /// bonuses; the shared policy then applies summary/profile multipliers.
 fn ime_inline_weigh(callee: str, cost: i64, nominal: i64, caller: str, site: i64) -> bool {
     var profile_enabled: bool = pgo_count("main") > 0 && !iro_named_off(p_getenv("FID_IROPT_OFF"), "inlinepgo");
@@ -1653,9 +1675,9 @@ pub fn ime_canonical_loops(f: &mut IrFunction) -> bool {
 
 // --- ME23: induction variables (strength reduction) ---------------------------
 
-/// OP10, OP11 (FID_IROPT_STATS): products ime_strength_reduce replaced
-/// (and how many of them outside @wrapping code), and the loops ime_unroll
-/// unrolled fully, partially, with a peeled remainder, and with a trip
+/// OP10, OP11 (FID_IROPT_STATS): products the canonical iropt `iv` transform
+/// replaced (reported through the historical `ivsr` counters), and the loops
+/// ime_unroll unrolled fully, partially, with a peeled remainder, and with a trip
 /// count known only at run time, since the compiler started.
 var g_ime_ivsr_n: i64 = 0;
 var g_ime_ivsr_bounded_n: i64 = 0;
@@ -1672,11 +1694,10 @@ fn ime_plain_locals(f: &IrFunction) -> Vec<i64> {
     var plain: Vec<i64> = peir_zeros(f.next_value + 1);
     var i: i64 = 0;
     while i < f.insts.len() {
-        var ve: ValueIdInst = f.insts.get(i);
-        match ve.inst {
+        match f.insts.get(i).inst {
             Inst::Alloca(t, _) => {
-                if ve.id >= 0 && ve.id < plain.len() && ir_type_eq(t, IrType::I64) {
-                    plain.set(ve.id, 1);
+                if f.insts.get(i).id >= 0 && f.insts.get(i).id < plain.len() && ir_type_eq(t, IrType::I64) {
+                    plain.set(f.insts.get(i).id, 1);
                 }
             }
             _ => {
@@ -1723,267 +1744,13 @@ fn ime_plain_locals(f: &IrFunction) -> Vec<i64> {
     return plain;
 }
 
-/// In an @wrapping function (where i * c and its stepped copy wrap alike),
-/// a product `load(i) * c` in a loop whose only store to i is
-/// `i = i + step` becomes a load of a second local j kept equal to i * c:
-/// j = i * c in the preheader, j = j + step * c after each step.
-/// OP10 (Nov 17): outside @wrapping code too, when the loop's test bounds
-/// i by a constant and i starts at one (checks.fd iro_iv_bounded, the
-/// proof iropt.fd's `iv` uses): then no value j takes can overflow, so j
-/// traps nowhere the multiply would not. FID_IROPT_OFF=ivbound keeps it to
-/// @wrapping functions. Exit values of the loop's variable are ssaexit's
-/// (compiler/ssa.fd, on by default since OP2).
-pub fn ime_strength_reduce(f: &mut IrFunction) -> bool {
-    var bounded_ok: bool = !f.is_wrapping && !iro_named_off(p_getenv("FID_IROPT_OFF"), "ivbound");
-    if !f.is_wrapping && !bounded_ok {
-        return false;
-    }
-    var changed: bool = false;
-    var cfg: IroCfg = ime_cfg(f);
-    var plain: Vec<i64> = ime_plain_locals(f);
-    var lt: IroLoops = iro_loops(&cfg);
-    var hs: Vec<i64> = lt.found;
-    var hi: i64 = 0;
-    while hi < hs.len() {
-        var h: i64 = hs.get(hi);
-        var lat: Vec<i64> = lt.latches.get(h);
-        var body: Vec<i64> = ime_loop_body(&lt, h);
-        // the preheader (canonical form): h's only outside predecessor
-        var pre: i64 = -1;
-        var ps: Vec<i64> = cfg.preds.get(h);
-        var k: i64 = 0;
-        while k < ps.len() {
-            if body.get(ps.get(k)) == 0 {
-                if pre < 0 {
-                    pre = ps.get(k);
-                } else {
-                    pre = -2;
-                }
-            }
-            k = k + 1;
-        }
-        if pre >= 0 && cfg.succs.get(pre).len() == 1 {
-            // stores to each plain local in the loop
-            var stores: Vec<i64> = peir_zeros(plain.len());
-            var store_at: Vec<i64> = peir_zeros(plain.len());
-            // OP10: the block index of each store (+1), for iro_iv_bounded
-            var store_blk: Vec<i64> = peir_zeros(plain.len());
-            var b: i64 = 0;
-            while b < cfg.n {
-                if body.get(b) == 1 {
-                    var ids: Vec<i64> = f.blocks.get(b).instructions;
-                    var q: i64 = 0;
-                    while q < ids.len() {
-                        match peir_inst_of(f, ids.get(q)) {
-                            Inst::Store(p, _, _) => {
-                                if p >= 0 && p < plain.len() {
-                                    stores.set(p, stores.get(p) + 1);
-                                    store_at.set(p, ids.get(q) + 1);
-                                    store_blk.set(p, b + 1);
-                                }
-                            }
-                            _ => {
-                            }
-                        }
-                        q = q + 1;
-                    }
-                }
-                b = b + 1;
-            }
-            // products load(i) * c in the loop, i a stepped local
-            b = 0;
-            while b < cfg.n {
-                if body.get(b) == 1 {
-                    var ids2: Vec<i64> = f.blocks.get(b).instructions;
-                    var q2: i64 = 0;
-                    while q2 < ids2.len() {
-                        var mid: i64 = ids2.get(q2);
-                        match peir_inst_of(f, mid) {
-                            Inst::BinOp(op, l, r, t) => {
-                                if binop_eq(op, BinOp::Mul) && ir_type_eq(t, IrType::I64) {
-                                    var c: i64 = 0;
-                                    var ld: i64 = -1;
-                                    match ime_const(f, r) {
-                                        OptI64::Some(cv) => {
-                                            c = cv;
-                                            ld = l;
-                                        }
-                                        OptI64::None => {
-                                            match ime_const(f, l) {
-                                                OptI64::Some(cv2) => {
-                                                    c = cv2;
-                                                    ld = r;
-                                                }
-                                                OptI64::None => {
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if ld >= 0 {
-                                        if ime_reduce_one(f, &cfg, body, h, store_blk, plain, stores, store_at, ids2, q2, mid, ld, c, pre) {
-                                            changed = true;
-                                        }
-                                    }
-                                }
-                            }
-                            _ => {
-                            }
-                        }
-                        q2 = q2 + 1;
-                    }
-                }
-                b = b + 1;
-            }
-        }
-        hi = hi + 1;
-    }
-    return changed;
-}
-
-fn ime_reduce_one(f: &mut IrFunction, cfg: &IroCfg, body: Vec<i64>, head: i64, store_blk: Vec<i64>, plain: Vec<i64>, stores: Vec<i64>, store_at: Vec<i64>, ids: Vec<i64>, pos: i64, mid: i64, ld: i64, c: i64, pre: i64) -> bool {
-    // ld = load(i), in this block before the product, no store to i between
-    var slot: i64 = -1;
-    match peir_inst_of(f, ld) {
-        Inst::Load(p, _) => {
-            slot = p;
-        }
-        _ => {
-        }
-    }
-    if slot < 0 || slot >= plain.len() || plain.get(slot) != 1 || stores.get(slot) != 1 {
-        return false;
-    }
-    var lpos: i64 = -1;
-    var q: i64 = 0;
-    while q < pos {
-        if ids.get(q) == ld {
-            lpos = q;
-        }
-        q = q + 1;
-    }
-    if lpos < 0 {
-        return false;
-    }
-    q = lpos + 1;
-    while q < pos {
-        match peir_inst_of(f, ids.get(q)) {
-            Inst::Store(p, _, _) => {
-                if p == slot {
-                    return false;
-                }
-            }
-            _ => {
-            }
-        }
-        q = q + 1;
-    }
-    // the step: i = load(i) + step (or - step)
-    var sid: i64 = store_at.get(slot) - 1;
-    var step: i64 = 0;
-    var ok: bool = false;
-    match peir_inst_of(f, sid) {
-        Inst::Store(_, sv, _) => {
-            match peir_inst_of(f, sv) {
-                Inst::BinOp(sop, sl, sr, _) => {
-                    var self_load: bool = false;
-                    match peir_inst_of(f, sl) {
-                        Inst::Load(p2, _) => {
-                            self_load = p2 == slot;
-                        }
-                        _ => {
-                        }
-                    }
-                    if self_load {
-                        match ime_const(f, sr) {
-                            OptI64::Some(sc) => {
-                                if binop_eq(sop, BinOp::Add) {
-                                    step = sc;
-                                    ok = true;
-                                }
-                                // (2g.89: -i64::MIN does not exist)
-                                if binop_eq(sop, BinOp::Sub) && sc != 0 - 9223372036854775807 - 1 {
-                                    step = 0 - sc;
-                                    ok = true;
-                                }
-                            }
-                            OptI64::None => {
-                            }
-                        }
-                    }
-                }
-                _ => {
-                }
-            }
-        }
-        _ => {
-        }
-    }
-    if !ok {
-        return false;
-    }
-    // OP10: outside @wrapping code, only when no value of j can overflow
-    // (the loop's test bounds i, i starts at a constant)
-    var bounded: bool = false;
-    if !f.is_wrapping {
-        if !iro_iv_bounded(f, cfg, body, head, pre, slot, step, store_blk.get(slot) - 1, c) {
-            return false;
-        }
-        bounded = true;
-    }
-    // j = load(i) * c before the loop
-    var j: i64 = ime_detached(f, Inst::Alloca(IrType::I64, Region::Stack));
-    ime_into_entry(f, j);
-    var pre_idx: i64 = pre;
-    var pblk: BasicBlock = f.blocks.get(pre_idx);
-    var pids: Vec<i64> = pblk.instructions;
-    var term: i64 = pids.pop();
-    var li: i64 = ime_detached(f, Inst::Load(slot, IrType::I64));
-    var cc: i64 = ime_detached(f, Inst::ConstInt(c, IrType::I64));
-    var prod: i64 = ime_detached(f, Inst::BinOp(BinOp::Mul, li, cc, IrType::I64));
-    var st0: i64 = ime_detached(f, Inst::Store(j, prod, OptIrType::Some(IrType::I64)));
-    pids.push(li);
-    pids.push(cc);
-    pids.push(prod);
-    pids.push(st0);
-    pids.push(term);
-    pblk.instructions = pids;
-    f.blocks.set(pre_idx, pblk);
-    // j = j + step * c right after the step's store
-    var sb: i64 = 0;
-    while sb < f.blocks.len() {
-        var blk: BasicBlock = f.blocks.get(sb);
-        var out: Vec<i64> = Vec::new();
-        var hit: bool = false;
-        var t: i64 = 0;
-        while t < blk.instructions.len() {
-            var id: i64 = blk.instructions.get(t);
-            out.push(id);
-            if id == sid {
-                var lj: i64 = ime_detached(f, Inst::Load(j, IrType::I64));
-                var dc: i64 = ime_detached(f, Inst::ConstInt(step * c, IrType::I64));
-                var nj: i64 = ime_detached(f, Inst::BinOp(BinOp::Add, lj, dc, IrType::I64));
-                var sj: i64 = ime_detached(f, Inst::Store(j, nj, OptIrType::Some(IrType::I64)));
-                out.push(lj);
-                out.push(dc);
-                out.push(nj);
-                out.push(sj);
-                hit = true;
-            }
-            t = t + 1;
-        }
-        if hit {
-            blk.instructions = out;
-            f.blocks.set(sb, blk);
-        }
-        sb = sb + 1;
-    }
-    // the product is now a load of j
-    IrFunction_set_inst(f, mid, Inst::Load(j, IrType::I64));
+/// FC124: the canonical iropt `iv` transform reports through the historical
+/// OP10 counters. The former second strength-reduction implementation is gone.
+pub fn ime_iv_stats_note(bounded: bool) {
     g_ime_ivsr_n = g_ime_ivsr_n + 1;
     if bounded {
         g_ime_ivsr_bounded_n = g_ime_ivsr_bounded_n + 1;
     }
-    return true;
 }
 
 /// The line FID_IROPT_STATS prints for OP10/OP11 (compiler/iropt.fd);
@@ -2051,14 +1818,17 @@ fn ime_unroll_one(f: &mut IrFunction, cfg: &IroCfg, plain: Vec<i64>, h: i64, lat
     }
     var exit_id: i64 = -1;
     var cond: i64 = -1;
-    match peir_inst_of(f, hids.get(hids.len() - 1)) {
-        Inst::Branch(c, t, e) => {
-            if t == bid {
-                exit_id = e;
-                cond = c;
+    val ipm_49: i64 = peir_inst_pos(f, hids.get(hids.len() - 1));
+    if ipm_49 >= 0 {
+        match f.insts.get(ipm_49).inst {
+            Inst::Branch(c, t, e) => {
+                if t == bid {
+                    exit_id = e;
+                    cond = c;
+                }
             }
-        }
-        _ => {
+            _ => {
+            }
         }
     }
     if exit_id < 0 {
@@ -2066,7 +1836,11 @@ fn ime_unroll_one(f: &mut IrFunction, cfg: &IroCfg, plain: Vec<i64>, h: i64, lat
     }
     var q: i64 = 0;
     while q < hids.len() - 1 {
-        match peir_inst_of(f, hids.get(q)) {
+        val ipm_48: i64 = peir_inst_pos(f, hids.get(q));
+        if ipm_48 < 0 {
+            return false;
+        }
+        match f.insts.get(ipm_48).inst {
             Inst::Load(p, _) => {
                 if p < 0 || p >= plain.len() || plain.get(p) != 1 {
                     return false;
@@ -2092,38 +1866,44 @@ fn ime_unroll_one(f: &mut IrFunction, cfg: &IroCfg, plain: Vec<i64>, h: i64, lat
     var kind: i64 = -1;
     var rv: i64 = -1;
     var rconst: bool = false;
-    match peir_inst_of(f, cond) {
-        Inst::BinOp(op, l, r, _) => {
-            match peir_inst_of(f, l) {
-                Inst::Load(p, _) => {
-                    // OP11: a load the header makes (i's value on this trip)
-                    if ime_has(hids, l) {
-                        slot = p;
+    val ipm_47: i64 = peir_inst_pos(f, cond);
+    if ipm_47 >= 0 {
+        match f.insts.get(ipm_47).inst {
+            Inst::BinOp(op, l, r, _) => {
+                val ipm_46: i64 = peir_inst_pos(f, l);
+                if ipm_46 >= 0 {
+                    match f.insts.get(ipm_46).inst {
+                        Inst::Load(p, _) => {
+                            // OP11: a load the header makes (i's value on this trip)
+                            if ime_has(hids, l) {
+                                slot = p;
+                            }
+                        }
+                        _ => {
+                        }
                     }
                 }
-                _ => {
+                rv = r;
+                match ime_const(f, r) {
+                    OptI64::Some(cv) => {
+                        limit = cv;
+                        rconst = true;
+                    }
+                    OptI64::None => {
+                    }
+                }
+                if binop_eq(op, BinOp::Lt) {
+                    kind = 0;
+                }
+                if binop_eq(op, BinOp::LtEq) {
+                    kind = 1;
+                }
+                if binop_eq(op, BinOp::Neq) {
+                    kind = 2;
                 }
             }
-            rv = r;
-            match ime_const(f, r) {
-                OptI64::Some(cv) => {
-                    limit = cv;
-                    rconst = true;
-                }
-                OptI64::None => {
-                }
+            _ => {
             }
-            if binop_eq(op, BinOp::Lt) {
-                kind = 0;
-            }
-            if binop_eq(op, BinOp::LtEq) {
-                kind = 1;
-            }
-            if binop_eq(op, BinOp::Neq) {
-                kind = 2;
-            }
-        }
-        _ => {
         }
     }
     if slot < 0 || kind < 0 {
@@ -2136,36 +1916,45 @@ fn ime_unroll_one(f: &mut IrFunction, cfg: &IroCfg, plain: Vec<i64>, h: i64, lat
     var n_st: i64 = 0;
     q = 0;
     while q < bids.len() {
-        match peir_inst_of(f, bids.get(q)) {
-            Inst::Store(p, sv, _) => {
-                if p == slot {
-                    n_st = n_st + 1;
-                    match peir_inst_of(f, sv) {
-                        Inst::BinOp(sop, sl, sr, _) => {
-                            var me: bool = false;
-                            match peir_inst_of(f, sl) {
-                                Inst::Load(p2, _) => {
-                                    me = p2 == slot;
+        val ipm_45: i64 = peir_inst_pos(f, bids.get(q));
+        if ipm_45 >= 0 {
+            match f.insts.get(ipm_45).inst {
+                Inst::Store(p, sv, _) => {
+                    if p == slot {
+                        n_st = n_st + 1;
+                        val ipm_44: i64 = peir_inst_pos(f, sv);
+                        if ipm_44 >= 0 {
+                            match f.insts.get(ipm_44).inst {
+                                Inst::BinOp(sop, sl, sr, _) => {
+                                    var me: bool = false;
+                                    val ipm_43: i64 = peir_inst_pos(f, sl);
+                                    if ipm_43 >= 0 {
+                                        match f.insts.get(ipm_43).inst {
+                                            Inst::Load(p2, _) => {
+                                                me = p2 == slot;
+                                            }
+                                            _ => {
+                                            }
+                                        }
+                                    }
+                                    match ime_const(f, sr) {
+                                        OptI64::Some(sc) => {
+                                            if me && binop_eq(sop, BinOp::Add) {
+                                                step = sc;
+                                            }
+                                        }
+                                        OptI64::None => {
+                                        }
+                                    }
                                 }
                                 _ => {
                                 }
                             }
-                            match ime_const(f, sr) {
-                                OptI64::Some(sc) => {
-                                    if me && binop_eq(sop, BinOp::Add) {
-                                        step = sc;
-                                    }
-                                }
-                                OptI64::None => {
-                                }
-                            }
-                        }
-                        _ => {
                         }
                     }
                 }
-            }
-            _ => {
+                _ => {
+                }
             }
         }
         q = q + 1;
@@ -2183,7 +1972,11 @@ fn ime_unroll_one(f: &mut IrFunction, cfg: &IroCfg, plain: Vec<i64>, h: i64, lat
         if kind == 2 || step > 1048576 || bids.len() == 0 {
             return false;
         }
-        match peir_inst_of(f, bids.get(bids.len() - 1)) {
+        val ipm_42: i64 = peir_inst_pos(f, bids.get(bids.len() - 1));
+        if ipm_42 < 0 {
+            return false;
+        }
+        match f.insts.get(ipm_42).inst {
             Inst::Jump(jt) => {
                 if jt != f.blocks.get(h).id {
                     return false;
@@ -2218,13 +2011,16 @@ fn ime_unroll_one(f: &mut IrFunction, cfg: &IroCfg, plain: Vec<i64>, h: i64, lat
         if rslot >= 0 {
             q = 0;
             while q < bids.len() {
-                match peir_inst_of(f, bids.get(q)) {
-                    Inst::Store(p4, _, _) => {
-                        if p4 == rslot {
-                            return false;
+                val ipm_41: i64 = peir_inst_pos(f, bids.get(q));
+                if ipm_41 >= 0 {
+                    match f.insts.get(ipm_41).inst {
+                        Inst::Store(p4, _, _) => {
+                            if p4 == rslot {
+                                return false;
+                            }
                         }
-                    }
-                    _ => {
+                        _ => {
+                        }
                     }
                 }
                 q = q + 1;
@@ -2257,21 +2053,24 @@ fn ime_unroll_one(f: &mut IrFunction, cfg: &IroCfg, plain: Vec<i64>, h: i64, lat
         var z: i64 = sids.len() - 1;
         var blocked: bool = false;
         while z >= 0 && !found && !blocked {
-            match peir_inst_of(f, sids.get(z)) {
-                Inst::Store(p, sv, _) => {
-                    if p == slot {
-                        match ime_const(f, sv) {
-                            OptI64::Some(v0) => {
-                                c0 = v0;
-                                found = true;
-                            }
-                            OptI64::None => {
-                                blocked = true;
+            val ipm_40: i64 = peir_inst_pos(f, sids.get(z));
+            if ipm_40 >= 0 {
+                match f.insts.get(ipm_40).inst {
+                    Inst::Store(p, sv, _) => {
+                        if p == slot {
+                            match ime_const(f, sv) {
+                                OptI64::Some(v0) => {
+                                    c0 = v0;
+                                    found = true;
+                                }
+                                OptI64::None => {
+                                    blocked = true;
+                                }
                             }
                         }
                     }
-                }
-                _ => {
+                    _ => {
+                    }
                 }
             }
             z = z - 1;
@@ -2516,13 +2315,16 @@ fn ime_unroll_one(f: &mut IrFunction, cfg: &IroCfg, plain: Vec<i64>, h: i64, lat
 fn ime_unroll_proved_calls(f: &IrFunction, bids: Vec<i64>) -> bool {
     var q: i64 = 0;
     while q < bids.len() {
-        match peir_inst_of(f, bids.get(q)) {
-            Inst::Call(cn, _, _, _) => {
-                if cn == "Vec_get" || cn == "p_vec_get" || cn == "Vec_set" || cn == "p_vec_set" {
-                    return true;
+        val ip_25: i64 = peir_inst_pos(f, bids.get(q));
+        if ip_25 >= 0 {
+            match f.insts.get(ip_25).inst {
+                Inst::Call(cn, _, _, _) => {
+                    if cn == "Vec_get" || cn == "p_vec_get" || cn == "Vec_set" || cn == "p_vec_set" {
+                        return true;
+                    }
                 }
-            }
-            _ => {
+                _ => {
+                }
             }
         }
         q = q + 1;
@@ -2541,14 +2343,17 @@ fn ime_jumps_only_to(f: &IrFunction, bi: i64, to: i64) -> bool {
     if ids.len() == 0 {
         return false;
     }
-    match peir_inst_of(f, ids.get(ids.len() - 1)) {
-        Inst::Jump(t) => {
-            return t == to;
-        }
-        Inst::Branch(_, t, e) => {
-            return t == to || e == to;
-        }
-        _ => {
+    val ip_24: i64 = peir_inst_pos(f, ids.get(ids.len() - 1));
+    if ip_24 >= 0 {
+        match f.insts.get(ip_24).inst {
+            Inst::Jump(t) => {
+                return t == to;
+            }
+            Inst::Branch(_, t, e) => {
+                return t == to || e == to;
+            }
+            _ => {
+            }
         }
     }
     return false;
@@ -2627,7 +2432,11 @@ fn ime_rotatable(f: &IrFunction, ids: Vec<i64>) -> bool {
     var i: i64 = 0;
     while i < n {
         var last: bool = i == n - 1;
-        match peir_inst_of(f, ids.get(i)) {
+        val ip_23: i64 = peir_inst_pos(f, ids.get(i));
+        if ip_23 < 0 {
+            return false;
+        }
+        match f.insts.get(ip_23).inst {
             Inst::Branch(_, _, _) => {
                 if !last {
                     return false;
@@ -2780,7 +2589,11 @@ fn ime_jump_target(f: &IrFunction, ids: Vec<i64>) -> i64 {
     if ids.len() == 0 {
         return -1;
     }
-    match peir_inst_of(f, ids.get(ids.len() - 1)) {
+    val ip_22: i64 = peir_inst_pos(f, ids.get(ids.len() - 1));
+    if ip_22 < 0 {
+        return -1;
+    }
+    match f.insts.get(ip_22).inst {
         Inst::Jump(t) => {
             return t;
         }
@@ -2828,7 +2641,11 @@ fn ime_rotate_one(f: &mut IrFunction, cfg: &IroCfg, lt: &IroLoops, h: i64) -> bo
     // from H
     var ti: i64 = -1;
     var ei: i64 = -1;
-    match peir_inst_of(f, hids.get(hids.len() - 1)) {
+    val ipm_39: i64 = peir_inst_pos(f, hids.get(hids.len() - 1));
+    if ipm_39 < 0 {
+        return false;
+    }
+    match f.insts.get(ipm_39).inst {
         Inst::Branch(_, t, e) => {
             if t >= 0 && t < cfg.index.len() {
                 ti = cfg.index.get(t);
@@ -2858,11 +2675,14 @@ fn ime_rotate_one(f: &mut IrFunction, cfg: &IroCfg, lt: &IroLoops, h: i64) -> bo
     var hslots: Vec<i64> = Vec::new();
     var hk: i64 = 0;
     while hk < hids.len() {
-        match peir_inst_of(f, hids.get(hk)) {
-            Inst::Load(hp, _) => {
-                hslots.push(hp);
-            }
-            _ => {
+        val ipm_38: i64 = peir_inst_pos(f, hids.get(hk));
+        if ipm_38 >= 0 {
+            match f.insts.get(ipm_38).inst {
+                Inst::Load(hp, _) => {
+                    hslots.push(hp);
+                }
+                _ => {
+                }
             }
         }
         hk = hk + 1;
@@ -2873,21 +2693,27 @@ fn ime_rotate_one(f: &mut IrFunction, cfg: &IroCfg, lt: &IroLoops, h: i64) -> bo
             var sids: Vec<i64> = f.blocks.get(bb2).instructions;
             var sq: i64 = 0;
             while sq < sids.len() {
-                match peir_inst_of(f, sids.get(sq)) {
-                    Inst::Store(sp, sv, _) => {
-                        if ime_has(hslots, sp) {
-                            match peir_inst_of(f, sv) {
-                                Inst::BinOp(sop, _, _, _) => {
-                                    if binop_eq(sop, BinOp::Sub) {
-                                        return false;
+                val ipm_37: i64 = peir_inst_pos(f, sids.get(sq));
+                if ipm_37 >= 0 {
+                    match f.insts.get(ipm_37).inst {
+                        Inst::Store(sp, sv, _) => {
+                            if ime_has(hslots, sp) {
+                                val ipm_36: i64 = peir_inst_pos(f, sv);
+                                if ipm_36 >= 0 {
+                                    match f.insts.get(ipm_36).inst {
+                                        Inst::BinOp(sop, _, _, _) => {
+                                            if binop_eq(sop, BinOp::Sub) {
+                                                return false;
+                                            }
+                                        }
+                                        _ => {
+                                        }
                                     }
-                                }
-                                _ => {
                                 }
                             }
                         }
-                    }
-                    _ => {
+                        _ => {
+                        }
                     }
                 }
                 sq = sq + 1;
@@ -2929,7 +2755,11 @@ fn ime_rotate_one(f: &mut IrFunction, cfg: &IroCfg, lt: &IroLoops, h: i64) -> bo
                         if !ime_remap_covers(peir_inst_of(f, bids.get(q))) {
                             return false;
                         }
-                        match peir_inst_of(f, u) {
+                        val ipm_35: i64 = peir_inst_pos(f, u);
+                        if ipm_35 < 0 {
+                            return false;
+                        }
+                        match f.insts.get(ipm_35).inst {
                             Inst::Load(p, _) => {
                                 if p >= 0 && p < nval && in_h.get(p) == 1 {
                                     return false;
@@ -3102,15 +2932,14 @@ fn ime_sra_array_refs(f: &mut IrFunction) -> bool {
     }
     var i: i64 = 0;
     while i < f.insts.len() {
-        var ve: ValueIdInst = f.insts.get(i);
-        match ve.inst {
+        match f.insts.get(i).inst {
             Inst::Alloca(t, _) => {
-                if ve.id >= 0 && ve.id < n {
+                if f.insts.get(i).id >= 0 && f.insts.get(i).id < n {
                     match t {
                         IrType::Ptr(inner) => {
                             match box_ir_type_unbox(inner) {
                                 IrType::Array(_, _) => {
-                                    cand.set(ve.id, 1);
+                                    cand.set(f.insts.get(i).id, 1);
                                 }
                                 _ => {
                                 }
@@ -3136,34 +2965,36 @@ fn ime_sra_array_refs(f: &mut IrFunction) -> bool {
     }
     i = 0;
     while i < f.insts.len() {
-        var ve2: ValueIdInst = f.insts.get(i);
         var ops: Vec<i64> = Vec::new();
-        peir_inst_operands(ve2.inst, &mut ops);
+        peir_inst_operands(f.insts.get(i).inst, &mut ops);
         var o: i64 = 0;
         while o < ops.len() {
             var v: i64 = ops.get(o);
             if v >= 0 && v < n && cand.get(v) == 1 {
                 var ok: bool = false;
-                match ve2.inst {
+                match f.insts.get(i).inst {
                     Inst::Load(p, _) => {
                         ok = p == v;
                     }
                     Inst::Store(p, sv, _) => {
                         if p == v && sv != v {
-                            match peir_inst_of(f, sv) {
-                                Inst::Alloca(at, _) => {
-                                    match at {
-                                        IrType::Array(_, _) => {
-                                            ok = true;
-                                            stores.set(v, stores.get(v) + 1);
-                                            stored.set(v, sv + 1);
-                                            store_ids.set(v, ve2.id);
-                                        }
-                                        _ => {
+                            val ipm_34: i64 = peir_inst_pos(f, sv);
+                            if ipm_34 >= 0 {
+                                match f.insts.get(ipm_34).inst {
+                                    Inst::Alloca(at, _) => {
+                                        match at {
+                                            IrType::Array(_, _) => {
+                                                ok = true;
+                                                stores.set(v, stores.get(v) + 1);
+                                                stored.set(v, sv + 1);
+                                                store_ids.set(v, f.insts.get(i).id);
+                                            }
+                                            _ => {
+                                            }
                                         }
                                     }
-                                }
-                                _ => {
+                                    _ => {
+                                    }
                                 }
                             }
                         }
@@ -3182,15 +3013,14 @@ fn ime_sra_array_refs(f: &mut IrFunction) -> bool {
     // A single store is not enough: it must execute before every load.
     i = 0;
     while i < f.insts.len() {
-        var ve3: ValueIdInst = f.insts.get(i);
-        match ve3.inst {
+        match f.insts.get(i).inst {
             Inst::Load(p, _) => {
                 if p >= 0 && p < n && cand.get(p) == 1 {
                     if stores.get(p) != 1 {
                         cand.set(p, 0);
                     } else {
                         var s: i64 = store_ids.get(p);
-                        if block_of.get(s) != 0 || (block_of.get(ve3.id) == 0 && pos_of.get(ve3.id) < pos_of.get(s)) {
+                        if block_of.get(s) != 0 || (block_of.get(f.insts.get(i).id) == 0 && pos_of.get(f.insts.get(i).id) < pos_of.get(s)) {
                             cand.set(p, 0);
                         }
                     }
@@ -3206,23 +3036,22 @@ fn ime_sra_array_refs(f: &mut IrFunction) -> bool {
     var any: bool = false;
     i = 0;
     while i < f.insts.len() {
-        var ve4: ValueIdInst = f.insts.get(i);
-        match ve4.inst {
+        match f.insts.get(i).inst {
             Inst::Alloca(_, _) => {
-                if ve4.id >= 0 && ve4.id < n && cand.get(ve4.id) == 1 && stores.get(ve4.id) == 1 {
-                    dead.set(ve4.id, 1);
+                if f.insts.get(i).id >= 0 && f.insts.get(i).id < n && cand.get(f.insts.get(i).id) == 1 && stores.get(f.insts.get(i).id) == 1 {
+                    dead.set(f.insts.get(i).id, 1);
                     any = true;
                 }
             }
             Inst::Store(p, _, _) => {
                 if p >= 0 && p < n && cand.get(p) == 1 && stores.get(p) == 1 {
-                    dead.set(ve4.id, 1);
+                    dead.set(f.insts.get(i).id, 1);
                 }
             }
             Inst::Load(p, _) => {
-                if p >= 0 && p < n && cand.get(p) == 1 && stores.get(p) == 1 && ve4.id >= 0 && ve4.id < vm.len() {
-                    vm.set(ve4.id, stored.get(p));
-                    dead.set(ve4.id, 1);
+                if p >= 0 && p < n && cand.get(p) == 1 && stores.get(p) == 1 && f.insts.get(i).id >= 0 && f.insts.get(i).id < vm.len() {
+                    vm.set(f.insts.get(i).id, stored.get(p));
+                    dead.set(f.insts.get(i).id, 1);
                 }
             }
             _ => {
@@ -3300,17 +3129,23 @@ fn ime_sra_copy_pair(f: &IrFunction, dst: i64, src: i64) -> bool {
     if dst == src {
         return false;
     }
-    match peir_inst_of(f, dst) {
-        Inst::Alloca(dt, _) => {
-            match peir_inst_of(f, src) {
-                Inst::Alloca(st, _) => {
-                    return ir_type_eq(dt, st);
-                }
-                _ => {
+    val ip_21: i64 = peir_inst_pos(f, dst);
+    if ip_21 >= 0 {
+        match f.insts.get(ip_21).inst {
+            Inst::Alloca(dt, _) => {
+                val ip_20: i64 = peir_inst_pos(f, src);
+                if ip_20 >= 0 {
+                    match f.insts.get(ip_20).inst {
+                        Inst::Alloca(st, _) => {
+                            return ir_type_eq(dt, st);
+                        }
+                        _ => {
+                        }
+                    }
                 }
             }
-        }
-        _ => {
+            _ => {
+            }
         }
     }
     return false;
@@ -3329,7 +3164,11 @@ fn ime_sra_copy_fields(f: &IrFunction, dst: i64, src: i64, gfp_of: &Vec<i64>, gf
             if base == src {
                 other = dst;
             }
-            match peir_inst_of(f, g) {
+            val ip_19: i64 = peir_inst_pos(f, g);
+            if ip_19 < 0 {
+                return false;
+            }
+            match f.insts.get(ip_19).inst {
                 Inst::GetFieldPtr(_, _, gt) => {
                     if !ime_sra_copy_word(gt) {
                         return false;
@@ -3347,9 +3186,17 @@ fn ime_sra_copy_fields(f: &IrFunction, dst: i64, src: i64, gfp_of: &Vec<i64>, gf
             var h: i64 = 0;
             while h < gfp_of.len() {
                 if gfp_of.get(h) == other + 1 && gfp_idx.get(h) == gfp_idx.get(g) {
-                    match peir_inst_of(f, g) {
+                    val ip_18: i64 = peir_inst_pos(f, g);
+                    if ip_18 < 0 {
+                        return false;
+                    }
+                    match f.insts.get(ip_18).inst {
                         Inst::GetFieldPtr(_, _, gt) => {
-                            match peir_inst_of(f, h) {
+                            val ip_17: i64 = peir_inst_pos(f, h);
+                            if ip_17 < 0 {
+                                return false;
+                            }
+                            match f.insts.get(ip_17).inst {
                                 Inst::GetFieldPtr(_, _, ht) => {
                                     if !ir_type_eq(gt, ht) {
                                         return false;
@@ -3361,7 +3208,11 @@ fn ime_sra_copy_fields(f: &IrFunction, dst: i64, src: i64, gfp_of: &Vec<i64>, gf
                             }
                         }
                         Inst::GetElemPtr(_, _, gt) => {
-                            match peir_inst_of(f, h) {
+                            val ip_16: i64 = peir_inst_pos(f, h);
+                            if ip_16 < 0 {
+                                return false;
+                            }
+                            match f.insts.get(ip_16).inst {
                                 Inst::GetElemPtr(_, _, ht) => {
                                     if !ir_type_eq(gt, ht) {
                                         return false;
@@ -3426,14 +3277,13 @@ pub fn ime_sra(f: &mut IrFunction) -> bool {
     var cand: Vec<i64> = peir_zeros(n);
     var i: i64 = 0;
     while i < f.insts.len() {
-        var ve: ValueIdInst = f.insts.get(i);
-        match ve.inst {
+        match f.insts.get(i).inst {
             Inst::Alloca(t, _) => {
                 // Alloca stores the allocated type directly; its result is
                 // Ptr(t). In particular, a temporary holding an array's
                 // address is Ptr(Array), not an array allocation.
-                if ve.id >= 0 && ve.id < n && active.get(ve.id) == 1 && ime_sra_aggregate(t) {
-                    cand.set(ve.id, 1);
+                if f.insts.get(i).id >= 0 && f.insts.get(i).id < n && active.get(f.insts.get(i).id) == 1 && ime_sra_aggregate(t) {
+                    cand.set(f.insts.get(i).id, 1);
                 }
             }
             _ => {
@@ -3465,49 +3315,51 @@ pub fn ime_sra(f: &mut IrFunction) -> bool {
     var copy_src: Vec<i64> = Vec::new();
     i = 0;
     while i < f.insts.len() {
-        var ve2: ValueIdInst = f.insts.get(i);
         var ops: Vec<i64> = Vec::new();
-        if ve2.id >= 0 && ve2.id < n && active.get(ve2.id) == 1 {
-            peir_inst_operands(ve2.inst, &mut ops);
+        if f.insts.get(i).id >= 0 && f.insts.get(i).id < n && active.get(f.insts.get(i).id) == 1 {
+            peir_inst_operands(f.insts.get(i).inst, &mut ops);
         }
         var o: i64 = 0;
         while o < ops.len() {
             var v: i64 = ops.get(o);
             if v >= 0 && v < n && cand.get(v) == 1 {
                 var ok: bool = false;
-                match ve2.inst {
+                match f.insts.get(i).inst {
                     Inst::GetFieldPtr(p, idx, ft) => {
-                        if p == v && ime_scalar_or_void(ft) && ve2.id >= 0 && ve2.id < n {
+                        if p == v && ime_scalar_or_void(ft) && f.insts.get(i).id >= 0 && f.insts.get(i).id < n {
                             ok = true;
-                            gfp_of.set(ve2.id, v + 1);
-                            gfp_idx.set(ve2.id, idx);
+                            gfp_of.set(f.insts.get(i).id, v + 1);
+                            gfp_idx.set(f.insts.get(i).id, idx);
                         }
                     }
                     Inst::GetElemPtr(p, ix, ft) => {
-                        if p == v && ime_scalar_or_void(ft) && ve2.id >= 0 && ve2.id < n {
-                            match peir_inst_of(f, p) {
-                                Inst::Alloca(at, _) => {
-                                    match at {
-                                        IrType::Array(et, count) => {
-                                            if ir_type_eq(ft, box_ir_type_unbox(et)) {
-                                                match ime_const(f, ix) {
-                                                    OptI64::Some(k) => {
-                                                        if k >= 0 && k < count {
-                                                            ok = true;
-                                                            gfp_of.set(ve2.id, v + 1);
-                                                            gfp_idx.set(ve2.id, k);
+                        if p == v && ime_scalar_or_void(ft) && f.insts.get(i).id >= 0 && f.insts.get(i).id < n {
+                            val ipm_33: i64 = peir_inst_pos(f, p);
+                            if ipm_33 >= 0 {
+                                match f.insts.get(ipm_33).inst {
+                                    Inst::Alloca(at, _) => {
+                                        match at {
+                                            IrType::Array(et, count) => {
+                                                if ir_type_eq(ft, box_ir_type_unbox(et)) {
+                                                    match ime_const(f, ix) {
+                                                        OptI64::Some(k) => {
+                                                            if k >= 0 && k < count {
+                                                                ok = true;
+                                                                gfp_of.set(f.insts.get(i).id, v + 1);
+                                                                gfp_idx.set(f.insts.get(i).id, k);
+                                                            }
                                                         }
-                                                    }
-                                                    OptI64::None => {
+                                                        OptI64::None => {
+                                                        }
                                                     }
                                                 }
                                             }
-                                        }
-                                        _ => {
+                                            _ => {
+                                            }
                                         }
                                     }
-                                }
-                                _ => {
+                                    _ => {
+                                    }
                                 }
                             }
                         }
@@ -3516,7 +3368,7 @@ pub fn ime_sra(f: &mut IrFunction) -> bool {
                         if (p == v || sv == v) && p != sv && !ime_sra_word_store(sty) && p >= 0 && p < n && sv >= 0 && sv < n && cand.get(p) == 1 && cand.get(sv) == 1 && ime_sra_copy_pair(f, p, sv) {
                             ok = true;
                             if p == v {
-                                copy_at.push(ve2.id);
+                                copy_at.push(f.insts.get(i).id);
                                 copy_dst.push(p);
                                 copy_src.push(sv);
                             }
@@ -3536,17 +3388,16 @@ pub fn ime_sra(f: &mut IrFunction) -> bool {
     // a field/element address may only be loaded from and stored to
     i = 0;
     while i < f.insts.len() {
-        var ve3: ValueIdInst = f.insts.get(i);
         var ops3: Vec<i64> = Vec::new();
-        if ve3.id >= 0 && ve3.id < n && active.get(ve3.id) == 1 {
-            peir_inst_operands(ve3.inst, &mut ops3);
+        if f.insts.get(i).id >= 0 && f.insts.get(i).id < n && active.get(f.insts.get(i).id) == 1 {
+            peir_inst_operands(f.insts.get(i).inst, &mut ops3);
         }
         var o3: i64 = 0;
         while o3 < ops3.len() {
             var g: i64 = ops3.get(o3);
             if g >= 0 && g < n && gfp_of.get(g) != 0 {
                 var fine: bool = false;
-                match ve3.inst {
+                match f.insts.get(i).inst {
                     Inst::Load(p, lty) => {
                         // SP16: a load of a struct type is the address of
                         // several words, not one
@@ -3603,14 +3454,17 @@ pub fn ime_sra(f: &mut IrFunction) -> bool {
                 loc = HashMap_get(made, key);
             } else {
                 var fty: IrType = IrType::I64;
-                match peir_inst_of(f, g2) {
-                    Inst::GetFieldPtr(_, _, ft2) => {
-                        fty = ft2;
-                    }
-                    Inst::GetElemPtr(_, _, ft2) => {
-                        fty = ft2;
-                    }
-                    _ => {
+                val ipm_32: i64 = peir_inst_pos(f, g2);
+                if ipm_32 >= 0 {
+                    match f.insts.get(ipm_32).inst {
+                        Inst::GetFieldPtr(_, _, ft2) => {
+                            fty = ft2;
+                        }
+                        Inst::GetElemPtr(_, _, ft2) => {
+                            fty = ft2;
+                        }
+                        _ => {
+                        }
                     }
                 }
                 loc = ime_sra_copy_slot(f, made, base1 - 1, gfp_idx.get(g2), fty);
@@ -3647,14 +3501,17 @@ pub fn ime_sra(f: &mut IrFunction) -> bool {
                     if !ime_has(copied, field) {
                         copied.push(field);
                         var cty: IrType = IrType::I64;
-                        match peir_inst_of(f, g3) {
-                            Inst::GetFieldPtr(_, _, ct) => {
-                                cty = ct;
-                            }
-                            Inst::GetElemPtr(_, _, ct) => {
-                                cty = ct;
-                            }
-                            _ => {
+                        val ipm_31: i64 = peir_inst_pos(f, g3);
+                        if ipm_31 >= 0 {
+                            match f.insts.get(ipm_31).inst {
+                                Inst::GetFieldPtr(_, _, ct) => {
+                                    cty = ct;
+                                }
+                                Inst::GetElemPtr(_, _, ct) => {
+                                    cty = ct;
+                                }
+                                _ => {
+                                }
                             }
                         }
                         var sloc: i64 = ime_sra_copy_slot(f, made, cps, field, cty);
@@ -3717,56 +3574,62 @@ fn ime_case_of(f: &IrFunction, c: i64, plain: &Vec<i64>) -> ImeCase {
     var none: ImeCase = ImeCase {
         key: 0, k: 0, ok: false
     };
-    match peir_inst_of(f, c) {
-        Inst::BinOp(op, l, r, _) => {
-            if !binop_eq(op, BinOp::Eq) {
-                return none;
-            }
-            var x: i64 = l;
-            var kv: i64 = 0;
-            match ime_const(f, r) {
-                OptI64::Some(v) => {
-                    // BG510: two constants are one folded test, not a case of
-                    // a chain (the tree would test the key as the value)
-                    match ime_const(f, l) {
-                        OptI64::Some(_) => {
-                            return none;
+    val ip_15: i64 = peir_inst_pos(f, c);
+    if ip_15 >= 0 {
+        match f.insts.get(ip_15).inst {
+            Inst::BinOp(op, l, r, _) => {
+                if !binop_eq(op, BinOp::Eq) {
+                    return none;
+                }
+                var x: i64 = l;
+                var kv: i64 = 0;
+                match ime_const(f, r) {
+                    OptI64::Some(v) => {
+                        // BG510: two constants are one folded test, not a case of
+                        // a chain (the tree would test the key as the value)
+                        match ime_const(f, l) {
+                            OptI64::Some(_) => {
+                                return none;
+                            }
+                            OptI64::None => {
+                            }
                         }
-                        OptI64::None => {
+                        kv = v;
+                    }
+                    OptI64::None => {
+                        match ime_const(f, l) {
+                            OptI64::Some(v2) => {
+                                kv = v2;
+                                x = r;
+                            }
+                            OptI64::None => {
+                                return none;
+                            }
                         }
                     }
-                    kv = v;
                 }
-                OptI64::None => {
-                    match ime_const(f, l) {
-                        OptI64::Some(v2) => {
-                            kv = v2;
-                            x = r;
+                if !ir_type_eq(ime_type(f, x), IrType::I64) {
+                    return none;
+                }
+                var key: i64 = x;
+                val ip_14: i64 = peir_inst_pos(f, x);
+                if ip_14 >= 0 {
+                    match f.insts.get(ip_14).inst {
+                        Inst::Load(p, _) => {
+                            if p >= 0 && p < plain.len() && plain.get(p) == 1 {
+                                key = 0 - 2 - p;
+                            }
                         }
-                        OptI64::None => {
-                            return none;
+                        _ => {
                         }
                     }
                 }
+                return ImeCase {
+                    key: key, k: kv, ok: true
+                };
             }
-            if !ir_type_eq(ime_type(f, x), IrType::I64) {
-                return none;
+            _ => {
             }
-            var key: i64 = x;
-            match peir_inst_of(f, x) {
-                Inst::Load(p, _) => {
-                    if p >= 0 && p < plain.len() && plain.get(p) == 1 {
-                        key = 0 - 2 - p;
-                    }
-                }
-                _ => {
-                }
-            }
-            return ImeCase {
-                key: key, k: kv, ok: true
-            };
-        }
-        _ => {
         }
     }
     return none;
@@ -3782,7 +3645,11 @@ fn ime_test_block(f: &IrFunction, bi: i64) -> bool {
     }
     var q: i64 = 0;
     while q < ids.len() - 1 {
-        match peir_inst_of(f, ids.get(q)) {
+        val ip_13: i64 = peir_inst_pos(f, ids.get(q));
+        if ip_13 < 0 {
+            return false;
+        }
+        match f.insts.get(ip_13).inst {
             Inst::ConstInt(_, _) => {
             }
             Inst::Load(_, _) => {
@@ -3820,18 +3687,21 @@ pub fn ime_switch(f: &mut IrFunction) -> bool {
                         targets.push(t);
                         var next: i64 = e;
                         var x_id: i64 = -1;
-                        match peir_inst_of(f, c) {
-                            Inst::BinOp(_, l0, r0, _) => {
-                                x_id = l0;
-                                match ime_const(f, l0) {
-                                    OptI64::Some(_) => {
-                                        x_id = r0;
-                                    }
-                                    OptI64::None => {
+                        val ipm_30: i64 = peir_inst_pos(f, c);
+                        if ipm_30 >= 0 {
+                            match f.insts.get(ipm_30).inst {
+                                Inst::BinOp(_, l0, r0, _) => {
+                                    x_id = l0;
+                                    match ime_const(f, l0) {
+                                        OptI64::Some(_) => {
+                                            x_id = r0;
+                                        }
+                                        OptI64::None => {
+                                        }
                                     }
                                 }
-                            }
-                            _ => {
+                                _ => {
+                                }
                             }
                         }
                         var steps: i64 = 0;
@@ -3841,19 +3711,22 @@ pub fn ime_switch(f: &mut IrFunction) -> bool {
                             var ni: i64 = ime_block_index(f, next);
                             if ni > 0 && cfg.preds.get(ni).len() == 1 && ime_test_block(f, ni) {
                                 var nids: Vec<i64> = f.blocks.get(ni).instructions;
-                                match peir_inst_of(f, nids.get(nids.len() - 1)) {
-                                    Inst::Branch(c2, t2, e2) => {
-                                        var cs: ImeCase = ime_case_of(f, c2, &plain);
-                                        if cs.ok && cs.key == first.key {
-                                            if !ime_has(keys, cs.k) {
-                                                keys.push(cs.k);
-                                                targets.push(t2);
+                                val ipm_29: i64 = peir_inst_pos(f, nids.get(nids.len() - 1));
+                                if ipm_29 >= 0 {
+                                    match f.insts.get(ipm_29).inst {
+                                        Inst::Branch(c2, t2, e2) => {
+                                            var cs: ImeCase = ime_case_of(f, c2, &plain);
+                                            if cs.ok && cs.key == first.key {
+                                                if !ime_has(keys, cs.k) {
+                                                    keys.push(cs.k);
+                                                    targets.push(t2);
+                                                }
+                                                next = e2;
+                                                going = true;
                                             }
-                                            next = e2;
-                                            going = true;
                                         }
-                                    }
-                                    _ => {
+                                        _ => {
+                                        }
                                     }
                                 }
                             }
@@ -3961,11 +3834,14 @@ fn ime_cfg_plain(f: &IrFunction) -> bool {
         if blk.params.len() > 0 || blk.instructions.len() == 0 {
             return false;
         }
-        match peir_inst_of(f, blk.instructions.get(blk.instructions.len() - 1)) {
-            Inst::Switch(_, _, _, _) => {
-                return false;
-            }
-            _ => {
+        val ip_12: i64 = peir_inst_pos(f, blk.instructions.get(blk.instructions.len() - 1));
+        if ip_12 >= 0 {
+            match f.insts.get(ip_12).inst {
+                Inst::Switch(_, _, _, _) => {
+                    return false;
+                }
+                _ => {
+                }
             }
         }
         b = b + 1;
@@ -4056,24 +3932,27 @@ pub fn ime_cfg_canon(f: &mut IrFunction) -> bool {
     b = 0;
     while b < n {
         var ids2: Vec<i64> = f.blocks.get(b).instructions;
-        match peir_inst_of(f, ids2.get(ids2.len() - 1)) {
-            Inst::Jump(t) => {
-                var ti: i64 = ime_block_at(&bm, t);
-                if ti >= 0 {
-                    edges.set(ti, edges.get(ti) + 1);
+        val ipm_28: i64 = peir_inst_pos(f, ids2.get(ids2.len() - 1));
+        if ipm_28 >= 0 {
+            match f.insts.get(ipm_28).inst {
+                Inst::Jump(t) => {
+                    var ti: i64 = ime_block_at(&bm, t);
+                    if ti >= 0 {
+                        edges.set(ti, edges.get(ti) + 1);
+                    }
                 }
-            }
-            Inst::Branch(_, t, e) => {
-                var ti2: i64 = ime_block_at(&bm, t);
-                if ti2 >= 0 {
-                    edges.set(ti2, edges.get(ti2) + 1);
+                Inst::Branch(_, t, e) => {
+                    var ti2: i64 = ime_block_at(&bm, t);
+                    if ti2 >= 0 {
+                        edges.set(ti2, edges.get(ti2) + 1);
+                    }
+                    var ei: i64 = ime_block_at(&bm, e);
+                    if ei >= 0 {
+                        edges.set(ei, edges.get(ei) + 1);
+                    }
                 }
-                var ei: i64 = ime_block_at(&bm, e);
-                if ei >= 0 {
-                    edges.set(ei, edges.get(ei) + 1);
+                _ => {
                 }
-            }
-            _ => {
             }
         }
         b = b + 1;
@@ -4196,38 +4075,41 @@ pub fn ime_jump_thread(f: &mut IrFunction) -> bool {
         var blk: BasicBlock = f.blocks.get(b);
         if blk.instructions.len() == 1 && blk.id != f.entry && cfg.rpo_num.get(b) >= 0 {
             var jid: i64 = blk.instructions.get(0);
-            match peir_inst_of(f, jid) {
-                Inst::Jump(t) => {
-                    var ti: i64 = ime_block_at(&bm, t);
-                    var ok: bool = ti >= 0 && ti != b && lt.latches.get(ti).len() == 0 && lt.head_of.get(ti) == lt.head_of.get(b);
-                    var ps: Vec<i64> = cfg.preds.get(b);
-                    var jl: i64 = ime_line_of(f, jid);
-                    var lines_same: bool = true;
-                    var p: i64 = 0;
-                    while ok && p < ps.len() {
-                        var pi: i64 = ps.get(p);
-                        if lt.head_of.get(pi) != lt.head_of.get(b) {
-                            ok = false;
-                        } else {
-                            var pids: Vec<i64> = f.blocks.get(pi).instructions;
-                            if ime_line_of(f, pids.get(pids.len() - 1)) != jl {
-                                lines_same = false;
+            val ipm_27: i64 = peir_inst_pos(f, jid);
+            if ipm_27 >= 0 {
+                match f.insts.get(ipm_27).inst {
+                    Inst::Jump(t) => {
+                        var ti: i64 = ime_block_at(&bm, t);
+                        var ok: bool = ti >= 0 && ti != b && lt.latches.get(ti).len() == 0 && lt.head_of.get(ti) == lt.head_of.get(b);
+                        var ps: Vec<i64> = cfg.preds.get(b);
+                        var jl: i64 = ime_line_of(f, jid);
+                        var lines_same: bool = true;
+                        var p: i64 = 0;
+                        while ok && p < ps.len() {
+                            var pi: i64 = ps.get(p);
+                            if lt.head_of.get(pi) != lt.head_of.get(b) {
+                                ok = false;
+                            } else {
+                                var pids: Vec<i64> = f.blocks.get(pi).instructions;
+                                if ime_line_of(f, pids.get(pids.len() - 1)) != jl {
+                                    lines_same = false;
+                                }
+                            }
+                            p = p + 1;
+                        }
+                        if ok && jl != 0 && !lines_same {
+                            var tids: Vec<i64> = f.blocks.get(ti).instructions;
+                            if ime_line_of(f, tids.get(0)) != jl {
+                                ok = false;
                             }
                         }
-                        p = p + 1;
-                    }
-                    if ok && jl != 0 && !lines_same {
-                        var tids: Vec<i64> = f.blocks.get(ti).instructions;
-                        if ime_line_of(f, tids.get(0)) != jl {
-                            ok = false;
+                        if ok && ps.len() > 0 {
+                            fwd.set(b, t);
+                            any = true;
                         }
                     }
-                    if ok && ps.len() > 0 {
-                        fwd.set(b, t);
-                        any = true;
+                    _ => {
                     }
-                }
-                _ => {
                 }
             }
         }
@@ -4245,15 +4127,18 @@ pub fn ime_jump_thread(f: &mut IrFunction) -> bool {
         var ids: Vec<i64> = f.blocks.get(b).instructions;
         var tid: i64 = ids.get(ids.len() - 1);
         var targets: Vec<i64> = Vec::new();
-        match peir_inst_of(f, tid) {
-            Inst::Jump(t) => {
-                targets.push(t);
-            }
-            Inst::Branch(_, t, e) => {
-                targets.push(t);
-                targets.push(e);
-            }
-            _ => {
+        val ipm_26: i64 = peir_inst_pos(f, tid);
+        if ipm_26 >= 0 {
+            match f.insts.get(ipm_26).inst {
+                Inst::Jump(t) => {
+                    targets.push(t);
+                }
+                Inst::Branch(_, t, e) => {
+                    targets.push(t);
+                    targets.push(e);
+                }
+                _ => {
+                }
             }
         }
         var q: i64 = 0;
@@ -4349,56 +4234,62 @@ pub fn ime_join_forward(f: &mut IrFunction) -> bool {
             var k2: i64 = 0;
             while k2 < ids2.len() {
                 var lid: i64 = ids2.get(k2);
-                match peir_inst_of(f, lid) {
-                    Inst::Store(sp, _, _) => {
-                        written.push(sp);
-                    }
-                    Inst::Load(p, t) => {
-                        if p >= 0 && p < plain.len() && plain.get(p) == 1 && !ime_has(written, p) && ir_type_eq(t, IrType::I64) && lid < fixed.len() && fixed.get(lid) == 0 {
-                            var v: i64 = -1;
-                            var same: bool = true;
-                            var q: i64 = 0;
-                            while same && q < ps.len() {
-                                var pb: i64 = ps.get(q);
-                                var pv: i64 = -1;
-                                if pb >= 0 && pb < n && cfg.rpo_num.get(pb) >= 0 {
-                                    var pids: Vec<i64> = f.blocks.get(pb).instructions;
-                                    var j: i64 = pids.len() - 1;
-                                    while j >= 0 && pv < 0 {
-                                        match peir_inst_of(f, pids.get(j)) {
-                                            Inst::Store(pp, sv, _) => {
-                                                if pp == p {
-                                                    pv = sv;
+                val ipm_25: i64 = peir_inst_pos(f, lid);
+                if ipm_25 >= 0 {
+                    match f.insts.get(ipm_25).inst {
+                        Inst::Store(sp, _, _) => {
+                            written.push(sp);
+                        }
+                        Inst::Load(p, t) => {
+                            if p >= 0 && p < plain.len() && plain.get(p) == 1 && !ime_has(written, p) && ir_type_eq(t, IrType::I64) && lid < fixed.len() && fixed.get(lid) == 0 {
+                                var v: i64 = -1;
+                                var same: bool = true;
+                                var q: i64 = 0;
+                                while same && q < ps.len() {
+                                    var pb: i64 = ps.get(q);
+                                    var pv: i64 = -1;
+                                    if pb >= 0 && pb < n && cfg.rpo_num.get(pb) >= 0 {
+                                        var pids: Vec<i64> = f.blocks.get(pb).instructions;
+                                        var j: i64 = pids.len() - 1;
+                                        while j >= 0 && pv < 0 {
+                                            val ipm_24: i64 = peir_inst_pos(f, pids.get(j));
+                                            if ipm_24 >= 0 {
+                                                match f.insts.get(ipm_24).inst {
+                                                    Inst::Store(pp, sv, _) => {
+                                                        if pp == p {
+                                                            pv = sv;
+                                                        }
+                                                    }
+                                                    _ => {
+                                                    }
                                                 }
                                             }
-                                            _ => {
-                                            }
+                                            j = j - 1;
                                         }
-                                        j = j - 1;
                                     }
+                                    if pv < 0 || (v >= 0 && pv != v) {
+                                        same = false;
+                                    } else {
+                                        v = pv;
+                                    }
+                                    q = q + 1;
                                 }
-                                if pv < 0 || (v >= 0 && pv != v) {
-                                    same = false;
-                                } else {
-                                    v = pv;
-                                }
-                                q = q + 1;
-                            }
-                            if same && v >= 0 && v < def_blk.len() && v != lid && ir_type_eq(ime_type(f, v), IrType::I64) {
-                                var dom_ok: bool = is_param.get(v) == 1;
-                                if !dom_ok && def_blk.get(v) > 0 {
-                                    var db: i64 = def_blk.get(v) - 1;
-                                    dom_ok = db != b && ime_dom(&cfg, db, b);
-                                }
-                                if dom_ok {
-                                    map.set(lid, v + 1);
-                                    dead.set(lid, 1);
-                                    any = true;
+                                if same && v >= 0 && v < def_blk.len() && v != lid && ir_type_eq(ime_type(f, v), IrType::I64) {
+                                    var dom_ok: bool = is_param.get(v) == 1;
+                                    if !dom_ok && def_blk.get(v) > 0 {
+                                        var db: i64 = def_blk.get(v) - 1;
+                                        dom_ok = db != b && ime_dom(&cfg, db, b);
+                                    }
+                                    if dom_ok {
+                                        map.set(lid, v + 1);
+                                        dead.set(lid, 1);
+                                        any = true;
+                                    }
                                 }
                             }
                         }
-                    }
-                    _ => {
+                        _ => {
+                        }
                     }
                 }
                 k2 = k2 + 1;
@@ -4464,9 +4355,6 @@ fn ime_tv_pass(name: str, f: &mut IrFunction) -> bool {
     }
     if name == "loops" {
         return ime_canonical_loops(f);
-    }
-    if name == "ivsr" {
-        return ime_strength_reduce(f);
     }
     if name == "unroll" {
         return ime_unroll(f);
@@ -4545,9 +4433,6 @@ pub fn ime_pipeline_steps(wasm: bool) -> Vec<str> {
     if ime_on_for("loops", wasm) {
         out.push("loops");
     }
-    if ime_on_for("ivsr", wasm) {
-        out.push("ivsr");
-    }
     if ime_on_for("unroll", wasm) {
         out.push("unroll");
     }
@@ -4611,9 +4496,6 @@ pub fn ime_function_passes(f: &mut IrFunction) -> bool {
         changed = true;
     }
     if ime_on("loops") && ime_tr("loops", f.name) && ime_tv_run("loops", f) {
-        changed = true;
-    }
-    if ime_on("ivsr") && ime_tr("ivsr", f.name) && ime_tv_run("ivsr", f) {
         changed = true;
     }
     if ime_on("unroll") && ime_tr("unroll", f.name) && ime_tv_run("unroll", f) {
@@ -4782,7 +4664,11 @@ fn ime_guard_clonable(inst: Inst, plain: &Vec<i64>) -> bool {
 /// loop never stores (`stored`: per slot, 1 when a block of the loop
 /// stores it; a plain local's address goes nowhere, so no call writes it)?
 fn ime_guard_leaf(f: &IrFunction, id: i64, plain: &Vec<i64>, stored: &Vec<i64>) -> bool {
-    match peir_inst_of(f, id) {
+    val ip_11: i64 = peir_inst_pos(f, id);
+    if ip_11 < 0 {
+        return false;
+    }
+    match f.insts.get(ip_11).inst {
         Inst::ConstInt(_, _) => {
             return true;
         }
@@ -4846,8 +4732,9 @@ var g_ime_vec_code_env: bool = false;
 var g_ime_vec_ld_env: bool = false;
 
 pub fn ime_note_vec_helper_env(module: &IrModule) {
-    g_ime_vec_code_env = false;
-    g_ime_vec_ld_env = false;
+    // (the precompiled library's keep theirs: envtrim did not run on it)
+    g_ime_vec_code_env = pl_has("vec_code");
+    g_ime_vec_ld_env = pl_has("vec_ld");
     var pos: i64 = IrModule_fn_pos(module, "vec_code");
     if pos >= 0 {
         g_ime_vec_code_env = module.functions.get(pos).func.params.len() == 2;
@@ -4976,7 +4863,11 @@ fn ime_licm_guard_loop(f: &mut IrFunction, cfg: &IroCfg, lt: &IroLoops, lat: Vec
     if pids.len() == 0 {
         return false;
     }
-    match peir_inst_of(f, pids.get(pids.len() - 1)) {
+    val ipm_23: i64 = peir_inst_pos(f, pids.get(pids.len() - 1));
+    if ipm_23 < 0 {
+        return false;
+    }
+    match f.insts.get(ipm_23).inst {
         Inst::Jump(t) => {
             if t != hid {
                 return false;
@@ -4994,7 +4885,11 @@ fn ime_licm_guard_loop(f: &mut IrFunction, cfg: &IroCfg, lt: &IroLoops, lat: Vec
     var c: i64 = 0 - 1;
     var tb: i64 = 0 - 1;
     var eb: i64 = 0 - 1;
-    match peir_inst_of(f, hids.get(hids.len() - 1)) {
+    val ipm_22: i64 = peir_inst_pos(f, hids.get(hids.len() - 1));
+    if ipm_22 < 0 {
+        return false;
+    }
+    match f.insts.get(ipm_22).inst {
         Inst::Branch(cv, t, e) => {
             c = cv;
             if t >= 0 && t < cfg.index.len() {
@@ -5044,13 +4939,16 @@ fn ime_licm_guard_loop(f: &mut IrFunction, cfg: &IroCfg, lt: &IroLoops, lat: Vec
             var sids: Vec<i64> = f.blocks.get(sb).instructions;
             var sk: i64 = 0;
             while sk < sids.len() {
-                match peir_inst_of(f, sids.get(sk)) {
-                    Inst::Store(sp, _, _) => {
-                        if sp >= 0 && sp < stored.len() {
-                            stored.set(sp, 1);
+                val ipm_21: i64 = peir_inst_pos(f, sids.get(sk));
+                if ipm_21 >= 0 {
+                    match f.insts.get(ipm_21).inst {
+                        Inst::Store(sp, _, _) => {
+                            if sp >= 0 && sp < stored.len() {
+                                stored.set(sp, 1);
+                            }
                         }
-                    }
-                    _ => {
+                        _ => {
+                        }
                     }
                 }
                 sk = sk + 1;
@@ -5154,12 +5052,15 @@ fn ime_licm_guard_loop(f: &mut IrFunction, cfg: &IroCfg, lt: &IroLoops, lat: Vec
     // the moved operations, in B (or D), read their slots
     m = 0;
     while m < moved.len() {
-        match peir_inst_of(f, moved.get(m)) {
-            Inst::Call(_, _, _, _) => {
-                // OP25: a call with no effect but a panic, made once in G
-                g_ime_guardcall_n = g_ime_guardcall_n + 1;
-            }
-            _ => {
+        val ipm_20: i64 = peir_inst_pos(f, moved.get(m));
+        if ipm_20 >= 0 {
+            match f.insts.get(ipm_20).inst {
+                Inst::Call(_, _, _, _) => {
+                    // OP25: a call with no effect but a panic, made once in G
+                    g_ime_guardcall_n = g_ime_guardcall_n + 1;
+                }
+                _ => {
+                }
             }
         }
         IrFunction_set_inst(f, moved.get(m), Inst::Load(slots.get(m), tys.get(m)));
@@ -5358,15 +5259,18 @@ fn ime_vec_loop_try(f: &mut IrFunction, latch: i64, header: i64, cond: i64, fall
                             va = args.get(args.len() - 3);
                         }
                         // Check if value is a BinOp on left-indexed loads
-                        match peir_inst_of(f, val) {
-                            Inst::BinOp(bop, l, r, bty) => {
-                                if bop == BinOp::Add || bop == BinOp::Sub || bop == BinOp::Mul {
-                                    op = bop;
-                                    elem_ty = bty;
-                                    if va < 0 { va = args.get(args.len() - 3); }
+                        val ipm_19: i64 = peir_inst_pos(f, val);
+                        if ipm_19 >= 0 {
+                            match f.insts.get(ipm_19).inst {
+                                Inst::BinOp(bop, l, r, bty) => {
+                                    if bop == BinOp::Add || bop == BinOp::Sub || bop == BinOp::Mul {
+                                        op = bop;
+                                        elem_ty = bty;
+                                        if va < 0 { va = args.get(args.len() - 3); }
+                                    }
                                 }
+                                _ => {}
                             }
-                            _ => {}
                         }
                     }
                 }
@@ -5401,20 +5305,26 @@ fn ime_vec_loop_try(f: &mut IrFunction, latch: i64, header: i64, cond: i64, fall
                     if ir_type_eq(ty, IrType::F64) && bop == BinOp::Add {
                         var lslot: i64 = -1;
                         var rget: bool = false;
-                        match peir_inst_of(f, l) {
-                            Inst::Load(p, lty) => {
-                                if ir_type_eq(lty, IrType::F64) { lslot = p; }
-                            }
-                            _ => {}
-                        }
-                        match peir_inst_of(f, r) {
-                            Inst::Call(rcn, rargs, _, _) => {
-                                if rcn == "Vec_get" && rargs.len() >= 2 {
-                                    var ridx: i64 = rargs.get(rargs.len() - 1);
-                                    if ridx == left { rget = true; }
+                        val ipm_18: i64 = peir_inst_pos(f, l);
+                        if ipm_18 >= 0 {
+                            match f.insts.get(ipm_18).inst {
+                                Inst::Load(p, lty) => {
+                                    if ir_type_eq(lty, IrType::F64) { lslot = p; }
                                 }
+                                _ => {}
                             }
-                            _ => {}
+                        }
+                        val ipm_17: i64 = peir_inst_pos(f, r);
+                        if ipm_17 >= 0 {
+                            match f.insts.get(ipm_17).inst {
+                                Inst::Call(rcn, rargs, _, _) => {
+                                    if rcn == "Vec_get" && rargs.len() >= 2 {
+                                        var ridx: i64 = rargs.get(rargs.len() - 1);
+                                        if ridx == left { rget = true; }
+                                    }
+                                }
+                                _ => {}
+                            }
                         }
                         if lslot >= 0 && rget && red_acc_slot < 0 {
                             red_acc_slot = lslot;
@@ -5423,20 +5333,26 @@ fn ime_vec_loop_try(f: &mut IrFunction, latch: i64, header: i64, cond: i64, fall
                         // Check swapped: Vec_get(a, i) + s_loaded
                         var rslot: i64 = -1;
                         var lget: bool = false;
-                        match peir_inst_of(f, r) {
-                            Inst::Load(p, rty) => {
-                                if ir_type_eq(rty, IrType::F64) { rslot = p; }
-                            }
-                            _ => {}
-                        }
-                        match peir_inst_of(f, l) {
-                            Inst::Call(lcn, largs, _, _) => {
-                                if lcn == "Vec_get" && largs.len() >= 2 {
-                                    var lidx: i64 = largs.get(largs.len() - 1);
-                                    if lidx == left { lget = true; }
+                        val ipm_16: i64 = peir_inst_pos(f, r);
+                        if ipm_16 >= 0 {
+                            match f.insts.get(ipm_16).inst {
+                                Inst::Load(p, rty) => {
+                                    if ir_type_eq(rty, IrType::F64) { rslot = p; }
                                 }
+                                _ => {}
                             }
-                            _ => {}
+                        }
+                        val ipm_15: i64 = peir_inst_pos(f, l);
+                        if ipm_15 >= 0 {
+                            match f.insts.get(ipm_15).inst {
+                                Inst::Call(lcn, largs, _, _) => {
+                                    if lcn == "Vec_get" && largs.len() >= 2 {
+                                        var lidx: i64 = largs.get(largs.len() - 1);
+                                        if lidx == left { lget = true; }
+                                    }
+                                }
+                                _ => {}
+                            }
                         }
                         if rslot >= 0 && lget && red_acc_slot < 0 {
                             red_acc_slot = rslot;
@@ -5454,13 +5370,16 @@ fn ime_vec_loop_try(f: &mut IrFunction, latch: i64, header: i64, cond: i64, fall
     if red_acc_slot >= 0 && red_src >= 0 {
         // Check if n == a.len() (bound is Vec_len of the source Vec)
         var bound_is_len: bool = false;
-        match peir_inst_of(f, right) {
-            Inst::Call(cn, args, _, _) => {
-                if cn == "Vec_len" && args.len() >= 2 {
-                    if args.get(args.len() - 1) == red_src { bound_is_len = true; }
+        val ipm_14: i64 = peir_inst_pos(f, right);
+        if ipm_14 >= 0 {
+            match f.insts.get(ipm_14).inst {
+                Inst::Call(cn, args, _, _) => {
+                    if cn == "Vec_len" && args.len() >= 2 {
+                        if args.get(args.len() - 1) == red_src { bound_is_len = true; }
+                    }
                 }
+                _ => {}
             }
-            _ => {}
         }
         if bound_is_len {
             // Replace loop with: s = p_simd_sum(a)
@@ -5875,14 +5794,17 @@ fn ime_guard_reaches(f: &IrFunction, cfg: &IroCfg, body: &Vec<i64>, h: i64, from
             k = k + 1;
         }
         var term_ok: bool = false;
-        match peir_inst_of(f, ids.get(ids.len() - 1)) {
-            Inst::Jump(_) => {
-                term_ok = true;
-            }
-            Inst::Branch(_, _, _) => {
-                term_ok = true;
-            }
-            _ => {
+        val ip_10: i64 = peir_inst_pos(f, ids.get(ids.len() - 1));
+        if ip_10 >= 0 {
+            match f.insts.get(ip_10).inst {
+                Inst::Jump(_) => {
+                    term_ok = true;
+                }
+                Inst::Branch(_, _, _) => {
+                    term_ok = true;
+                }
+                _ => {
+                }
             }
         }
         if !term_ok {
@@ -5981,11 +5903,10 @@ fn ime_vd_slots(f: &IrFunction) -> Vec<i64> {
     var sl: Vec<i64> = peir_zeros(f.next_value + 1);
     var i: i64 = 0;
     while i < f.insts.len() {
-        var ve: ValueIdInst = f.insts.get(i);
-        match ve.inst {
+        match f.insts.get(i).inst {
             Inst::Alloca(_, _) => {
-                if ve.id >= 0 && ve.id < sl.len() {
-                    sl.set(ve.id, 1);
+                if f.insts.get(i).id >= 0 && f.insts.get(i).id < sl.len() {
+                    sl.set(f.insts.get(i).id, 1);
                 }
             }
             _ => {
@@ -6026,13 +5947,16 @@ fn ime_vd_slots(f: &IrFunction) -> Vec<i64> {
 
 /// The slot (ime_vd_slots) value `v` was loaded from, or -1.
 fn ime_vd_root_slot(f: &IrFunction, v: i64, slots: &Vec<i64>) -> i64 {
-    match peir_inst_of(f, v) {
-        Inst::Load(p, _) => {
-            if p >= 0 && p < slots.len() && slots.get(p) == 1 {
-                return p;
+    val ip_9: i64 = peir_inst_pos(f, v);
+    if ip_9 >= 0 {
+        match f.insts.get(ip_9).inst {
+            Inst::Load(p, _) => {
+                if p >= 0 && p < slots.len() && slots.get(p) == 1 {
+                    return p;
+                }
             }
-        }
-        _ => {
+            _ => {
+            }
         }
     }
     return -1;
@@ -6085,6 +6009,33 @@ pub fn ime_vec_data(f: &mut IrFunction) -> bool {
     if hs.len() == 0 {
         return false;
     }
+    // only element reads change: without one the proofs are not needed
+    var reads: bool = false;
+    var rb: i64 = 0;
+    while rb < f.blocks.len() && !reads {
+        if rb < lt.depth.len() && lt.depth.get(rb) == 0 {
+            rb = rb + 1;
+            continue;
+        }
+        var rk: i64 = 0;
+        while rk < f.blocks.get(rb).instructions.len() && !reads {
+            val rat: i64 = peir_inst_pos(f, f.blocks.get(rb).instructions.get(rk));
+            if rat >= 0 {
+                match f.insts.get(rat).inst {
+                    Inst::Call(cn, _, crt, _) => {
+                        reads = (cn == "Vec_get" || cn == "p_vec_get") && ir_type_eq(crt, IrType::I64);
+                    }
+                    _ => {
+                    }
+                }
+            }
+            rk = rk + 1;
+        }
+        rb = rb + 1;
+    }
+    if !reads {
+        return false;
+    }
     var nv: i64 = f.value_metas.len() + f.insts.len() + 16;
     var flags: Vec<i64> = peir_unchecked_ops(f, nv);
     var slots: Vec<i64> = ime_vd_slots(f);
@@ -6124,7 +6075,11 @@ fn ime_vec_data_loop(f: &mut IrFunction, cfg: &IroCfg, lt: &IroLoops, hs: &Vec<i
     if pids.len() == 0 {
         return false;
     }
-    match peir_inst_of(f, pids.get(pids.len() - 1)) {
+    val ipm_13: i64 = peir_inst_pos(f, pids.get(pids.len() - 1));
+    if ipm_13 < 0 {
+        return false;
+    }
+    match f.insts.get(ipm_13).inst {
         Inst::Jump(t) => {
             if t != hid {
                 return false;
@@ -6165,71 +6120,74 @@ fn ime_vec_data_loop(f: &mut IrFunction, cfg: &IroCfg, lt: &IroLoops, hs: &Vec<i
             var q: i64 = 0;
             while q < ids.len() {
                 var id: i64 = ids.get(q);
-                match peir_inst_of(f, id) {
-                    Inst::Store(sp, _, _) => {
-                        if sp >= 0 && sp < stored.len() {
-                            stored.set(sp, 1);
+                val ipm_12: i64 = peir_inst_pos(f, id);
+                if ipm_12 >= 0 {
+                    match f.insts.get(ipm_12).inst {
+                        Inst::Store(sp, _, _) => {
+                            if sp >= 0 && sp < stored.len() {
+                                stored.set(sp, 1);
+                            }
+                            writes.push(id);
                         }
-                        writes.push(id);
-                    }
-                    Inst::StructCopy(_, _, _) => {
-                        writes.push(id);
-                    }
-                    Inst::Call(cn, cargs, crt, _) => {
-                        if cn == "Vec_get" || cn == "p_vec_get" {
-                            if cargs.len() >= 2 && id >= 0 && id < flags.len() && (flags.get(id) & 1) != 0 && ir_type_eq(crt, IrType::I64) && !ime_vd_nested(lt, hs, h, &body, b) {
-                                acc.push(id);
-                            }
-                        } else if cn == "Vec_set" || cn == "p_vec_set" {
-                            if cargs.len() < 3 {
+                        Inst::StructCopy(_, _, _) => {
+                            writes.push(id);
+                        }
+                        Inst::Call(cn, cargs, crt, _) => {
+                            if cn == "Vec_get" || cn == "p_vec_get" {
+                                if cargs.len() >= 2 && id >= 0 && id < flags.len() && (flags.get(id) & 1) != 0 && ir_type_eq(crt, IrType::I64) && !ime_vd_nested(lt, hs, h, &body, b) {
+                                    acc.push(id);
+                                }
+                            } else if cn == "Vec_set" || cn == "p_vec_set" {
+                                if cargs.len() < 3 {
+                                    return false;
+                                }
+                                var ws: i64 = ime_vd_root_slot(f, cargs.get(cargs.len() - 3), slots);
+                                if ws < 0 {
+                                    return false;
+                                }
+                                set_slots.push(ws);
+                            } else if !(cn == "Vec_len" || cn == "p_vec_len" || str_starts_with(cn, "p_print_")) {
                                 return false;
                             }
-                            var ws: i64 = ime_vd_root_slot(f, cargs.get(cargs.len() - 3), slots);
-                            if ws < 0 {
-                                return false;
-                            }
-                            set_slots.push(ws);
-                        } else if !(cn == "Vec_len" || cn == "p_vec_len" || str_starts_with(cn, "p_print_")) {
+                        }
+                        Inst::CallPtr(_, _, _, _, _) => {
                             return false;
                         }
-                    }
-                    Inst::CallPtr(_, _, _, _, _) => {
-                        return false;
-                    }
-                    Inst::DynCall(_, _, _, _, _) => {
-                        return false;
-                    }
-                    Inst::Asm(_, _, _, _) => {
-                        return false;
-                    }
-                    Inst::RegionBegin(_, _, _, _) => {
-                        return false;
-                    }
-                    Inst::RegionEnd(_, _, _) => {
-                        return false;
-                    }
-                    Inst::PersistLoad(_, _, _) => {
-                        return false;
-                    }
-                    Inst::PersistSave(_, _) => {
-                        return false;
-                    }
-                    Inst::GradBegin(_) => {
-                        return false;
-                    }
-                    Inst::GradEnd => {
-                        return false;
-                    }
-                    Inst::Backward(_) => {
-                        return false;
-                    }
-                    Inst::TxnBegin => {
-                        return false;
-                    }
-                    Inst::TxnEnd => {
-                        return false;
-                    }
-                    _ => {
+                        Inst::DynCall(_, _, _, _, _) => {
+                            return false;
+                        }
+                        Inst::Asm(_, _, _, _) => {
+                            return false;
+                        }
+                        Inst::RegionBegin(_, _, _, _) => {
+                            return false;
+                        }
+                        Inst::RegionEnd(_, _, _) => {
+                            return false;
+                        }
+                        Inst::PersistLoad(_, _, _) => {
+                            return false;
+                        }
+                        Inst::PersistSave(_, _) => {
+                            return false;
+                        }
+                        Inst::GradBegin(_) => {
+                            return false;
+                        }
+                        Inst::GradEnd => {
+                            return false;
+                        }
+                        Inst::Backward(_) => {
+                            return false;
+                        }
+                        Inst::TxnBegin => {
+                            return false;
+                        }
+                        Inst::TxnEnd => {
+                            return false;
+                        }
+                        _ => {
+                        }
                     }
                 }
                 q = q + 1;
@@ -6254,12 +6212,15 @@ fn ime_vec_data_loop(f: &mut IrFunction, cfg: &IroCfg, lt: &IroLoops, hs: &Vec<i
         var aid: i64 = acc.get(ai);
         var vh: i64 = 0 - 1;
         var ix: i64 = 0 - 1;
-        match peir_inst_of(f, aid) {
-            Inst::Call(_, aargs, _, _) => {
-                vh = aargs.get(aargs.len() - 2);
-                ix = aargs.get(aargs.len() - 1);
-            }
-            _ => {
+        val ipm_11: i64 = peir_inst_pos(f, aid);
+        if ipm_11 >= 0 {
+            match f.insts.get(ipm_11).inst {
+                Inst::Call(_, aargs, _, _) => {
+                    vh = aargs.get(aargs.len() - 2);
+                    ix = aargs.get(aargs.len() - 1);
+                }
+                _ => {
+                }
             }
         }
         var vty: IrType = ime_vd_type(f, vh);
@@ -6551,11 +6512,10 @@ pub fn ime_unescaped(f: &IrFunction) -> Vec<i64> {
     var ok: Vec<i64> = peir_zeros(n);
     var i: i64 = 0;
     while i < f.insts.len() {
-        var ve: ValueIdInst = f.insts.get(i);
-        match ve.inst {
+        match f.insts.get(i).inst {
             Inst::Alloca(_, _) => {
-                if ve.id >= 0 && ve.id < n {
-                    ok.set(ve.id, 1);
+                if f.insts.get(i).id >= 0 && f.insts.get(i).id < n {
+                    ok.set(f.insts.get(i).id, 1);
                 }
             }
             _ => {
@@ -6586,9 +6546,8 @@ pub fn ime_unescaped(f: &IrFunction) -> Vec<i64> {
         changed = false;
         i = 0;
         while i < f.insts.len() {
-            var ve2: ValueIdInst = f.insts.get(i);
             var from: i64 = -1;
-            match ve2.inst {
+            match f.insts.get(i).inst {
                 Inst::GetFieldPtr(q, _, _) => {
                     from = q;
                 }
@@ -6601,7 +6560,7 @@ pub fn ime_unescaped(f: &IrFunction) -> Vec<i64> {
                 _ => {
                 }
             }
-            if from >= 0 && from < n && ve2.id >= 0 && ve2.id < n && root.get(ve2.id) == 0 {
+            if from >= 0 && from < n && f.insts.get(i).id >= 0 && f.insts.get(i).id < n && root.get(f.insts.get(i).id) == 0 {
                 var r: i64 = 0;
                 if ok.get(from) == 1 {
                     r = from + 1;
@@ -6609,7 +6568,7 @@ pub fn ime_unescaped(f: &IrFunction) -> Vec<i64> {
                     r = root.get(from);
                 }
                 if r != 0 {
-                    root.set(ve2.id, r);
+                    root.set(f.insts.get(i).id, r);
                     changed = true;
                 }
             }
@@ -6621,9 +6580,8 @@ pub fn ime_unescaped(f: &IrFunction) -> Vec<i64> {
     var lent: Vec<i64> = peir_zeros(n);
     i = 0;
     while i < f.insts.len() {
-        var ve3: ValueIdInst = f.insts.get(i);
         var ops: Vec<i64> = Vec::new();
-        peir_inst_operands(ve3.inst, &mut ops);
+        peir_inst_operands(f.insts.get(i).inst, &mut ops);
         var o: i64 = 0;
         while o < ops.len() {
             var v: i64 = ops.get(o);
@@ -6637,7 +6595,7 @@ pub fn ime_unescaped(f: &IrFunction) -> Vec<i64> {
                 }
                 if loc >= 0 {
                     var fine: bool = false;
-                    match ve3.inst {
+                    match f.insts.get(i).inst {
                         Inst::Load(p, _) => {
                             fine = p == v;
                         }
@@ -6846,9 +6804,8 @@ fn ime_ref_param_mask(f: &IrFunction, fi: i64, dep_fn: &mut Vec<i64>, dep_bit: &
         changed = false;
         var i: i64 = 0;
         while i < f.insts.len() {
-            var ve: ValueIdInst = f.insts.get(i);
             var from: i64 = -1;
-            match ve.inst {
+            match f.insts.get(i).inst {
                 Inst::GetFieldPtr(q, _, _) => {
                     from = q;
                 }
@@ -6861,8 +6818,8 @@ fn ime_ref_param_mask(f: &IrFunction, fi: i64, dep_fn: &mut Vec<i64>, dep_bit: &
                 _ => {
                 }
             }
-            if from >= 0 && from < n && ve.id >= 0 && ve.id < n && root.get(ve.id) == 0 && root.get(from) != 0 {
-                root.set(ve.id, root.get(from));
+            if from >= 0 && from < n && f.insts.get(i).id >= 0 && f.insts.get(i).id < n && root.get(f.insts.get(i).id) == 0 && root.get(from) != 0 {
+                root.set(f.insts.get(i).id, root.get(from));
                 changed = true;
             }
             i = i + 1;
@@ -6871,16 +6828,15 @@ fn ime_ref_param_mask(f: &IrFunction, fi: i64, dep_fn: &mut Vec<i64>, dep_bit: &
     }
     var i2: i64 = 0;
     while i2 < f.insts.len() {
-        var ve2: ValueIdInst = f.insts.get(i2);
         var ops: Vec<i64> = Vec::new();
-        peir_inst_operands(ve2.inst, &mut ops);
+        peir_inst_operands(f.insts.get(i2).inst, &mut ops);
         var o: i64 = 0;
         while o < ops.len() {
             var v: i64 = ops.get(o);
             if v >= 0 && v < n && root.get(v) != 0 {
                 var bit: i64 = root.get(v) - 1;
                 var fine: bool = false;
-                match ve2.inst {
+                match f.insts.get(i2).inst {
                     Inst::Load(p, _) => {
                         fine = p == v;
                     }
@@ -6967,11 +6923,14 @@ fn ime_paths_overlap(a: str, b: str) -> bool {
 }
 
 fn ime_global_name(f: &IrFunction, id: i64) -> str {
-    match peir_inst_of(f, id) {
-        Inst::GlobalAddr(x, _) => {
-            return x;
-        }
-        _ => {
+    val ip_8: i64 = peir_inst_pos(f, id);
+    if ip_8 >= 0 {
+        match f.insts.get(ip_8).inst {
+            Inst::GlobalAddr(x, _) => {
+                return x;
+            }
+            _ => {
+            }
         }
     }
     return "";
@@ -6981,6 +6940,23 @@ fn ime_global_name(f: &IrFunction, id: i64) -> str {
 pub fn ime_may_alias(f: &IrFunction, unesc: &Vec<i64>, p: i64, q: i64) -> bool {
     if p == q {
         return true;
+    }
+    // the rules on locals below, for places of two different roots, without
+    // making their paths
+    val rp: i64 = ime_root(f, p);
+    val rq: i64 = ime_root(f, q);
+    if rp != rq {
+        val sp: bool = ime_is_slot(f, rp);
+        val sq: bool = ime_is_slot(f, rq);
+        if sp && sq {
+            return false;
+        }
+        if sp && rp < unesc.len() && unesc.get(rp) >= 1 {
+            return false;
+        }
+        if sq && rq < unesc.len() && unesc.get(rq) >= 1 {
+            return false;
+        }
     }
     var a: ImeAddr = ime_addr(f, p);
     var b: ImeAddr = ime_addr(f, q);
@@ -7303,9 +7279,105 @@ fn ime_store_copies(f: &IrFunction, p: i64, v: i64, ot: OptIrType) -> bool {
 /// Are p and q certainly the same place: the same address value, or the
 /// same local or written parameter reached by the same fields (no element
 /// steps, no view as another type)?
+/// The value an address is computed from: through field, element and cast
+/// steps, as ime_addr follows them (whose `base` it is when that is a local
+/// or a parameter), without the path.
+fn ime_root(f: &IrFunction, p0: i64) -> i64 {
+    var p: i64 = p0;
+    var steps: i64 = 0;
+    while steps < 32 {
+        val at: i64 = peir_inst_pos(f, p);
+        if at < 0 {
+            return p;
+        }
+        match f.insts.get(at).inst {
+            Inst::GetFieldPtr(q, _, _) => {
+                p = q;
+            }
+            Inst::GetElemPtr(q2, _, _) => {
+                p = q2;
+            }
+            Inst::BitCast(q3, _, _) => {
+                p = q3;
+            }
+            _ => {
+                return p;
+            }
+        }
+        steps = steps + 1;
+    }
+    return -1;
+}
+
+/// Is `id` a local's slot?
+fn ime_is_slot(f: &IrFunction, id: i64) -> bool {
+    val at: i64 = peir_inst_pos(f, id);
+    if at < 0 {
+        return false;
+    }
+    match f.insts.get(at).inst {
+        Inst::Alloca(_, _) => {
+            return true;
+        }
+        _ => {
+            return false;
+        }
+    }
+}
+
+/// An instruction that neither reads nor writes memory, whatever its
+/// operands (ime_reads says no to each).
+fn ime_no_memory(inst: Inst) -> bool {
+    match inst {
+        Inst::ConstInt(_, _) => {
+            return true;
+        }
+        Inst::ConstFloat(_, _) => {
+            return true;
+        }
+        Inst::ConstBool(_) => {
+            return true;
+        }
+        Inst::ConstStr(_) => {
+            return true;
+        }
+        Inst::ConstNull(_) => {
+            return true;
+        }
+        Inst::GlobalAddr(_, _) => {
+            return true;
+        }
+        Inst::Alloca(_, _) => {
+            return true;
+        }
+        Inst::GetFieldPtr(_, _, _) => {
+            return true;
+        }
+        Inst::GetElemPtr(_, _, _) => {
+            return true;
+        }
+        Inst::BitCast(_, _, _) => {
+            return true;
+        }
+        Inst::IntExtend(_, _, _) => {
+            return true;
+        }
+        Inst::IntTrunc(_, _, _) => {
+            return true;
+        }
+        _ => {
+            return false;
+        }
+    }
+}
+
 fn ime_same_place(f: &IrFunction, p: i64, q: i64) -> bool {
     if p == q {
         return true;
+    }
+    // only places of one local or one parameter are ever the same (below)
+    if ime_root(f, p) != ime_root(f, q) {
+        return false;
     }
     var a: ImeAddr = ime_addr(f, p);
     var b: ImeAddr = ime_addr(f, q);
@@ -7546,21 +7618,27 @@ pub fn ime_vecalias_count() -> i64 {
 /// The header h when value `d` is a Vec<i64>'s data pointer (a word load of
 /// BitCast(h), h a Vec<i64>: word 0 of the header), else -1.
 fn ime_vb_header_of_data(f: &IrFunction, d: i64) -> i64 {
-    match peir_inst_of(f, d) {
-        Inst::Load(hp, lt) => {
-            if ir_type_eq(lt, IrType::I64) {
-                match peir_inst_of(f, hp) {
-                    Inst::BitCast(h, from, _) => {
-                        if ime_vd_words(from) {
-                            return h;
+    val ip_7: i64 = peir_inst_pos(f, d);
+    if ip_7 >= 0 {
+        match f.insts.get(ip_7).inst {
+            Inst::Load(hp, lt) => {
+                if ir_type_eq(lt, IrType::I64) {
+                    val ip_6: i64 = peir_inst_pos(f, hp);
+                    if ip_6 >= 0 {
+                        match f.insts.get(ip_6).inst {
+                            Inst::BitCast(h, from, _) => {
+                                if ime_vd_words(from) {
+                                    return h;
+                                }
+                            }
+                            _ => {
+                            }
                         }
-                    }
-                    _ => {
                     }
                 }
             }
-        }
-        _ => {
+            _ => {
+            }
         }
     }
     return 0 - 1;
@@ -7570,11 +7648,14 @@ fn ime_vb_header_of_data(f: &IrFunction, d: i64) -> i64 {
 /// Vec<i64>'s data pointer), else -1. Independent of vecalias: the counter
 /// of reused reads counts with it off too.
 fn ime_vb_elem_header(f: &IrFunction, p: i64) -> i64 {
-    match peir_inst_of(f, p) {
-        Inst::GetElemPtr(d, _, _) => {
-            return ime_vb_header_of_data(f, d);
-        }
-        _ => {
+    val ip_5: i64 = peir_inst_pos(f, p);
+    if ip_5 >= 0 {
+        match f.insts.get(ip_5).inst {
+            Inst::GetElemPtr(d, _, _) => {
+                return ime_vb_header_of_data(f, d);
+            }
+            _ => {
+            }
         }
     }
     return 0 - 1;
@@ -7662,11 +7743,10 @@ fn ime_vb_compute(f: &IrFunction) -> Vec<i64> {
     var slots: Vec<i64> = ime_vd_slots(f);
     var i: i64 = 0;
     while i < f.insts.len() {
-        var ve: ValueIdInst = f.insts.get(i);
-        match ve.inst {
+        match f.insts.get(i).inst {
             Inst::Alloca(aty, _) => {
-                if ve.id >= 0 && ve.id < n && ve.id < slots.len() && slots.get(ve.id) == 1 && ime_vd_words(aty) {
-                    cand.set(ve.id, 1);
+                if f.insts.get(i).id >= 0 && f.insts.get(i).id < n && f.insts.get(i).id < slots.len() && slots.get(f.insts.get(i).id) == 1 && ime_vd_words(aty) {
+                    cand.set(f.insts.get(i).id, 1);
                 }
             }
             _ => {
@@ -7695,11 +7775,10 @@ fn ime_vb_compute(f: &IrFunction) -> Vec<i64> {
     // a fresh owner)
     i = 0;
     while i < f.insts.len() {
-        var ve2: ValueIdInst = f.insts.get(i);
-        match ve2.inst {
+        match f.insts.get(i).inst {
             Inst::Load(lp, _) => {
                 if lp >= 0 && lp < n && cand.get(lp) == 1 {
-                    ime_vb_join(&mut own, &mut bad, ve2.id, lp);
+                    ime_vb_join(&mut own, &mut bad, f.insts.get(i).id, lp);
                 }
             }
             Inst::Store(sp, sv, _) => {
@@ -7734,11 +7813,10 @@ fn ime_vb_compute(f: &IrFunction) -> Vec<i64> {
     var elm: Vec<i64> = peir_zeros(n);
     i = 0;
     while i < f.insts.len() {
-        var ve3: ValueIdInst = f.insts.get(i);
-        match ve3.inst {
+        match f.insts.get(i).inst {
             Inst::BitCast(bq, _, _) => {
-                if bq >= 0 && bq < n && own.get(bq) > 0 && ve3.id >= 0 && ve3.id < n {
-                    view.set(ve3.id, own.get(bq));
+                if bq >= 0 && bq < n && own.get(bq) > 0 && f.insts.get(i).id >= 0 && f.insts.get(i).id < n {
+                    view.set(f.insts.get(i).id, own.get(bq));
                 }
             }
             _ => {
@@ -7748,11 +7826,10 @@ fn ime_vb_compute(f: &IrFunction) -> Vec<i64> {
     }
     i = 0;
     while i < f.insts.len() {
-        var ve4: ValueIdInst = f.insts.get(i);
-        match ve4.inst {
+        match f.insts.get(i).inst {
             Inst::Load(vq, _) => {
-                if vq >= 0 && vq < n && view.get(vq) > 0 && ve4.id >= 0 && ve4.id < n {
-                    dat.set(ve4.id, view.get(vq));
+                if vq >= 0 && vq < n && view.get(vq) > 0 && f.insts.get(i).id >= 0 && f.insts.get(i).id < n {
+                    dat.set(f.insts.get(i).id, view.get(vq));
                 }
             }
             _ => {
@@ -7762,11 +7839,10 @@ fn ime_vb_compute(f: &IrFunction) -> Vec<i64> {
     }
     i = 0;
     while i < f.insts.len() {
-        var ve5: ValueIdInst = f.insts.get(i);
-        match ve5.inst {
+        match f.insts.get(i).inst {
             Inst::GetElemPtr(eq, _, _) => {
-                if eq >= 0 && eq < n && dat.get(eq) > 0 && ve5.id >= 0 && ve5.id < n {
-                    elm.set(ve5.id, dat.get(eq));
+                if eq >= 0 && eq < n && dat.get(eq) > 0 && f.insts.get(i).id >= 0 && f.insts.get(i).id < n {
+                    elm.set(f.insts.get(i).id, dat.get(eq));
                 }
             }
             _ => {
@@ -7777,9 +7853,8 @@ fn ime_vb_compute(f: &IrFunction) -> Vec<i64> {
     // every use of a header, a view, a data pointer, an element address
     i = 0;
     while i < f.insts.len() {
-        var ve6: ValueIdInst = f.insts.get(i);
         var ops: Vec<i64> = Vec::new();
-        peir_inst_operands(ve6.inst, &mut ops);
+        peir_inst_operands(f.insts.get(i).inst, &mut ops);
         var o: i64 = 0;
         while o < ops.len() {
             var v: i64 = ops.get(o);
@@ -7787,7 +7862,7 @@ fn ime_vb_compute(f: &IrFunction) -> Vec<i64> {
                 if own.get(v) > 0 {
                     var s: i64 = own.get(v) - 1;
                     var fine: bool = false;
-                    match ve6.inst {
+                    match f.insts.get(i).inst {
                         Inst::Call(_, _, _, _) => {
                             fine = true;
                         }
@@ -7816,7 +7891,7 @@ fn ime_vb_compute(f: &IrFunction) -> Vec<i64> {
                 }
                 if view.get(v) > 0 {
                     var vfine: bool = false;
-                    match ve6.inst {
+                    match f.insts.get(i).inst {
                         Inst::Load(vlp, _) => {
                             vfine = vlp == v;
                         }
@@ -7829,7 +7904,7 @@ fn ime_vb_compute(f: &IrFunction) -> Vec<i64> {
                 }
                 if dat.get(v) > 0 {
                     var dfine: bool = false;
-                    match ve6.inst {
+                    match f.insts.get(i).inst {
                         Inst::GetElemPtr(dgb, _, _) => {
                             dfine = dgb == v;
                         }
@@ -7842,7 +7917,7 @@ fn ime_vb_compute(f: &IrFunction) -> Vec<i64> {
                 }
                 if elm.get(v) > 0 {
                     var efine: bool = false;
-                    match ve6.inst {
+                    match f.insts.get(i).inst {
                         Inst::Load(elp, _) => {
                             efine = elp == v;
                         }
@@ -7885,7 +7960,11 @@ fn ime_vb_root(f: &IrFunction, own: &Vec<i64>, a0: i64) -> i64 {
         if ime_param_index(f, a) >= 0 {
             return a;
         }
-        match peir_inst_of(f, a) {
+        val ip_4: i64 = peir_inst_pos(f, a);
+        if ip_4 < 0 {
+            return 0 - 1;
+        }
+        match f.insts.get(ip_4).inst {
             Inst::BitCast(bq, _, _) => {
                 a = bq;
             }
@@ -7961,17 +8040,23 @@ fn ime_vb_call_writes(f: &IrFunction, name: str, direct: bool, args: Vec<i64>, x
 /// and index values (through ime_forward's map of reused loads) and the
 /// same element type?
 fn ime_same_elem(f: &IrFunction, map: &Vec<i64>, p: i64, q: i64) -> bool {
-    match peir_inst_of(f, p) {
-        Inst::GetElemPtr(pb, pix, pt) => {
-            match peir_inst_of(f, q) {
-                Inst::GetElemPtr(qb, qix, qt) => {
-                    return ime_v(map, pb) == ime_v(map, qb) && ime_v(map, pix) == ime_v(map, qix) && ir_type_eq(pt, qt);
-                }
-                _ => {
+    val ip_3: i64 = peir_inst_pos(f, p);
+    if ip_3 >= 0 {
+        match f.insts.get(ip_3).inst {
+            Inst::GetElemPtr(pb, pix, pt) => {
+                val ip_2: i64 = peir_inst_pos(f, q);
+                if ip_2 >= 0 {
+                    match f.insts.get(ip_2).inst {
+                        Inst::GetElemPtr(qb, qix, qt) => {
+                            return ime_v(map, pb) == ime_v(map, qb) && ime_v(map, pix) == ime_v(map, qix) && ir_type_eq(pt, qt);
+                        }
+                        _ => {
+                        }
+                    }
                 }
             }
-        }
-        _ => {
+            _ => {
+            }
         }
     }
     return false;
@@ -8035,11 +8120,14 @@ pub fn ime_overwritten_stores(f: &mut IrFunction) -> bool {
                         while i0 < pend.len() {
                             var j0: i64 = pend.get(i0);
                             var pj0: i64 = -1;
-                            match peir_inst_of(f, ids.get(j0)) {
-                                Inst::Store(sp0, _, _) => {
-                                    pj0 = sp0;
-                                }
-                                _ => {
+                            val ipm_10: i64 = peir_inst_pos(f, ids.get(j0));
+                            if ipm_10 >= 0 {
+                                match f.insts.get(ipm_10).inst {
+                                    Inst::Store(sp0, _, _) => {
+                                        pj0 = sp0;
+                                    }
+                                    _ => {
+                                    }
                                 }
                             }
                             if pj0 >= 0 && !ime_may_alias(f, &unesc, pj0, v) {
@@ -8055,11 +8143,14 @@ pub fn ime_overwritten_stores(f: &mut IrFunction) -> bool {
                     while i < pend.len() {
                         var j: i64 = pend.get(i);
                         var covered: bool = false;
-                        match peir_inst_of(f, ids.get(j)) {
-                            Inst::Store(pj, vj, otj) => {
-                                covered = ime_same_place(f, p, pj) && ir_type_eq(ime_store_ty(f, otj, vj), sty);
-                            }
-                            _ => {
+                        val ipm_9: i64 = peir_inst_pos(f, ids.get(j));
+                        if ipm_9 >= 0 {
+                            match f.insts.get(ipm_9).inst {
+                                Inst::Store(pj, vj, otj) => {
+                                    covered = ime_same_place(f, p, pj) && ir_type_eq(ime_store_ty(f, otj, vj), sty);
+                                }
+                                _ => {
+                                }
                             }
                         }
                         if covered {
@@ -8085,17 +8176,20 @@ pub fn ime_overwritten_stores(f: &mut IrFunction) -> bool {
             if !is_store {
                 if ime_barrier(inst) || ime_is_panic(inst) {
                     pend = Vec::new();
-                } else {
+                } else if pend.len() > 0 && !ime_no_memory(inst) {
                     var np2: Vec<i64> = Vec::new();
                     var i2: i64 = 0;
                     while i2 < pend.len() {
                         var j2: i64 = pend.get(i2);
                         var pj2: i64 = -1;
-                        match peir_inst_of(f, ids.get(j2)) {
-                            Inst::Store(sp, _, _) => {
-                                pj2 = sp;
-                            }
-                            _ => {
+                        val ipm_8: i64 = peir_inst_pos(f, ids.get(j2));
+                        if ipm_8 >= 0 {
+                            match f.insts.get(ipm_8).inst {
+                                Inst::Store(sp, _, _) => {
+                                    pj2 = sp;
+                                }
+                                _ => {
+                                }
                             }
                         }
                         if pj2 >= 0 && !ime_reads(f, &unesc, inst, pj2) {
@@ -8195,23 +8289,26 @@ pub fn ime_hoist_loads(f: &mut IrFunction) -> bool {
                     var q2: i64 = 0;
                     while q2 < ids2.len() {
                         var lid: i64 = ids2.get(q2);
-                        match peir_inst_of(f, lid) {
-                            Inst::Load(p, _) => {
-                                if p >= 0 && p < inloop.len() && inloop.get(p) == 0 && ime_safe_to_read(f, p) {
-                                    var clobbered: bool = false;
-                                    var w: i64 = 0;
-                                    while w < writes.len() && !clobbered {
-                                        if ime_writes(f, &unesc, peir_inst_of(f, writes.get(w)), p) {
-                                            clobbered = true;
+                        val ipm_7: i64 = peir_inst_pos(f, lid);
+                        if ipm_7 >= 0 {
+                            match f.insts.get(ipm_7).inst {
+                                Inst::Load(p, _) => {
+                                    if p >= 0 && p < inloop.len() && inloop.get(p) == 0 && ime_safe_to_read(f, p) {
+                                        var clobbered: bool = false;
+                                        var w: i64 = 0;
+                                        while w < writes.len() && !clobbered {
+                                            if ime_writes(f, &unesc, peir_inst_of(f, writes.get(w)), p) {
+                                                clobbered = true;
+                                            }
+                                            w = w + 1;
                                         }
-                                        w = w + 1;
-                                    }
-                                    if !clobbered {
-                                        hoist.push(lid);
+                                        if !clobbered {
+                                            hoist.push(lid);
+                                        }
                                     }
                                 }
-                            }
-                            _ => {
+                                _ => {
+                                }
                             }
                         }
                         q2 = q2 + 1;
@@ -8436,35 +8533,44 @@ pub fn ime_match_facts(f: &mut IrFunction) -> bool {
             var addr: i64 = -1;
             var kv: i64 = 0;
             var tgt: i64 = -1;
-            match peir_inst_of(f, ids.get(ids.len() - 1)) {
-                Inst::Branch(c, t, _) => {
-                    match peir_inst_of(f, c) {
-                        Inst::BinOp(op, l, r, _) => {
-                            if binop_eq(op, BinOp::Eq) {
-                                match peir_inst_of(f, l) {
-                                    Inst::Load(p, lt) => {
-                                        match ime_const(f, r) {
-                                            OptI64::Some(cv) => {
-                                                if ir_type_eq(lt, IrType::I64) {
-                                                    addr = p;
-                                                    kv = cv;
-                                                    tgt = t;
+            val ipm_6: i64 = peir_inst_pos(f, ids.get(ids.len() - 1));
+            if ipm_6 >= 0 {
+                match f.insts.get(ipm_6).inst {
+                    Inst::Branch(c, t, _) => {
+                        val ipm_5: i64 = peir_inst_pos(f, c);
+                        if ipm_5 >= 0 {
+                            match f.insts.get(ipm_5).inst {
+                                Inst::BinOp(op, l, r, _) => {
+                                    if binop_eq(op, BinOp::Eq) {
+                                        val ipm_4: i64 = peir_inst_pos(f, l);
+                                        if ipm_4 >= 0 {
+                                            match f.insts.get(ipm_4).inst {
+                                                Inst::Load(p, lt) => {
+                                                    match ime_const(f, r) {
+                                                        OptI64::Some(cv) => {
+                                                            if ir_type_eq(lt, IrType::I64) {
+                                                                addr = p;
+                                                                kv = cv;
+                                                                tgt = t;
+                                                            }
+                                                        }
+                                                        OptI64::None => {
+                                                        }
+                                                    }
                                                 }
-                                            }
-                                            OptI64::None => {
+                                                _ => {
+                                                }
                                             }
                                         }
                                     }
-                                    _ => {
-                                    }
+                                }
+                                _ => {
                                 }
                             }
                         }
-                        _ => {
-                        }
                     }
-                }
-                _ => {
+                    _ => {
+                    }
                 }
             }
             var ti: i64 = -1;
@@ -8475,17 +8581,23 @@ pub fn ime_match_facts(f: &mut IrFunction) -> bool {
             // may write the tag before the branch
             if addr >= 0 {
                 var tload: i64 = -1;
-                match peir_inst_of(f, ids.get(ids.len() - 1)) {
-                    Inst::Branch(c2, _, _) => {
-                        match peir_inst_of(f, c2) {
-                            Inst::BinOp(_, l2, _, _) => {
-                                tload = l2;
-                            }
-                            _ => {
+                val ipm_3: i64 = peir_inst_pos(f, ids.get(ids.len() - 1));
+                if ipm_3 >= 0 {
+                    match f.insts.get(ipm_3).inst {
+                        Inst::Branch(c2, _, _) => {
+                            val ipm_2: i64 = peir_inst_pos(f, c2);
+                            if ipm_2 >= 0 {
+                                match f.insts.get(ipm_2).inst {
+                                    Inst::BinOp(_, l2, _, _) => {
+                                        tload = l2;
+                                    }
+                                    _ => {
+                                    }
+                                }
                             }
                         }
-                    }
-                    _ => {
+                        _ => {
+                        }
                     }
                 }
                 var pl: i64 = -1;
@@ -8592,11 +8704,14 @@ pub fn ime_tagcse_count() -> i64 {
 
 /// Is `p` the address of a tag word (field 0 of what it points to)?
 fn ime_tc_tag_addr(f: &IrFunction, p: i64) -> bool {
-    match peir_inst_of(f, p) {
-        Inst::GetFieldPtr(_, idx, _) => {
-            return idx == 0;
-        }
-        _ => {
+    val ip_1: i64 = peir_inst_pos(f, p);
+    if ip_1 >= 0 {
+        match f.insts.get(ip_1).inst {
+            Inst::GetFieldPtr(_, idx, _) => {
+                return idx == 0;
+            }
+            _ => {
+            }
         }
     }
     return false;
@@ -8669,13 +8784,16 @@ pub fn ime_tag_cse(f: &mut IrFunction) -> bool {
         var sids: Vec<i64> = f.blocks.get(s0).instructions;
         var s1: i64 = 0;
         while s1 < sids.len() && ntag < 2 {
-            match peir_inst_of(f, sids.get(s1)) {
-                Inst::Load(sp, st) => {
-                    if ir_type_eq(st, IrType::I64) && ime_tc_tag_addr(f, sp) {
-                        ntag = ntag + 1;
+            val ipm_1: i64 = peir_inst_pos(f, sids.get(s1));
+            if ipm_1 >= 0 {
+                match f.insts.get(ipm_1).inst {
+                    Inst::Load(sp, st) => {
+                        if ir_type_eq(st, IrType::I64) && ime_tc_tag_addr(f, sp) {
+                            ntag = ntag + 1;
+                        }
                     }
-                }
-                _ => {
+                    _ => {
+                    }
                 }
             }
             s1 = s1 + 1;

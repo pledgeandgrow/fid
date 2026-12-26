@@ -1,0 +1,77 @@
+// OM157: `return f(.., x, ..)` can hand x's final owner to an owned variant.
+// Borrowed parameters retain an owner when they cannot move; duplicate
+// arguments and defer bodies keep the plain call. No result may alias or drop
+// the caller's still-live value differently.
+//
+// Expected output:
+// local 2 7 8
+// borrowed 1 2 9
+// second 1 1 9
+// alias 1 2 4 1
+// defer 1
+// deferred 1 2 7
+// done
+
+fn grow(v: Vec<i64>, x: i64) -> Vec<i64> {
+    var w = v;
+    w.push(x);
+    return w;
+}
+
+fn pair(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
+    var out = a;
+    out.push(b.len());
+    return out;
+}
+
+fn finish_local(x: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(x);
+    return grow(v, x + 1);
+}
+
+fn finish_borrowed(v: Vec<i64>, x: i64) -> Vec<i64> {
+    return grow(v, x);
+}
+
+fn finish_second(v: Vec<i64>) -> Vec<i64> {
+    return pair(Vec::new(), v);
+}
+
+fn finish_alias(v: Vec<i64>) -> Vec<i64> {
+    return pair(v, v);
+}
+
+fn finish_deferred(v: Vec<i64>, x: i64) -> Vec<i64> {
+    defer {
+        println("defer " + int_to_str(v.len()));
+    }
+    return grow(v, x);
+}
+
+fn main() -> i64 {
+    val local: Vec<i64> = finish_local(7);
+    println("local " + int_to_str(local.len()) + " " + int_to_str(local.get(0)) + " " + int_to_str(local.get(1)));
+
+    var a: Vec<i64> = Vec::new();
+    a.push(8);
+    val borrowed: Vec<i64> = finish_borrowed(a, 9);
+    println("borrowed " + int_to_str(a.len()) + " " + int_to_str(borrowed.len()) + " " + int_to_str(borrowed.get(1)));
+
+    var b: Vec<i64> = Vec::new();
+    b.push(9);
+    val second: Vec<i64> = finish_second(b);
+    println("second " + int_to_str(second.len()) + " " + int_to_str(second.get(0)) + " " + int_to_str(b.get(0)));
+
+    var c: Vec<i64> = Vec::new();
+    c.push(4);
+    val alias: Vec<i64> = finish_alias(c);
+    println("alias " + int_to_str(c.len()) + " " + int_to_str(alias.len()) + " " + int_to_str(alias.get(0)) + " " + int_to_str(alias.get(1)));
+
+    var d: Vec<i64> = Vec::new();
+    d.push(6);
+    val deferred: Vec<i64> = finish_deferred(d, 7);
+    println("deferred " + int_to_str(d.len()) + " " + int_to_str(deferred.len()) + " " + int_to_str(deferred.get(1)));
+    println("done");
+    return 0;
+}

@@ -1,0 +1,98 @@
+// OM160/OM161 current-source lowering semantic gate through the IR interpreter.
+use core;
+use file;
+use compiler::ast;
+use compiler::lexer;
+use compiler::token;
+use compiler::parser;
+use compiler::ir;
+use compiler::lower;
+use compiler::interp;
+
+fn semantic_program() -> Program {
+    val source: str = "var ORDER: i64 = 0;\n"
+        + "struct Guard { id: i64 }\n"
+        + "impl Guard { fn drop(self) { ORDER = ORDER * 10 + self.id; } }\n"
+        + "fn scoped_guards() {\n"
+        + "    val first: Guard = Guard { id: 1 };\n"
+        + "    val second: Guard = Guard { id: 2 };\n"
+        + "}\n"
+        + "fn string_len(s: str) -> i64 { if s == \"abcd\" { return 4; } return 5; }\n"
+        + "fn read_len(v: Vec<i64>, s: str) -> i64 { return v.len() + string_len(s); }\n"
+        + "fn main() -> i64 {\n"
+        + "    scoped_guards();\n"
+        + "    if ORDER != 21 { return 1; }\n"
+        + "    var a: Vec<i64> = Vec::new(); a.push(1); a.push(2);\n"
+        + "    var b: Vec<i64> = a; b.set(0, 9); b.push(3);\n"
+        + "    if a.len() != 2 || a.get(0) != 1 || b.len() != 3 || b.get(0) != 9 { return 2; }\n"
+        + "    if read_len(a, \"abcd\") != 6 { return 3; }\n"
+        + "    var s: str = \"owner\"; var t: str = s;\n"
+        + "    if read_len(b, t) != 8 || s != \"owner\" || t != \"owner\" { return 4; }\n"
+        + "    return 0;\n"
+        + "}\n";
+    var combined: str = "";
+    match read_file("stdlib/core.fd") {
+        Option::Some(core_source) => { combined = core_source + "\n" + source; }
+        Option::None => { p_panic("OM160/OM161 could not read stdlib/core.fd"); }
+    }
+    var lex: Lexer = Lexer::new(combined);
+    var tokens: Vec<Token> = lex.tokenize();
+    if lex.errors.len() != 0 {
+        p_panic("OM160/OM161 semantic source did not lex");
+    }
+    var p: Parser = Parser_new(tokens);
+    match p.parse() {
+        ParseResultProgram::Ok(program) => { return program; }
+        ParseResultProgram::Err(error) => {
+            p_panic("OM160/OM161 semantic source did not parse: " + error);
+        }
+    }
+}
+
+fn observe(module: IrModule) -> i64 {
+    var ip: Interpreter = Interpreter_new(module);
+    Interpreter_set_max_steps(&mut ip, 5000000);
+    match Interpreter_run(&mut ip) {
+        RunResult::Return(value) => {
+            match value {
+                Value::Int(code) => {
+                    if code != 0 {
+                        println("FAIL optimized ownership semantics returned " + int_to_str(code));
+                        return 1;
+                    }
+                    return 0;
+                }
+                _ => {}
+            }
+        }
+        RunResult::Panic(message) => {
+            println("FAIL optimized ownership semantics panicked: " + message);
+            return 1;
+        }
+        _ => {}
+    }
+    println("FAIL optimized ownership semantics did not return zero");
+    return 1;
+}
+
+fn main() -> i64 {
+    var lowerer: Lowerer = Lowerer_new();
+    Lowerer_register_runtime(&mut lowerer);
+    var module: IrModule = Lowerer_lower_program(&mut lowerer, semantic_program());
+    lower_finish(&mut module);
+    var failures: i64 = 0;
+    var verification: VerificationResult = IrModule_verify(&module);
+    if !VerificationResult_is_valid(&verification) {
+        var i: i64 = 0;
+        while i < verification.errors.len() {
+            println(verification.errors.get(i));
+            i = i + 1;
+        }
+        failures = failures + 1;
+    }
+    failures = failures + observe(module);
+    if failures == 0 {
+        println("om160/om161 optimized lowering semantics: PASS");
+    }
+    return failures;
+}

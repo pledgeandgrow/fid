@@ -17,7 +17,7 @@
 
 ; build-installer.sh passes -DVERSION=<version>; this is the default
 !ifndef VERSION
-  !define VERSION "0.8.9-unstable"
+  !define VERSION "0.8.9-unstable.1"
 !endif
 !define PRODUCT_NAME "Fid"
 !define PRODUCT_PUBLISHER "Pledge & Grow"
@@ -55,7 +55,7 @@ Unicode True
 
 ; ─── Version Info ─────────────────────────────────────────────────────────
 
-VIProductVersion "0.8.9.0"
+VIProductVersion "0.8.9.1"
 VIAddVersionKey "ProductName" "Fid Language"
 VIAddVersionKey "CompanyName" "Pledge"
 VIAddVersionKey "LegalCopyright" "© 2026 Pledge"

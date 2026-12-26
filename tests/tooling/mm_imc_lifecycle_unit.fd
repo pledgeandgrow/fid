@@ -1,0 +1,94 @@
+// MM53/MM54/MM62-MM66: one-shot emit releases the optimizer memo before code
+// generation; a long-lived process retains it. Both modes can read the file
+// again and replay its exact bounded entry.
+//
+// Run with FID_IROCACHE set to a disposable path. An ordinary process (or
+// `fid run`) tests retained mode; pass `emit` as its first argument to test
+// one-shot mode.
+//
+// Expected output, retained mode:
+// finish: retained in-process memo
+// schema: current iropt memo version
+// reload: real file hit and exact function
+//
+// Expected output, one-shot mode:
+// finish: released one-shot memo
+// schema: current iropt memo version
+// reload: real file hit and exact function
+use core;
+use compiler::ir_ser;
+
+const KEY: i64 = 0x102030405060708;
+const NAME: str = "memo_lifecycle";
+
+fn fail(message: str) -> i64 {
+    println(message);
+    return 1;
+}
+
+fn main() -> i64 {
+    var path: str = env_or_empty("FID_IROCACHE");
+    if str_len(path) == 0 {
+        return fail("FID_IROCACHE must name a disposable artifact");
+    }
+    p_file_delete(path);
+    if !imc_begin() {
+        return fail("optimizer memo did not start");
+    }
+    var f: IrFunction = IrFunction_new(NAME, IrType::I64);
+    var _post: i64 = imc_note(KEY, NAME, 0, f, true);
+    if g_imc_new.len() != 1 {
+        return fail("fresh optimizer entry was not recorded");
+    }
+    imc_finish();
+
+    var one_shot: bool = argv_count() > 1 && argv_at(1) == "emit";
+    if one_shot {
+        if g_imc_buf.len() != 0 || g_imc_old.len() != 0 || g_imc_used.len() != 0
+                || g_imc_new.len() != 0 || g_imc_ix != 0 {
+            return fail("one-shot finish retained optimizer memo state");
+        }
+        println("finish: released one-shot memo");
+    } else {
+        if g_imc_buf.len() <= 32 || g_imc_old.len() != 1 || g_imc_used.len() != 1
+                || g_imc_new.len() != 0 || g_imc_ix == 0 {
+            return fail("retained finish discarded or damaged its in-process memo");
+        }
+        println("finish: retained in-process memo");
+    }
+
+    var bytes: Vec<i64> = p_file_read_bytes(path);
+    var header: ArBuf = arbuf_new(bytes);
+    if ar_i64(&mut header) != CACHE_IMC_MAGIC || ar_i64(&mut header) != CACHE_IMC_VERSION
+            || CACHE_IMC_VERSION != 6 || !header.ok {
+        return fail("optimizer memo schema was not the current version");
+    }
+    println("schema: current iropt memo version");
+
+    if !imc_begin() {
+        return fail("optimizer memo did not restart after finish");
+    }
+    var at: i64 = imc_lookup(KEY, NAME);
+    if at <= 0 {
+        return fail("written optimizer entry did not reload");
+    }
+    match imc_take(at, NAME) {
+        OptIrFunction::Some(g) => {
+            if g.name != NAME || g_imc_hits != 1 {
+                return fail("reloaded optimizer entry changed the function or hit count");
+            }
+        }
+        _ => {
+            return fail("reloaded optimizer entry was not replayable");
+        }
+    }
+    println("reload: real file hit and exact function");
+
+    // The no-new-entries branch has the same one-shot release contract.
+    imc_finish();
+    if one_shot && (g_imc_buf.len() != 0 || g_imc_old.len() != 0 || g_imc_ix != 0) {
+        return fail("no-new-entries one-shot finish retained memo state");
+    }
+    p_file_delete(path);
+    return 0;
+}

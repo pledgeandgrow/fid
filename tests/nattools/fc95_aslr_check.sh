@@ -117,11 +117,17 @@ for be in $BACKENDS; do
     if ! build "$be" "$f" "$off" off; then echo "NOBUILD  $b $be off ($off.build)"; nobuild=$((nobuild+1)); continue; fi
     grep '^\[aslr\]' "$on.build" | sed "s/^/         $b $be: /"
     timeout 300 "$off" > "$off.out" 2> "$off.err"; ec_off=$?
+    expect=0
+    [ "$b" = test_panic_overflow_fail ] && expect=1
     grep -v '^addr ' "$off.out" > "$off.cmp"
     off_addrs="$off_addrs $(grep '^addr ' "$off.out" | awk '{print $2}')"
     timeout 300 "$off" > "$off.out2" 2> /dev/null
     off_addrs="$off_addrs $(grep '^addr ' "$off.out2" | awk '{print $2}')"
     bad=0
+    if [ "$ec_off" != "$expect" ]; then
+      bad=1
+      echo "DIFF     $b $be reference: exit $ec_off, expected $expect (see $off.out / $off.err)"
+    fi
     r=1
     while [ "$r" -le "$RUNS" ]; do
       cp "$on" "$OUT/$b.$be.copy$r.exe"

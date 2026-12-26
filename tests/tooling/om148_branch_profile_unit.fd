@@ -1,0 +1,57 @@
+// OM148: materialize real profile counts only when every terminator edge is
+// known; an incomplete profile must not invent a zero-weight edge.
+// Expected output: om148 branch profile unit: PASS
+use core;
+use compiler::ir;
+use compiler::iropt;
+use compiler::pgo;
+
+fn branch_fn(name: str) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    var cond: i64 = IrFunction_emit(&mut f, Inst::ConstBool(true));
+    var yes: i64 = IrFunction_new_block(&mut f);
+    var no: i64 = IrFunction_new_block(&mut f);
+    IrFunction_emit(&mut f, Inst::Branch(cond, yes, no));
+    f.current_block_idx = yes;
+    var y: i64 = IrFunction_emit(&mut f, Inst::ConstInt(1, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(y)));
+    f.current_block_idx = no;
+    var n: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(n)));
+    return f;
+}
+
+fn main() -> i64 {
+    var profile: str = "build/om148_branch_profile_unit.prof";
+    if p_file_write(profile, "fides-profile 2\n"
+            + "1000 complete\n1001 complete@1\n1 complete@2\n"
+            + "1000 missing\n1001 missing@1\n") < 0 {
+        println("FAIL could not write OM148 profile");
+        return 1;
+    }
+    g_pgo_use_path = profile;
+    var complete: IrFunction = branch_fn("complete");
+    var missing: IrFunction = branch_fn("missing");
+    var failures: i64 = 0;
+    if iro_branch_profile(&mut complete) != 1 {
+        println("FAIL complete profile did not materialize branch metadata");
+        failures = failures + 1;
+    } else {
+        var weights: Vec<i64> = IrFunction_get_branch_weights(&complete, 0);
+        if weights.len() != 2 || weights.get(0) != 16 || weights.get(1) != 0 {
+            println("FAIL profile weights did not preserve hot/cold edges");
+            failures = failures + 1;
+        }
+    }
+    if iro_branch_profile(&mut missing) != 0
+            || IrFunction_get_branch_weights(&missing, 0).len() != 0 {
+        println("FAIL incomplete profile created partial branch metadata");
+        failures = failures + 1;
+    }
+    p_file_delete(profile);
+    if failures == 0 {
+        println("om148 branch profile unit: PASS");
+        return 0;
+    }
+    return failures;
+}

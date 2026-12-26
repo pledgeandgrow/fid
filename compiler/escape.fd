@@ -3478,23 +3478,40 @@ fn esc_publish_ties(self: &EscapeChecker) {
 /// 0018: whether the escape check published borrow summaries for this
 /// compilation (read by borrowck.bc_sig_ties_keyed).
 pub fn esc_ties_ready() -> bool {
-    return g_esc_ties_ready;
+    // SAFETY: escape_check_skipped resets this at sequential compilation entry
+    // and publishes before borrow workers spawn; prior workers have finished by the next reset.
+    unsafe {
+        return g_esc_ties_ready;
+    }
 }
 
 /// 0018: whether `key` -- a free function's name, `Struct_method` or
 /// `TraitImplType_method`, the keys of `all` -- has an inferred summary.
 pub fn esc_ties_has(key: str) -> bool {
-    return g_esc_ties_ready && HashMap_get(g_esc_ties_index, key) > 0;
+    // SAFETY: esc_publish_ties completes before borrow workers spawn. The map
+    // stays read-only until the next sequential compilation resets it after those workers finish.
+    unsafe {
+        return g_esc_ties_ready && HashMap_get(g_esc_ties_index, key) > 0;
+    }
 }
 
 /// 0018: the parameters `key`'s result borrows from (only after
 /// esc_ties_has).
 pub fn esc_ties_get(key: str) -> Vec<i64> {
-    var slot: i64 = HashMap_get(g_esc_ties_index, key);
+    var slot: i64;
+    // SAFETY: the summary index is published before borrow workers spawn and
+    // remains read-only until the next sequential compilation.
+    unsafe {
+        slot = HashMap_get(g_esc_ties_index, key);
+    }
     if slot == 0 {
         return Vec::new();
     }
-    return g_esc_ties_flows.get(slot - 1);
+    // SAFETY: the flows vector has the same publication and read-only lifetime
+    // as the index above; this lookup copies from the selected immutable entry.
+    unsafe {
+        return g_esc_ties_flows.get(slot - 1);
+    }
 }
 
 // --- Entry point ----------------------------------------------------------

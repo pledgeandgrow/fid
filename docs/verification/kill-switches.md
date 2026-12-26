@@ -26,10 +26,10 @@ takes its lists from the same place.
 
 Which paths read them: the mid-end (`compiler/iropt.fd`, `iropt_me.fd`,
 `rules.fd`, `egraph.fd`) runs on the native paths (`fid emit`: pe_ir on
-Windows, nat_ir for the Linux and macOS targets and `--nat`). The C path
-(`ccompile`, `dump-c`) leaves the IR optimizer off by default, so these
-switches do not change it unless `--iropt` or `FID_C_IROPT=1` enables the
-mid-end. The interpreter (`run`) has no IR optimizer.
+Windows, nat_ir for the Linux and macOS targets and `--nat`) and by default on
+the C path (`ccompile`, `dump-c`). `--no-iropt` or `FID_C_IROPT=0` restores the
+old C pipeline; an explicit `--iropt` overrides the environment opt-out. The
+interpreter (`run`) has no IR optimizer.
 
 The `--no-pass=a,b` flag (or `--no-pass a,b`; `compiler/checks.fd`
 `iro_cli_off`) adds names to the off lists that `iro_named_off` reads:
@@ -61,9 +61,10 @@ a new pass is in the singles round at once.
 
 The corpus is `tests/midend/*.fd` and 35 programs of `tests/bootstrap`
 (loops, both inliners, closures, floats, strings, struct and enum
-payloads, tail calls), or the files given. `BACKEND=emit|nat|ccompile|run`
-(ccompile sets `FID_C_IROPT=1`, without which the C path runs no IR
-optimizer; `run` has none, so only the base round runs there).
+payloads, tail calls), or the files given. `BACKEND=emit|nat|ccompile|run`.
+`ccompile` explicitly sets `FID_C_IROPT=1` (also the shipped default); use
+`FID_C_IROPT=0` in a separate control run for the old no-mid-end pipeline.
+`run` has no optimizer, so only the base round runs there.
 `PAIRS`, `ON`, `SINGLES` replace a round's list (a word is a comma list of
 passes off; `+name` turns one on); `ON_PARTNERS=all` pairs every opt-in
 pass with every default-on pass; `ROUNDS`, `JOBS`, `LIMIT`, `TIMEOUT`,
@@ -105,7 +106,6 @@ or to work around it; every backend reads them (they act before lowering).
 |--------|---------------------------------------|
 | `FID_IROPT_OFF=closuredevirt` | closure-environment indirect calls resolved to direct calls before inlining (LG5/LG6) |
 | `FID_IROPT_OFF=hofspec` | higher-order functions cloned per known closure (LG5) |
-| `FID_IROPT_OFF=inline` | inlining of small functions (`IRO_INLINE_MAX`) |
 | `FID_IROPT_OFF=fold` | constant folding |
 | `FID_IROPT_OFF=dce` | dead-code elimination |
 | `FID_IROPT_OFF=tailcall` | self tail calls become loops (also off when `IRO_TAILCALL` is false) |
@@ -132,6 +132,7 @@ or to work around it; every backend reads them (they act before lowering).
 | `FID_IROPT_OFF=dynspec` | a function taking a `dyn` parameter cloned per concrete type its callers pass, so its trait calls on it become direct (inlinable) calls |
 | `FID_IROPT_OFF=fielddevirt` | a trait or closure call on a value read from a struct field, every store of which stores one dyn type or one closure target, made direct (OP14) |
 | `FID_IROPT_OFF=licmcall` | calls moved out of loops by LICM (whole program only, with the callees' clobber masks); off: calls stay where they are |
+| `FID_IROPT_OFF=vecguard` | pe_ir only: a loop over lists copied behind one test of the lists' headers, so the copy tests no header per element; its bounds checks stay (`iro_vecguard_module`). Tests: test_pe_vec_guard.fd, test_pe_vec_guard_oob_fail.fd |
 | `FID_IROPT_OFF=midreach` | the mid-end works only on the functions main reaches (`iro_mid_reach`, pe_ir_reachable_functions); off: every function |
 
 `FID_IROPT_STATS=1` prints how many functions each pass changed.
@@ -189,6 +190,7 @@ macOS targets and `--nat` Windows) and by the rule passes it runs
 |--------|----------------|
 | `FID_NAT_OFF=promote` | locals kept in registers (they stay in frame slots) |
 | `FID_NAT_OFF=ipra` | interprocedural clobber sets: every call clobbers every caller-saved register |
+| `FID_NAT_OFF=x64caller` | FC6: x86-64 allocates r10/r11 as caller-saved registers where calls and ad/ad2 emission scratches do not clobber them; off: the integer pool is empty again (tests/nattools/fc6_caller_pool_unit.fd) |
 | `FID_NAT_OFF=cloclobber` | FC7: a closure call (`CallPtr` through word 0 of an environment whose function is known) takes the union clobber mask of its possible targets; off: every closure call clobbers every caller-saved register (`ng_clo_set_id`, `ng_clo_set_mask`) |
 | `FID_NAT_OFF=fold` | identical-function folding |
 | `FID_NAT_OFF=hint` | move-coalescing hints to the allocator |
@@ -331,6 +333,11 @@ its per-function cache key):
 | `FID_PE_OFF=deadalloca` | CN22: an `Alloca` no instruction reads (its loads and stores promoted) gets no address in its slot; off: `lea` + store as before |
 | `FID_PE_OFF=blklabels` | FC101: block labels in a per-function vector indexed by block id; off: the old module-wide map keyed "func:block" (same image, to compare time against) |
 | `FID_PE_OFF=impprune` | FC107: only the kernel32/msvcrt names the code reads an IAT slot of are imported (`PeirRdata_used_slots`; one descriptor per run of used slots); off: all 141 names, one descriptor per DLL. Checked by `tests/nattools/fc107_pe_imports_check.py` |
+| `FID_PE_OFF=slotdirect` | a value in the frame read and written with its own width at `[rbp-n]`; off: through its address in a register. Test: test_pe_slot_direct.fd |
+| `FID_PE_OFF=vecindex` | a list element read and written at `[base+index*size]`; off: the address computed first. Test: test_pe_vec_index.fd |
+| `FID_PE_OFF=xmmhigh` | xmm8 to xmm15 as value registers for floats, saved by the function that uses them; off: xmm6 and xmm7 only. Test: test_pe_xmm_high.fd |
+| `FID_PE_OFF=vecxmm` | an f64 list element straight to or from its xmm register; off: through a general register. Test: test_pe_xmm_high.fd |
+| `FID_PE_OFF=stosb` | a fill of 64 bytes or more as `rep stosb`; off: the byte loop. Test: test_vec_filled_bulk.fd |
 
 ## Opt-in parts of the backend
 
@@ -456,7 +463,12 @@ Other run-time switches:
 | `FID_NAT_OFF=wnoop` | `fid wasm`: the runtime functions that do nothing under WASI (the profiler's start, the stack limit, the signal stack and handlers, a panic's frame values; wasm.fd `wg_wasi_noop`) are compiled as they are (XT39) |
 | `FID_WASM_MEMSTAT=1` | scripts/wasm-run.mjs: the linear memory's size at exit on stderr (its peak; tests/wasm/memory-check.sh, XT31) |
 | `FID_NAT_FAST=1` | the fast allocator of debug builds (RA14), as `--fast-alloc` |
-| `FID_NAT_PAR=<n>` | SP5: nat_ir's functions compiled on n threads (1..16; not with the function cache) |
+| `FID_NAT_PAR=<n>` | SP5/FC8: nat_ir's MIR preparation/allocation on n threads (1..16), and emission too when the function cache is off; unset: 4, 0: serial, 1: worker code on the main thread. Cache hits replay serially (tests/nattools/fc8_par_alloc_check.sh) |
+| `FID_PE_PAR=<n>` | pe_ir's functions generated on n threads (at most 16), the same bytes; 0: one thread. Unset: half the processors, at most 8, for a large module |
+| `FID_MEM_EARLY=0` | `fid emit` keeps its syntax trees and the IR of functions already generated until it ends; the same bytes, more memory (tests/tooling/mem-early-check.sh) |
+| `FID_MEMORY=low\|auto`, `FID_MAX_MEMORY=<size>` | as `--memory` and `--max-memory`: how much memory a build uses; the same bytes (tests/tooling/mem-modes-check.sh) |
+| `FID_CACHE_SPILL=<bytes>` | how many bytes of new cache records a build keeps before it writes them out (4,000,000); for the tests |
+| `FID_PE_FNCACHE_VERIFY=1` | pe_ir's function cache: every hit is generated again and compared (`[pe] fncache MISMATCH <function>`) |
 | `FID_PE_CT_OFF=1` | pe_ir's machine-code `@constant_time` check off |
 | `FID_C_CT_OFF=1` | the C path's `@constant_time` check off (LF18) |
 | `FID_C_LT_OFF=1` | the C path writes no call-site rows (`P_L`, section `__p_lt`; CN73): a panic's trace shows each frame with its file only, the place keeps its line |
@@ -469,10 +481,14 @@ Other run-time switches:
 | `FID_RC_SLOTS_OFF=1` | lower.fd: copies into parameter slots stay counted (LF15, to compare) |
 | `FID_MONO_SHARE_OFF=1` | generic instances keyed by their spelled types, not shared (mono.fd) |
 | `FID_PE_PRUNE=0` | `emit` keeps every function before pe_ir or nat_ir (PE88) |
-| `FID_C_IROPT=1` (or `ccompile --iropt`) | OM21: `ccompile`/`dump-c` run the mid-end (`iropt_native`, with its `FID_IROPT_OFF`/`ON`, `FID_IROPT_STATS` and an `iropt` row under `--time`) on the lowered module before C generation (compiler.fd `c_iropt_on`). Off by default: the C is unchanged. Part of the IR cache key and of the FC21 stamp |
+| `FID_C_IROPT=0` (or `ccompile --no-iropt`) | OM30/OM21: restore the old C pipeline without the Fides mid-end. The validated mid-end (`iropt_native`, with `FID_IROPT_OFF`/`ON`, `FID_IROPT_STATS` and an `iropt` row under `--time`) runs by default on `ccompile`/`dump-c`; explicit `--iropt` or `FID_C_IROPT=1` enables it, with `--no-iropt` highest precedence and explicit `--iropt` overriding the environment opt-out. The mode is part of the IR cache key and FC21 stamp |
 | `FID_C_OFF=decls` | OM42 (Dec 4): the C declares every runtime function again. By default a one-line prototype of the "Runtime function declarations" section is left out when nothing else in the C names it (codegen_c.fd `cg_om42_prune_decls`; never under `-g` or `--inc`, nor for C over 64 MB). `FID_C_OFF` takes a comma list (`decls,boolcanon`; `all`: every one), is read once per process and is part of the build-cache key |
 | `FID_C_OFF=profsampler` | OM78 (Dec 4): the `fid profile` sampler (the `#ifdef P_PROFILE` text) is written into every C again; by default only a `ccompile --profile` build has it (`cg_om78_sampler_on`). The `__p_prof_anchor` of `fid profile --pid` is not this switch's: it stays in every build but `--size` (OM48) |
 | `FID_C_OFF=jumpthread` | OM65 (Dec 4): jumps and branches go to their written target again. By default a jump or branch to an empty block, or to one holding only a jump, goes straight to where that leads (codegen_c.fd `cg_thread_build`/`cg_thread`, at most 8 steps); the fix that a branch with both ways to one block jumps there is not under the switch |
+| `FID_C_OFF=structured` | OM155 (Dec 26): simple two-return diamonds use labels and gotos again. By default, when the arms are the next two blocks, contain only constants and a return, and have no other incoming edge, C emits `if`/`else` (`cg_structured_return_blocks`). Debug, memory-line and coverage modes, constant-time functions and every other CFG retain goto emission |
+| `FID_C_OFF=ptrsame` | OM63 (Dec 26): retain a pointer-to-pointer BitCast whose source and destination already have exactly the same C type. By default that cast is a plain assignment; pointer/integer, float, array, void and narrowing conversions are unchanged. `om63-66-68-c-check.py` checks both strict-aliasing modes |
+| `FID_C_OFF=veclendir` | OM66 (Dec 26): retain the direct two-argument, i64-result `Vec_len` wrapper call. By default that call reads header word one directly; wrong arities and every other Vec operation retain their calls. The focused gate benchmarks O0 and O2 |
+| `FID_C_OFF=internalconst` | OM68 (Dec 26): restore external linkage for `__p_fns` and `__p_fn_count`. Ordinary whole-program C defines both `static const`; incremental units and shared libraries always retain the external contract |
 | `FID_C_ON=castsame` | OM64 (Dec 18, opt-in, not yet run on the suite): an IntExtend, IntTrunc or BitCast of an integer to the C type it already has is written as a plain assignment (codegen_c.fd `cg_cast_same`); floats, pointers and bools keep their conversions. `FID_C_ON` takes a comma list (`all`: every one), is read once per process and is part of the build-cache key |
 | `FID_REACH_CORE=sharp` | OM13 (Dec 18, opt-in, not yet run on the suite): a core function is a reachability root only when a compiler module names it in a string literal (reach.fd `rc_core_named_text`, kept current by `scripts/reach-core-names.py --write`/`--check`) or its name is in a family the compiler builds by concatenation (`rc_core_family`); every other core function is kept when a kept body names it. Unset: every core function is a root, as before |
 | `FID_IROPT_ON=cfgcanon` | OM146 (Dec 18, opt-in, not yet run on the suite): the CFG in one shape before the loop passes: `Branch(c, t, t)` is a jump, unreachable blocks go, a block entered only by its predecessor's jump joins it, predecessor lists are rebuilt (iropt_me.fd `ime_cfg_canon`) |

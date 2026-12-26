@@ -1,0 +1,228 @@
+// FC6: x86-64's r10/r11 caller-saved pool and the emission-scratch
+// restrictions that make those registers safe to allocate. This imports the
+// current compiler source; it does not test a prebuilt compiler's backend.
+// Run:
+//   fid run tests/nattools/fc6_caller_pool_unit.fd
+//   FID_NAT_OFF=x64caller fid run tests/nattools/fc6_caller_pool_unit.fd
+use core;
+use vec;
+use string;
+use compiler::nat_enc;
+use compiler::nat_ir;
+
+var g_fail: i64 = 0;
+
+fn check(ok: bool, name: str) {
+    if ok {
+        println("ok   " + name);
+    } else {
+        println("FAIL " + name);
+        g_fail = g_fail + 1;
+    }
+}
+
+fn op(v: &mut Vec<i64>, o: i64, r0: i64, r1: i64, r2: i64, i0: i64) {
+    opi(v, o, r0, r1, r2, i0, 0, 0);
+}
+
+fn opi(v: &mut Vec<i64>, o: i64, r0: i64, r1: i64, r2: i64, i0: i64, i1: i64, i2: i64) {
+    v.push(o);
+    v.push(r0);
+    v.push(r1);
+    v.push(r2);
+    v.push(i0);
+    v.push(i1);
+    v.push(i2);
+}
+
+/// The result's vreg assignments as a physical-register bitmask.
+fn assignment_mask(out: &Vec<i64>) -> i64 {
+    var nrows: i64 = out.get(10);
+    var p: i64 = 11 + 7 * nrows;
+    var nv: i64 = out.get(p);
+    p = p + 1;
+    var mask: i64 = 0;
+    var i: i64 = 0;
+    while i < nv {
+        var r: i64 = out.get(p + 4 * i);
+        if r >= 0 && r < 64 {
+            mask = mask | (1 << r);
+        }
+        i = i + 1;
+    }
+    return mask;
+}
+
+fn assignment_of(out: &Vec<i64>, v: i64) -> i64 {
+    var nrows: i64 = out.get(10);
+    var p: i64 = 11 + 7 * nrows;
+    var nv: i64 = out.get(p);
+    if v < 0 || v >= nv {
+        return 0 - 3;
+    }
+    return out.get(p + 1 + 4 * v);
+}
+
+/// Eight simultaneously live, non-rematerializable values and seven sums.
+/// No calls and no emission-scratch operation: r10/r11 are usable here.
+fn pressure_shape() -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    op(&mut v, MO_PROLOGUE, 0, 0, 0, 0);
+    op(&mut v, MO_ADD, 64, 7, 7, 0);
+    var i: i64 = 1;
+    while i < 8 {
+        op(&mut v, MO_ADD, 64 + i, 64 + i - 1, 64 + i - 1, 0);
+        i = i + 1;
+    }
+    op(&mut v, MO_ADD, 72, 64, 65, 0);
+    op(&mut v, MO_ADD, 73, 66, 67, 0);
+    op(&mut v, MO_ADD, 74, 68, 69, 0);
+    op(&mut v, MO_ADD, 75, 70, 71, 0);
+    op(&mut v, MO_ADD, 76, 72, 73, 0);
+    op(&mut v, MO_ADD, 77, 74, 75, 0);
+    op(&mut v, MO_ADD, 78, 76, 77, 0);
+    op(&mut v, MO_MOV, 0, 78, 0, 0);
+    op(&mut v, MO_EPILOGUE, 0, 0, 0, 0);
+    return v;
+}
+
+/// v64 is live across one scratch operation. nv is two for an operation
+/// with a result, one otherwise. JTAB has its required JTE/PLACE chain.
+fn scratch_shape(which: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    op(&mut v, MO_PROLOGUE, 0, 0, 0, 0);
+    op(&mut v, MO_ADD, 64, 7, 7, 0);
+    if which == MO_COPY {
+        op(&mut v, MO_COPY, 7, 64, 0, 8);
+    } else if which == MO_I2F {
+        opi(&mut v, MO_I2F, 65, 64, 0, 0, 1, 0);
+    } else if which == MO_ALUM {
+        opi(&mut v, MO_ALUM, 65, 64, 7, 0, 0, 0);
+    } else if which == MO_JTAB {
+        opi(&mut v, MO_JTAB, 64, 0, 0, 5, 1, 0);
+        op(&mut v, MO_JTE, 0, 0, 0, 5);
+        op(&mut v, MO_PLACE, 0, 0, 0, 5);
+    } else if which == MO_LDX {
+        // Shift 4 cannot use SIB: the fallback forms its address in ad/ad2.
+        opi(&mut v, MO_LDX, 65, 64, 7, 0, 8, 8);
+    } else if which == MO_STX {
+        opi(&mut v, MO_STX, 7, 64, 6, 0, 8, 8);
+    }
+    op(&mut v, MO_MOV, 0, 64, 0, 0);
+    op(&mut v, MO_EPILOGUE, 0, 0, 0, 0);
+    return v;
+}
+
+fn alloc_case(which: i64, nv: i64, name: str) {
+    var flat: Vec<i64> = scratch_shape(which);
+    var out: Vec<i64> = nat_split_alloc_unit(NAT_X64, &flat, nv, 1);
+    var err: str = nat_split_alloc_unit_err();
+    check(err == "", name + ": allocated function passes FID_VERIFY checks" + err);
+    var r: i64 = assignment_of(&out, 0);
+    var cm: i64 = nat_fc6_scratch_unit(NAT_X64, which, 0, 1);
+    if which == MO_LDX || which == MO_STX {
+        cm = nat_fc6_scratch_ex_unit(NAT_X64, which, 7, 0, 8, 8);
+    }
+    check(r < 0 || (cm & (1 << r)) == 0, name + ": live value avoids every clobbered scratch register");
+}
+
+fn main() {
+    var pool: Vec<i64> = nat_fc6_pool_unit(NAT_X64);
+    var enabled: bool = pool.get(0) == 2;
+    if enabled {
+        check(pool.len() == 5 && pool.get(1) == 10 && pool.get(2) == 11 && pool.get(3) == (1 << 10) + (1 << 11), "x64 exposes exactly r10/r11 by default");
+    } else {
+        check(pool.len() == 3 && pool.get(0) == 0 && pool.get(1) == 0, "FID_NAT_OFF=x64caller restores the empty pool");
+    }
+
+    var pressure: Vec<i64> = pressure_shape();
+    var pa: Vec<i64> = nat_split_alloc_unit(NAT_X64, &pressure, 15, 1);
+    var perr: str = nat_split_alloc_unit_err();
+    var used: i64 = assignment_mask(&pa) & ((1 << 10) | (1 << 11));
+    check(perr == "", "call-free pressure function passes FID_VERIFY checks" + perr);
+    if enabled {
+        check(used != 0, "call-free pressure function really allocates r10 or r11");
+    } else {
+        check(used == 0, "A/B switch keeps pressure allocations out of r10/r11");
+    }
+
+    // Every x86-64 emitter family that names ad/ad2 is represented here.
+    var both: i64 = (1 << 10) | (1 << 11);
+    var ad2: i64 = 1 << 11;
+    check(nat_fc6_scratch_unit(NAT_X64, MO_COPY, 0, 0) == both, "COPY clobbers ad/ad2");
+    check(nat_fc6_scratch_unit(NAT_X64, MO_I2F, 0, 1) == both, "unsigned I2F clobbers ad/ad2");
+    check(nat_fc6_scratch_unit(NAT_X64, MO_I2F, 0, 0) == 0, "signed I2F needs no integer scratch");
+    check(nat_fc6_scratch_unit(NAT_X64, MO_FCMP, 0, 0) == both, "FCMP covers the equality two-scratch form");
+    check(nat_fc6_scratch_unit(NAT_X64, MO_JTAB, 0, 0) == both, "JTAB clobbers ad/ad2");
+    check(nat_fc6_scratch_unit(NAT_X64, MO_PROLOGUE, 0, 0) == both, "prologue contributes both callee-clobber bits");
+    check(nat_fc6_scratch_unit(NAT_X64, MO_EPILOGUE, 0, 0) == both, "epilogue contributes both callee-clobber bits");
+    check(nat_fc6_scratch_unit(NAT_X64, MO_ALUM, 0, 0) == ad2, "ALUM clobbers ad2");
+    check(nat_fc6_scratch_unit(NAT_X64, MO_SETCCM, 0, 0) == ad2, "SETCCM clobbers ad2");
+    check(nat_fc6_scratch_unit(NAT_X64, MO_SUB, 0, 0) == ad2, "SUB covers its ad2 alias form");
+    check(nat_fc6_scratch_unit(NAT_X64, MO_DIV, 0, 0) == ad2, "DIV clobbers ad2");
+    check(nat_fc6_scratch_unit(NAT_X64, MO_REM, 0, 0) == ad2, "REM clobbers ad2");
+    check(nat_fc6_scratch_unit(NAT_X64, MO_MULH, 0, 0) == ad2, "MULH clobbers ad2");
+    check(nat_fc6_scratch_unit(NAT_X64, MO_SETCC, 0, 0) == ad2, "SETCC clobbers ad2");
+    check(nat_fc6_scratch_unit(NAT_X64, MO_ANDN, 0, 0) == ad2, "ANDN clobbers ad2");
+    check(nat_fc6_scratch_unit(NAT_X64, MO_BLSR, 0, 0) == ad2, "BLSR clobbers ad2");
+    check(nat_fc6_scratch_unit(NAT_X64, MO_CALLR, 0, 0) == ad2, "CALLR clobbers ad2");
+    check(nat_fc6_scratch_unit(NAT_X64, MO_ADDSHL, 4, 0) == ad2, "large ADDSHL clobbers ad2");
+    check(nat_fc6_scratch_unit(NAT_X64, MO_ADDSHL, 3, 0) == 0, "SIB ADDSHL needs no scratch");
+    check(nat_fc6_scratch_ex_unit(NAT_X64, MO_LDX, 7, 0, 8, 8) == both, "large-shift LDX clobbers ad/ad2");
+    check(nat_fc6_scratch_ex_unit(NAT_X64, MO_STX, 7, 0, 3, 0) == both, "invalid-width STX clobbers ad/ad2");
+    check(nat_fc6_scratch_ex_unit(NAT_X64, MO_LDX, 4, 0, 8, 0) == both, "rsp-index LDX clobbers ad/ad2");
+    check(nat_fc6_scratch_ex_unit(NAT_X64, MO_LDX, 7, 0, 8, 0) == 0, "SIB LDX needs no scratch");
+
+    // The non-x86 target descriptions and their emission remain unchanged.
+    var ai: i64 = 0;
+    while ai < 2 {
+        var arch: i64 = NAT_A64;
+        var name: str = "a64";
+        if ai == 1 {
+            arch = NAT_RV64;
+            name = "rv64";
+        }
+        var ap: Vec<i64> = nat_fc6_pool_unit(arch);
+        check(ap.get(0) > 0, name + " retains its caller-saved pool");
+        check(nat_fc6_scratch_unit(arch, MO_COPY, 0, 0) == 0 && nat_fc6_scratch_unit(arch, MO_I2F, 0, 1) == 0 && nat_fc6_scratch_unit(arch, MO_JTAB, 0, 0) == 0 && nat_fc6_scratch_unit(arch, MO_DIV, 0, 0) == 0, name + " has no new x64 scratch constraints");
+        ai = ai + 1;
+    }
+
+    if enabled {
+        alloc_case(MO_COPY, 1, "COPY");
+        alloc_case(MO_I2F, 2, "unsigned I2F");
+        alloc_case(MO_ALUM, 2, "ALUM");
+        alloc_case(MO_JTAB, 1, "JTAB");
+        alloc_case(MO_LDX, 2, "large-shift LDX");
+        alloc_case(MO_STX, 1, "large-shift STX");
+
+        // A sound forced allocation, a value live across a scratch site, and
+        // a site's own operand: the checker must distinguish all three.
+        var across: Vec<i64> = Vec::new();
+        op(&mut across, MO_PROLOGUE, 0, 0, 0, 0);
+        op(&mut across, MO_ADD, 64, 7, 7, 0);
+        op(&mut across, MO_COPY, 7, 6, 0, 8);
+        op(&mut across, MO_MOV, 0, 64, 0, 0);
+        op(&mut across, MO_EPILOGUE, 0, 0, 0, 0);
+        var good: Vec<i64> = Vec::new();
+        good.push(3);
+        var bad: Vec<i64> = Vec::new();
+        bad.push(10);
+        check(nat_fc6_check_unit(NAT_X64, &across, 1, &good) == "", "checker accepts a callee-saved live-across-COPY value");
+        var msg: str = nat_fc6_check_unit(NAT_X64, &across, 1, &bad);
+        check(str_find(msg, "clobbers register 10") >= 0, "checker rejects forced live-across-COPY r10");
+        var own: Vec<i64> = scratch_shape(MO_COPY);
+        msg = nat_fc6_check_unit(NAT_X64, &own, 1, &bad);
+        check(str_find(msg, "one of its operands") >= 0, "checker rejects a scratch site's own r10 operand");
+    }
+
+    if g_fail == 0 {
+        if enabled {
+            println("fc6_caller_pool_unit: all checks hold (x64caller on)");
+        } else {
+            println("fc6_caller_pool_unit: all checks hold (x64caller off)");
+        }
+    } else {
+        println("fc6_caller_pool_unit: " + int_to_str(g_fail) + " checks failed");
+    }
+}

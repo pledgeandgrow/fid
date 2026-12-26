@@ -1,0 +1,155 @@
+// OM163: a real source region through the complete current-source lowering.
+// Set FID_OM163_C to save the generated C semantic/leak fixture.
+use core;
+use file;
+use compiler::ast;
+use compiler::lexer;
+use compiler::token;
+use compiler::parser;
+use compiler::ir;
+use compiler::lower;
+use compiler::interp;
+use compiler::codegen_c;
+
+fn parse_source(source: str) -> Program {
+    var lex: Lexer = Lexer::new(source);
+    var tokens: Vec<Token> = lex.tokenize();
+    if lex.errors.len() != 0 {
+        p_panic("OM163 source did not lex");
+    }
+    var p: Parser = Parser_new(tokens);
+    match p.parse() {
+        ParseResultProgram::Ok(program) => {
+            return program;
+        }
+        ParseResultProgram::Err(error) => {
+            p_panic("OM163 source did not parse: " + error);
+        }
+    }
+}
+
+fn source_program() -> Program {
+    val source: str = "fn main() -> i64 {\n" + "    region r {\n"
+        + "        var a: i64 = p_malloc(24);\n" + "        var b: i64 = p_malloc(40);\n"
+        + "    }\n" + "    return 0;\n" + "}\n";
+    var user: Program = parse_source(source);
+    return user;
+}
+
+fn region_budget(module: &IrModule) -> i64 {
+    var fi: i64 = 0;
+    while fi < module.functions.len() {
+        var f: IrFunction = module.functions.get(fi).func;
+        if f.name == "main" {
+            var i: i64 = 0;
+            while i < f.insts.len() {
+                match f.insts.get(i).inst {
+                    Inst::Call(name, args, _, _) => {
+                        if name == "p_region_word" && args.len() == 2 {
+                            match IrFunction_get_inst(&f, args.get(0)) {
+                                OptInst::Some(op_inst) => {
+                                    match op_inst {
+                                        Inst::ConstInt(op, _) => {
+                                            if op == 7 {
+                                                match IrFunction_get_inst(&f, args.get(1)) {
+                                                    OptInst::Some(size_inst) => {
+                                                        match size_inst {
+                                                            Inst::ConstInt(size, _) => {
+                                                                return size;
+                                                            }
+                                                            _ => {
+                                                            }
+                                                        }
+                                                    }
+                                                    OptInst::None => {
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        _ => {
+                                        }
+                                    }
+                                }
+                                OptInst::None => {
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                    }
+                }
+                i = i + 1;
+            }
+        }
+        fi = fi + 1;
+    }
+    return -1;
+}
+
+fn observe(module: IrModule, failures: &mut i64) {
+    var ip: Interpreter = Interpreter_new(module);
+    match Interpreter_run(&mut ip) {
+        RunResult::Return(value) => {
+            match value {
+                Value::Int(code) => {
+                    if code != 0 {
+                        println("FAIL region program returned " + int_to_str(code));
+                        *failures = *failures + 1;
+                    }
+                }
+                _ => {
+                    println("FAIL region program returned a non-integer");
+                    *failures = *failures + 1;
+                }
+            }
+        }
+        RunResult::Panic(message) => {
+            println("FAIL region program panicked: " + message);
+            *failures = *failures + 1;
+        }
+        _ => {
+            println("FAIL region program did not return");
+            *failures = *failures + 1;
+        }
+    }
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    var lowerer: Lowerer = Lowerer_new();
+    Lowerer_register_runtime(&mut lowerer);
+    lowerer.rg_on = true;
+    var module: IrModule = Lowerer_lower_program(&mut lowerer, source_program());
+    lower_finish(&mut module);
+    if region_budget(&module) != 80 {
+        println("FAIL lowered region budget was " + int_to_str(region_budget(&module))
+            + ", not the exact 80-byte extent");
+        failures = failures + 1;
+    }
+    var verification: VerificationResult = IrModule_verify(&module);
+    if !VerificationResult_is_valid(&verification) {
+        var i: i64 = 0;
+        while i < verification.errors.len() {
+            println(verification.errors.get(i));
+            i = i + 1;
+        }
+        failures = failures + 1;
+    }
+    observe(module, &mut failures);
+    match env_var("FID_OM163_C") {
+        Option::Some(path) => {
+            var generator: CCodeGen = CCodeGen_new();
+            var generated: str = CCodeGen_generate(&mut generator, module);
+            if file::file_write(path, generated) != 0 {
+                println("FAIL could not write " + path);
+                failures = failures + 1;
+            }
+        }
+        Option::None => {
+        }
+    }
+    if failures == 0 {
+        println("om163 lowered region unit: PASS");
+    }
+    return failures;
+}

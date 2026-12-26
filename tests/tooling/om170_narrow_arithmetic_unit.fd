@@ -1,0 +1,135 @@
+// OM170: execute the real simplify pass on widen/operate/truncate chains.
+// Only bit operations, wrapping arithmetic, and checked add/sub proved to fit
+// the narrow result may move to the narrow width.
+use core;
+use compiler::ast;
+use compiler::ir;
+use compiler::iropt;
+
+fn chain(name: str, op: BinOp, narrow: IrType, wide: IrType, wrapping: bool) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, narrow);
+    f.is_wrapping = wrapping;
+    var x: i64 = IrFunction_new_value(&mut f, ValueMeta_new(narrow));
+    f.params.push(ValueIdType_new(x, narrow));
+    var y: i64 = IrFunction_new_value(&mut f, ValueMeta_new(narrow));
+    f.params.push(ValueIdType_new(y, narrow));
+    var a: i64 = IrFunction_emit(&mut f, Inst::IntExtend(x, narrow, wide));
+    var b: i64 = IrFunction_emit(&mut f, Inst::IntExtend(y, narrow, wide));
+    var result: i64 = IrFunction_emit(&mut f, Inst::BinOp(op, a, b, wide));
+    var truncated: i64 = IrFunction_emit(&mut f, Inst::IntTrunc(result, wide, narrow));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(truncated)));
+    return f;
+}
+
+fn constant_add(name: str, a: i64, b: i64) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I8);
+    var x: i64 = IrFunction_emit(&mut f, Inst::ConstInt(a, IrType::I8));
+    var y: i64 = IrFunction_emit(&mut f, Inst::ConstInt(b, IrType::I8));
+    var ax: i64 = IrFunction_emit(&mut f, Inst::IntExtend(x, IrType::I8, IrType::I64));
+    var by: i64 = IrFunction_emit(&mut f, Inst::IntExtend(y, IrType::I8, IrType::I64));
+    var result: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Add, ax, by, IrType::I64));
+    var truncated: i64 = IrFunction_emit(&mut f, Inst::IntTrunc(result, IrType::I64, IrType::I8));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(truncated)));
+    return f;
+}
+
+fn has_narrow_binop(f: &IrFunction, op: BinOp, narrow: IrType) -> bool {
+    var i: i64 = 0;
+    while i < f.insts.len() {
+        match f.insts.get(i).inst {
+            Inst::BinOp(actual, _, _, ty) => {
+                if binop_eq(actual, op) && ir_type_eq(ty, narrow) {
+                    return true;
+                }
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn has_wide_binop(f: &IrFunction, op: BinOp, wide: IrType) -> bool {
+    var i: i64 = 0;
+    while i < f.insts.len() {
+        match f.insts.get(i).inst {
+            Inst::BinOp(actual, _, _, ty) => {
+                if binop_eq(actual, op) && ir_type_eq(ty, wide) {
+                    return true;
+                }
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn simplify(name: str, op: BinOp, narrow: IrType, wide: IrType, wrapping: bool) -> IrFunction {
+    var f: IrFunction = chain(name, op, narrow, wide, wrapping);
+    var _changed: bool = iro_simplify(&mut f);
+    return f;
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    var ops: Vec<BinOp> = Vec::new();
+    ops.push(BinOp::BitAnd);
+    ops.push(BinOp::BitOr);
+    ops.push(BinOp::BitXor);
+    var i: i64 = 0;
+    while i < ops.len() {
+        var f: IrFunction = simplify("checked_bits", ops.get(i), IrType::I8, IrType::I64, false);
+        if !has_narrow_binop(&f, ops.get(i), IrType::I8) {
+            println("FAIL checked narrow bit operation was not folded");
+            failures = failures + 1;
+        }
+        i = i + 1;
+    }
+    ops.push(BinOp::Add);
+    ops.push(BinOp::Sub);
+    ops.push(BinOp::Mul);
+    i = 0;
+    while i < ops.len() {
+        var f: IrFunction = simplify("wrapping_arithmetic", ops.get(i), IrType::U16, IrType::U64, true);
+        if !has_narrow_binop(&f, ops.get(i), IrType::U16) {
+            println("FAIL wrapping narrow arithmetic was not folded");
+            failures = failures + 1;
+        }
+        i = i + 1;
+    }
+    var checked_add: IrFunction = simplify("checked_add", BinOp::Add, IrType::I8, IrType::I64, false);
+    var checked_sub: IrFunction = simplify("checked_sub", BinOp::Sub, IrType::I8, IrType::I64, false);
+    var checked_mul: IrFunction = simplify("checked_mul", BinOp::Mul, IrType::I8, IrType::I64, false);
+    if !has_wide_binop(&checked_add, BinOp::Add, IrType::I64)
+            || !has_wide_binop(&checked_sub, BinOp::Sub, IrType::I64)
+            || !has_wide_binop(&checked_mul, BinOp::Mul, IrType::I64) {
+        println("FAIL unproven checked arithmetic moved to the narrow width");
+        failures = failures + 1;
+    }
+    var safe_add: IrFunction = constant_add("safe_add", 20, 30);
+    var overflowing_add: IrFunction = constant_add("overflowing_add", 100, 100);
+    var _safe_changed: bool = iro_simplify(&mut safe_add);
+    var _overflow_changed: bool = iro_simplify(&mut overflowing_add);
+    if !has_narrow_binop(&safe_add, BinOp::Add, IrType::I8) {
+        println("FAIL range-proven checked add was not folded");
+        failures = failures + 1;
+    }
+    if !has_wide_binop(&overflowing_add, BinOp::Add, IrType::I64) {
+        println("FAIL checked add with a non-fitting narrow result was folded");
+        failures = failures + 1;
+    }
+    var wrapping_div: IrFunction = simplify("wrapping_div", BinOp::Div, IrType::U8, IrType::U64, true);
+    var wrapping_shift: IrFunction = simplify("wrapping_shift", BinOp::Shl, IrType::U8, IrType::U64, true);
+    if !has_wide_binop(&wrapping_div, BinOp::Div, IrType::U64)
+            || !has_wide_binop(&wrapping_shift, BinOp::Shl, IrType::U64) {
+        println("FAIL division or shift trap semantics were changed");
+        failures = failures + 1;
+    }
+    if failures == 0 {
+        println("om170 narrow-arithmetic IR unit: PASS");
+    }
+    return failures;
+}

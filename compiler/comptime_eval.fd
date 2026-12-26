@@ -2034,6 +2034,12 @@ fn ct_pure_call(name: str, a: Vec<Expr>) -> ResultExpr {
         }
         return bad;
     }
+    // 2c.10: `__i128_lit`/`__u128_lit` are not folded at compile time because
+    // the frozen fidesc compiler does not support 128-bit types. They remain
+    // as runtime calls to stdlib/wide.fd.
+    if name == "__i128_lit" || name == "__u128_lit" {
+        return bad;
+    }
     return ResultExpr::Err("comptime: '" + name + "()' is not evaluated at compile time");
 }
 
@@ -2951,7 +2957,7 @@ fn substitute_stmt(stmt: &mut Stmt, original: &Program, errs: &mut Vec<str>) {
     }
 }
 
-fn substitute_expr(expr: &mut Expr, original: &Program, errs: &mut Vec<str>) {
+fn substitute_expr_inner(expr: &mut Expr, original: &Program, errs: &mut Vec<str>) {
     match expr {
         Expr::Binary(op, left, right) => {
             var l: Expr = ct_box_expr_unbox(left);
@@ -2996,7 +3002,9 @@ fn substitute_expr(expr: &mut Expr, original: &Program, errs: &mut Vec<str>) {
                 args.set(ai, a);
                 ai = ai + 1;
             }
-            *expr = Expr::MethodCall(box_expr_new(r), mname, args);
+            val new_receiver: Box<Expr> = box_expr_new(r);
+            typed_expr_box_alias(new_receiver, receiver);
+            *expr = Expr::MethodCall(new_receiver, mname, args);
         }
         Expr::FieldAccess(inner, field) => {
             var e: Expr = ct_box_expr_unbox(inner);
@@ -3031,7 +3039,11 @@ fn substitute_expr(expr: &mut Expr, original: &Program, errs: &mut Vec<str>) {
             var i: Expr = ct_box_expr_unbox(index);
             substitute_expr(&mut a, original, errs);
             substitute_expr(&mut i, original, errs);
-            *expr = Expr::Index(box_expr_new(a), box_expr_new(i));
+            val new_array: Box<Expr> = box_expr_new(a);
+            val new_index: Box<Expr> = box_expr_new(i);
+            typed_expr_box_alias(new_array, array);
+            typed_expr_box_alias(new_index, index);
+            *expr = Expr::Index(new_array, new_index);
         }
         Expr::ArrayLit(_, elements) => {
             var ei: i64 = 0;
@@ -3099,6 +3111,21 @@ fn substitute_expr(expr: &mut Expr, original: &Program, errs: &mut Vec<str>) {
             }
         }
         _ => {
+        }
+    }
+}
+
+// FC26: every rebuilt expression keeps the checker's result for the source
+// expression. The inner walk may replace the whole variant (a constant or a
+// comptime value), so child-box aliases alone cannot carry this identity.
+fn substitute_expr(expr: &mut Expr, original: &Program, errs: &mut Vec<str>) {
+    val checked: OptType = typed_expr_type(*expr);
+    substitute_expr_inner(expr, original, errs);
+    match checked {
+        OptType::Some(ty) => {
+            typed_expr_note(*expr, ty);
+        }
+        OptType::None => {
         }
     }
 }

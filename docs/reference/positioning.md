@@ -229,7 +229,7 @@ in production.
 | Dynamic loading | ✅ libloading | ✅ `@cImport` | ✅ plugin | ✅ dlopen | ✅ `p_dl_open`/`p_dl_sym`/`p_dl_call`, `stdlib/dynlib.fd` |
 | DWARF debug info | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ `fid emit -g`: DWARF (ELF, Mach-O, PE) and PDB |
 | Link with C++ | ✅ Yes | ⚠️ Limited | ❌ No | ✅ Yes | ⚠️ Generated `extern "C"` shims through `ccompile`; no native-backend support |
-| FFI to Python | ✅ PyO3 | ❌ None | ✅ cgo | ✅ ctypes/cffi | ⚠️ Calls into CPython (`stdlib/python.fd`); no Python extension modules |
+| FFI to Python | ✅ PyO3 | ❌ None | ✅ cgo | ✅ ctypes/cffi | ⚠️ Calls into CPython (`stdlib/python.fd`); scalar abi3 extensions/wheels (`tools/fides_pyext.py`, Windows x64 tested; arrays and other platforms open) |
 | FFI to Node.js | ✅ napi-rs | ❌ None | ❌ None | ✅ node-addon | ❌ Via C only |
 | WebAssembly (full) | ✅ wasm32 target | ✅ wasm32 target | ✅ wasm target | ⚠️ Emscripten | ⚠️ `fid wasm` (WASI preview 1, Tier 3) and `ccompile --target wasm32-wasi` (Tier 2) |
 | Mobile (iOS/Android) | ✅ cargo + targets | ⚠️ Limited | ✅ gomobile | ⚠️ NDK | ⚠️ Android native (Tier 2), iOS device and simulator (Tier 3), `stdlib/android_ndk.fd` |
@@ -496,9 +496,11 @@ stability promise before 1.0 ([releases.md](releases.md)).
 Python wins for data science, ML training, scripting, notebooks and ease of
 learning, with an ecosystem Fides cannot approach. Fides gives native speed,
 static types, no interpreter or GC, single-executable distribution, bare
-metal and the compile-time checks above. Fides's tensor, autodiff and
-inference modules are for deploying models, not training them
-([aiml-roadmap.md](../roadmap/aiml-roadmap.md)).
+metal and the compile-time checks above. Fides includes autodiff and CPU
+training as well as inference, with measured MNIST MLP/CNN runs; training at
+scale, GPU training and the wider model/tooling ecosystem remain limited
+([aiml-roadmap.md](../roadmap/aiml-roadmap.md),
+[ml-training-mnist.md](../perf/ml-training-mnist.md)).
 
 ## By domain
 

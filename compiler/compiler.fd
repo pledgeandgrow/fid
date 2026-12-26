@@ -43,6 +43,7 @@ use compiler::interp;
 use compiler::ast_ser;
 use compiler::ast_hash;
 use compiler::reach;
+use compiler::prelib;
 use compiler::green_thread;
 use compiler::wasm;
 use compiler::iropt;
@@ -1804,6 +1805,109 @@ fn enrich_wide_names(e: str) -> str {
         return e;
     }
     return str_replace(str_replace(e, "__I128", "i128"), "__U128", "u128");
+}
+
+/// 2g.27: tag escape/secrecy/borrow errors from imported modules with
+/// `(module 'm')` so enrich_errors renders them against the right file.
+/// Error formats:
+///   borrow: "borrow error in f (line N): ..."
+///   escape: "Reference error (line N): in 'f', ..."
+///   secrecy: "Security error (kind) (line N): in 'f', ..."
+/// Returns the module name for the error's function, or "" if none.
+fn error_module_name(err: str, imported_modules: Vec<Program>, imported_module_names: Vec<str>) -> str {
+    // Already tagged?
+    if str_find(err, "(module '") >= 0 {
+        return "";
+    }
+    // Extract function name from error text
+    var fname: str = "";
+    var at: i64 = str_find(err, "in '");
+    if at >= 0 {
+        // escape/secrecy format: "... in 'f', ..."
+        var tail: str = str_slice(err, at, str_len(err));
+        var end_rel: i64 = str_find(tail, "',");
+        if end_rel >= 0 {
+            fname = str_slice(tail, 4, end_rel);
+        }
+    } else {
+        // borrow format: "borrow error in f (line ..."
+        var at2: i64 = str_find(err, "borrow error in ");
+        if at2 >= 0 {
+            var tail2: str = str_slice(err, at2, str_len(err));
+            var end2_rel: i64 = str_find(tail2, " (line");
+            if end2_rel >= 0 {
+                fname = str_slice(tail2, 16, end2_rel);
+            }
+        }
+    }
+    if str_len(fname) == 0 {
+        return "";
+    }
+    // Search imported modules for a function with this name
+    var mi: i64 = 0;
+    while mi < imported_modules.len() {
+        var mod_name: str = imported_module_names.get(mi);
+        var mod_prog: Program = imported_modules.get(mi);
+        // plain functions
+        var fi: i64 = 0;
+        while fi < mod_prog.funcs.len() {
+            if mod_prog.funcs.get(fi).name == fname {
+                return mod_name;
+            }
+            fi = fi + 1;
+        }
+        // impl methods
+        var ii: i64 = 0;
+        while ii < mod_prog.impls.len() {
+            var im: ImplDef = mod_prog.impls.get(ii);
+            var ji: i64 = 0;
+            while ji < im.methods.len() {
+                if im.methods.get(ji).name == fname {
+                    return mod_name;
+                }
+                ji = ji + 1;
+            }
+            ii = ii + 1;
+        }
+        // trait impl methods
+        var ti: i64 = 0;
+        while ti < mod_prog.trait_impls.len() {
+            var timpl: TraitImpl = mod_prog.trait_impls.get(ti);
+            var kj: i64 = 0;
+            while kj < timpl.methods.len() {
+                if timpl.methods.get(kj).name == fname {
+                    return mod_name;
+                }
+                kj = kj + 1;
+            }
+            ti = ti + 1;
+        }
+        mi = mi + 1;
+    }
+    return "";
+}
+
+/// 2g.27: tag every error in `errors` whose function belongs to an imported
+/// module with `(module 'm')`, so enrich_errors shows it against that
+/// module's file instead of the importing file.
+fn tag_imported_module_errors(errors: Vec<str>, imported_modules: Vec<Program>, imported_module_names: Vec<str>) -> Vec<str> {
+    var result: Vec<str> = errors;
+    var i: i64 = 0;
+    while i < result.len() {
+        var e: str = result.get(i);
+        var m: str = error_module_name(e, imported_modules, imported_module_names);
+        if str_len(m) > 0 {
+            var colon: i64 = str_find(e, ": ");
+            if colon > 0 {
+                e = str_slice(e, 0, colon) + " (module '" + m + "')" + str_slice(e, colon, str_len(e));
+            } else {
+                e = e + " (module '" + m + "')";
+            }
+            result.set(i, e);
+        }
+        i = i + 1;
+    }
+    return result;
 }
 
 pub fn enrich_errors(errors: Vec<str>, source: str, file: str) -> Vec<str> {
@@ -4397,6 +4501,8 @@ var g_astcache_lib_hash: i64 = 0;
 var g_astcache_rt_files: Vec<str> = Vec::new();
 var g_astcache_rt_raws: Vec<str> = Vec::new();
 var g_astcache_core_raw: str = "";
+// ast_semantic_hash of core's Program, from the artifact ("": not known)
+var g_astcache_core_digest: str = "";
 fn astcache_path(lib_hash: i64) -> str {
     var over: str = env_or_empty("FID_ASTCACHE");
     if str_len(over) > 0 {
@@ -4435,6 +4541,19 @@ var g_astcache_core_key: i64 = 0;
 pub var g_serve_mode: bool = false;
 var g_astcache_merged_key: i64 = 0;
 var g_astcache_merged: OptProgram = OptProgram::None;
+
+/// Free every syntax tree the front end still holds, once the program is
+/// lowered: they are not read again in a process that builds once (`fid
+/// emit`). A later build in this process parses or decodes core again.
+pub fn forget_front_trees() {
+    g_stdlib_cache = OptProgram::None;
+    g_stdlib_cache_init = false;
+    g_astcache_core_key = 0;
+    g_astcache_merged = OptProgram::None;
+    g_astcache_merged_key = 0;
+    tc_forget_trees();
+    mono_forget_trees();
+}
 
 /// SP18: keep the merged Program of `lib_hash` for the next request.
 fn astcache_memo_merged(lib_hash: i64, merged_p: Program) {
@@ -5630,6 +5749,11 @@ fn astcache_save(lib_hash: i64, core_p: Program, merged_p: Program, same: bool) 
         aw_str(&mut b, lib_pairs.get(lpi));
         lpi = lpi + 1;
     }
+    // EV26 (version 6): core's parsed-AST identity
+    if str_len(g_astcache_core_digest) == 0 {
+        g_astcache_core_digest = ast_semantic_hash(core_p);
+    }
+    aw_str(&mut b, g_astcache_core_digest);
     // BG35/BG123: a `comptime splice` in a library source expands at parse;
     // the merged Program an artifact decodes replays that expansion with no
     // record of it — keep it out of the cache, as an imported module's is
@@ -5705,6 +5829,9 @@ fn astcache_load() -> OptProgram {
     }
     if !core_raw__ok {
         return OptProgram::None;
+    }
+    if g_astcache_core_key != hash_source(core_raw) {
+        g_astcache_core_digest = "";
     }
     g_astcache_core_raw = core_raw;
     g_stdlib_hash = hash_source(core_raw);
@@ -5783,7 +5910,9 @@ fn astcache_load() -> OptProgram {
                     lib_pairs.push(ar_str(&mut r));
                     lpi = lpi + 1;
                 }
+                val digest: str = ar_str(&mut r);
                 if r.ok {
+                    g_astcache_core_digest = digest;
                     ir_note_lib_pairs(lib_pairs);
                     g_stdlib_cache = OptProgram::Some(core_p);
                     g_stdlib_cache_init = true;
@@ -5849,7 +5978,12 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
             var stdlib: Program = stdlib_parsed;
             // EV26: the artifact stores core alone here, even when `stdlib`
             // also contains the selected native runtime files below.
-            inc_record_parsed_ast(c_path_join(stdlib_dir(), "core.fd"), ast_semantic_hash(stdlib_parsed));
+            // (an artifact hit read core's from the artifact: hashing the
+            // library's trees took a tenth of a small build)
+            if !g_astcache_hit || str_len(g_astcache_core_digest) == 0 {
+                g_astcache_core_digest = ast_semantic_hash(stdlib_parsed);
+            }
+            inc_record_parsed_ast(c_path_join(stdlib_dir(), "core.fd"), g_astcache_core_digest);
             // DB1: core's functions get core.fd's line rows (an artifact hit
             // restored the records in astcache_load)
             if !g_astcache_hit {
@@ -6582,6 +6716,8 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                     // Merge: start with stdlib, then imported modules, then user
                     record_func_modules(stdlib, "core");
                     var program: Program = stdlib;
+                    pl_shadow_reset();
+                    g_merge_note = true;
 
                     // Merge imported modules
                     var mi: i64 = 0;
@@ -6602,6 +6738,8 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                     // Merge user (highest priority)
                     record_func_modules(user, dup_user_module);
                     program = merge_programs(program, user);
+                    g_merge_note = false;
+                    program = quick_front(program);
                     t_t = time_mark("merge: merge_programs", t_t);
                     // MM23: the import caches (every module's tokens, source
                     // text and pre-parse) are not read after the merge except
@@ -6820,7 +6958,7 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                             OptStr::None => {
                             }
                         }
-                        return ResultProgram::Err(enrich_errors(escape_errors, source, file5));
+                        return ResultProgram::Err(enrich_errors(tag_imported_module_errors(escape_errors, imported_modules, imported_module_names), source, file5));
                     }
                     var secret_errors: Vec<str> = secrecy_check_skipped(program, core_skip);
                     if secret_errors.len() > 0 {
@@ -6833,7 +6971,7 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                             OptStr::None => {
                             }
                         }
-                        return ResultProgram::Err(enrich_errors(secret_errors, source, file8));
+                        return ResultProgram::Err(enrich_errors(tag_imported_module_errors(secret_errors, imported_modules, imported_module_names), source, file8));
                     }
                     // AI60: tensor shapes
                     var shape_errors: Vec<str> = shape_check(program);
@@ -6937,7 +7075,7 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                                     ei = ei + 1;
                                 }
                             } else {
-                                return ResultProgram::Err(enrich_errors(bc.errors, source, file4));
+                                return ResultProgram::Err(enrich_errors(tag_imported_module_errors(bc.errors, imported_modules, imported_module_names), source, file4));
                             }
                         }
                     } else {
@@ -6999,6 +7137,9 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                     blog_str("[prof] borrowck: ");
                     eprint_str(int_to_str(t_mono - t_bc));
                     eprint_str("ms\n");
+                    if g_pl_on {
+                        program = pl_strip(program, false);
+                    }
                     // Monomorphize generics
                     var mono_result: Program = monomorphize(program);
                     var t_mono_end: i64 = p_clock_now_ms();
@@ -7647,13 +7788,13 @@ fn repl_effect_name(e: Effect) -> str {
 pub fn repl_fn_effects(module: IrModule, name: str) -> ResultStr {
     match IrModule_get_function(&module, name) {
         OptIrFunction::Some(f) => {
-            if f.effects.effects.len() == 0 {
+            if EffectSet_is_pure(&f.effects) {
                 return ResultStr::Ok("pure");
             }
             var names: Vec<str> = Vec::new();
             var i: i64 = 0;
-            while i < f.effects.effects.len() {
-                var en: str = repl_effect_name(f.effects.effects.get(i));
+            while i < EffectSet_len(&f.effects) {
+                var en: str = repl_effect_name(EffectSet_at(&f.effects, i));
                 if !cc_c_str_vec_contains(names, en) {
                     names.push(en);
                 }
@@ -7795,10 +7936,10 @@ fn repl_cap_add(caps: &mut Vec<str>, c: str) {
 /// capabilities inside core either), and what its effects need (Net, Spawn;
 /// IO when no call named the IO or FS one). "none" when it needs nothing.
 pub fn repl_fn_caps(module: IrModule, name: str, user: Vec<str>) -> ResultStr {
-    var start_effects: Vec<Effect> = Vec::new();
+    var start_effects: EffectSet = EffectSet_new();
     match IrModule_get_function(&module, name) {
         OptIrFunction::Some(f) => {
-            start_effects = f.effects.effects;
+            start_effects = f.effects;
         }
         OptIrFunction::None => {
             return repl_no_fn(name);
@@ -7838,8 +7979,8 @@ pub fn repl_fn_caps(module: IrModule, name: str, user: Vec<str>) -> ResultStr {
         }
     }
     var e: i64 = 0;
-    while e < start_effects.len() {
-        match start_effects.get(e) {
+    while e < EffectSet_len(&start_effects) {
+        match EffectSet_at(&start_effects, e) {
             Effect::Net => {
                 repl_cap_add(&mut caps, "Net");
             }
@@ -9463,12 +9604,12 @@ pub fn lower_to_ir_module_with_path(source: str, source_path: str, borrowck_mode
                         return ResultIrModule::Err(verrs);
                     }
                 }
-                // OM21: FID_C_IROPT=1 runs the mid-end's pass manager (its
-                // FID_IROPT_OFF/ON, FID_IROPT_STATS and --time rows) before C
-                // generation.  iropt_native_c keeps the environment word that
-                // codegen_c's specialized core-helper calls pass explicitly.
-                // Off by default: the C stays byte for byte what it was
-                // until the C mid-end goals (OM22-OM30) turn it on.
+                // OM30: the mid-end's validated pass manager (its
+                // FID_IROPT_OFF/ON, FID_IROPT_STATS and --time rows) runs by
+                // default before C generation. --no-iropt or FID_C_IROPT=0
+                // restores the old pipeline for A/B comparison. iropt_native_c
+                // keeps the environment word that codegen_c's specialized
+                // core-helper calls pass explicitly.
                 if c_iropt_on() {
                     var t_io: i64 = p_clock_now_ms();
                     iropt_native_c(&mut module);
@@ -9507,24 +9648,22 @@ pub fn set_c_no_iropt(v: bool) {
 }
 
 fn c_iropt_flag_key() -> str {
-    if g_c_iropt_flag {
-        return "1";
+    if g_c_no_iropt {
+        return "off";
     }
-    return "0";
+    if g_c_iropt_flag {
+        return "on";
+    }
+    return "default";
 }
 
-/// OM21: `--iropt`, or FID_C_IROPT=1 (any value but empty or 0): the C
-/// path runs iropt. It is off by default; `--no-iropt` or FID_C_IROPT=0
-/// explicitly keeps it off.
+/// OM30: the validated C mid-end runs by default. `--no-iropt` or
+/// FID_C_IROPT=0 restores the old pipeline; --iropt and a nonempty, nonzero
+/// FID_C_IROPT explicitly select it. The pure precedence rule is shared with
+/// the lightweight policy unit in opt_policy.fd.
 pub fn c_iropt_on() -> bool {
-    if g_c_no_iropt {
-        return false;
-    }
-    if g_c_iropt_flag {
-        return true;
-    }
-    var v: str = env_or_empty("FID_C_IROPT");
-    return str_len(v) > 0 && v != "0";
+    return opt_c_midend_enabled(g_c_no_iropt, g_c_iropt_flag,
+        env_or_empty("FID_C_IROPT"));
 }
 
 /// B1: lower.fd `ir_units_roundtrip` with each function's source module
@@ -10405,6 +10544,63 @@ fn cc_type_is_generic(prog: Program, name: str) -> bool {
     return false;
 }
 
+/// While the program and its imports are merged into the library: note which
+/// of the library's definitions they replace (`emit --quick`, prelib.fd).
+var g_merge_note: bool = false;
+
+/// The hash of core and the runtime files of the last build (prelib.fd's
+/// file is made for one).
+pub fn library_source_hash() -> i64 {
+    return g_astcache_lib_hash;
+}
+
+/// The library file's key (prelib.fd): this compiler, library and
+/// environment.
+pub fn library_file_key() -> i64 {
+    return hash_source("prelib " + int_to_str(inc_compiler_hash()) + " " + int_to_str(library_source_hash()) + inc_build_env_key());
+}
+
+/// Where the library file is: FID_PRELIB, else the temporary directory.
+pub fn library_file_path() -> str {
+    val over: str = env_or_empty("FID_PRELIB");
+    if str_len(over) > 0 {
+        return over;
+    }
+    var dir: str = env_or_empty("TEMP");
+    if dir == "" {
+        dir = env_or_empty("TMPDIR");
+    }
+    if dir == "" {
+        dir = "/tmp";
+    }
+    var name: str = int_to_str(library_file_key());
+    if str_starts_with(name, "-") {
+        name = "n" + str_slice(name, 1, str_len(name));
+    }
+    return dir + "/fid-lib-" + name + ".bin";
+}
+
+/// `emit --quick`: load the library file now, when there is one and it fits
+/// this program, and leave its runtime functions' bodies out of `program`:
+/// nothing the front end reports depends on them. (Core's own checks, when
+/// they have not run yet for this library, need every body.)
+fn quick_front(program: Program) -> Program {
+    if !g_pl_want || g_serve_mode || str_len(g_pl_why) > 0 || !inc_core_checked(g_astcache_lib_hash) {
+        return program;
+    }
+    if !pl_load(library_file_path(), library_file_key()) {
+        return program;
+    }
+    val _dropped: i64 = pl_apply_shadows();
+    if str_len(g_pl_why) > 0 {
+        val why: str = g_pl_why;
+        pl_reset();
+        g_pl_why = why;
+        return program;
+    }
+    return pl_strip(program, true);
+}
+
 pub fn merge_programs(stdlib: Program, user: Program) -> Program {
     // Build sets of user-defined names for conflict detection (HashMap
     // sets: a linear Vec scan here is O(stdlib x user), quadratic on
@@ -10454,6 +10650,8 @@ pub fn merge_programs(stdlib: Program, user: Program) -> Program {
     while i < stdlib.funcs.len() {
         if HashMap_get(user_funcs, stdlib.funcs.get(i).name) == 0 {
             merged.funcs.push(stdlib.funcs.get(i));
+        } else if g_merge_note {
+            pl_shadow_fn(stdlib.funcs.get(i).name);
         }
         i = i + 1;
     }
@@ -10461,6 +10659,8 @@ pub fn merge_programs(stdlib: Program, user: Program) -> Program {
     while i < stdlib.structs.len() {
         if HashMap_get(user_structs, stdlib.structs.get(i).name) == 0 {
             merged.structs.push(stdlib.structs.get(i));
+        } else if g_merge_note {
+            pl_shadow_other("struct " + stdlib.structs.get(i).name);
         }
         i = i + 1;
     }
@@ -10468,6 +10668,8 @@ pub fn merge_programs(stdlib: Program, user: Program) -> Program {
     while i < stdlib.enums.len() {
         if HashMap_get(user_enums, stdlib.enums.get(i).name) == 0 {
             merged.enums.push(stdlib.enums.get(i));
+        } else if g_merge_note {
+            pl_shadow_other("enum " + stdlib.enums.get(i).name);
         }
         i = i + 1;
     }
@@ -10475,6 +10677,8 @@ pub fn merge_programs(stdlib: Program, user: Program) -> Program {
     while i < stdlib.consts.len() {
         if HashMap_get(user_consts, stdlib.consts.get(i).name) == 0 {
             merged.consts.push(stdlib.consts.get(i));
+        } else if g_merge_note {
+            pl_shadow_other("constant " + stdlib.consts.get(i).name);
         }
         i = i + 1;
     }
@@ -10482,6 +10686,8 @@ pub fn merge_programs(stdlib: Program, user: Program) -> Program {
     while i < stdlib.globals.len() {
         if HashMap_get(user_globals, stdlib.globals.get(i).name) == 0 {
             merged.globals.push(stdlib.globals.get(i));
+        } else if g_merge_note {
+            pl_shadow_other("global " + stdlib.globals.get(i).name);
         }
         i = i + 1;
     }
@@ -10489,6 +10695,8 @@ pub fn merge_programs(stdlib: Program, user: Program) -> Program {
     while i < stdlib.type_aliases.len() {
         if HashMap_get(user_aliases, stdlib.type_aliases.get(i).name) == 0 {
             merged.type_aliases.push(stdlib.type_aliases.get(i));
+        } else if g_merge_note {
+            pl_shadow_other("type alias " + stdlib.type_aliases.get(i).name);
         }
         i = i + 1;
     }
@@ -10521,6 +10729,9 @@ pub fn merge_programs(stdlib: Program, user: Program) -> Program {
         var smi: i64 = 0;
         while smi < simp.methods.len() {
             if HashMap_get(user_impl_methods, simp.struct_name + "." + simp.methods.get(smi).name) != 0 {
+                if g_merge_note {
+                    pl_shadow_fn(simp.struct_name + "_" + simp.methods.get(smi).name);
+                }
                 shadowed = shadowed + 1;
             }
             smi = smi + 1;
@@ -10553,6 +10764,8 @@ pub fn merge_programs(stdlib: Program, user: Program) -> Program {
     while i < stdlib.traits.len() {
         if HashMap_get(user_traits, stdlib.traits.get(i).name) == 0 {
             merged.traits.push(stdlib.traits.get(i));
+        } else if g_merge_note {
+            pl_shadow_other("trait " + stdlib.traits.get(i).name);
         }
         i = i + 1;
     }
@@ -10567,6 +10780,8 @@ pub fn merge_programs(stdlib: Program, user: Program) -> Program {
     while i < stdlib.trait_impls.len() {
         if HashMap_get(user_tis, stdlib.trait_impls.get(i).trait_name + " for " + stdlib.trait_impls.get(i).type_name) == 0 {
             merged.trait_impls.push(stdlib.trait_impls.get(i));
+        } else if g_merge_note {
+            pl_shadow_other("impl of " + stdlib.trait_impls.get(i).trait_name);
         }
         i = i + 1;
     }
@@ -10574,13 +10789,15 @@ pub fn merge_programs(stdlib: Program, user: Program) -> Program {
     var user_exts: i64 = HashMap_new();
     i = 0;
     while i < user.extern_decls.len() {
-        HashMap_insert(user_exts, user.extern_decls.get(i).pledge_name, 1);
+        HashMap_insert(user_exts, user.extern_decls.get(i).pledge_name, i + 1);
         i = i + 1;
     }
     i = 0;
     while i < stdlib.extern_decls.len() {
         if HashMap_get(user_exts, stdlib.extern_decls.get(i).pledge_name) == 0 {
             merged.extern_decls.push(stdlib.extern_decls.get(i));
+        } else if g_merge_note && user.extern_decls.get(HashMap_get(user_exts, stdlib.extern_decls.get(i).pledge_name) - 1).c_name != stdlib.extern_decls.get(i).c_name {
+            pl_shadow_other("extern " + stdlib.extern_decls.get(i).pledge_name);
         }
         i = i + 1;
     }
@@ -12599,8 +12816,8 @@ pub fn strip_ungranted_caps(module: &mut IrModule, granted_caps: Vec<str>) {
         }
         var effects: EffectSet = entry.effects;
         var j: i64 = 0;
-        while j < effects.effects.len() {
-            var eff: Effect = effects.effects.get(j);
+        while j < EffectSet_len(&effects) {
+            var eff: Effect = EffectSet_at(&effects, j);
             match eff {
                 Effect::IO => {
                     if !granted_io {

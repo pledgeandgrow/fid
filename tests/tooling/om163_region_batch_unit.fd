@@ -1,0 +1,135 @@
+// OM163: only exact-size, destructor-free raw allocation groups reserve an
+// arena extent. Expected output: om163 region batch unit: PASS
+use core;
+use compiler::ir;
+use compiler::region_batch;
+
+fn region_call(f: &mut IrFunction, op: i64, x: i64) -> i64 {
+    var args: Vec<i64> = Vec::new();
+    args.push(IrFunction_emit(f, Inst::ConstInt(op, IrType::I64)));
+    args.push(IrFunction_emit(f, Inst::ConstInt(x, IrType::I64)));
+    return IrFunction_emit(f, Inst::Call("p_region_word", args, IrType::I64, EffectSet_new()));
+}
+
+fn raw_alloc(f: &mut IrFunction, size: i64, uninit: bool) -> i64 {
+    var args: Vec<i64> = Vec::new();
+    args.push(IrFunction_emit(f, Inst::ConstInt(size, IrType::I64)));
+    var name: str = "p_malloc";
+    if uninit {
+        name = "p_malloc_uninit";
+    }
+    return IrFunction_emit(f, Inst::Call(name, args, IrType::I64, EffectSet_new()));
+}
+
+fn dynamic_alloc(f: &mut IrFunction, size: i64) -> i64 {
+    var args: Vec<i64> = Vec::new();
+    args.push(size);
+    return IrFunction_emit(f, Inst::Call("p_malloc", args, IrType::I64, EffectSet_new()));
+}
+
+fn other_call(f: &mut IrFunction, value: i64) -> i64 {
+    var args: Vec<i64> = Vec::new();
+    args.push(value);
+    return IrFunction_emit(f, Inst::Call("p_free", args, IrType::Void, EffectSet_new()));
+}
+
+fn const_value(f: &IrFunction, id: i64) -> i64 {
+    match IrFunction_get_inst(f, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::ConstInt(v, _) => {
+                    return v;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return -1;
+}
+
+fn region_budget(f: &IrFunction, id: i64) -> i64 {
+    match IrFunction_get_inst(f, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::Call(_, args, _, _) => {
+                    if args.len() == 2 {
+                        return const_value(f, args.get(1));
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return -1;
+}
+
+fn expect(ok: bool, message: str, failures: &mut i64) {
+    if !ok {
+        println("FAIL " + message);
+        *failures = *failures + 1;
+    }
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+
+    var eligible: IrFunction = IrFunction_new("om163_eligible", IrType::I64);
+    val open: i64 = region_call(&mut eligible, 7, 0);
+    raw_alloc(&mut eligible, 24, false);
+    raw_alloc(&mut eligible, 40, true);
+    region_call(&mut eligible, 8, 0);
+    expect(region_batch_function(&mut eligible) == 1, "eligible group was not planned",
+        &mut failures);
+    // 24 and 40-byte payloads need 32 and 48 bytes with header/alignment.
+    expect(region_budget(&eligible, open) == 80, "exact group size is not 80", &mut failures);
+    expect(eligible.blocks.get(0).instructions.len() == 11,
+        "size hint was not inserted before the region open", &mut failures);
+
+    var dynamic: IrFunction = IrFunction_new("om163_dynamic", IrType::I64);
+    var n: i64 = IrFunction_new_value(&mut dynamic, ValueMeta_new(IrType::I64));
+    dynamic.params.push(ValueIdType_new(n, IrType::I64));
+    val dynamic_open: i64 = region_call(&mut dynamic, 7, 0);
+    raw_alloc(&mut dynamic, 24, false);
+    dynamic_alloc(&mut dynamic, n);
+    region_call(&mut dynamic, 8, 0);
+    expect(region_batch_function(&mut dynamic) == 0, "dynamic size was accepted", &mut failures);
+    expect(region_budget(&dynamic, dynamic_open) == 0, "dynamic group gained a budget",
+        &mut failures);
+
+    var destructor: IrFunction = IrFunction_new("om163_destructor", IrType::I64);
+    val destructor_open: i64 = region_call(&mut destructor, 7, 0);
+    raw_alloc(&mut destructor, 24, false);
+    val second: i64 = raw_alloc(&mut destructor, 40, false);
+    other_call(&mut destructor, second);
+    region_call(&mut destructor, 8, 0);
+    expect(region_batch_function(&mut destructor) == 0, "group with a call was accepted",
+        &mut failures);
+    expect(region_budget(&destructor, destructor_open) == 0, "destructor group gained a budget",
+        &mut failures);
+
+    var single: IrFunction = IrFunction_new("om163_single", IrType::I64);
+    region_call(&mut single, 7, 0);
+    raw_alloc(&mut single, 24, false);
+    region_call(&mut single, 8, 0);
+    expect(region_batch_function(&mut single) == 0, "single allocation became a group",
+        &mut failures);
+
+    var budgeted: IrFunction = IrFunction_new("om163_budgeted", IrType::I64);
+    val budgeted_open: i64 = region_call(&mut budgeted, 7, 128);
+    raw_alloc(&mut budgeted, 24, false);
+    raw_alloc(&mut budgeted, 40, false);
+    region_call(&mut budgeted, 8, 0);
+    expect(region_batch_function(&mut budgeted) == 0, "source budget was replaced", &mut failures);
+    expect(region_budget(&budgeted, budgeted_open) == 128, "source budget changed", &mut failures);
+
+    if failures == 0 {
+        println("om163 region batch unit: PASS");
+    }
+    return failures;
+}

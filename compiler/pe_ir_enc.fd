@@ -161,9 +161,21 @@ pub struct PeirEnc {
     pub rx_cum: Vec<i64>,
 }
 
+/// Drop the code and its references, and every label from `n0` on.
+pub fn PeirEnc_reset(self: &mut PeirEnc, n0: i64) {
+    self.code = Vec_new_bytes(0);
+    self.pending_labels = Vec::new();
+    self.pending_rip_refs = Vec::new();
+    self.labels.truncate(n0);
+    self.next_label = n0;
+    self.last_store_end = -1;
+    self.last_mov_end = -1;
+    self.rx_on = false;
+}
+
 pub fn PeirEnc_new() -> PeirEnc {
     var e: PeirEnc = PeirEnc {
-        code: Vec::new(), labels: Vec::new(), pending_labels: Vec::new(), pending_rip_refs: Vec::new(), next_label: 1, last_store_disp: 0, last_store_reg: 0, last_store_end: -1, last_mov_kind: 0, last_mov_dst: 0, last_mov_src: 0, last_mov_end: -1, rx_on: false, rx_sites: Vec::new(), rx_placed: Vec::new(), rx_sp: Vec::new(), rx_cum: Vec::new(),
+        code: Vec_new_bytes(0), labels: Vec::new(), pending_labels: Vec::new(), pending_rip_refs: Vec::new(), next_label: 1, last_store_disp: 0, last_store_reg: 0, last_store_end: -1, last_mov_kind: 0, last_mov_dst: 0, last_mov_src: 0, last_mov_end: -1, rx_on: false, rx_sites: Vec::new(), rx_placed: Vec::new(), rx_sp: Vec::new(), rx_cum: Vec::new(),
     };
     // CS6: slot 0 stays unplaced forever. A HashMap lookup of a name no
     // function was emitted under returns 0 (core.fd HashMap_get), and before
@@ -211,6 +223,17 @@ pub fn PeirEnc_emit_bytes(self: &mut PeirEnc, bytes: Vec<i64>) -> void {
     var i: i64 = 0;
     while i < bytes.len() {
         self.code.push(bytes.get(i));
+        i = i + 1;
+    }
+}
+
+/// B5: the bytes v[off .. off + n], as PeirEnc_emit_bytes
+pub fn PeirEnc_emit_slice(self: &mut PeirEnc, v: Vec<i64>, off: i64, n: i64) -> void {
+    self.last_store_end = -1;
+    self.last_mov_end = -1;
+    var i: i64 = 0;
+    while i < n {
+        self.code.push(v.get(off + i));
         i = i + 1;
     }
 }
@@ -653,32 +676,40 @@ pub var g_peir_cp: bool = true;
 /// was this one or `mov src, dst`. Only for the moves between values that
 /// pe_ir.fd's generator emits (no hand-counted jump crosses them).
 pub fn PeirEnc_mov_rr_cp(self: &mut PeirEnc, dst: i64, src: i64) -> void {
-    if dst == src {
-        return;
-    }
-    if g_peir_cp && self.last_mov_end == self.code.len() && self.last_mov_kind == 1 {
-        if (self.last_mov_dst == src && self.last_mov_src == dst) || (self.last_mov_dst == dst && self.last_mov_src == src) {
+    // SAFETY: code generation's worker threads read this only: the thread that
+    // starts them wrote it before (peir_analysis_prime, pe_par_threads).
+    unsafe {
+        if dst == src {
             return;
         }
+        if g_peir_cp && self.last_mov_end == self.code.len() && self.last_mov_kind == 1 {
+            if (self.last_mov_dst == src && self.last_mov_src == dst) || (self.last_mov_dst == dst && self.last_mov_src == src) {
+                return;
+            }
+        }
+        PeirEnc_mov_rr(self, dst, src);
+        self.last_mov_kind = 1;
+        self.last_mov_dst = dst;
+        self.last_mov_src = src;
+        self.last_mov_end = self.code.len();
     }
-    PeirEnc_mov_rr(self, dst, src);
-    self.last_mov_kind = 1;
-    self.last_mov_dst = dst;
-    self.last_mov_src = src;
-    self.last_mov_end = self.code.len();
 }
 
 /// D13 copy propagation: `mov r, val` (PeirEnc_mov_imm), left out when the
 /// move emitted just before (through a _cp move) put the same value in r.
 pub fn PeirEnc_mov_imm_cp(self: &mut PeirEnc, r: i64, val: i64) -> void {
-    if g_peir_cp && self.last_mov_end == self.code.len() && self.last_mov_kind == 2 && self.last_mov_dst == r && self.last_mov_src == val {
-        return;
+    // SAFETY: code generation's worker threads read this only: the thread that
+    // starts them wrote it before (peir_analysis_prime, pe_par_threads).
+    unsafe {
+        if g_peir_cp && self.last_mov_end == self.code.len() && self.last_mov_kind == 2 && self.last_mov_dst == r && self.last_mov_src == val {
+            return;
+        }
+        PeirEnc_mov_imm(self, r, val);
+        self.last_mov_kind = 2;
+        self.last_mov_dst = r;
+        self.last_mov_src = val;
+        self.last_mov_end = self.code.len();
     }
-    PeirEnc_mov_imm(self, r, val);
-    self.last_mov_kind = 2;
-    self.last_mov_dst = r;
-    self.last_mov_src = val;
-    self.last_mov_end = self.code.len();
 }
 
 // A frame offset at or above this names register peir_value_reg(offset -
@@ -976,6 +1007,54 @@ pub fn PeirEnc_mov_mem_rbp_reg(self: &mut PeirEnc, disp: i64, src: i64) -> void 
     self.last_store_disp = disp;
     self.last_store_reg = src;
     self.last_store_end = self.code.len();
+}
+
+/// `reg` = the `size` (1, 2 or 4) bytes at [rbp + disp], extended to 64 bits:
+/// movzx / movsx r, m8 or m16 (0F B6, B7, BE, BF), mov r32, m32 (8B) or
+/// movsxd r64, m32 (63).
+pub fn PeirEnc_mov_reg_mem_rbp_sized(self: &mut PeirEnc, reg: i64, disp: i64, size: i64, unsigned: bool) -> void {
+    self.last_store_end = -1;
+    // a zero-extending load of 32 bits or less clears the rest by itself
+    if !unsigned || reg_ext(reg) {
+        PeirEnc_rex(self, !unsigned, reg_ext(reg), false, false);
+    }
+    if size == 4 {
+        if unsigned {
+            self.code.push(0x8B);
+        } else {
+            self.code.push(0x63);
+        }
+    } else {
+        var op: i64 = 0xB6;
+        if size == 2 {
+            op = 0xB7;
+        }
+        if !unsigned {
+            op = op + 8;
+        }
+        self.code.push(0x0F);
+        self.code.push(op);
+    }
+    PeirEnc_emit_mem_rbp(self, peir_reg_code(reg), disp);
+}
+
+/// The low `size` (1, 2 or 4) bytes of `reg` go to [rbp + disp]: mov m8, r8
+/// (88), mov m16, r16 (66 89), mov m32, r32 (89).
+pub fn PeirEnc_mov_mem_rbp_reg_sized(self: &mut PeirEnc, disp: i64, reg: i64, size: i64) -> void {
+    self.last_store_end = -1;
+    if size == 2 {
+        self.code.push(0x66);
+    }
+    // sil, dil: codes 6 and 7 are dh and bh without a REX prefix
+    if reg_ext(reg) || (size == 1 && peir_reg_code(reg) >= 4) {
+        PeirEnc_rex(self, false, reg_ext(reg), false, false);
+    }
+    if size == 1 {
+        self.code.push(0x88);
+    } else {
+        self.code.push(0x89);
+    }
+    PeirEnc_emit_mem_rbp(self, peir_reg_code(reg), disp);
 }
 
 /// Emit RBP-relative memory operand (ModR/M + optional SIB + displacement)
@@ -1895,6 +1974,26 @@ pub fn PeirEnc_movsd_xmm_mem_rbp(self: &mut PeirEnc, xmm: i64, disp: i64) -> voi
     self.code.push(0x0F);
     self.code.push(0x10);
     PeirEnc_emit_mem_rbp(self, xmm, disp);
+}
+
+/// movsd xmm, [base + index * 8] (F2 [REX] 0F 10 /r), or the store
+/// (0F 11). `base` is not rbp or r13, `index` not rsp.
+pub fn PeirEnc_movsd_idx(self: &mut PeirEnc, store: bool, xmm: i64, base: i64, index: i64) -> void {
+    if peir_reg_code(base) == 5 || (peir_reg_code(index) == 4 && !reg_ext(index)) {
+        panic("pe_ir: movsd_idx: a base or index register it cannot encode");
+    }
+    self.code.push(0xF2);
+    if xmm_high(xmm) || reg_ext(index) || reg_ext(base) {
+        PeirEnc_rex(self, false, xmm_high(xmm), reg_ext(index), reg_ext(base));
+    }
+    self.code.push(0x0F);
+    if store {
+        self.code.push(0x11);
+    } else {
+        self.code.push(0x10);
+    }
+    PeirEnc_modrm(self, 0, xmm, 4);
+    self.code.push((3 << 6) | (peir_reg_code(index) << 3) | peir_reg_code(base));
 }
 
 /// movsd [rbp + disp], xmm
@@ -2826,7 +2925,7 @@ pub struct PeirRdata {
 
 pub fn PeirRdata_new() -> PeirRdata {
     return PeirRdata {
-        data: Vec::new(), iat_offsets: Vec::new(), import_dir_offset: 0, string_offsets: HashMap_new(), ilt_offsets: Vec::new(), iat_offset: 0, iat_size: 0, dll_iat_offsets: Vec::new(), dll_name_offs: Vec::new(), import_by_name_offsets: Vec::new(),
+        data: Vec_new_bytes(0), iat_offsets: Vec::new(), import_dir_offset: 0, string_offsets: HashMap_new(), ilt_offsets: Vec::new(), iat_offset: 0, iat_size: 0, dll_iat_offsets: Vec::new(), dll_name_offs: Vec::new(), import_by_name_offsets: Vec::new(),
     };
 }
 
@@ -2842,8 +2941,8 @@ pub fn PeirRdata_add_string(self: &mut PeirRdata, s: str) -> i64 {
         self.data.push(0);
     }
     var n: i64 = str_len(s);
-    self.data = pe_push_u64(self.data, 0x4649444553545202);
-    self.data = pe_push_u64(self.data, n);
+    pe_append_u64(&mut self.data, 0x4649444553545202);
+    pe_append_u64(&mut self.data, n);
     var offset: i64 = self.data.len();
     var i: i64 = 0;
     while i < n {
@@ -2865,21 +2964,62 @@ pub fn PeirRdata_string_offset(self: &PeirRdata, s: str) -> i64 {
     return prev - 1;
 }
 
-/// Insertion sort of a string vector (str_compare order), deterministic.
+/// The strings in str_compare order: a merge sort of their positions
+/// (equal strings keep their order).
 fn pe_sort_strings(v: Vec<str>) -> Vec<str> {
-    var v = v;
-    var i: i64 = 1;
-    while i < v.len() {
-        var key: str = v.get(i);
-        var j: i64 = i - 1;
-        while j >= 0 && str_compare(v.get(j), key) > 0 {
-            v.set(j + 1, v.get(j));
-            j = j - 1;
-        }
-        v.set(j + 1, key);
+    val n: i64 = v.len();
+    var from: Vec<i64> = Vec::filled(n, 0);
+    var to: Vec<i64> = Vec::filled(n, 0);
+    var i: i64 = 0;
+    while i < n {
+        from.set(i, i);
         i = i + 1;
     }
-    return v;
+    var run: i64 = 1;
+    while run < n {
+        var lo: i64 = 0;
+        while lo < n {
+            var mid: i64 = lo + run;
+            if mid > n {
+                mid = n;
+            }
+            var hi: i64 = lo + 2 * run;
+            if hi > n {
+                hi = n;
+            }
+            var a: i64 = lo;
+            var b: i64 = mid;
+            var at: i64 = lo;
+            while at < hi {
+                var left: bool = b >= hi;
+                if !left && a < mid {
+                    left = str_compare(v.get(from.get(a)), v.get(from.get(b))) <= 0;
+                }
+                if left {
+                    to.set(at, from.get(a));
+                    a = a + 1;
+                } else {
+                    to.set(at, from.get(b));
+                    b = b + 1;
+                }
+                at = at + 1;
+            }
+            lo = hi;
+        }
+        var t: i64 = 0;
+        while t < n {
+            from.set(t, to.get(t));
+            t = t + 1;
+        }
+        run = run * 2;
+    }
+    var out: Vec<str> = Vec::new();
+    i = 0;
+    while i < n {
+        out.push(v.get(from.get(i)));
+        i = i + 1;
+    }
+    return out;
 }
 
 /// The data of a bare build: the string constants, no import table.
@@ -2997,7 +3137,7 @@ pub fn PeirRdata_build(self: &mut PeirRdata, string_constants: Vec<str>) -> void
         while i < names.len() {
             self.iat_offsets.push(self.data.len());
             // RVA to IMAGE_IMPORT_BY_NAME (placeholder, filled later)
-            self.data = pe_push_u64(self.data, self.import_by_name_offsets.get(k));
+            pe_append_u64(&mut self.data, self.import_by_name_offsets.get(k));
             k = k + 1;
             i = i + 1;
         }
@@ -3211,6 +3351,17 @@ pub fn pe_bytes_hex(bytes: Vec<i64>) -> str {
     return out;
 }
 
+/// The eight bytes of `v`, low first, added to `t` in place (pe_push_u64
+/// gives back a copy of the whole vector: once per string of a large
+/// program that was most of the time its data section took).
+pub fn pe_append_u64(t: &mut Vec<i64>, v: i64) {
+    var i: i64 = 0;
+    while i < 64 {
+        t.push((v >> i) & 0xFF);
+        i = i + 8;
+    }
+}
+
 pub fn pe_push_u64(t: Vec<i64>, v: i64) -> Vec<i64> {
     var t = t;
     t.push(v & 0xFF);
@@ -3410,7 +3561,9 @@ pub fn pe_ir_base_relocs(rvas: &Vec<i64>) -> Vec<i64> {
 /// DOS header, COFF header, PE32+ optional header (console, 4 GB stack
 /// reserve, imports in directories 1 and 12), .text and .rdata.
 pub fn pe_build_file_img(text: &Vec<i64>, rdata: &Vec<i64>, entry_point_rva: i64, import_dir_rva: i64, iat_rva: i64, iat_size: i64, rdata_rva: i64) -> Vec<i64> {
-    var pe: Vec<i64> = Vec::new();
+    // one byte an element, and room for all of it: at a word each, grown by
+    // doubling, a 35 MB image took 770 MB, the peak of the whole build
+    var pe: Vec<i64> = Vec_new_bytes(text.len() + rdata.len() + 4096);
     // DOS(64) + PE sig(4) + COFF(20) + Optional(240) + 2 sections(80),
     // aligned up to FILE_ALIGN: 512
     var header_size: i64 = pe_align_up(64 + 4 + 20 + 240 + 2 * 40, PE_FILE_ALIGN);

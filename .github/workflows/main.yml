@@ -44,12 +44,26 @@ jobs:
       run: bash tests/tooling/om105-runtime-roots-check.sh
     - name: Runtime-root gate detects missing roots and dispatch edges (OM105)
       run: SELFTEST=1 bash tests/tooling/om105-runtime-roots-check.sh
+    - name: Shared generated-C live-set corpus rejects drift (OM118)
+      run: python3 tests/tooling/om118-corpus-check.py --self-test
     - name: Roadmap files stay organised (docs/roadmap/roadmap.md)
       run: python3 scripts/roadmap-check.py
     - name: Tracked Markdown is UTF-8 and local links resolve
       run: python3 scripts/docs-check.py
+    - name: End-gate evidence and rejection tests (OM93, OM95, OM195, OM196, CN100, CN101)
+      run: |
+        python3 scripts/end_om93_matrix.py --check
+        python3 scripts/end_om93_matrix.py --self-test
+        python3 tests/tooling/end-om93-matrix-check.py
+        python3 tests/tooling/end-om95-budget-check.py
+        bash tests/tooling/om195-compile-gate-check.sh
+        python3 tests/tooling/end-om196-memory-check.py
+        python3 tests/tooling/end-cn100-cons-check.py
+        python3 tests/tooling/end-cn101-release-chain-check.py
     - name: --nat Windows import table matches win.fd's PE_W_* constants (FC11)
       run: python3 tests/nattools/fc11_win_imports_check.py
+    - name: The deleted pre-MIR allocator stays deleted (FC10)
+      run: python3 tests/nattools/fc10_direct_path_check.py
     - name: Generated project counts are current (CN85)
       run: bash scripts/counts-check.sh
     - name: Comparison feature tables match features.json (CN84)
@@ -80,6 +94,8 @@ jobs:
       run: python3 -m unittest discover -s python/fides-export/tests -v
     - name: native-fixpoint.sh's verdicts, with stand-in compilers (RL14)
       run: bash scripts/native-fixpoint-check.sh
+    - name: One-stage split-build failure and required-O2 policy (CN41)
+      run: bash tests/tooling/build-selfhost-split-fail-check.sh
     - uses: ./.github/actions/fid-toolchain
       with:
         zig: 'false'
@@ -97,8 +113,10 @@ jobs:
     - uses: actions/checkout@v4
     - uses: ./.github/actions/fid-toolchain
     - name: Build fid (one stage)
+      timeout-minutes: 20
       env:
         CC: zig cc
+        FID_BUILD_REQUIRE_O2: '1'
       run: bash scripts/ci/build-fid.sh
     - uses: actions/upload-artifact@v4
       with:
@@ -106,6 +124,9 @@ jobs:
         path: release/fid-dev
         retention-days: 1
     - name: Build fid (one stage, gcc)
+      timeout-minutes: 20
+      env:
+        FID_BUILD_REQUIRE_O2: '1'
       run: |
         cargo build --release
         CC=gcc ./scripts/build-selfhost.sh
@@ -226,6 +247,8 @@ jobs:
       run: python3 tests/tooling/fc49-typecheck-index-check.py --fid ./release/fid-dev
     - name: Cached interpreter builtin dispatch preserves its checksum (FC85)
       run: python3 tests/tooling/fc85-builtin-dispatch-check.py --fid ./release/fid-dev
+    - name: Thread isolation, typed locks and closure spawn rules (CN52)
+      run: python3 tests/tooling/cn52-thread-safety-check.py --fid ./release/fid-dev
     - name: Scalar promotion removes memory operations without changing behavior (OM62)
       env:
         CC: zig cc
@@ -461,6 +484,10 @@ jobs:
           "release/stage0/fid$x" version
           "release/stage0/fid$x" run tests/bootstrap/hello.fd | head -1
         fi
+    - name: Shared pruned-C live sets and behavior on Linux x86_64 (OM118)
+      env:
+        CC: zig cc
+      run: python3 tests/tooling/om118-corpus-check.py --fid release/fid-dev --target x86_64-linux --out build/om118/linux-x64
     - name: The whole suite on linux-x64
       env:
         CC: zig cc
@@ -666,6 +693,8 @@ jobs:
         retention-days: 1
     - name: fid run hello.fd
       run: ./release/fid-dev.exe run tests/bootstrap/hello.fd
+    - name: Native thread isolation, typed locks and closure spawn rules (CN52)
+      run: python3 tests/tooling/cn52-thread-safety-check.py --fid ./release/fid-dev.exe --native
     - name: Canonical compiler strings and symbols (MM1-MM10)
       env:
         CC: zig cc
@@ -787,6 +816,10 @@ jobs:
           "release/stage0/fid$x" version
           "release/stage0/fid$x" run tests/bootstrap/hello.fd | head -1
         fi
+    - name: Shared pruned-C live sets and behavior on Windows x64 (OM118)
+      env:
+        CC: zig cc
+      run: python3 tests/tooling/om118-corpus-check.py --fid release/fid-dev.exe --target x86_64-windows --out build/om118/windows-x64
     - name: The whole suite on windows-x64
       env:
         CC: zig cc
@@ -897,8 +930,10 @@ jobs:
     - name: Build the Rust bootstrap compiler (stage 0)
       run: cargo build --release
     - name: Build fid (one stage)
+      timeout-minutes: 20
       env:
         CC: zig cc
+        FID_BUILD_REQUIRE_O2: '1'
       run: ./scripts/build-selfhost.sh
     - uses: actions/upload-artifact@v4
       with:
@@ -1012,6 +1047,19 @@ jobs:
         ./build/xt24/hello-arm64.exe
         release/fid-dev.exe check compiler/main.fd
         release/fid-dev.exe run tests/nattools/xt24_windows_arm64_unit.fd
+    # XT26: the compiler under test here is itself emitted for ARM64, not the
+    # C-built host fid above. Exercise all three required compiler operations
+    # and compare its interpreted and emitted hello output.
+    - name: Native ARM64 fid acceptance (XT26)
+      run: |
+        mkdir -p build/xt26
+        release/fid-dev.exe emit compiler/main.fd --target aarch64-windows -o build/xt26/fid-arm64.exe
+        test -s build/xt26/fid-arm64.exe
+        ./build/xt26/fid-arm64.exe run tests/bootstrap/hello.fd > build/xt26/run.txt
+        ./build/xt26/fid-arm64.exe check tests/bootstrap/hello.fd
+        ./build/xt26/fid-arm64.exe emit tests/bootstrap/hello.fd --target aarch64-windows -o build/xt26/hello.exe
+        ./build/xt26/hello.exe > build/xt26/emit.txt
+        cmp build/xt26/run.txt build/xt26/emit.txt
     - name: The tier-1 native suite on windows-arm64 (emit --nat routes to machine layer)
       env:
         FID: release/fid-dev.exe
@@ -1047,6 +1095,10 @@ jobs:
           build/cross/aarch64-windows/results.txt
           build/xt24/hello-arm64.exe
           build/xt24/hello-arm64.pdb
+          build/xt26/fid-arm64.exe
+          build/xt26/hello.exe
+          build/xt26/run.txt
+          build/xt26/emit.txt
           installer/Fid-Setup-ARM64-ci.exe
         if-no-files-found: ignore
     - uses: actions/download-artifact@v4
@@ -1090,8 +1142,10 @@ jobs:
     - name: Build the Rust bootstrap compiler (stage 0)
       run: cargo build --release
     - name: Build fid (one stage)
+      timeout-minutes: 20
       env:
         CC: zig cc
+        FID_BUILD_REQUIRE_O2: '1'
       run: ./scripts/build-selfhost.sh
     - uses: actions/upload-artifact@v4
       with:
@@ -1396,10 +1450,12 @@ jobs:
     - name: Build the Rust bootstrap compiler (stage 0)
       run: cargo build --release
     - name: Build fid (one stage)
+      timeout-minutes: 20
       env:
         CC: zig cc
         SPLIT: '16'
         JOBS: '2'
+        FID_BUILD_REQUIRE_O2: '1'
       run: |
         ./scripts/build-selfhost.sh
         cp release/fid-dev release/fid
@@ -2456,6 +2512,22 @@ jobs:
         test -f _site/docs/benchmarks.html
         ls _site | head -50
       if: github.event_name == 'push'
+    - uses: actions/setup-node@v4
+      if: github.event_name == 'push'
+      with:
+        node-version: 24
+    - name: CN87 build the self-hosted fid playground
+      if: github.event_name == 'push'
+      run: |
+        npm install --prefix build/pages/playground-deps --no-save --no-package-lock --ignore-scripts @bjorn3/browser_wasi_shim@0.4.2
+        python3 scripts/playground-build.py --fid release/fid-dev --out _site/playground \
+          --shim build/pages/playground-deps/node_modules/@bjorn3/browser_wasi_shim/dist
+    - name: CN87 offline playground worker check
+      if: github.event_name == 'push'
+      run: node scripts/playground-embed-check.mjs --assets _site/playground
+    - name: CN87 headless-browser hello equals fid run
+      if: github.event_name == 'push'
+      run: node scripts/playground-browser-check.mjs --assets _site/playground --fid release/fid-dev --report build/pages/playground-browser.json
     - uses: actions/upload-pages-artifact@v3
       with:
         path: _site

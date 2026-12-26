@@ -1,0 +1,147 @@
+// OM210: explicit task-frame layout from suspension-point liveness.
+module compiler::opt_task;
+use core;
+
+pub enum OptTaskEntryKind {
+    Static,
+    Dynamic,
+    Invalid,
+}
+
+pub struct OptTaskEntry {
+    pub function_id: i64,
+    pub lookup_name: str,
+}
+
+pub fn opt_task_entry_kind(entry: &OptTaskEntry) -> OptTaskEntryKind {
+    if entry.function_id >= 0 && entry.lookup_name.len() == 0 {
+        return OptTaskEntryKind::Static;
+    }
+    if entry.function_id < 0 && entry.lookup_name.len() > 0 {
+        return OptTaskEntryKind::Dynamic;
+    }
+    return OptTaskEntryKind::Invalid;
+}
+
+pub fn opt_task_entry_is_static(entry: &OptTaskEntry) -> bool {
+    match opt_task_entry_kind(entry) {
+        OptTaskEntryKind::Static => { return true; }
+        _ => { return false; }
+    }
+}
+
+pub struct OptTaskValue {
+    pub size: i64,
+    pub align: i64,
+}
+
+pub struct OptTaskFrameSlot {
+    pub offset: i64,
+    pub size: i64,
+    pub align: i64,
+}
+
+pub struct OptTaskFramePlan {
+    pub value_slots: Vec<i64>,
+    pub slots: Vec<OptTaskFrameSlot>,
+    pub frame_size: i64,
+    pub ok: bool,
+    pub error: str,
+}
+
+fn opt_task_align_ok(align: i64) -> bool {
+    return align > 0 && (align & (align - 1)) == 0;
+}
+
+fn opt_task_align_up(value: i64, align: i64) -> i64 {
+    return (value + align - 1) & ~(align - 1);
+}
+
+fn opt_task_live(live: &Vec<i64>, value: i64) -> bool {
+    var i: i64 = 0;
+    while i < live.len() {
+        if live.get(i) == value { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn opt_task_overlap(slot: i64, value: i64, suspension_live: &Vec<Vec<i64>>, value_slots: &Vec<i64>) -> bool {
+    var other: i64 = 0;
+    while other < value_slots.len() {
+        if value_slots.get(other) == slot {
+            var p: i64 = 0;
+            while p < suspension_live.len() {
+                if opt_task_live(&suspension_live.get(p), value)
+                        && opt_task_live(&suspension_live.get(p), other) {
+                    return true;
+                }
+                p = p + 1;
+            }
+        }
+        other = other + 1;
+    }
+    return false;
+}
+
+/// Values dead at every suspension point get slot -1 and need no frame storage.
+/// Live intervals share a slot only when no suspension point contains both.
+/// Assignment and serialization order follow the original value ordinal.
+pub fn opt_task_plan_frame(values: &Vec<OptTaskValue>, suspension_live: &Vec<Vec<i64>>) -> OptTaskFramePlan {
+    var value_slots: Vec<i64> = Vec::new();
+    var slots: Vec<OptTaskFrameSlot> = Vec::new();
+    var frame_size: i64 = 0;
+    var i: i64 = 0;
+    while i < values.len() {
+        var v: OptTaskValue = values.get(i);
+        if v.size <= 0 || !opt_task_align_ok(v.align) {
+            return OptTaskFramePlan { value_slots: value_slots, slots: slots, frame_size: 0, ok: false, error: "invalid value size or alignment" };
+        }
+        value_slots.push(-1);
+        i = i + 1;
+    }
+    var p: i64 = 0;
+    while p < suspension_live.len() {
+        var live: Vec<i64> = suspension_live.get(p);
+        i = 0;
+        while i < live.len() {
+            if live.get(i) < 0 || live.get(i) >= values.len() {
+                return OptTaskFramePlan { value_slots: value_slots, slots: slots, frame_size: 0, ok: false, error: "live value out of range" };
+            }
+            i = i + 1;
+        }
+        p = p + 1;
+    }
+    var value: i64 = 0;
+    while value < values.len() {
+        var needed: bool = false;
+        p = 0;
+        while p < suspension_live.len() {
+            if opt_task_live(&suspension_live.get(p), value) { needed = true; }
+            p = p + 1;
+        }
+        if needed {
+            var v: OptTaskValue = values.get(value);
+            var slot: i64 = 0;
+            var selected: i64 = -1;
+            while slot < slots.len() {
+                var s: OptTaskFrameSlot = slots.get(slot);
+                if s.align == v.align && s.size == v.size
+                        && !opt_task_overlap(slot, value, suspension_live, &value_slots) {
+                    selected = slot;
+                    slot = slots.len();
+                }
+                slot = slot + 1;
+            }
+            if selected < 0 {
+                frame_size = opt_task_align_up(frame_size, v.align);
+                selected = slots.len();
+                slots.push(OptTaskFrameSlot { offset: frame_size, size: v.size, align: v.align });
+                frame_size = frame_size + v.size;
+            }
+            value_slots.set(value, selected);
+        }
+        value = value + 1;
+    }
+    return OptTaskFramePlan { value_slots: value_slots, slots: slots, frame_size: frame_size, ok: true, error: "" };
+}

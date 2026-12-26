@@ -56,7 +56,9 @@ compiler does not know is an error. `fid` knows:
 - **2027**: the next edition, a preview (what it changes may still grow before
   it is stable). A call of a `@deprecated` function is an error instead of a
   warning. `yield` is no keyword: it is an ordinary name (in 2026 it is
-  reserved, and any use of it is an error that says what to write; CN68).
+  reserved in expression position, where a use is an error that says what to
+  write; declaration and field names follow the general word-keyword rule;
+  CN68).
 
 ## The two compilers
 

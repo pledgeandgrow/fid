@@ -74,6 +74,28 @@ else
     fail=1
 fi
 
+# Lifetime tables and inferred escape summaries must also reset between
+# compilations in one process (the fid serve lifecycle), in either worker mode.
+state="$OUT/test_par_global_state"
+if FID_PAR=1 "$FID" run tests/selfhost/test_par_global_state.fd > "$state.seq" 2>&1 \
+        && FID_PAR=2 "$FID" run tests/selfhost/test_par_global_state.fd > "$state.par2" 2>&1 \
+        && env -u FID_PAR "$FID" run tests/selfhost/test_par_global_state.fd > "$state.default" 2>&1; then
+    for mode in par2 default; do
+        if ! cmp -s "$state.seq" "$state.$mode"; then
+            echo "FAIL: test_par_global_state: $mode output differs"
+            fail=1
+        fi
+    done
+    if ! grep -q '^par global state reset: PASS$' "$state.seq"; then
+        echo "FAIL: test_par_global_state: reset assertions did not pass"
+        fail=1
+    fi
+    echo "test_par_global_state: reset and diagnostics match for FID_PAR=1/2/default"
+else
+    echo "FAIL: could not run test_par_global_state (see $OUT/test_par_global_state.*)"
+    fail=1
+fi
+
 if [ "${TIME:-0}" = "1" ]; then
     "$FID" check compiler/main.fd --time > "$OUT/main.seq" 2>&1
     FID_PAR=4 "$FID" check compiler/main.fd --time > "$OUT/main.par4" 2>&1

@@ -54,6 +54,7 @@ use compiler::typechecker;
 use compiler::json;
 use compiler::csplit;
 use compiler::reach;
+use compiler::prelib;
 use compiler::build_info;
 use compiler::ir_ser;
 use compiler::disasm;
@@ -200,7 +201,7 @@ pub fn main() -> i64 {
         }
         // a global flag's value is not the command (`fid --timeout 5 run
         // x.fd`, `fid --profile-use p.prof emit x.fd`)
-        if (cmd_arg == "--timeout" || cmd_arg == "--profile-use") && cmd_idx + 1 < n {
+        if (cmd_arg == "--timeout" || cmd_arg == "--profile-use" || cmd_arg == "--max-memory") && cmd_idx + 1 < n {
             cmd_idx = cmd_idx + 1;
         }
         cmd_idx = cmd_idx + 1;
@@ -284,6 +285,9 @@ pub fn main() -> i64 {
         return cmd_ccompile(n, start, g_borrowck, g_timeout);
     }
     if command == "build" || command == "emit" {
+        if !main_mem_flags(n) {
+            return 1;
+        }
         g_main_fast_exit = str_len(env_or_empty("FID_NO_FAST_EXIT")) == 0;
         return cmd_build(n, start, g_borrowck, g_timeout);
     }
@@ -666,12 +670,51 @@ fn c_mode_check(n: i64, start: i64) {
 
 // --- FC69: flags fid does not know -------------------------------------------
 
+/// `fid emit` / `fid build`: --memory=low|auto and --max-memory=<size>
+/// (or `--max-memory <size>`), how much memory the build may use (inc.fd
+/// "Memory modes"). `fid run --max-memory` is another flag: the program's
+/// own limit. False when a value is wrong.
+fn main_mem_flags(n: i64) -> bool {
+    var i: i64 = 1;
+    while i < n {
+        val a: str = argv_at(i);
+        if a == "--" {
+            return true;
+        }
+        if str_starts_with(a, "--memory=") || a == "--memory" {
+            val w: str = str_substring_from(a, 9);
+            val m: i64 = mem_mode_parse(w);
+            if m < 0 {
+                eprint_str("error: --memory=<mode> is low or auto, not `" + w + "`\n");
+                return false;
+            }
+            mem_mode_set(m);
+        }
+        if a == "--max-memory" || str_starts_with(a, "--max-memory=") {
+            var w: str = "";
+            if a != "--max-memory" {
+                w = str_substring_from(a, 13);
+            } else if i + 1 < n {
+                w = argv_at(i + 1);
+            }
+            val b: i64 = mem_size_parse(w);
+            if b < 0 {
+                eprint_str("error: --max-memory needs a size as 2G or 800M, not `" + w + "`\n");
+                return false;
+            }
+            mem_max_set(b);
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
 /// FC69: every `--flag` some part of fid reads (a flag with a value, as
 /// `--borrowck=on`, by its name before the `=`), each between commas.
 /// tests/tooling/fc69-flag-table-check.sh fails when a flag read in
 /// compiler/*.fd is missing here: add it when adding a flag.
 fn fid_known_flags() -> str {
-    val flags: str = "," + "--against,--all,--alloc,--allow-untranslated,--arch,--author," + "--backends,--bare,--base,--batch,--bin,--binary,--boot,--borrowck,--branch," + "--caps,--cc-opt,--check,--checked-alloc,--client,--cmd,--coff,--coverage,--ctx," + "--cpu,--cpu-limit,--crash-file,--crash-report,--dap,--debug,--description," + "--deterministic,--dev,--dev-deps,--device,--dry-run,--dump-mir,--echo,--edition,--error-format,--elf,--emit," + "--emit-only,--entry,--expect,--explain,--export,--fail,--fail-under," + "--fails,--fast,--fast-alloc,--feature,--features,--files,--filter," + "--flag,--fn,--format,--from,--fdo-profile,--fid-inline-limits,--fixpoint,--fuzz,--fuzz-cov,--fuzz-cov-std," + "--fuzz-maxlen,--fuzz-seed,--fuzz-std,--generics,--git,--heap,--help,--icf,--inc,--interval," + "--ir-cache,--iropt,--jobs,--json,--leaks,--lib,--license,--link," + "--load,--locked,--lto,--macho,--match,--max-mem,--max-memory," + "--max-recursion,--max-steps,--mem,--mid-end,--min-count,--mine,--model,--name,--nat,--native," + "--native-only,--no-cache,--no-dev,--no-fncache,--no-irocache," + "--no-opt,--no-iropt,--no-pass,--no-pie,--no-timeout,--no-workspace,--obj," + "--output,--package,--path,--perf,--pid,--pipeline,--pie,--port,--profile," + "--profile-use,--raw,--real-clock,--record,--reduce,--ref,--release," + "--relink,--remarks,--row,--run,--save-ir,--schema,--seconds,--seed-store," + "--seeds,--server,--shared,--size,--smt,--source,--stages,--stats,--stdlib," + "--steps,--strict,--tag,--target,--text,--time,--timeout,--trace," + "--trace-spans,--uefi,--undo,--until,--update,--validate,--verbose," + "--version,--via-c,--watch,--watch-interval,--wat,--weights-path,--write," + "--fid-opt,--panic,--reach,--reach-all,--missed,";
+    val flags: str = "," + "--memory," + "--against,--all,--alloc,--allow-untranslated,--arch,--author," + "--backends,--bare,--base,--batch,--bin,--binary,--boot,--borrowck,--branch," + "--caps,--cc-opt,--check,--checked-alloc,--client,--cmd,--coff,--coverage,--ctx," + "--cpu,--cpu-limit,--crash-file,--crash-report,--dap,--debug,--description," + "--deterministic,--dev,--dev-deps,--device,--dll,--dry-run,--dump-mir,--dylib,--echo,--edition,--error-format,--elf,--emit," + "--emit-only,--entry,--expect,--explain,--export,--fail,--fail-under," + "--fails,--fast,--fast-alloc,--feature,--features,--files,--filter," + "--flag,--fn,--format,--from,--fdo-profile,--fid-inline-limits,--fixpoint,--fuzz,--fuzz-cov,--fuzz-cov-std," + "--fuzz-maxlen,--fuzz-seed,--fuzz-std,--generics,--git,--heap,--help,--icf,--inc,--interval," + "--ir-cache,--iropt,--jobs,--json,--leaks,--lib,--license,--link," + "--load,--locked,--lto,--macho,--match,--max-mem,--max-memory," + "--max-recursion,--max-steps,--mem,--mid-end,--min-count,--mine,--model,--name,--nat,--native," + "--native-only,--no-cache,--no-dev,--no-fncache,--no-irocache," + "--no-opt,--no-iropt,--no-pass,--no-pie,--no-timeout,--no-workspace,--obj," + "--output,--package,--path,--perf,--pid,--pipeline,--pie,--port,--profile," + "--profile-use,--pyext,--quick,--raw,--real-clock,--record,--reduce,--ref,--release," + "--relink,--remarks,--row,--run,--save-ir,--schema,--seconds,--seed-store," + "--seeds,--server,--shared,--size,--smt,--so,--source,--stages,--stats,--stdlib," + "--steps,--strict,--tag,--target,--text,--time,--timeout,--trace," + "--trace-spans,--uefi,--undo,--until,--update,--validate,--verbose," + "--version,--via-c,--watch,--watch-interval,--wat,--weights-path,--wheel,--write," + "--fid-opt,--panic,--reach,--reach-all,--missed,";
     return flags;
 }
 
@@ -1446,6 +1489,11 @@ fn inc_unit_cflags(cc: str, is_tcc: bool, tgt_os: str, zig_cross: bool) -> str {
         if tgt_os == "wasi" {
             hardening = " -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_GETPID";
         }
+        // FC57: match the one-unit Windows Clang/MSVC route. It rejects
+        // -fPIE; PE ASLR does not require a separate PIE compile mode.
+        if tgt_os == "windows" && str_contains(cc, "clang") && !str_contains(cc, "zig") {
+            hardening = " -fstack-protector-strong";
+        }
         flags = flags + " -Wno-incompatible-pointer-types" + hardening + " -fno-strict-overflow -fno-strict-aliasing" + c_trace_cflags();
         // Signal-context profiling uses the libunwind API only when the link
         // below actually supplies it; other compilers keep _Unwind_Backtrace.
@@ -1463,7 +1511,7 @@ fn inc_unit_cflags(cc: str, is_tcc: bool, tgt_os: str, zig_cross: bool) -> str {
 /// WebAssembly, the ELF-only -z options for Linux and FreeBSD only. Before,
 /// the host decided (a Windows host never gave the -z options, a macOS one
 /// did).
-fn inc_link_mode(is_tcc: bool, tgt_os: str, zig_cross: bool) -> str {
+fn inc_link_mode(cc: str, is_tcc: bool, tgt_os: str, zig_cross: bool) -> str {
     if is_tcc {
         return "";
     }
@@ -1472,6 +1520,9 @@ fn inc_link_mode(is_tcc: bool, tgt_os: str, zig_cross: bool) -> str {
         mode = " -static";
     }
     if tgt_os == "wasi" {
+        mode = "";
+    }
+    if tgt_os == "windows" && str_contains(cc, "clang") && !str_contains(cc, "zig") {
         mode = "";
     }
     if tgt_os == "linux" || tgt_os == "freebsd" {
@@ -1485,7 +1536,7 @@ fn inc_link_mode(is_tcc: bool, tgt_os: str, zig_cross: bool) -> str {
 /// got -lws2_32, and no target but the host's got -lunwind.
 fn inc_system_libs(cc: str, tgt_os: str, zig_cross: bool) -> str {
     if tgt_os == "windows" {
-        return " -lm -lws2_32" + repro_win_flags(cc, false);
+        return " -lws2_32" + repro_win_flags(cc, false);
     }
     if tgt_os == "linux" {
         var unwind: str = zig_unwind(cc);
@@ -6435,7 +6486,7 @@ fn build_c_units_ir(cc: str, gcc_opt: str, is_tcc: bool, output: str, libs: str,
     }
     // BG71: the target's link mode and system libraries (the -z options
     // are ELF-only); BG54: the paths quoted
-    var link: str = cc + " " + gcc_opt + flags + " -o " + shell_word(output) + inc_link_mode(is_tcc, tgt_os, zig_cross);
+    var link: str = cc + " " + gcc_opt + flags + " -o " + shell_word(output) + inc_link_mode(cc, is_tcc, tgt_os, zig_cross);
     var system_libs: str = inc_system_libs(cc, tgt_os, zig_cross);
     if p_system(link + " " + str_join(objs, " ") + system_libs + libs) != 0 {
         print("link failed\n");
@@ -6514,7 +6565,7 @@ fn build_c_units(c_code: str, cc: str, gcc_opt: str, is_tcc: bool, output: str, 
     // BG71: the target's link mode and system libraries (the -z options
     // are ELF-only; CB6: no time stamp or PDB in the PE of an --inc build
     // either, inc_system_libs); BG54: the paths quoted
-    var link: str = cc + " " + gcc_opt + flags + " -o " + shell_word(output) + inc_link_mode(is_tcc, tgt_os, zig_cross);
+    var link: str = cc + " " + gcc_opt + flags + " -o " + shell_word(output) + inc_link_mode(cc, is_tcc, tgt_os, zig_cross);
     var system_libs: str = inc_system_libs(cc, tgt_os, zig_cross);
     if p_system(link + " " + str_join(objs, " ") + system_libs + libs) != 0 {
         print("link failed\n");
@@ -6993,9 +7044,10 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
     if has_flag(n, start, "-g") {
         set_c_debug_info(input, source, CGen_c_file_for(output));
     }
-    // CI7: `--lib`: a shared library and a C header of the program's
-    // exported functions instead of an executable (ccompile_lib)
-    if has_flag(n, start, "--lib") {
+    // CI7/AI50: `--lib` and the emit aliases `--dll`, `--so`, `--dylib`:
+    // a shared library and a C header instead of an executable.
+    if has_flag(n, start, "--lib") || has_flag(n, start, "--dll")
+            || has_flag(n, start, "--so") || has_flag(n, start, "--dylib") {
         return ccompile_lib(n, start, source, input, g_borrowck, output);
     }
     crash_stage("front end, lowering and C generation");
@@ -8506,6 +8558,34 @@ fn fid_tool_run(name: str, n: i64, start: i64, first: i64) -> i64 {
     return run_quoted_cmd(cmd);
 }
 
+/// AI51: `fid build module.fd --pyext [--name NAME] [-o FILE] [--wheel]`.
+/// The builder uses Python's stable ABI and the library C generator; it is
+/// kept out of the compiler process so no CPython headers enter fid itself.
+fn cmd_pyext(n: i64, start: i64) -> i64 {
+    if start + 2 > n {
+        eprint_str("Usage: fid build <module.fd> --pyext [--name NAME] [-o OUTPUT] [--wheel]\n");
+        return 2;
+    }
+    val tool: str = fid_tool_path("fides_pyext.py");
+    if str_len(tool) == 0 {
+        return 1;
+    }
+    var python: str = env_or_empty("FIDES_PYTHON");
+    if str_len(python) == 0 {
+        python = "python";
+    }
+    var cmd: str = shell_word(python) + " " + shell_word(tool) + " --fid " + shell_word(p_argv(0));
+    var i: i64 = start + 1;
+    while i < n {
+        val arg: str = argv_at(i);
+        if arg != "--pyext" {
+            cmd = cmd + " " + shell_word(arg);
+        }
+        i = i + 1;
+    }
+    return run_quoted_cmd(cmd);
+}
+
 fn cmd_onnx2fd(n: i64, start: i64) -> i64 {
     if start + 2 > n {
         eprint_str("Usage: fid onnx2fd MODEL.onnx OUT.fd [OUT.safetensors] [--name NAME] [--lib] [--weights-path PATH]\n");
@@ -8872,12 +8952,10 @@ fn lw_keep_set(program: &Program) -> i64 {
 // runtime pe_/pert_/pet_/ped_, nat_*, the Vec_* and vec_raw_* stand-ins,
 // the collection printers), from a function handed to C, an interrupt
 // handler or kernel, or a function some string of the module names. That is
-// the rule of IrModule_dead_function_elimination (iropt's opt-in `deadf`),
-// along the edges of pe_ir_reachable_from (calls as pe_ir resolves them,
-// the print builtins, function references, strings naming a function,
-// `dyn` calls, the stubs' runtime functions), over a hash set: both of
-// those compare names along a list, which costs more than it saves (deadf
-// took 1.4 s for tests/bootstrap/hello.fd with a -O0 compiler).
+// the rule of IrModule_dead_function_elimination (iropt's `deadf`), with
+// pe88's additional alias and pre-mid-end machine edges selected by
+// REACH_CONFIG_PE88. Both build ir.fd's typed graph and run reach.fd's shared
+// indexed walk; only their root and edge masks differ.
 // The runtime stays whole, so pe_ir resolves every builtin as before.
 // FID_PE_PRUNE=0 (or FID_LOWER_ALL=1): every function stays.
 // tests/tooling/pe88-emit-time-check.sh times `emit` and compares programs
@@ -8932,6 +9010,122 @@ fn pe_rules_egraph(m: &mut IrModule, verify: bool) -> bool {
     return true;
 }
 
+// --- `emit --quick` (compiler/prelib.fd) --------------------------------------
+
+/// Why these options need a full build, "" when they do not.
+fn quick_refused(n: i64, start: i64, opt: bool, debug: bool, remarks: bool) -> str {
+    if !opt || debug || remarks {
+        return "--debug, --no-opt and --remarks build everything";
+    }
+    val full: Vec<str> = str_split("-g --leaks --checked-alloc --cpu --size --validate --profile-use --stats --fast-alloc --no-pass --lib --dll --mid-end", " ");
+    var i: i64 = 0;
+    while i < full.len() {
+        if has_flag(n, start, full.get(i)) || str_len(get_flag_value(n, start, full.get(i), "")) > 0 {
+            return full.get(i) + " builds everything";
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+/// Set a quick build up: load the library's code (unless the front end did,
+/// compiler.fd quick_front), making its file first when there is none. ""
+/// when done, else why this has to be a full build.
+fn quick_start() -> str {
+    if str_len(g_pl_why) > 0 {
+        return g_pl_why;
+    }
+    if !g_pl_on {
+        val key: i64 = library_file_key();
+        val path: str = library_file_path();
+        if !pl_load(path, key) {
+            val made: str = quick_make(path, key);
+            if str_len(made) > 0 {
+                return made;
+            }
+            if !pl_load(path, key) {
+                return "the library file " + path + " cannot be read back";
+            }
+        }
+        val _dropped: i64 = pl_apply_shadows();
+    }
+    blog_str("[build] --quick: " + int_to_str(pl_count()) + " functions in " + library_file_path() + "\n");
+    return g_pl_why;
+}
+
+/// Make the library file: this compiler again, on an empty program, with
+/// FID_PRELIB_MAKE set.
+fn quick_make(path: str, key: i64) -> str {
+    val t0: i64 = p_clock_now_ms();
+    blog_str("[build] --quick: compiling the standard library once...\n");
+    // (two builds may make it at once: each has its own files, and the last
+    // to finish renames its library into place)
+    val own: str = path + "." + int_to_str(p_getpid());
+    val src: str = own + ".fd";
+    p_file_write(src, "fn main() {\n}\n");
+    // (a child's environment, set on its command line)
+    var env: str = "FID_PRELIB_MAKE=" + project_quote(path) + " FID_PRELIB_KEY=" + int_to_str(key) + " ";
+    if host_os() == "windows" {
+        env = "set " + project_quote("FID_PRELIB_MAKE=" + path) + "&& set " + project_quote("FID_PRELIB_KEY=" + int_to_str(key)) + "&& ";
+    }
+    val log: str = own + ".log";
+    val rc: i64 = project_run(env + project_quote(p_argv(0)) + " emit " + project_quote(src) + " -o " + project_quote(own + ".exe") + " --no-cache > " + project_quote(log) + " 2>&1");
+    p_file_delete(src);
+    if rc != 0 || p_file_exists(path) == 0 {
+        return "the library did not compile: see " + log;
+    }
+    p_file_delete(log);
+    time_mark("made library file", t0);
+    return "";
+}
+
+fn project_quote(s: str) -> str {
+    return "\"" + s + "\"";
+}
+
+/// The functions a quick program starts from: main, what the backend's
+/// machine code asks for by name, and what a string or a callback names.
+fn quick_roots(module: &IrModule) -> Vec<str> {
+    var roots: Vec<str> = Vec::new();
+    roots.push("main");
+    roots.push("main_entry");
+    roots.push("vec_code");
+    roots.push("vec_ld");
+    var i: i64 = 0;
+    while i < module.functions.len() {
+        val f: IrFunction = module.functions.get(i).func;
+        if f.is_interrupt || f.is_kernel || pe88_sharp_root(f.name) && !pl_glue_name(f.name) {
+            roots.push(f.name);
+        }
+        i = i + 1;
+    }
+    val lib: Vec<str> = pl_names();
+    i = 0;
+    while i < lib.len() {
+        if pe88_sharp_root(lib.get(i)) && !pl_glue_name(lib.get(i)) {
+            roots.push(lib.get(i));
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < module.c_callbacks.len() {
+        roots.push(module.c_callbacks.get(i));
+        i = i + 1;
+    }
+    val named: Vec<str> = ir_data_named_fns(module);
+    i = 0;
+    while i < named.len() {
+        roots.push(named.get(i));
+        i = i + 1;
+    }
+    i = 0;
+    while i < module.extern_functions.len() {
+        roots.push(module.extern_functions.get(i).name);
+        i = i + 1;
+    }
+    return roots;
+}
+
 fn pe88_prune_on() -> bool {
     if env_or_empty("FID_PE_PRUNE") == "0" {
         return false;
@@ -8950,6 +9144,20 @@ fn pe88_failed(r: ResultBytes) -> bool {
         }
     }
     return false;
+}
+
+/// PE88: the first line pe_ir failed with (for the note of the second build).
+fn pe88_first_error(r: ResultBytes) -> str {
+    match r {
+        ResultBytes::Err(errs) => {
+            if errs.len() > 0 {
+                return errs.get(0);
+            }
+        }
+        ResultBytes::Ok(_) => {
+        }
+    }
+    return "no error named";
 }
 
 /// PE88: the names pe88_prune dropped from the last module.
@@ -9008,62 +9216,6 @@ fn pe88_names_dropped(r: ResultBytes) -> bool {
     return false;
 }
 
-/// PE88: queue `name` once.
-fn pe88_mark(seen: i64, work: &mut Vec<str>, name: str) {
-    if str_len(name) > 0 && !HashMap_contains(seen, name) {
-        HashMap_insert(seen, name, 1);
-        work.push(name);
-        // CA9/CN74: only machine code (pe_ir's p_panic stub) calls this one,
-        // in a program that starts tasks or threads
-        if name == "pe_co_new_block" || name == "pe_co_new" || name == "pert_thread_spawn_v" {
-            pe88_mark(seen, work, "pert_task_chain");
-        }
-    }
-}
-
-/// PE88: queue `name` when the module has a function of that name (a
-/// string that may be looked up by name at run time).
-fn pe88_mark_named(module: &IrModule, seen: i64, work: &mut Vec<str>, name: str) {
-    if str_len(name) > 0 && IrModule_fn_pos(module, name) >= 0 {
-        pe88_mark(seen, work, name);
-    }
-}
-
-/// PE88: a call of `callee` as pe_ir makes it: the name, what pe_ir
-/// resolves it to (pert_c_ override, core stand-in, pert_ function) and,
-/// for print and p_to_str, every formatter they may dispatch to.
-fn pe88_mark_call(module: &IrModule, seen: i64, work: &mut Vec<str>, callee: str, prints: Vec<str>) {
-    pe88_mark(seen, work, callee);
-    pe88_mark(seen, work, pe_ir_resolve_callee(module, callee));
-    if callee == "print" || callee == "p_to_str" {
-        var bi: i64 = 0;
-        while bi < prints.len() {
-            pe88_mark(seen, work, pe_ir_resolve_callee(module, prints.get(bi)));
-            bi = bi + 1;
-        }
-        pe88_mark(seen, work, pe_ir_resolve_callee(module, "p_tensor_to_str"));
-    }
-}
-
-/// PE88: a `dyn` call of `method` may land in any function named
-/// `<type>_<method>` (pe_ir_reachable_from's rule); each method is looked
-/// up once.
-fn pe88_mark_dyn(module: &IrModule, seen: i64, dyn_done: i64, work: &mut Vec<str>, method: str) {
-    if HashMap_contains(dyn_done, method) {
-        return;
-    }
-    HashMap_insert(dyn_done, method, 1);
-    var suffix: str = "_" + method;
-    var fi: i64 = 0;
-    while fi < module.functions.len() {
-        var fname: str = module.functions.get(fi).name;
-        if str_ends_with(fname, suffix) {
-            pe88_mark(seen, work, fname);
-        }
-        fi = fi + 1;
-    }
-}
-
 /// PE88 sharp: the functions machine code of any build may call though no
 /// IR instruction names them (ir.fd pe_ir_needed_functions' catalog): the
 /// entry point's hooks, the panic stub's reporting, the allocation and
@@ -9072,7 +9224,7 @@ fn pe88_mark_dyn(module: &IrModule, seen: i64, dyn_done: i64, work: &mut Vec<str
 /// vector targets (silently turn off when missing, never fail), the
 /// collection formatters print dispatches to by type, the bare-metal
 /// entries and the compiler-generated `__` helpers. Every other runtime
-/// function is reached through the call edges — pe88_mark_call resolves
+/// function is reached through the call edges — the native IR graph resolves
 /// pert_ stand-ins and core aliases, so the edges are precise end to end.
 /// FID_PE88_SHARP=0 roots the whole runtime as before (ir_dfe_root).
 fn pe88_sharp_root(name: str) -> bool {
@@ -9129,128 +9281,75 @@ fn pe88_sharp_root(name: str) -> bool {
     return false;
 }
 
-/// PE88: the names of the functions some code of a pe_ir build of `module`
-/// may call (a set: keys are names), see the section comment.
+/// PE88: select typed roots, then use the same native IR graph and shared
+/// reachability walk as deadf. Its mask adds unresolved aliases and the
+/// conservative pre-mid-end machine edges, but not C-generated body edges.
 fn pe88_reached(module: &IrModule) -> i64 {
-    var seen: i64 = HashMap_new();
-    var dyn_done: i64 = HashMap_new();
-    var work: Vec<str> = Vec::new();
-    var prints: Vec<str> = pe_print_builtins();
-    var deps: Vec<PeirStrPair> = pe_stub_deps();
+    var roots: Vec<ReachRoot> = Vec::new();
     var sharp88: bool = env_or_empty("FID_PE88_SHARP") != "0";
     // OP9: vecdata may introduce these core calls after this pre-mid-end
-    // prune. Root them in both sharp and legacy mode: the original IR cannot
-    // reveal either edge.
-    pe88_mark_named(module, seen, &mut work, "vec_code");
-    pe88_mark_named(module, seen, &mut work, "vec_ld");
-    // Roots
+    // prune. Root them in both sharp and legacy mode.
+    if IrModule_fn_pos(module, "vec_code") >= 0 {
+        roots.push(ReachRoot_new("vec_code", REACH_ROOT_RUNTIME));
+    }
+    if IrModule_fn_pos(module, "vec_ld") >= 0 {
+        roots.push(ReachRoot_new("vec_ld", REACH_ROOT_RUNTIME));
+    }
     var i: i64 = 0;
     while i < module.functions.len() {
         var rname: str = module.functions.get(i).name;
         var rf: IrFunction = module.functions.get(i).func;
-        var isroot: bool = rname == "main" || rname == "main_entry" || rf.is_interrupt || rf.is_kernel;
-        if !isroot {
+        var isroot: bool = rname == "main" || rname == "main_entry"
+            || rf.is_interrupt || rf.is_kernel;
+        if isroot {
+            roots.push(ReachRoot_new(rname, REACH_ROOT_ENTRY));
+        } else {
             if sharp88 {
                 isroot = pe88_sharp_root(rname);
             } else {
                 isroot = ir_dfe_root(rname);
             }
-        }
-        if isroot {
-            pe88_mark(seen, &mut work, rname);
+            if isroot {
+                roots.push(ReachRoot_new(rname, REACH_ROOT_RUNTIME));
+            }
         }
         i = i + 1;
     }
     i = 0;
     while i < module.c_callbacks.len() {
-        pe88_mark(seen, &mut work, module.c_callbacks.get(i));
+        roots.push(ReachRoot_new(module.c_callbacks.get(i), REACH_ROOT_CALLBACK));
         i = i + 1;
     }
     i = 0;
     while i < module.extern_functions.len() {
-        // CS5: an extern builtin is declared only because lowering emitted a
-        // call to it, so its runtime stand-in is needed too (p_X -> pert_X).
-        // pe88_mark alone keeps just the extern leaf; without the resolution
-        // edge the executor/thread/channel machinery behind the builtin is
-        // dropped and the machine trampolines jump into nothing.
-        pe88_mark(seen, &mut work, module.extern_functions.get(i).name);
-        pe88_mark(seen, &mut work, pe_ir_resolve_callee(module, module.extern_functions.get(i).name));
+        val name: str = module.extern_functions.get(i).name;
+        roots.push(ReachRoot_new(name, REACH_ROOT_EXTERN));
+        roots.push(ReachRoot_new(pe_ir_resolve_callee(module, name), REACH_ROOT_EXTERN));
         i = i + 1;
     }
     i = 0;
     while i < module.string_constants.len() {
-        pe88_mark_named(module, seen, &mut work, module.string_constants.get(i).key);
+        val name: str = module.string_constants.get(i).key;
+        if IrModule_fn_pos(module, name) >= 0 {
+            roots.push(ReachRoot_new(name, REACH_ROOT_DATA));
+        }
         i = i + 1;
     }
     i = 0;
     while i < module.globals.len() {
         match module.globals.get(i).init {
             Expr::StringLit(gs) => {
-                pe88_mark_named(module, seen, &mut work, gs);
+                if IrModule_fn_pos(module, gs) >= 0 {
+                    roots.push(ReachRoot_new(gs, REACH_ROOT_DATA));
+                }
             }
             _ => {
             }
         }
         i = i + 1;
     }
-    // What the queued functions call, to a fixpoint
-    while work.len() > 0 {
-        var f: str = work.pop();
-        var di: i64 = 0;
-        while di < deps.len() {
-            if deps.get(di).a == f {
-                pe88_mark(seen, &mut work, deps.get(di).b);
-            }
-            di = di + 1;
-        }
-        match IrModule_get_function(module, f) {
-            OptIrFunction::Some(func) => {
-                var ii: i64 = 0;
-                while ii < func.insts.len() {
-                    var inst: Inst = func.insts.get(ii).inst;
-                    match inst {
-                        Inst::Call(callee, _, _, _) => {
-                            pe88_mark_call(module, seen, &mut work, callee, prints);
-                        }
-                        Inst::ConstStr(value) => {
-                            pe88_mark_named(module, seen, &mut work, value);
-                        }
-                        Inst::ConstFnRef(fref) => {
-                            pe88_mark(seen, &mut work, c_fn_target(fref));
-                            pe88_mark(seen, &mut work, fref);
-                        }
-                        Inst::Print(_, pty) => {
-                            pe88_mark(seen, &mut work, pe_ir_print_formatter(pty));
-                            var pi: i64 = 0;
-                            while pi < prints.len() {
-                                pe88_mark(seen, &mut work, pe_ir_resolve_callee(module, prints.get(pi)));
-                                pi = pi + 1;
-                            }
-                        }
-                        Inst::DynCall(_, method, _, _, _) => {
-                            pe88_mark_dyn(module, seen, dyn_done, &mut work, method);
-                        }
-                        Inst::GradBegin(_) => {
-                            pe88_mark(seen, &mut work, pe_ir_resolve_callee(module, pe_ir_autograd_builtin(inst)));
-                        }
-                        Inst::GradEnd => {
-                            pe88_mark(seen, &mut work, pe_ir_resolve_callee(module, pe_ir_autograd_builtin(inst)));
-                        }
-                        Inst::Backward(_) => {
-                            pe88_mark(seen, &mut work, pe_ir_resolve_callee(module, pe_ir_autograd_builtin(inst)));
-                        }
-                        _ => {
-                        }
-                    }
-                    ii = ii + 1;
-                }
-            }
-            OptIrFunction::None => {
-            }
-        }
-    }
-    HashMap_drop(dyn_done);
-    return seen;
+    val reached: Vec<str> = pe_ir_reachable_typed(module, roots, REACH_CONFIG_PE88);
+    return reach_name_set(reached);
 }
 
 /// PE88: drop the functions of `module` no code of a pe_ir build can call
@@ -10251,10 +10350,16 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
         return 1;
     }
 
-    // CI7: `fid build --lib` is the C path's library build (ccompile --lib):
-    // the native backends write no shared library yet
-    if has_flag(n, start, "--lib") {
+    // CI7/AI50: shared libraries use the C route. The three emit aliases
+    // select the same generator and validate the target's object format.
+    if has_flag(n, start, "--lib") || has_flag(n, start, "--dll")
+            || has_flag(n, start, "--so") || has_flag(n, start, "--dylib") {
         return cmd_ccompile(n, start, g_borrowck, g_timeout);
+    }
+    // AI51: the abi3 extension builder is a separate tool (it needs the
+    // selected Python's headers and its stable-ABI import library).
+    if has_flag(n, start, "--pyext") {
+        return cmd_pyext(n, start);
     }
     // XT69: `fid build --shared` is the machine layer's ELF shared library
     // (nat_obj.fd nat_elf_shared): a Linux or Android target, no C compiler
@@ -11396,8 +11501,28 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
 
     t_run = time_mark("inc check", t_run);
     crash_stage("front end (parse, type check, borrow check)");
+    pl_reset();
+    g_pl_make = false;
+    val quick_no: str = quick_refused(n, start, do_opt, debug_mode, remarks);
+    g_pl_want = windows_pe && has_flag(n, start, "--quick") && str_len(quick_no) == 0;
     var result: ResultProgram = build_program_with_path_borrowck(source, OptStr::Some(input), g_borrowck);
     t_run = time_mark("front end", t_run);
+    // The program is held by front_prog alone, so that it can be freed as
+    // soon as it is lowered (trees_dropped)
+    var front_prog: Program = program_new();
+    var front_ok: bool = false;
+    match result {
+        ResultProgram::Ok(p0) => {
+            front_prog = p0;
+            front_ok = true;
+        }
+        ResultProgram::Err(_) => {
+        }
+    }
+    if front_ok {
+        result = ResultProgram::Ok(program_new());
+    }
+    var trees_dropped: bool = false;
     match result {
         ResultProgram::Err(errs) => {
             print("Compilation errors:\n");
@@ -11409,16 +11534,47 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
             }
             return 1;
         }
-        ResultProgram::Ok(program) => {
+        ResultProgram::Ok(_) => {
             blog_str("[build] Lowering to IR...\n");
             var t_lw: i64 = p_clock_now_ms();
+            // --quick: the library's code comes from its file (prelib.fd)
+            g_pl_want = false;
+            g_pl_make = windows_pe && str_len(env_or_empty("FID_PRELIB_MAKE")) > 0;
+            if windows_pe && !g_pl_make && has_flag(n, start, "--quick") {
+                var why_full: str = quick_no;
+                if str_len(why_full) == 0 {
+                    why_full = quick_start();
+                }
+                if str_len(why_full) > 0 {
+                    pl_reset();
+                    blog_str("[build] --quick: a full build (" + why_full + ")\n");
+                }
+                t_run = time_mark("library file", t_run);
+            }
+            if g_pl_make || g_pl_on {
+                iro_set_lib_off(PL_PASSES_OFF);
+            }
             // pe_ir lowers only what the program can reach (compiler/reach.fd)
-            if windows_pe {
-                g_lower_keep = lw_keep_set(&program);
+            if windows_pe && !g_pl_make {
+                g_lower_keep = lw_keep_set(&front_prog);
             }
             crash_stage("lowering");
-            var ir_mod: IrModule = lower(program);
+            // `fid emit` builds once: what the front end made is not read
+            // again (but by the retry below, which makes it again)
+            val free_early: bool = windows_pe && g_main_fast_exit && mem_early_on();
+            g_lower_settle = free_early;
+            var ir_mod: IrModule = lower_functions(front_prog);
             g_lower_keep = 0;
+            g_lower_settle = false;
+            if free_early {
+                front_prog = program_new();
+                forget_front_trees();
+                trees_dropped = true;
+            }
+            lower_finish(&mut ir_mod);
+            if free_early {
+                IrModule_trim(&mut ir_mod);
+            }
             t_run = time_mark("lower", t_run);
             blog_str("[prof] lower: " + int_to_str(p_clock_now_ms() - t_lw) + "ms\n");
             var lc_errs: Vec<str> = c_lockcheck_errors(&ir_mod);
@@ -11443,7 +11599,14 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                 }
                 // PE88: what no code can call goes before the mid-end
                 var pe88_dropped: i64 = 0;
-                if pe88_prune_on() {
+                if g_pl_make {
+                    pl_make_before(&mut ir_mod);
+                } else if g_pl_on {
+                    val lowered: i64 = ir_mod.functions.len();
+                    pl_link(&mut ir_mod, quick_roots(&ir_mod), false);
+                    blog_str("[build] --quick: " + int_to_str(ir_mod.functions.len()) + " functions to compile (" + int_to_str(lowered) + " lowered)\n");
+                    t_run = time_mark("prune", t_run);
+                } else if pe88_prune_on() {
                     pe88_dropped = pe88_prune(&mut ir_mod);
                     t_run = time_mark("prune", t_run);
                     t_io = p_clock_now_ms();
@@ -11451,6 +11614,9 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                 if do_opt {
                     crash_stage("iropt (the mid-end's passes)");
                     iropt_native_pe(&mut ir_mod);
+                }
+                if g_pl_make {
+                    pl_make_after(&mut ir_mod);
                 }
                 t_run = time_mark("iropt", t_run);
                 blog_str("[prof] iropt: " + int_to_str(p_clock_now_ms() - t_io) + "ms\n");
@@ -11482,16 +11648,52 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                 blog_str("[build] Emitting PE via pe_ir backend...\n");
                 crash_stage("native code (pe_ir: machine code and the PE writer)");
                 var t_pe: i64 = p_clock_now_ms();
-                var pe_res: ResultBytes = pe_ir_generate_pe(ir_mod);
+                val quick: bool = g_pl_on;
+                if quick {
+                    pl_link(&mut ir_mod, quick_roots(&ir_mod), true);
+                    t_run = time_mark("link library", t_run);
+                }
+                var pe_res: ResultBytes = pe_ir_generate_pe_take(&mut ir_mod, g_main_fast_exit);
+                if g_pl_make {
+                    // (the backend wrote the file and made no program)
+                    p_exit(0);
+                }
+                val quick_bad: bool = quick && (pe88_failed(pe_res) || str_len(g_pl_why) > 0);
+                if quick {
+                    if quick_bad {
+                        if str_len(g_pl_why) == 0 {
+                            g_pl_why = pe88_first_error(pe_res);
+                        }
+                        blog_str("[build] --quick: building again in full (" + g_pl_why + ")\n");
+                    }
+                    pl_reset();
+                    iro_set_lib_off("");
+                }
                 t_run = time_mark("native code", t_run);
                 blog_str("[prof] native code: " + int_to_str(p_clock_now_ms() - t_pe) + "ms\n");
                 // PE88: should pe_ir fail on the pruned module (a pass
                 // called by name a function nothing called before), the
                 // build is made again from every function, as without it
-                if (pe88_dropped > 0 || g_rc_dropped.len() > 0) && pe88_failed(pe_res) && pe88_names_dropped(pe_res) {
-                    blog_str("[build] note: pe_ir failed on the pruned module (" + int_to_str(pe88_dropped) + " functions dropped); building again with every function (FID_PE_PRUNE=0 skips the prune, FID_REACH_SHARP=0 roots the whole runtime)\n");
+                // FID_PE_REJECT=1 makes up that failure, so the second build
+                // can be tested with any program
+                val pe_reject: bool = env_or_empty("FID_PE_REJECT") == "1";
+                if quick_bad || pe_reject || (pe88_dropped > 0 || g_rc_dropped.len() > 0) && pe88_failed(pe_res) && pe88_names_dropped(pe_res) {
+                    blog_str("[build] note: pe_ir failed on the pruned module (" + int_to_str(pe88_dropped) + " functions dropped); building again with every function (" + pe88_first_error(pe_res) + "; FID_PE_PRUNE=0 skips the prune, FID_REACH_SHARP=0 roots the whole runtime)\n");
                     g_lower_keep = 0;
-                    var ir_all: IrModule = lower(program);
+                    // (a quick build's front end left library bodies out)
+                    if trees_dropped || quick {
+                        inc_deps_reset();
+                        match build_program_with_path_borrowck(source, OptStr::Some(input), g_borrowck) {
+                            ResultProgram::Ok(p1) => {
+                                front_prog = p1;
+                            }
+                            ResultProgram::Err(aerrs) => {
+                                print("Compilation errors:\n" + str_join(aerrs, "\n") + "\n");
+                                return 1;
+                            }
+                        }
+                    }
+                    var ir_all: IrModule = lower(front_prog);
                     if do_opt {
                         iropt_native_pe(&mut ir_all);
                         if pe_rules_on() && !pe_rules_egraph(&mut ir_all, pe_verify) {
@@ -12549,6 +12751,28 @@ fn ccompile_lib(n: i64, start: i64, source: str, input: str, g_borrowck: str, _o
     if os == "" {
         os = host_os();
     }
+    // AI50: an alias names the format, not a different implementation. A
+    // cross target is required when its format is not the host's.
+    if has_flag(n, start, "--dll") && os != "windows" {
+        print("Error: --dll needs a Windows --target (x86_64-windows or aarch64-windows)\n");
+        return 2;
+    }
+    if has_flag(n, start, "--dylib") && os != "macos" {
+        print("Error: --dylib needs a macOS --target (x86_64-macos or aarch64-macos)\n");
+        return 2;
+    }
+    if has_flag(n, start, "--so") && os != "linux" && os != "android" {
+        print("Error: --so needs a Linux or Android --target\n");
+        return 2;
+    }
+    var alias_count: i64 = 0;
+    if has_flag(n, start, "--dll") { alias_count = alias_count + 1; }
+    if has_flag(n, start, "--so") { alias_count = alias_count + 1; }
+    if has_flag(n, start, "--dylib") { alias_count = alias_count + 1; }
+    if alias_count > 1 {
+        print("Error: choose only one of --dll, --so and --dylib\n");
+        return 2;
+    }
     if os == "wasi" {
         print("Error: ccompile --lib: no shared libraries for wasm32-wasi\n");
         return 1;
@@ -12630,12 +12854,13 @@ fn ccompile_lib(n: i64, start: i64, source: str, input: str, g_borrowck: str, _o
     if str_contains(cc, "zig") {
         flags = " -fno-sanitize=undefined" + flags;
     }
-    var libs: str = " -lm";
+    var libs: str = "";
     if os == "windows" {
-        // CB6: a DLL without a time stamp (repro_win_flags)
-        libs = libs + " -lws2_32" + repro_win_flags(cc, has_flag(n, start, "--debug") || has_flag(n, start, "-g"));
+        // CB6: a DLL without a time stamp (repro_win_flags). Windows has no
+        // separate libm; clang's MSVC driver rejects a literal -lm.
+        libs = " -lws2_32" + repro_win_flags(cc, has_flag(n, start, "--debug") || has_flag(n, start, "-g"));
     } else {
-        libs = libs + " -lpthread";
+        libs = " -lm -lpthread";
     }
     libs = libs + zig_unwind(cc) + plink_libs(c_code) + plink_cpp(c_code, cc, os);
     // L5E: a macOS dylib is found through the program's rpath

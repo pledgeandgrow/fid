@@ -15,10 +15,10 @@
 #   run ms         best of RUNS (bench/peakmem.py around the program)
 #   bytes          the executable
 # Modes:
-#   whole   FID_C_PRUNE=0 (no pruning, no mid-end)
-#   pruned  the default
-#   iropt   FID_C_IROPT=1 (the mid-end, pruning on)
-#   size    --size (-Os, sections, linker GC)
+#   whole   FID_C_PRUNE=0 FID_C_IROPT=0 (no pruning, old C pipeline)
+#   pruned  FID_C_IROPT=0 (pruning with the old C pipeline)
+#   iropt   the default mid-end, also selected explicitly by FID_C_IROPT=1
+#   size    --size (-Os, sections, linker GC) with the default mid-end
 #   all     FID_C_IROPT=1 and --size
 # A program whose output differs from the whole build's is marked WRONG.
 #
@@ -62,8 +62,8 @@ now_ms() { $PY -c 'import time; print(int(time.time() * 1000))'; }
 build() {
     # mode src exe
     case $1 in
-        whole) FID_C_PRUNE=0 "$FID" ccompile "$2" -o "$3" ;;
-        pruned) "$FID" ccompile "$2" -o "$3" ;;
+        whole) FID_C_PRUNE=0 FID_C_IROPT=0 "$FID" ccompile "$2" -o "$3" ;;
+        pruned) FID_C_IROPT=0 "$FID" ccompile "$2" -o "$3" ;;
         iropt) FID_C_IROPT=1 "$FID" ccompile "$2" -o "$3" ;;
         size) "$FID" ccompile "$2" --size -o "$3" ;;
         all) FID_C_IROPT=1 "$FID" ccompile "$2" --size -o "$3" ;;
@@ -71,7 +71,8 @@ build() {
 }
 dumpc() {
     case $1 in
-        whole) FID_C_PRUNE=0 "$FID" dump-c "$2" ;;
+        whole) FID_C_PRUNE=0 FID_C_IROPT=0 "$FID" dump-c "$2" ;;
+        pruned) FID_C_IROPT=0 "$FID" dump-c "$2" ;;
         iropt|all) FID_C_IROPT=1 "$FID" dump-c "$2" ;;
         *) "$FID" dump-c "$2" ;;
     esac
@@ -133,8 +134,8 @@ if [ "$SAVE" = "1" ]; then
 fi
 if [ ! -f "$BASELINE" ]; then
     echo "no baseline ($BASELINE): SAVE=1 records one"
-    grep -c ' WRONG\| FAILED' "$results" > /dev/null && exit 1
-    exit 0
+    $PY scripts/end_om95_budget.py "$results" --report "$OUT/budget.md"
+    exit $?
 fi
 
 # compare with the baseline
@@ -176,3 +177,11 @@ for key, (vals, _) in sorted(cur.items()):
 print('om10-c-modes-bench: %d regressions' % fails)
 sys.exit(1 if fails else 0)
 PYEOF
+baseline_rc=$?
+# OM95: independently of drift against an old baseline, each optimized mode
+# must stay within 20% of this run's whole-C build unless its measured win or
+# a dated note justifies the cost.  The large-unit fallback is checked too.
+$PY scripts/end_om95_budget.py "$results" --report "$OUT/budget.md"
+budget_rc=$?
+[ "$baseline_rc" -eq 0 ] && [ "$budget_rc" -eq 0 ]
+exit $?

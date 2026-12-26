@@ -1,0 +1,54 @@
+// OM141: one typed owner-layout query for C and native enum/struct accesses.
+use core;
+use compiler::ast;
+use compiler::ir;
+
+fn offset_or(m: &IrModule, ty: IrType, field: i64, fallback: i64) -> i64 {
+    match IrModule_field_offset(m, ty, field) {
+        OptI64::Some(offset) => { return offset; }
+        OptI64::None => { return fallback; }
+    }
+    return fallback;
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    var m: IrModule = IrModule_new();
+    var e: StructLayout = StructLayout_new("OM141Enum");
+    e.fields.push(StringIrTypeOffset_new("tag", IrType::I64, 0));
+    e.fields.push(StringIrTypeOffset_new("small", IrType::U8, 8));
+    e.fields.push(StringIrTypeOffset_new("number", IrType::I32, 12));
+    e.fields.push(StringIrTypeOffset_new("nested", IrType::Struct("Inner"), 16));
+    e.size = 32;
+    e.align = 8;
+    IrModule_add_struct(&mut m, e);
+    var packed: StructLayout = StructLayout_new("OM141Packed");
+    packed.fields.push(StringIrTypeOffset_new("tag", IrType::U8, 0));
+    packed.fields.push(StringIrTypeOffset_new("payload", IrType::I32, 1));
+    packed.size = 5;
+    packed.align = 1;
+    packed.packed_layout = true;
+    IrModule_add_struct(&mut m, packed);
+
+    var direct: IrType = IrType::Struct("OM141Enum");
+    var pointer: IrType = IrType::Ptr(Box::new(IrType::Struct("OM141Enum")));
+    if offset_or(&m, direct, 2, -1) != 12 || offset_or(&m, pointer, 3, -1) != 16 {
+        println("FAIL typed enum field offsets");
+        failures = failures + 1;
+    }
+    if offset_or(&m, IrType::Struct("OM141Packed"), 1, -1) != 1 {
+        println("FAIL packed unaligned field offset");
+        failures = failures + 1;
+    }
+    if offset_or(&m, IrType::Struct("Missing"), 0, -7) != -7
+            || offset_or(&m, IrType::I64, 0, -7) != -7
+            || offset_or(&m, direct, 99, -7) != -7
+            || offset_or(&m, direct, -1, -7) != -7 {
+        println("FAIL unknown layout must retain fallback");
+        failures = failures + 1;
+    }
+    if failures == 0 {
+        println("om141 typed field unit: PASS");
+    }
+    return failures;
+}

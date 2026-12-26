@@ -440,21 +440,23 @@ fn sqb_cond(b: &mut SqB, c: &SqlCond) -> str {
                 }
                 return "1 = 0";
             }
-            var o: str = sql_quote_col(col);
+            var o: StringBuilder = StringBuilder::new();
+            o.append_str(sql_quote_col(col));
             if negated {
-                o = o + " NOT IN (";
+                o.append_str(" NOT IN (");
             } else {
-                o = o + " IN (";
+                o.append_str(" IN (");
             }
             var i: i64 = 0;
             while i < vals.len() {
                 if i > 0 {
-                    o = o + ", ";
+                    o.append_str(", ");
                 }
-                o = o + sqb_param(b, vals.get(i));
+                o.append_str(sqb_param(b, vals.get(i)));
                 i = i + 1;
             }
-            return o + ")";
+            o.append_str(")");
+            return o.to_str();
         }
         SqlCond::Between(col, lo, hi) => {
             val a: str = sqb_param(b, lo);
@@ -473,7 +475,7 @@ fn sqb_cond(b: &mut SqB, c: &SqlCond) -> str {
         }
         SqlCond::Raw(sql, vals) => {
             // each ? takes the next value, numbered for the dialect
-            var o: str = "";
+            var o: StringBuilder = StringBuilder::new();
             var k: i64 = 0;
             var i: i64 = 0;
             while i < str_len(sql) {
@@ -483,17 +485,17 @@ fn sqb_cond(b: &mut SqB, c: &SqlCond) -> str {
                         b.err = "raw fragment has more ? than values";
                         return "";
                     }
-                    o = o + sqb_param(b, vals.get(k));
+                    o.append_str(sqb_param(b, vals.get(k)));
                     k = k + 1;
                 } else {
-                    o = o + char_to_str(ch);
+                    o.append_char(ch);
                 }
                 i = i + 1;
             }
             if k != vals.len() {
                 b.err = "raw fragment has fewer ? than values";
             }
-            return "(" + o + ")";
+            return "(" + o.to_str() + ")";
         }
     }
 }
@@ -577,23 +579,24 @@ pub fn sql_build(q: &SqlQuery, dialect: i64) -> SqlOut {
     var b: SqB = SqB {
         dialect: dialect, params: Vec::new(), err: ""
     };
-    var sql: str = "";
+    var sql: StringBuilder = StringBuilder::new();
     if str_len(q.table) == 0 {
         return SqlOut {
             ok: false, error: "no table", sql: "", params: Vec::new()
         };
     }
     if q.kind == 0 {
-        sql = "SELECT ";
+        sql.append_str("SELECT ");
         if q.distinct {
-            sql = sql + "DISTINCT ";
+            sql.append_str("DISTINCT ");
         }
         if q.columns.len() == 0 {
-            sql = sql + "*";
+            sql.append_str("*");
         } else {
-            sql = sql + sq_cols(&q.columns);
+            sql.append_str(sq_cols(&q.columns));
         }
-        sql = sql + " FROM " + sq_table(q);
+        sql.append_str(" FROM ");
+        sql.append_str(sq_table(q));
         var j: i64 = 0;
         while j < q.joins.len() {
             val jn: SqlJoin = q.joins.get(j);
@@ -603,49 +606,61 @@ pub fn sql_build(q: &SqlQuery, dialect: i64) -> SqlOut {
                     ok: false, error: "unknown join kind " + jn.kind, sql: "", params: Vec::new()
                 };
             }
-            sql = sql + " " + kind + " JOIN " + sql_quote_col(jn.table);
+            sql.append_str(" ");
+            sql.append_str(kind);
+            sql.append_str(" JOIN ");
+            sql.append_str(sql_quote_col(jn.table));
             if str_len(jn.alias) > 0 {
-                sql = sql + " AS " + sql_quote_ident(jn.alias);
+                sql.append_str(" AS ");
+                sql.append_str(sql_quote_ident(jn.alias));
             }
             if kind != "CROSS" {
-                sql = sql + " ON " + sql_quote_col(jn.on_left) + " = " + sql_quote_col(jn.on_right);
+                sql.append_str(" ON ");
+                sql.append_str(sql_quote_col(jn.on_left));
+                sql.append_str(" = ");
+                sql.append_str(sql_quote_col(jn.on_right));
             }
             j = j + 1;
         }
         if q.wheres.len() > 0 {
-            sql = sql + " WHERE " + sqb_where_list(&mut b, &q.wheres);
+            sql.append_str(" WHERE ");
+            sql.append_str(sqb_where_list(&mut b, &q.wheres));
         }
         if q.group_by.len() > 0 {
-            sql = sql + " GROUP BY " + sq_cols(&q.group_by);
+            sql.append_str(" GROUP BY ");
+            sql.append_str(sq_cols(&q.group_by));
         }
         if q.havings.len() > 0 {
-            sql = sql + " HAVING " + sqb_where_list(&mut b, &q.havings);
+            sql.append_str(" HAVING ");
+            sql.append_str(sqb_where_list(&mut b, &q.havings));
         }
         if q.order_cols.len() > 0 {
-            sql = sql + " ORDER BY ";
+            sql.append_str(" ORDER BY ");
             var i: i64 = 0;
             while i < q.order_cols.len() {
                 if i > 0 {
-                    sql = sql + ", ";
+                    sql.append_str(", ");
                 }
-                sql = sql + sql_quote_col(q.order_cols.get(i));
+                sql.append_str(sql_quote_col(q.order_cols.get(i)));
                 if q.order_desc.get(i) {
-                    sql = sql + " DESC";
+                    sql.append_str(" DESC");
                 } else {
-                    sql = sql + " ASC";
+                    sql.append_str(" ASC");
                 }
                 i = i + 1;
             }
         }
         if q.limit >= 0 {
-            sql = sql + " LIMIT " + int_to_str(q.limit);
+            sql.append_str(" LIMIT ");
+            sql.append_int(q.limit);
         }
         if q.offset >= 0 {
             if q.limit < 0 && dialect == SQL_SQLITE {
                 // SQLite needs a LIMIT before OFFSET
-                sql = sql + " LIMIT -1";
+                sql.append_str(" LIMIT -1");
             }
-            sql = sql + " OFFSET " + int_to_str(q.offset);
+            sql.append_str(" OFFSET ");
+            sql.append_int(q.offset);
         }
     } else if q.kind == 1 {
         if q.insert_cols.len() == 0 || q.rows.len() == 0 {
@@ -653,7 +668,11 @@ pub fn sql_build(q: &SqlQuery, dialect: i64) -> SqlOut {
                 ok: false, error: "INSERT needs columns and at least one row", sql: "", params: Vec::new()
             };
         }
-        sql = "INSERT INTO " + sq_table(q) + " (" + sq_cols(&q.insert_cols) + ") VALUES ";
+        sql.append_str("INSERT INTO ");
+        sql.append_str(sq_table(q));
+        sql.append_str(" (");
+        sql.append_str(sq_cols(&q.insert_cols));
+        sql.append_str(") VALUES ");
         var r: i64 = 0;
         while r < q.rows.len() {
             val row: Vec<SqlVal> = q.rows.get(r);
@@ -663,24 +682,24 @@ pub fn sql_build(q: &SqlQuery, dialect: i64) -> SqlOut {
                 };
             }
             if r > 0 {
-                sql = sql + ", ";
+                sql.append_str(", ");
             }
-            sql = sql + "(";
+            sql.append_str("(");
             var c: i64 = 0;
             while c < row.len() {
                 if c > 0 {
-                    sql = sql + ", ";
+                    sql.append_str(", ");
                 }
-                sql = sql + sqb_param(&mut b, row.get(c));
+                sql.append_str(sqb_param(&mut b, row.get(c)));
                 c = c + 1;
             }
-            sql = sql + ")";
+            sql.append_str(")");
             r = r + 1;
         }
         if q.on_conflict_nothing {
-            sql = sql + " ON CONFLICT DO NOTHING";
+            sql.append_str(" ON CONFLICT DO NOTHING");
         }
-        sql = sql + sq_returning_sql(q);
+        sql.append_str(sq_returning_sql(q));
     } else if q.kind == 2 {
         if q.set_cols.len() == 0 {
             return SqlOut {
@@ -692,30 +711,37 @@ pub fn sql_build(q: &SqlQuery, dialect: i64) -> SqlOut {
                 ok: false, error: "UPDATE without WHERE (use sq_allow_all_rows)", sql: "", params: Vec::new()
             };
         }
-        sql = "UPDATE " + sq_table(q) + " SET ";
+        sql.append_str("UPDATE ");
+        sql.append_str(sq_table(q));
+        sql.append_str(" SET ");
         var i: i64 = 0;
         while i < q.set_cols.len() {
             if i > 0 {
-                sql = sql + ", ";
+                sql.append_str(", ");
             }
-            sql = sql + sql_quote_ident(q.set_cols.get(i)) + " = " + sqb_param(&mut b, q.set_vals.get(i));
+            sql.append_str(sql_quote_ident(q.set_cols.get(i)));
+            sql.append_str(" = ");
+            sql.append_str(sqb_param(&mut b, q.set_vals.get(i)));
             i = i + 1;
         }
         if q.wheres.len() > 0 {
-            sql = sql + " WHERE " + sqb_where_list(&mut b, &q.wheres);
+            sql.append_str(" WHERE ");
+            sql.append_str(sqb_where_list(&mut b, &q.wheres));
         }
-        sql = sql + sq_returning_sql(q);
+        sql.append_str(sq_returning_sql(q));
     } else {
         if q.wheres.len() == 0 && !q.allow_all_rows {
             return SqlOut {
                 ok: false, error: "DELETE without WHERE (use sq_allow_all_rows)", sql: "", params: Vec::new()
             };
         }
-        sql = "DELETE FROM " + sq_table(q);
+        sql.append_str("DELETE FROM ");
+        sql.append_str(sq_table(q));
         if q.wheres.len() > 0 {
-            sql = sql + " WHERE " + sqb_where_list(&mut b, &q.wheres);
+            sql.append_str(" WHERE ");
+            sql.append_str(sqb_where_list(&mut b, &q.wheres));
         }
-        sql = sql + sq_returning_sql(q);
+        sql.append_str(sq_returning_sql(q));
     }
     if str_len(b.err) > 0 {
         return SqlOut {
@@ -723,7 +749,7 @@ pub fn sql_build(q: &SqlQuery, dialect: i64) -> SqlOut {
         };
     }
     return SqlOut {
-        ok: true, error: "", sql: sql, params: b.params
+        ok: true, error: "", sql: sql.to_str(), params: b.params
     };
 }
 

@@ -23,8 +23,9 @@ export LC_ALL=C   # sort and comm must agree on the order
 DOC=docs/verification/kill-switches.md
 
 names() {  # grep pattern of the reader function -> sorted unique names
-  grep -oh "$1(\"[a-z0-9_]*\")" compiler/*.fd 2>/dev/null \
-    | sed -E 's/.*\("([a-z0-9_]*)"\)/\1/' | sort -u
+  # (`name_for("x", backend)` reads the same switch for one backend)
+  grep -oEh "\\b$1(_for)?\(\"[a-z0-9_]*\"[,)]" compiler/*.fd 2>/dev/null \
+    | sed -E 's/.*\("([a-z0-9_]*)".*/\1/' | sort -u
 }
 
 group() {
@@ -45,12 +46,18 @@ if [ "${1:-}" = "--list" ]; then
   exit 0
 fi
 
+# The check asks for each group once per documented row: read them once.
+for g in iropt ime nat rules; do
+  printf -v "names_$g" '%s' "$(group "$g")"
+done
+
 # Check: each name appears in the doc's table of its variable, written as
 # `VAR=name` (one table row per switch).
 bad=0
 check() {  # var group
   local n
-  for n in $(group "$2"); do
+  local list="names_$2"
+  for n in ${!list}; do
     if ! grep -qF "\`$1=$n\`" "$DOC"; then
       echo "switch-check: $1=$n is read by the compiler but not documented in $DOC"
       bad=$((bad + 1))
@@ -77,7 +84,10 @@ for row in $(grep -oE '`FID_(IROPT_OFF|IROPT_ON|NAT_OFF|RULES_ON)=[a-z0-9_]+`' "
     FID_RULES_ON) g=rules ;;
   esac
   found=0
-  for gg in $g; do group "$gg" | grep -qx "$n" && found=1; done
+  for gg in $g; do
+    list="names_$gg"
+    case $'\n'"${!list}"$'\n' in *$'\n'"$n"$'\n'*) found=1 ;; esac
+  done
   if [ $found = 0 ]; then
     echo "switch-check: $DOC documents $row, which the compiler does not read"
     bad=$((bad + 1))

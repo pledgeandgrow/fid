@@ -1,0 +1,64 @@
+// 2g.49: when the interpreter's heap is used up, a larger free block is
+// split. Every live block keeps its own bytes: none overlaps another, and a
+// block that is handed out again is zeroed.
+use compiler::interp;
+
+fn main() -> i64 {
+    var m: Memory = Memory_new();
+    m.heap_max = 400000;
+    var live: Vec<i64> = Vec::new();
+    var size: Vec<i64> = Vec::new();
+    var tag: Vec<i64> = Vec::new();
+    var x: i64 = 4242;
+    var step: i64 = 0;
+    var full: i64 = 0;
+    while step < 20000 {
+        x = (x * 1103515245 + 12345) & 0x7fffffff;
+        if live.len() > 0 && (x >> 8) % 100 < 48 {
+            val k: i64 = (x >> 12) % live.len();
+            val a: i64 = live.get(k);
+            val n: i64 = size.get(k);
+            if Memory_load_byte(&m, a) != tag.get(k) || Memory_load_byte(&m, a + n / 2) != tag.get(k) || Memory_load_byte(&m, a + n - 1) != tag.get(k) {
+                println("overwritten at step " + int_to_str(step));
+                return 1;
+            }
+            val r: str = Memory_free(&mut m, a);
+            if str_len(r) > 0 {
+                println("free: " + r + " at step " + int_to_str(step));
+                return 1;
+            }
+            val e: i64 = live.len() - 1;
+            live.set(k, live.get(e));
+            size.set(k, size.get(e));
+            tag.set(k, tag.get(e));
+            live.pop();
+            size.pop();
+            tag.pop();
+        } else {
+            var n: i64 = 8 + (x >> 10) % 300;
+            if (x >> 5) % 9 == 0 {
+                n = 5000 + (x >> 9) % 30000;
+            }
+            val a: i64 = Memory_alloc(&mut m, n);
+            if a == 0 {
+                full = full + 1;
+                m.oom_hit = 0;
+            } else {
+                if a + n > 400000 || Memory_load_byte(&m, a) != 0 || Memory_load_byte(&m, a + n - 1) != 0 {
+                    println("bad block at step " + int_to_str(step));
+                    return 1;
+                }
+                val t: i64 = 1 + step % 250;
+                Memory_store_byte(&mut m, a, t);
+                Memory_store_byte(&mut m, a + n / 2, t);
+                Memory_store_byte(&mut m, a + n - 1, t);
+                live.push(a);
+                size.push(n);
+                tag.push(t);
+            }
+        }
+        step = step + 1;
+    }
+    println("ok, refused " + int_to_str(full) + ", live " + int_to_str(live.len()));
+    return 0;
+}

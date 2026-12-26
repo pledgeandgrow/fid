@@ -1,0 +1,201 @@
+// compiler/reach_graph.fd: the reachability walk shared by reach.fd (the AST),
+// ir.fd (the native backends) and the C path. On its own, below ir.fd, because
+// reach.fd reads the precompiled library (prelib.fd), which reads the IR.
+
+use core;
+use vec;
+use string;
+
+// --- OM110: one graph walk, stage-specific roots and edges -----------------
+//
+// A stage describes its graph with ReachRoot and ReachEdge rows, then enables
+// the kinds its contract needs in a configuration mask. The walk below is the
+// only membership/worklist implementation: callers choose semantics through
+// root and edge kinds, not through another traversal. Missing targets are
+// retained as leaves, matching the native backends' treatment of externs.
+// ReachGraph_build indexes outgoing rows once, so the walk does not rescan the
+// edge list for every live name.
+
+pub const REACH_ROOT_EXPLICIT: i64 = 1;
+pub const REACH_ROOT_ENTRY: i64 = 2;
+pub const REACH_ROOT_EXPORT: i64 = 4;
+pub const REACH_ROOT_RUNTIME: i64 = 8;
+pub const REACH_ROOT_CALLBACK: i64 = 16;
+pub const REACH_ROOT_EXTERN: i64 = 32;
+pub const REACH_ROOT_DATA: i64 = 64;
+pub const REACH_ROOT_GLOBAL_INIT: i64 = 128;
+pub const REACH_ROOT_ALL: i64 = 256;
+// Generated-C roots enabled only after a reachable map use or map print.
+pub const REACH_ROOT_C_MAP: i64 = 8388608;
+pub const REACH_ROOT_C_PRINT: i64 = 16777216;
+
+pub const REACH_EDGE_CALL: i64 = 512;
+pub const REACH_EDGE_FUNCTION_REF: i64 = 1024;
+pub const REACH_EDGE_STRING: i64 = 2048;
+pub const REACH_EDGE_DYN: i64 = 4096;
+pub const REACH_EDGE_GENERATED: i64 = 8192;
+pub const REACH_EDGE_STUB: i64 = 16384;
+pub const REACH_EDGE_FORMATTER: i64 = 32768;
+pub const REACH_EDGE_AUTOGRAD: i64 = 65536;
+pub const REACH_EDGE_GLOBAL_INIT: i64 = 131072;
+// An unresolved spelling kept in addition to its resolved native callee.
+pub const REACH_EDGE_ALIAS: i64 = 262144;
+// Conservative pre-mid-end edges which later native reachability need not use.
+pub const REACH_EDGE_MACHINE: i64 = 524288;
+// AST name/method/dynamic-dispatch edges and C AST-initializer edges.
+pub const REACH_EDGE_NAME: i64 = 1048576;
+// Generated-C string roots wait for live lookup-by-name machinery (OM16).
+pub const REACH_EDGE_C_STRING: i64 = 2097152;
+// vec_pop_empty's constructor edge waits for a live typed map use (OM15).
+pub const REACH_EDGE_C_MAP: i64 = 4194304;
+
+pub const REACH_ROOTS_NATIVE: i64 = REACH_ROOT_EXPLICIT | REACH_ROOT_ENTRY
+    | REACH_ROOT_EXPORT | REACH_ROOT_RUNTIME | REACH_ROOT_CALLBACK
+    | REACH_ROOT_EXTERN | REACH_ROOT_DATA | REACH_ROOT_ALL;
+pub const REACH_EDGES_NATIVE: i64 = REACH_EDGE_CALL | REACH_EDGE_FUNCTION_REF
+    | REACH_EDGE_STRING | REACH_EDGE_DYN | REACH_EDGE_GENERATED
+    | REACH_EDGE_STUB | REACH_EDGE_FORMATTER | REACH_EDGE_AUTOGRAD;
+pub const REACH_CONFIG_NATIVE: i64 = REACH_ROOTS_NATIVE | REACH_EDGES_NATIVE;
+pub const REACH_CONFIG_AST: i64 = REACH_ROOT_ENTRY | REACH_ROOT_RUNTIME
+    | REACH_ROOT_GLOBAL_INIT | REACH_EDGE_NAME;
+pub const REACH_CONFIG_PE88: i64 = REACH_ROOTS_NATIVE | REACH_ROOT_GLOBAL_INIT
+    | REACH_EDGE_CALL | REACH_EDGE_FUNCTION_REF | REACH_EDGE_STRING
+    | REACH_EDGE_DYN | REACH_EDGE_STUB | REACH_EDGE_FORMATTER
+    | REACH_EDGE_AUTOGRAD | REACH_EDGE_ALIAS | REACH_EDGE_MACHINE;
+pub const REACH_CONFIG_C: i64 = REACH_ROOT_ENTRY | REACH_ROOT_EXPORT
+    | REACH_ROOT_RUNTIME | REACH_ROOT_CALLBACK | REACH_ROOT_GLOBAL_INIT
+    | REACH_ROOT_ALL | REACH_EDGE_CALL | REACH_EDGE_FUNCTION_REF
+    | REACH_EDGE_DYN | REACH_EDGE_GENERATED | REACH_EDGE_GLOBAL_INIT;
+pub const REACH_CONFIG_C_LATE: i64 = REACH_ROOT_C_MAP | REACH_ROOT_C_PRINT
+    | REACH_EDGE_C_STRING | REACH_EDGE_C_MAP;
+
+pub struct ReachRoot {
+    pub name: str,
+    pub kind: i64,
+}
+
+pub fn ReachRoot_new(name: str, kind: i64) -> ReachRoot {
+    return ReachRoot { name: name, kind: kind };
+}
+
+pub struct ReachEdge {
+    pub from: str,
+    pub to: str,
+    pub kind: i64,
+}
+
+pub fn ReachEdge_new(from: str, to: str, kind: i64) -> ReachEdge {
+    return ReachEdge { from: from, to: to, kind: kind };
+}
+
+pub struct ReachGraph {
+    pub roots: Vec<ReachRoot>,
+    pub edges: Vec<ReachEdge>,
+}
+
+pub fn ReachGraph_new() -> ReachGraph {
+    return ReachGraph { roots: Vec::new(), edges: Vec::new() };
+}
+
+/// Add a source to the adjacency index and return its dense row.
+fn ReachGraph_source(at: i64, sources: &mut Vec<str>,
+        outgoing: &mut Vec<Vec<i64>>, name: str) -> i64 {
+    val old: i64 = HashMap_get(at, name);
+    if old > 0 {
+        return old - 1;
+    }
+    val row: i64 = sources.len();
+    sources.push(name);
+    outgoing.push(Vec::new());
+    HashMap_insert(at, name, row + 1);
+    return row;
+}
+
+/// The enabled outgoing rows of each source, indexed once by name.
+pub struct ReachGraphIndex {
+    pub sources: Vec<str>,
+    pub outgoing: Vec<Vec<i64>>,
+    pub at: i64,
+}
+
+pub fn ReachGraph_build(graph: &ReachGraph, config: i64) -> ReachGraphIndex {
+    var sources: Vec<str> = Vec::new();
+    var outgoing: Vec<Vec<i64>> = Vec::new();
+    var at: i64 = HashMap_new();
+    var i: i64 = 0;
+    while i < graph.edges.len() {
+        var edge: ReachEdge = graph.edges.get(i);
+        if (config & edge.kind) != 0 && str_len(edge.from) > 0 {
+            val row: i64 = ReachGraph_source(at, &mut sources, &mut outgoing,
+                edge.from);
+            var rows: Vec<i64> = outgoing.get(row);
+            rows.push(i);
+            outgoing.set(row, rows);
+        }
+        i = i + 1;
+    }
+    return ReachGraphIndex { sources: sources, outgoing: outgoing, at: at };
+}
+
+pub fn ReachGraph_drop(index: &mut ReachGraphIndex) {
+    HashMap_drop(index.at);
+    index.at = 0;
+}
+
+fn reach_queue(seen: i64, work: &mut Vec<str>, name: str) {
+    if str_len(name) > 0 && !HashMap_contains(seen, name) {
+        HashMap_insert(seen, name, 1);
+        work.push(name);
+    }
+}
+
+/// Compute the enabled closure in deterministic breadth-first discovery order.
+/// The caller may sort it when a backend requires lexical order. Unknown roots
+/// and edge targets are live leaves; only a source with an outgoing row is
+/// expanded.
+pub fn reach_compute(graph: &ReachGraph, config: i64) -> Vec<str> {
+    var index: ReachGraphIndex = ReachGraph_build(graph, config);
+    var seen: i64 = HashMap_new();
+    var work: Vec<str> = Vec::new();
+    var ri: i64 = 0;
+    while ri < graph.roots.len() {
+        var root: ReachRoot = graph.roots.get(ri);
+        if (config & root.kind) != 0 {
+            reach_queue(seen, &mut work, root.name);
+        }
+        ri = ri + 1;
+    }
+    var out: Vec<str> = Vec::new();
+    var head: i64 = 0;
+    while head < work.len() {
+        val name: str = work.get(head);
+        head = head + 1;
+        out.push(name);
+        val row: i64 = HashMap_get(index.at, name) - 1;
+        if row < 0 {
+            continue;
+        }
+        var rows: Vec<i64> = index.outgoing.get(row);
+        var ei: i64 = 0;
+        while ei < rows.len() {
+            val edge: ReachEdge = graph.edges.get(rows.get(ei));
+            reach_queue(seen, &mut work, edge.to);
+            ei = ei + 1;
+        }
+    }
+    ReachGraph_drop(&mut index);
+    HashMap_drop(seen);
+    return out;
+}
+
+/// HashMap form of a computed closure, for pruning consumers. The caller owns
+/// the returned map.
+pub fn reach_name_set(names: Vec<str>) -> i64 {
+    var set: i64 = HashMap_new();
+    var i: i64 = 0;
+    while i < names.len() {
+        HashMap_insert(set, names.get(i), 1);
+        i = i + 1;
+    }
+    return set;
+}

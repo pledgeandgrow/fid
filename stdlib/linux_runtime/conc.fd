@@ -46,6 +46,9 @@ var pe_guard_madv: i64 = 1;  // 0 once the kernel refused MADV_GUARD_INSTALL
 // and raises STACK_OVERFLOW near its bottom (pe_ir's tasks, pe_runtime
 // conc.fd pe_ctx_stack, do the same).
 var pe_task_stack_commit: i64 = 0;
+// WASI has no page protection: its guard would consume committed linear
+// memory without trapping. It sets this to zero before the scheduler starts.
+var pe_task_stack_guard: i64 = PE_GUARD;
 // The mmap flag (MAP_NORESERVE's bit) that asks win.fd for such a mapping
 const PE_MMAP_TASK_STACK: i64 = 16384;
 
@@ -58,13 +61,16 @@ fn pe_task_stack_new() -> i64 {
     if pe_task_stack_commit > 0 {
         // BG249, Windows: reserved, its top committed (win.fd mmap with
         // PE_MMAP_TASK_STACK), grown by the system as it is used
-        var ls: i64 = nat_syscall(PE_SYS_MMAP, 0, pe_task_stack_size + PE_GUARD, 3, 34 | PE_MMAP_TASK_STACK, 0 - 1, 0);
+        var ls: i64 = nat_syscall(PE_SYS_MMAP, 0, pe_task_stack_size + pe_task_stack_guard, 3, 34 | PE_MMAP_TASK_STACK, 0 - 1, 0);
         if ls == 0 || (ls < 0 && ls > 0 - 4096) {
-            pe_oom(pe_task_stack_size + PE_GUARD);
+            pe_oom(pe_task_stack_size + pe_task_stack_guard);
         }
         return ls;
     }
-    var stack: i64 = pe_mmap(pe_task_stack_size + PE_GUARD);
+    var stack: i64 = pe_mmap(pe_task_stack_size + pe_task_stack_guard);
+    if pe_task_stack_guard == 0 {
+        return stack;
+    }
     if pe_guard_madv != 0 {
         if pe_sys(PE_SYS_MADVISE, stack, PE_GUARD, PE_MADV_GUARD_INSTALL) == 0 {
             return stack;
@@ -1046,18 +1052,18 @@ fn pe_co_new_block(name: str, nargs: i64, argv: i64) -> i64 {
     pe_st(block + 120, stack);
     // The first switch restores the record at s (nat_ctx_swap): registers
     // 0, fp 0, lr the trampoline, which calls [s + 112](env 0, [s + 120])
-    var s: i64 = stack + PE_GUARD + pe_task_stack_size - 128;
+    var s: i64 = stack + pe_task_stack_guard + pe_task_stack_size - 128;
     // Windows (nat_ctx_swap there): the TEB's StackBase, StackLimit and
     // DeallocationStack for this stack, so an overflow into its guard page
     // is a stack overflow the handler can run on. Elsewhere these words are
     // callee-saved registers a fresh task does not read.
-    pe_st(s + 40, stack + PE_GUARD + pe_task_stack_size);
+    pe_st(s + 40, stack + pe_task_stack_guard + pe_task_stack_size);
     // StackLimit: the lowest committed byte (BG249: on Windows only the top
     // is committed; the system moves it down as the stack grows)
     if pe_task_stack_commit > 0 {
-        pe_st(s + 48, stack + PE_GUARD + pe_task_stack_size - pe_task_stack_commit);
+        pe_st(s + 48, stack + pe_task_stack_guard + pe_task_stack_size - pe_task_stack_commit);
     } else {
-        pe_st(s + 48, stack + PE_GUARD);
+        pe_st(s + 48, stack + pe_task_stack_guard);
     }
     pe_st(s + 56, stack);
     pe_st(s + 96, 0);
@@ -1099,7 +1105,7 @@ fn pe_co_leave() {
 }
 
 fn pe_co_finish(t: i64) {
-    pe_sys(PE_SYS_MUNMAP, pe_ld(t + 120), pe_task_stack_size + PE_GUARD, 0);
+    pe_sys(PE_SYS_MUNMAP, pe_ld(t + 120), pe_task_stack_size + pe_task_stack_guard, 0);
     // BG196: one task less for the scope it was started in (before the
     // wake below, which its end waits for)
     var scope: i64 = pe_ld(t + 240);

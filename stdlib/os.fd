@@ -15,10 +15,8 @@ use typed_strings;
 // ─── FFI declarations ───────────────────────────────────────────────────
 
 // SAFETY: the prototypes come from <stdlib.h>, checked by the C compiler;
-// names and commands are NUL-terminated Fides strings, and a NULL from getenv
-// is read as "" (str_len of a null string is 0).
+// commands are NUL-terminated Fides strings.
 extern "C" include "<stdlib.h>" {
-    fn getenv as pledge_getenv(name: str) -> str;
     fn exit as pledge_exit(code: i64) -> void;
     fn system as pledge_system(cmd: str) -> i64;
 }
@@ -31,22 +29,30 @@ extern "C" include "<stdio.h>" {
 }
 
 // ─── Environment variables ──────────────────────────────────────────────
+// OM186 cache contract: every lookup calls core's env_var, which checks the
+// environment capability and returns an owned snapshot. This module keeps no
+// global or persistent environment value, so a later lookup cannot reuse a
+// stale answer and mutation cannot invalidate an earlier returned string.
+// Safe os APIs never mutate the environment. External setenv/putenv FFI is
+// unsafe: callers must serialize it against environment reads on platforms
+// where C does not make concurrent mutation safe. argv and target OS names
+// are process/compile-time inputs, not environment-cache entries.
+
+fn os_env_copy(name: str) -> str {
+    match env_var(name) {
+        Option::Some(value) => {
+            return value;
+        }
+        Option::None => {
+            return "";
+        }
+    }
+    return "";
+}
 
 /// Get an environment variable value. Returns "" if not set.
 pub fn os_getenv(name: str) -> str {
-    var value: str = "";
-    // SAFETY: getenv only reads the NUL-terminated string name and returns a
-    // pointer into the environment, or NULL (str_len reads it as 0); os
-    // never changes the environment, so value stays valid unless the
-    // program calls setenv/putenv itself (in an unsafe block of its own).
-    unsafe {
-        value = pledge_getenv(name);
-    }
-    // getenv returns NULL for an unset variable; hand back a real empty string
-    if str_len(value) == 0 {
-        return "";
-    }
-    return value;
+    return os_env_copy(name);
 }
 
 /// Get an environment variable, or a default value if not set.
@@ -58,27 +64,28 @@ pub fn os_getenv(name: str) -> str {
 ///   assert(os_argc() >= 1);
 ///   assert(str_len(os_name()) > 0);
 pub fn os_getenv_or(name: str, default: str) -> str {
-    var value: str = "";
-    // SAFETY: getenv only reads the NUL-terminated string name and returns a
-    // pointer into the environment, or NULL (str_len reads it as 0); os
-    // never changes the environment, so value stays valid unless the
-    // program calls setenv/putenv itself (in an unsafe block of its own).
-    unsafe {
-        value = pledge_getenv(name);
+    match env_var(name) {
+        Option::Some(value) => {
+            return value;
+        }
+        Option::None => {
+            return default;
+        }
     }
-    if (value as i64) == 0 {
-        return default;
-    }
-    return value;
+    return default;
 }
 
 /// Check if an environment variable is set.
 pub fn os_hasenv(name: str) -> bool {
-    // SAFETY: getenv only reads the NUL-terminated Fides string name; its
-    // returned environment pointer (or NULL) is only tested, right away.
-    unsafe {
-        return (pledge_getenv(name) as i64) != 0;
+    match env_var(name) {
+        Option::Some(value) => {
+            return true;
+        }
+        Option::None => {
+            return false;
+        }
     }
+    return false;
 }
 
 // ─── Command-line arguments ─────────────────────────────────────────────
@@ -190,33 +197,12 @@ pub fn os_name() -> str {
 /// Get the user's home directory.
 @cfg(windows)
 pub fn os_home_dir() -> str {
-    var home: str = "";
-    // SAFETY: getenv only reads the literal "USERPROFILE" and returns a
-    // pointer into the environment, or NULL (str_len reads it as 0); os
-    // never changes the environment, so home stays valid unless the
-    // program calls setenv/putenv itself (in an unsafe block of its own).
-    unsafe {
-        home = pledge_getenv("USERPROFILE");
-    }
+    var home: str = os_env_copy("USERPROFILE");
     if str_len(home) > 0 {
         return home;
     }
-    var drive: str = "";
-    // SAFETY: getenv only reads the literal "HOMEDRIVE" and returns a
-    // pointer into the environment, or NULL (str_len reads it as 0); os
-    // never changes the environment, so drive stays valid unless the
-    // program calls setenv/putenv itself (in an unsafe block of its own).
-    unsafe {
-        drive = pledge_getenv("HOMEDRIVE");
-    }
-    var path: str = "";
-    // SAFETY: getenv only reads the literal "HOMEPATH" and returns a
-    // pointer into the environment, or NULL (str_len reads it as 0); os
-    // never changes the environment, so path stays valid unless the
-    // program calls setenv/putenv itself (in an unsafe block of its own).
-    unsafe {
-        path = pledge_getenv("HOMEPATH");
-    }
+    var drive: str = os_env_copy("HOMEDRIVE");
+    var path: str = os_env_copy("HOMEPATH");
     if str_len(drive) > 0 && str_len(path) > 0 {
         return drive + path;
     }
@@ -225,14 +211,7 @@ pub fn os_home_dir() -> str {
 
 @cfg(unix)
 pub fn os_home_dir() -> str {
-    var home: str = "";
-    // SAFETY: getenv only reads the literal "HOME" and returns a
-    // pointer into the environment, or NULL (str_len reads it as 0); os
-    // never changes the environment, so home stays valid unless the
-    // program calls setenv/putenv itself (in an unsafe block of its own).
-    unsafe {
-        home = pledge_getenv("HOME");
-    }
+    var home: str = os_env_copy("HOME");
     if str_len(home) > 0 {
         return home;
     }
@@ -242,14 +221,7 @@ pub fn os_home_dir() -> str {
 /// Get the current working directory (from PWD env var).
 /// No getcwd builtin exists yet; PWD is set by shells on POSIX hosts.
 pub fn os_cwd() -> str {
-    var pwd: str = "";
-    // SAFETY: getenv only reads the literal "PWD" and returns a
-    // pointer into the environment, or NULL (str_len reads it as 0); os
-    // never changes the environment, so pwd stays valid unless the
-    // program calls setenv/putenv itself (in an unsafe block of its own).
-    unsafe {
-        pwd = pledge_getenv("PWD");
-    }
+    var pwd: str = os_env_copy("PWD");
     if str_len(pwd) > 0 {
         return pwd;
     }
@@ -259,14 +231,7 @@ pub fn os_cwd() -> str {
 /// Get the user name.
 @cfg(windows)
 pub fn os_user() -> str {
-    var user: str = "";
-    // SAFETY: getenv only reads the literal "USERNAME" and returns a
-    // pointer into the environment, or NULL (str_len reads it as 0); os
-    // never changes the environment, so user stays valid unless the
-    // program calls setenv/putenv itself (in an unsafe block of its own).
-    unsafe {
-        user = pledge_getenv("USERNAME");
-    }
+    var user: str = os_env_copy("USERNAME");
     if str_len(user) > 0 {
         return user;
     }
@@ -275,25 +240,11 @@ pub fn os_user() -> str {
 
 @cfg(unix)
 pub fn os_user() -> str {
-    var user: str = "";
-    // SAFETY: getenv only reads the literal "USER" and returns a
-    // pointer into the environment, or NULL (str_len reads it as 0); os
-    // never changes the environment, so user stays valid unless the
-    // program calls setenv/putenv itself (in an unsafe block of its own).
-    unsafe {
-        user = pledge_getenv("USER");
-    }
+    var user: str = os_env_copy("USER");
     if str_len(user) > 0 {
         return user;
     }
-    var logname: str = "";
-    // SAFETY: getenv only reads the literal "LOGNAME" and returns a
-    // pointer into the environment, or NULL (str_len reads it as 0); os
-    // never changes the environment, so logname stays valid unless the
-    // program calls setenv/putenv itself (in an unsafe block of its own).
-    unsafe {
-        logname = pledge_getenv("LOGNAME");
-    }
+    var logname: str = os_env_copy("LOGNAME");
     if str_len(logname) > 0 {
         return logname;
     }
@@ -302,24 +253,11 @@ pub fn os_user() -> str {
 
 /// Get the hostname (env-var best-effort; no gethostname builtin yet).
 pub fn os_hostname() -> str {
-    var host: str = "";
-    // SAFETY: getenv only reads the literal "HOSTNAME" and returns a
-    // pointer into the environment, or NULL (str_len reads it as 0); os
-    // never changes the environment, so host stays valid unless the
-    // program calls setenv/putenv itself (in an unsafe block of its own).
-    unsafe {
-        host = pledge_getenv("HOSTNAME");
-    }
+    var host: str = os_env_copy("HOSTNAME");
     if str_len(host) > 0 {
         return host;
     }
-    // SAFETY: getenv only reads the literal "COMPUTERNAME" and returns a
-    // pointer into the environment, or NULL (str_len reads it as 0); os
-    // never changes the environment, so host stays valid unless the
-    // program calls setenv/putenv itself (in an unsafe block of its own).
-    unsafe {
-        host = pledge_getenv("COMPUTERNAME");
-    }
+    host = os_env_copy("COMPUTERNAME");
     if str_len(host) > 0 {
         return host;
     }
@@ -329,14 +267,7 @@ pub fn os_hostname() -> str {
 /// Get the user's shell.
 @cfg(windows)
 pub fn os_shell() -> str {
-    var shell: str = "";
-    // SAFETY: getenv only reads the literal "COMSPEC" and returns a
-    // pointer into the environment, or NULL (str_len reads it as 0); os
-    // never changes the environment, so shell stays valid unless the
-    // program calls setenv/putenv itself (in an unsafe block of its own).
-    unsafe {
-        shell = pledge_getenv("COMSPEC");
-    }
+    var shell: str = os_env_copy("COMSPEC");
     if str_len(shell) > 0 {
         return shell;
     }
@@ -345,14 +276,7 @@ pub fn os_shell() -> str {
 
 @cfg(unix)
 pub fn os_shell() -> str {
-    var shell: str = "";
-    // SAFETY: getenv only reads the literal "SHELL" and returns a
-    // pointer into the environment, or NULL (str_len reads it as 0); os
-    // never changes the environment, so shell stays valid unless the
-    // program calls setenv/putenv itself (in an unsafe block of its own).
-    unsafe {
-        shell = pledge_getenv("SHELL");
-    }
+    var shell: str = os_env_copy("SHELL");
     if str_len(shell) > 0 {
         return shell;
     }
@@ -361,14 +285,7 @@ pub fn os_shell() -> str {
 
 /// Get the terminal (from TERM env var).
 pub fn os_term() -> str {
-    var term: str = "";
-    // SAFETY: getenv only reads the literal "TERM" and returns a
-    // pointer into the environment, or NULL (str_len reads it as 0); os
-    // never changes the environment, so term stays valid unless the
-    // program calls setenv/putenv itself (in an unsafe block of its own).
-    unsafe {
-        term = pledge_getenv("TERM");
-    }
+    var term: str = os_env_copy("TERM");
     if str_len(term) > 0 {
         return term;
     }
@@ -377,14 +294,7 @@ pub fn os_term() -> str {
 
 /// Get the PATH environment variable as a Vec of paths.
 pub fn os_path() -> Vec<str> {
-    var path: str = "";
-    // SAFETY: getenv only reads the literal "PATH" and returns a
-    // pointer into the environment, or NULL (str_len reads it as 0); os
-    // never changes the environment, so path stays valid unless the
-    // program calls setenv/putenv itself (in an unsafe block of its own).
-    unsafe {
-        path = pledge_getenv("PATH");
-    }
+    var path: str = os_env_copy("PATH");
     if str_len(path) == 0 {
         return Vec::new();
     }
@@ -396,35 +306,15 @@ pub fn os_path() -> Vec<str> {
 /// Get the system temporary directory.
 @cfg(windows)
 pub fn os_tmp_dir() -> str {
-    var tmp: str = "";
-    // SAFETY: getenv only reads the literal "TEMP" and returns a
-    // pointer into the environment, or NULL (str_len reads it as 0); os
-    // never changes the environment, so tmp stays valid unless the
-    // program calls setenv/putenv itself (in an unsafe block of its own).
-    unsafe {
-        tmp = pledge_getenv("TEMP");
-    }
+    var tmp: str = os_env_copy("TEMP");
     if str_len(tmp) > 0 {
         return tmp;
     }
-    // SAFETY: getenv only reads the literal "TMP" and returns a
-    // pointer into the environment, or NULL (str_len reads it as 0); os
-    // never changes the environment, so tmp stays valid unless the
-    // program calls setenv/putenv itself (in an unsafe block of its own).
-    unsafe {
-        tmp = pledge_getenv("TMP");
-    }
+    tmp = os_env_copy("TMP");
     if str_len(tmp) > 0 {
         return tmp;
     }
-    var profile: str = "";
-    // SAFETY: getenv only reads the literal "USERPROFILE" and returns a
-    // pointer into the environment, or NULL (str_len reads it as 0); os
-    // never changes the environment, so profile stays valid unless the
-    // program calls setenv/putenv itself (in an unsafe block of its own).
-    unsafe {
-        profile = pledge_getenv("USERPROFILE");
-    }
+    var profile: str = os_env_copy("USERPROFILE");
     if str_len(profile) > 0 {
         return profile + "\\AppData\\Local\\Temp";
     }
@@ -433,14 +323,7 @@ pub fn os_tmp_dir() -> str {
 
 @cfg(unix)
 pub fn os_tmp_dir() -> str {
-    var tmpdir: str = "";
-    // SAFETY: getenv only reads the literal "TMPDIR" and returns a
-    // pointer into the environment, or NULL (str_len reads it as 0); os
-    // never changes the environment, so tmpdir stays valid unless the
-    // program calls setenv/putenv itself (in an unsafe block of its own).
-    unsafe {
-        tmpdir = pledge_getenv("TMPDIR");
-    }
+    var tmpdir: str = os_env_copy("TMPDIR");
     if str_len(tmpdir) > 0 {
         return tmpdir;
     }
@@ -476,14 +359,7 @@ pub fn os_path_list_sep() -> str {
 
 @cfg(wasi)
 pub fn os_home_dir() -> str {
-    var home: str = "";
-    // SAFETY: getenv only reads the literal "HOME" and returns a
-    // pointer into the environment, or NULL (str_len reads it as 0); os
-    // never changes the environment, so home stays valid unless the
-    // program calls setenv/putenv itself (in an unsafe block of its own).
-    unsafe {
-        home = pledge_getenv("HOME");
-    }
+    var home: str = os_env_copy("HOME");
     if str_len(home) > 0 {
         return home;
     }
@@ -492,14 +368,7 @@ pub fn os_home_dir() -> str {
 
 @cfg(wasi)
 pub fn os_user() -> str {
-    var user: str = "";
-    // SAFETY: getenv only reads the literal "USER" and returns a
-    // pointer into the environment, or NULL (str_len reads it as 0); os
-    // never changes the environment, so user stays valid unless the
-    // program calls setenv/putenv itself (in an unsafe block of its own).
-    unsafe {
-        user = pledge_getenv("USER");
-    }
+    var user: str = os_env_copy("USER");
     if str_len(user) > 0 {
         return user;
     }
@@ -513,14 +382,7 @@ pub fn os_shell() -> str {
 
 @cfg(wasi)
 pub fn os_tmp_dir() -> str {
-    var tmpdir: str = "";
-    // SAFETY: getenv only reads the literal "TMPDIR" and returns a
-    // pointer into the environment, or NULL (str_len reads it as 0); os
-    // never changes the environment, so tmpdir stays valid unless the
-    // program calls setenv/putenv itself (in an unsafe block of its own).
-    unsafe {
-        tmpdir = pledge_getenv("TMPDIR");
-    }
+    var tmpdir: str = os_env_copy("TMPDIR");
     if str_len(tmpdir) > 0 {
         return tmpdir;
     }

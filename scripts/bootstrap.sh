@@ -10,6 +10,8 @@
 #                                                 (Windows x64): no C compiler
 #   PIN=1 ./scripts/bootstrap.sh                  after a fixpoint, pin the last
 #                                                 stage as the next stage 0
+#   LAST_CC=1 ./scripts/bootstrap.sh              C mode: compile the last
+#                                                 stage's C too (see below)
 #
 # Stage 0 is a pinned self-hosted compiler, release/stage0/fid(.exe), checked
 # against the hash in scripts/stage0.sha256 (ST1: the Rust compiler is frozen
@@ -24,6 +26,10 @@
 # compiler recurses deeply), and compiles the C. The fixpoint holds when stage
 # 2 and stage 3 emit identical C (compared with line endings normalized —
 # stdout text mode differs between builds on Windows).
+# The last stage's C is compared before it is compiled: when it is the C of
+# the stage before, that stage's executable is already what compiling it
+# would give, so it is not compiled again (it took 41-48 minutes) and is what
+# RELEASE and PIN take. Different C fails the fixpoint there and then.
 # Native mode: each stage runs `emit compiler/main.fd`; the fixpoint holds when
 # the stage 2 and stage 3 executables are byte-identical.
 #
@@ -182,6 +188,8 @@ if [ -n "${RELEASE:-}" ]; then
 fi
 
 prev="$STAGE0"
+# C mode: the executable of the last stage's C
+LAST_EXE=""
   if [ -n "${NATIVE:-}" ]; then
   # how a stage's compiler ended: "exit 1", or "killed by signal 11" for a death
   # by signal (bash prints those themselves)
@@ -212,10 +220,14 @@ ended() { if [ "$1" -gt 128 ]; then echo "killed by signal $(( $1 - 128 ))"; els
 # example Lowerer_make_fn_env's module globals). Always lower stage 1 from
 # source; later stages use the requested caches with the compiler just built.
 dump_stage() {
+  local dump_args=()
+  if [ -n "${DUMP_TARGET:-}" ]; then
+    dump_args=(--target "$DUMP_TARGET")
+  fi
   if [ "$1" -eq 1 ]; then
-    env -u FID_IRCACHE -u FID_IROCACHE -u FID_MECACHE "$prev" dump-c compiler/main.fd
+    env -u FID_IRCACHE -u FID_IROCACHE -u FID_MECACHE "$prev" dump-c compiler/main.fd "${dump_args[@]}"
   else
-    "$prev" dump-c compiler/main.fd
+    "$prev" dump-c compiler/main.fd "${dump_args[@]}"
   fi
 }
 for n in $(seq 1 "$STAGES"); do
@@ -242,6 +254,16 @@ for n in $(seq 1 "$STAGES"); do
     fi
   fi
   echo "[stage $n] dump-c ok in $(( $(date +%s) - start ))s ($(wc -c < "$OUT/c$n.c") bytes)"
+  if [ "$n" -ge 3 ] && [ "$n" -eq "$STAGES" ] && [ -z "${LAST_CC:-}" ]; then
+    if ! cmp -s <(tr -d '\r' < "$OUT/c$((n - 1)).c") <(tr -d '\r' < "$OUT/c$n.c"); then
+      echo "FIXPOINT FAILED: stage $((n - 1)) and stage $n differ"
+      diff <(tr -d '\r' < "$OUT/c$((n - 1)).c") <(tr -d '\r' < "$OUT/c$n.c") | head -20
+      exit 1
+    fi
+    echo "[stage $n] the C of stage $((n - 1)): its executable is this stage's (LAST_CC=1 compiles it again)"
+    LAST_EXE="$prev"
+    break
+  fi
   wrap "$OUT/c$n.c" "$OUT/c${n}_wrapped.c"
   start=$(date +%s)
   if ! compile_c "$OUT/c${n}_wrapped.c" "$OUT/fides-c$n$EXE" "$OUT/c$n.cc.log" "$prev"; then
@@ -249,6 +271,7 @@ for n in $(seq 1 "$STAGES"); do
   fi
   echo "[stage $n] C compile ok in $(( $(date +%s) - start ))s"
   prev="$OUT/fides-c$n$EXE"
+  LAST_EXE="$prev"
 done
 
 if [ "$STAGES" -ge 3 ]; then
@@ -260,7 +283,7 @@ if [ "$STAGES" -ge 3 ]; then
     exit 1
   fi
 fi
-LAST="$OUT/fides-c$STAGES$EXE"
+LAST="$LAST_EXE"
 fi
 
 # PIN=1: the last stage (it reached the fixpoint) becomes the next stage 0.
@@ -278,8 +301,8 @@ if [ -n "${PIN:-}" ]; then
   echo "PINNED: $PINNED in $PIN_FILE ($(cut -c1-16 "$PIN_FILE")...)"
 fi
 
-# RELEASE=1: the stage-3 compiler (it compiled itself to the fixpoint) is
-# the release binary. Check it runs and builds a program outside the
+# RELEASE=1: the last stage's compiler (its C is the fixpoint) is the
+# release binary. Check it runs and builds a program outside the
 # repository too: an installed compiler finds stdlib/ next to itself.
 if [ -n "${RELEASE:-}" ]; then
   if [ "$STAGES" -lt 3 ]; then echo "RELEASE needs 3 stages"; exit 1; fi

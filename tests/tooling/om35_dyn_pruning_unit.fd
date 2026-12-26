@@ -1,0 +1,116 @@
+// OM35: closed executables use MakeDyn types; open entry modes retain every
+// implementation because an external caller can supply another dyn receiver.
+use core;
+use file;
+use compiler::lexer;
+use compiler::token;
+use compiler::ast;
+use compiler::parser;
+use compiler::ir;
+use compiler::lower;
+use compiler::codegen_c;
+
+fn source_program() -> Program {
+    var source: str = "";
+    match read_file("tests/tooling/om35_dyn_pruning.fd") {
+        Option::Some(text) => { source = text; }
+        Option::None => { p_panic("OM35 fixture is missing"); }
+    }
+    var lex: Lexer = Lexer::new(source);
+    var tokens: Vec<Token> = lex.tokenize();
+    if lex.errors.len() != 0 { p_panic("OM35 fixture did not lex"); }
+    var p: Parser = Parser::new(tokens);
+    match p.parse() {
+        ParseResultProgram::Ok(program) => { return program; }
+        ParseResultProgram::Err(error) => { p_panic("OM35 fixture did not parse: " + error); }
+    }
+}
+
+fn generate(module: IrModule) -> str {
+    var generator: CCodeGen = CCodeGen_new();
+    return CCodeGen_generate(&mut generator, module);
+}
+
+fn raw_vec_api_complete(c: str) -> bool {
+    return !str_contains(c, "#define P_C_OMIT_VEC_POP 1")
+        && str_contains(c, "int64_t p_vec_pop(PVec* v)")
+        && str_contains(c, "void* p_vec_remove(PVec* v, int64_t idx)")
+        && str_contains(c, "void p_vec_reverse(PVec* v)")
+        && str_contains(c, "void p_vec_sort(PVec* v)")
+        && str_contains(c, "void p_vec_truncate(PVec* v, int64_t len)");
+}
+
+fn raw_vec_api_pruned(c: str) -> bool {
+    return str_contains(c, "#define P_C_OMIT_VEC_POP 1")
+        && !str_contains(c, "void* p_vec_remove(PVec* v, int64_t idx)")
+        && !str_contains(c, "void p_vec_reverse(PVec* v)")
+        && !str_contains(c, "void p_vec_sort(PVec* v)")
+        && !str_contains(c, "void p_vec_truncate(PVec* v, int64_t len)");
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    var lowerer: Lowerer = Lowerer_new();
+    Lowerer_register_runtime(&mut lowerer);
+    var module: IrModule = Lowerer_lower_program(&mut lowerer, source_program());
+    var c: str = generate(module);
+    if !str_contains(c, "Live_area") {
+        println("FAIL live trait implementation missing");
+        failures = failures + 1;
+    }
+    if str_contains(c, "Dead_area") || str_contains(c, "struct Dead_s") {
+        println("FAIL unused trait implementation/layout survived");
+        failures = failures + 1;
+    }
+    if !raw_vec_api_pruned(c) {
+        println("FAIL closed build retained a raw Vec adapter whose core body is dead");
+        failures = failures + 1;
+    }
+    CGen_lib_set(true);
+    var library_c: str = generate(module);
+    CGen_lib_set(false);
+    if !str_contains(library_c, "Dead_area") {
+        println("FAIL library mode narrowed externally supplied dyn receivers");
+        failures = failures + 1;
+    }
+    if !raw_vec_api_complete(library_c) {
+        println("FAIL library mode pruned the public raw Vec C API");
+        failures = failures + 1;
+    }
+    g_ir_exports = ",measure,";
+    var export_c: str = generate(module);
+    g_ir_exports = ",";
+    if !str_contains(export_c, "Dead_area") {
+        println("FAIL exported dyn entry narrowed its external receiver set");
+        failures = failures + 1;
+    }
+    if !raw_vec_api_complete(export_c) {
+        println("FAIL export mode pruned the public raw Vec C API");
+        failures = failures + 1;
+    }
+    set_c_register_all(true);
+    var register_c: str = generate(module);
+    set_c_register_all(false);
+    if !str_contains(register_c, "Dead_area") {
+        println("FAIL register-all fallback lost an implementation");
+        failures = failures + 1;
+    }
+    if !raw_vec_api_complete(register_c) {
+        println("FAIL register-all mode pruned the public raw Vec C API");
+        failures = failures + 1;
+    }
+    match env_var("OM35_C_OUT") {
+        Option::Some(path) => {
+            if file::file_write(path, c) != 0 {
+                println("FAIL could not write generated C");
+                failures = failures + 1;
+            }
+        }
+        Option::None => {
+            println("FAIL OM35_C_OUT is required");
+            failures = failures + 1;
+        }
+    }
+    if failures == 0 { println("om35 dyn pruning unit: PASS"); }
+    return failures;
+}

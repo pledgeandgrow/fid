@@ -1,0 +1,125 @@
+// OM165: reuse only a unique, proved-dead raw uninitialized allocation.
+// Expected output: om165 allocation reuse unit: PASS
+use core;
+use compiler::ir;
+use compiler::alloc_reuse;
+
+fn alloc(f: &mut IrFunction, name: str, size: i64) -> i64 {
+    var args: Vec<i64> = Vec::new();
+    args.push(IrFunction_emit(f, Inst::ConstInt(size, IrType::I64)));
+    return IrFunction_emit(f, Inst::Call(name, args, IrType::I64, EffectSet_new()));
+}
+
+fn core_alloc(f: &mut IrFunction, size: i64) -> i64 {
+    var args: Vec<i64> = Vec::new();
+    args.push(IrFunction_emit(f, Inst::ConstInt(0, IrType::I64)));
+    args.push(IrFunction_emit(f, Inst::ConstInt(size, IrType::I64)));
+    return IrFunction_emit(f, Inst::Call("p_malloc_uninit", args, IrType::I64, EffectSet_new()));
+}
+
+fn free(f: &mut IrFunction, ptr: i64) -> i64 {
+    var args: Vec<i64> = Vec::new();
+    args.push(ptr);
+    return IrFunction_emit(f, Inst::Call("p_free", args, IrType::Void, EffectSet_new()));
+}
+
+fn unrelated_call(f: &mut IrFunction, ptr: i64) -> i64 {
+    var args: Vec<i64> = Vec::new();
+    args.push(ptr);
+    return IrFunction_emit(f, Inst::Call("p_mem_clear", args, IrType::Void, EffectSet_new()));
+}
+
+fn expect(ok: bool, message: str, failures: &mut i64) {
+    if !ok {
+        println("FAIL " + message);
+        *failures = *failures + 1;
+    }
+}
+
+fn block_has(f: &IrFunction, id: i64) -> bool {
+    var ids: Vec<i64> = f.blocks.get(0).instructions;
+    var i: i64 = 0;
+    while i < ids.len() {
+        if ids.get(i) == id {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn is_reuse_cast(f: &IrFunction, id: i64, ptr: i64) -> bool {
+    match IrFunction_get_inst(f, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::BitCast(src, _, _) => {
+                    return src == ptr;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return false;
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+
+    var eligible: IrFunction = IrFunction_new("om165_eligible", IrType::I64);
+    val first: i64 = alloc(&mut eligible, "p_malloc_uninit", 64);
+    val old_free: i64 = free(&mut eligible, first);
+    val second: i64 = alloc(&mut eligible, "p_malloc_uninit", 64);
+    free(&mut eligible, second);
+    expect(alloc_reuse_function(&mut eligible) == 1, "eligible pair was not reused", &mut failures);
+    expect(!block_has(&eligible, old_free), "old free remains in the block", &mut failures);
+    expect(is_reuse_cast(&eligible, second, first), "second value id was not preserved",
+        &mut failures);
+    expect(block_has(&eligible, first) && block_has(&eligible, second),
+        "allocation or reused result left the block", &mut failures);
+
+    var core_style: IrFunction = IrFunction_new("om165_core_style", IrType::I64);
+    val core_first: i64 = core_alloc(&mut core_style, 40);
+    free(&mut core_style, core_first);
+    val core_second: i64 = core_alloc(&mut core_style, 40);
+    free(&mut core_style, core_second);
+    expect(alloc_reuse_function(&mut core_style) == 1
+        && is_reuse_cast(&core_style, core_second, core_first),
+        "core's environment-carrying allocation was not reused", &mut failures);
+
+    var different: IrFunction = IrFunction_new("om165_different", IrType::I64);
+    val different_first: i64 = alloc(&mut different, "p_malloc_uninit", 64);
+    free(&mut different, different_first);
+    alloc(&mut different, "p_malloc_uninit", 32);
+    expect(alloc_reuse_function(&mut different) == 0, "different size was reused", &mut failures);
+
+    var zeroed: IrFunction = IrFunction_new("om165_zeroed", IrType::I64);
+    val zeroed_first: i64 = alloc(&mut zeroed, "p_malloc", 64);
+    free(&mut zeroed, zeroed_first);
+    alloc(&mut zeroed, "p_malloc", 64);
+    expect(alloc_reuse_function(&mut zeroed) == 0, "zeroed allocation was reused", &mut failures);
+
+    var aliased: IrFunction = IrFunction_new("om165_aliased", IrType::I64);
+    val aliased_first: i64 = alloc(&mut aliased, "p_malloc_uninit", 64);
+    unrelated_call(&mut aliased, aliased_first);
+    free(&mut aliased, aliased_first);
+    alloc(&mut aliased, "p_malloc_uninit", 64);
+    expect(alloc_reuse_function(&mut aliased) == 0, "additional pointer use was accepted",
+        &mut failures);
+
+    var effect: IrFunction = IrFunction_new("om165_effect", IrType::I64);
+    val effect_first: i64 = alloc(&mut effect, "p_malloc_uninit", 64);
+    free(&mut effect, effect_first);
+    val text: i64 = IrFunction_emit(&mut effect, Inst::ConstInt(1, IrType::I64));
+    IrFunction_emit(&mut effect, Inst::Print(text, IrType::I64));
+    alloc(&mut effect, "p_malloc_uninit", 64);
+    expect(alloc_reuse_function(&mut effect) == 0, "intervening effect was accepted",
+        &mut failures);
+
+    if failures == 0 {
+        println("om165 allocation reuse unit: PASS");
+    }
+    return failures;
+}

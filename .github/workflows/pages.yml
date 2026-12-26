@@ -55,12 +55,38 @@ jobs:
           else
             echo "no bench-weekly-history artifact yet: the page as committed"
           fi
+      - name: CN100 weekly consistency report into the website
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p build/pages/cons-check
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=cons-check&per_page=1" \
+               -q '.artifacts[0].id')
+          test -n "$id" && test "$id" != null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > build/pages/cons-check/report.zip
+          unzip -o -q build/pages/cons-check/report.zip -d build/pages/cons-check
+          test -s build/pages/cons-check/report.md
+          test -s build/pages/cons-check/results.json
+          cp build/pages/cons-check/report.md docs/verification/cons-check.md
       - name: Build the site
         run: |
           release/fid-dev ccompile tools/site.fd -o build/pages/site
           build/pages/site --build _site --base "/${{ github.event.repository.name }}/"
           test -f _site/docs/benchmarks.html
           ls _site | head -50
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: CN87 build the self-hosted fid playground
+        run: |
+          npm install --prefix build/pages/playground-deps --no-save --no-package-lock --ignore-scripts @bjorn3/browser_wasi_shim@0.4.2
+          python3 scripts/playground-build.py --fid release/fid-dev --out _site/playground \
+            --shim build/pages/playground-deps/node_modules/@bjorn3/browser_wasi_shim/dist
+      - name: CN87 offline playground worker check
+        run: node scripts/playground-embed-check.mjs --assets _site/playground
+      - name: CN87 headless-browser hello equals fid run
+        run: node scripts/playground-browser-check.mjs --assets _site/playground --fid release/fid-dev --report build/pages/playground-browser.json
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site

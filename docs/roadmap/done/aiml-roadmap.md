@@ -1073,3 +1073,86 @@
       fs_read_bytes alone peaks at the same
       1,608.4 MiB, a word per byte in a vector of
       capacity 134,217,728 (BG515).
+
+<!-- archived Dec 26 2026 by scripts/roadmap-archive.py -->
+
+## H. The neural network library (AI78–AI86)
+
+- [x] AI84. Classical machine learning (L).
+      `stdlib/learn.fd`: linear and logistic regression, k-means,
+      k-nearest neighbours, PCA, a decision tree, a random forest, naive
+      Bayes, a Gaussian mixture; and the metrics: accuracy, precision,
+      recall, F1, ROC-AUC, a confusion matrix, R² and RMSE.
+      Done when: each equals scikit-learn on fixed datasets (bit for bit
+      where the algorithm is deterministic, within a stated tolerance
+      otherwise), with a cross-validation harness.
+      Partly done Nov 29: stdlib/learn.fd — linear and ridge regression
+      (the normal equations in one LU), logistic regression (full-batch
+      gradient descent), k-means (Lloyd, first-k-rows seeding),
+      k-nearest neighbours, and the metrics accuracy/precision/recall/F1/
+      confusion matrix/R²/RMSE. tests/ml/oracle/gen_learn.py (scikit-learn)
+      and tests/ml/test_learn.fd: 71 cases pass with ev6-fid4 on emit —
+      linear/ridge coefficients, intercepts and predictions equal to
+      sklearn's within 1e-9, k-means centroids and labels equal from the
+      same seeding, knn predictions equal, the metrics bit-near; the
+      logistic loss converges to within 1e-3 of sklearn's (gradient
+      descent decays ~1/t on separable data, lbfgs is second-order — the
+      exact check is the training accuracy). Later Nov 29: ROC-AUC (the
+      Mann-Whitney rank statistic, average ties as scipy) and Gaussian
+      naive Bayes matched to sklearn's GaussianNB (the var_smoothing
+      floor included); and the cross-validation harness: kfold_size/
+      kfold_start (sklearn's contiguous KFold geometry — bare cv=k in
+      cross_val_score is StratifiedKFold for a classifier, the oracle
+      passes KFold explicitly) and knn_cross_val, matching sklearn's
+      per-fold scores exactly on overlapping data (0.5, 1.0, 0.5, 0.25:
+      errors in three of four folds, so the check is not vacuous) —
+      108 cases pass on emit and ccompile. Later Nov 29: PCA verified —
+      centering, the UNBIASED 1/(n-1) covariance (sklearn's
+      explained_variance_ is unbiased, not 1/n), a Jacobi
+      eigendecomposition (the rotation angle pairs (app-aqq)/2apq in
+      this rotation convention), and the signs as sklearn's svd_flip
+      actually computes them: from the largest-magnitude entry of U —
+      the centered data projected on the component — not of the
+      component row. 117 cases pass on emit and ccompile, bit for bit.
+      Correction, later Nov 29: the svd_flip note above is wrong — sklearn's
+      PCA calls it with u_based_decision=FALSE (measured: the U rule
+      predicts the wrong sign where the two disagree); the sign is the
+      largest-magnitude entry of the component. And the decision tree:
+      CART with gini as sklearn's splitter does it — the inputs as f32
+      (values distinct in f64 merge in f32, changing the candidates),
+      midpoints of adjacent distinct values, the first strictly-best
+      split, majority leaves, sklearn's node layout and leaf sentinels.
+      Every node's feature, threshold, children and class equal to
+      sklearn's on the fixed data — the oracle data is seed 3, seed 42
+      had an exact decrease tie (implementation-defined even for
+      sklearn). 165 cases pass on emit and ccompile, bit for bit.
+      Open: random forest, Gaussian mixture.
+      Dec 4 (written; the new cases run in a scratch program): stdlib/learn.fd gets the two missing algorithms. The random forest (`rf_fit_with` with given bootstrap rows and feature orders, `rf_fit(seed)` with the stdlib's RngState; `tree_fit_weighted` copies sklearn's weighted best-split search, `tree_fit` unchanged) equals sklearn's RandomForestClassifier(max_features=None, max_depth=3, 5 trees): trees bit for bit, predict_proba within 1e-12, predict exact. The full-covariance Gaussian mixture (`gmm_fit_from`, `gmm_fit`, EM with sklearn's stopping rule) equals GaussianMixture started from the same KMeans centres: weights, means and covariances within 1e-6, iteration count, lower bound and labels exact. tests/ml/oracle/gen_learn.py has "forest" and "gmm" cases (regenerated with scikit-learn 1.9.1; the 13 earlier cases unchanged) and tests/ml/test_learn.fd checks them; both files pass `fid check`. The new cases pass with their data inlined (8.6 s on `fid run`); the whole test_learn.fd did not finish within 300 s on the interpreter (it was checked on emit and ccompile before). Still needed: run test_learn.fd on emit and ccompile; a forest with max_features < d is not compared (sklearn's tree RNG is not reproduced), and `gmm_fit` with learn.fd's own k-means has no oracle case; then [x].
+      Dec 18 (build/goal-triage-1218/fid-patch/fid-29.exe, a
+      one-stage build of Dec 18): tests/ml/test_learn.fd prints
+      `PASS learn 605 of 605 cases` and exits 0 on ccompile, emit
+      and --nat; under `fid run` it does not end in 300 s (the
+      interpreter, as on Dec 4). Left: a forest with max_features
+      below d and an oracle case for `gmm_fit` with learn.fd's own
+      k-means.
+      Dec 24 (release/fid.exe 0.8.9+dev, exe:ebfa51cd19229d9b):
+      both remaining oracle slices are covered. "forest_sqrt" gives
+      rf_fit_with sklearn's five bootstrap draws and its selected
+      feature first in each of 22 split-search orders, with
+      max_features = sqrt(3) = 1: every node field, threshold and
+      class, all predictions, and probabilities within 1e-12.
+      "gmm_own_kmeans" round-robins separated Gaussian blocks so the
+      first three rows seed different clusters; kmeans centroids and
+      40 labels are exact, gmm_fit's weights, means, covariances,
+      lower bound and score are within 1e-6, labels are exact, and
+      convergence is checked at tol 1e-8. Its exact iteration count
+      is rounding-sensitive (sklearn 4, fid 2), so the original
+      "gmm" case retains the exact n_iter assertion. Regenerated
+      with scikit-learn 1.9.0 and numpy 2.4.4: all 14 previous oracle
+      cases are unchanged, 16 total. `fid check` passes and emit
+      prints `PASS learn 1052 of 1052 cases`. The new ccompile
+      attempt is environmentally blocked before C compilation:
+      zig/cross-compiler absent, and the gcc fallback tries to run
+      SOURCE_DATE_EPOCH as a cmd command; no C-backend success is
+      claimed for the added cases. Both algorithmic open clauses
+      from Dec 18 are now covered.

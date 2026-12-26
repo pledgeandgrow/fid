@@ -9,6 +9,7 @@ use compiler::ast;
 use compiler::ir;
 use compiler::ast_ser;
 use compiler::inc;
+use compiler::sym;
 fn iw_bool(b: &mut AwBuf, v: bool) {
     if v {
         aw_i64(b, 1);
@@ -28,6 +29,11 @@ fn iw_vec_i64(b: &mut AwBuf, v: Vec<i64>) {
         aw_i64(b, v.get(i));
         i = i + 1;
     }
+}
+
+/// A name: one string for every place that has it, as lowering makes them.
+fn ar_sym(r: &mut ArBuf) -> str {
+    return sym_intern(ar_str(r));
 }
 
 fn ir_vec_i64(r: &mut ArBuf) -> Vec<i64> {
@@ -177,7 +183,7 @@ fn ir_irtype_uninterned(r: &mut ArBuf) -> IrType {
         return IrType::Ptr(Box::new(x));
     }
     if t == 12 {
-        return IrType::Struct(ar_str(r));
+        return IrType::Struct(ar_sym(r));
     }
     if t == 13 {
         var e: IrType = ir_irtype(r);
@@ -190,10 +196,10 @@ fn ir_irtype_uninterned(r: &mut ArBuf) -> IrType {
         return IrType::Never;
     }
     if t == 16 {
-        return IrType::Opaque(ar_str(r));
+        return IrType::Opaque(ar_sym(r));
     }
     if t == 17 {
-        var n: str = ar_str(r);
+        var n: str = ar_sym(r);
         var c: i64 = ar_i64(r);
         var ps: Vec<IrType> = Vec::new();
         var i: i64 = 0;
@@ -243,7 +249,7 @@ fn ir_region(r: &mut ArBuf) -> Region {
         return Region::Static;
     }
     if t == 3 {
-        return Region::Named(ar_str(r));
+        return Region::Named(ar_sym(r));
     }
     r.ok = false;
     return Region::Stack;
@@ -323,10 +329,11 @@ fn ir_effect(r: &mut ArBuf) -> Effect {
 }
 
 fn iw_effects(b: &mut AwBuf, s: EffectSet) {
-    aw_i64(b, s.effects.len());
+    val n: i64 = EffectSet_len(&s);
+    aw_i64(b, n);
     var i: i64 = 0;
-    while i < s.effects.len() {
-        iw_effect(b, s.effects.get(i));
+    while i < n {
+        iw_effect(b, EffectSet_at(&s, i));
         i = i + 1;
     }
 }
@@ -334,9 +341,13 @@ fn iw_effects(b: &mut AwBuf, s: EffectSet) {
 fn ir_effects(r: &mut ArBuf) -> EffectSet {
     var n: i64 = ar_i64(r);
     var s: EffectSet = EffectSet_new();
+    if n < 0 || n > 10 {
+        r.ok = false;
+        return s;
+    }
     var i: i64 = 0;
     while i < n {
-        s.effects.push(ir_effect(r));
+        EffectSet_add(&mut s, ir_effect(r));
         i = i + 1;
     }
     return s;
@@ -446,7 +457,7 @@ fn iw_vidstr(b: &mut AwBuf, v: ValueIdString) {
 }
 
 fn ir_vidstr(r: &mut ArBuf) -> ValueIdString {
-    return ValueIdString_new(ar_i64(r), ar_str(r));
+    return ValueIdString_new(ar_i64(r), ar_sym(r));
 }
 
 fn iw_strvid(b: &mut AwBuf, v: StringValueId) {
@@ -455,7 +466,7 @@ fn iw_strvid(b: &mut AwBuf, v: StringValueId) {
 }
 
 fn ir_strvid(r: &mut ArBuf) -> StringValueId {
-    return StringValueId_new(ar_str(r), ar_i64(r));
+    return StringValueId_new(ar_sym(r), ar_i64(r));
 }
 
 fn iw_vidu64(b: &mut AwBuf, v: ValueIdU64) {
@@ -895,13 +906,13 @@ fn ir_inst(r: &mut ArBuf) -> Inst {
         return Inst::ConstStr(ar_str(r));
     }
     if t == 4 {
-        return Inst::ConstFnRef(ar_str(r));
+        return Inst::ConstFnRef(ar_sym(r));
     }
     if t == 5 {
         return Inst::ConstNull(ir_irtype(r));
     }
     if t == 6 {
-        return Inst::GlobalAddr(ar_str(r), ir_irtype(r));
+        return Inst::GlobalAddr(ar_sym(r), ir_irtype(r));
     }
     if t == 7 {
         var o: BinOp = ir_binop(r);
@@ -942,7 +953,7 @@ fn ir_inst(r: &mut ArBuf) -> Inst {
         return Inst::Unreachable;
     }
     if t == 18 {
-        var n: str = ar_str(r);
+        var n: str = ar_sym(r);
         var a: Vec<i64> = ir_vec_i64(r);
         var ty: IrType = ir_irtype(r);
         return Inst::Call(n, a, ty, ir_effects(r));
@@ -955,14 +966,14 @@ fn ir_inst(r: &mut ArBuf) -> Inst {
         return Inst::CallPtr(p, a2, t2, fx, ir_bool(r));
     }
     if t == 20 {
-        var tn: str = ar_str(r);
-        var m: str = ar_str(r);
+        var tn: str = ar_sym(r);
+        var m: str = ar_sym(r);
         var a3: Vec<i64> = ir_vec_i64(r);
         var t3: IrType = ir_irtype(r);
         return Inst::DynCall(tn, m, a3, t3, ir_effects(r));
     }
     if t == 21 {
-        return Inst::MakeDyn(ar_i64(r), ar_str(r), ar_str(r));
+        return Inst::MakeDyn(ar_i64(r), ar_sym(r), ar_sym(r));
     }
     if t == 22 {
         return Inst::BitCast(ar_i64(r), ir_irtype(r), ir_irtype(r));
@@ -1005,19 +1016,19 @@ fn ir_inst(r: &mut ArBuf) -> Inst {
         return Inst::Asm(code, ins, outs, ir_irtype(r));
     }
     if t == 31 {
-        var n2: str = ar_str(r);
+        var n2: str = ar_sym(r);
         var a4: bool = ir_bool(r);
         var c2: bool = ir_bool(r);
         return Inst::RegionBegin(n2, a4, c2, ir_optu64(r));
     }
     if t == 32 {
-        return Inst::RegionEnd(ar_str(r), ir_bool(r), ir_bool(r));
+        return Inst::RegionEnd(ar_sym(r), ir_bool(r), ir_bool(r));
     }
     if t == 33 {
-        return Inst::PersistLoad(ar_str(r), ar_i64(r), ir_irtype(r));
+        return Inst::PersistLoad(ar_sym(r), ar_i64(r), ir_irtype(r));
     }
     if t == 34 {
-        return Inst::PersistSave(ar_str(r), ar_i64(r));
+        return Inst::PersistSave(ar_sym(r), ar_i64(r));
     }
     if t == 35 {
         return Inst::TxnBegin;
@@ -1032,7 +1043,7 @@ fn ir_inst(r: &mut ArBuf) -> Inst {
         return Inst::UnsafeEnd;
     }
     if t == 39 {
-        return Inst::GradBegin(ar_str(r));
+        return Inst::GradBegin(ar_sym(r));
     }
     if t == 40 {
         return Inst::GradEnd;
@@ -1181,6 +1192,16 @@ pub fn iw_irfunc(b: &mut AwBuf, f: IrFunction) {
     }
     // EV18 (ver 8): preserve the redundant channel's pipeline selection.
     iw_bool(b, f.skip_function_passes);
+    // OM148 (ver 9): optional, target-validated branch/switch weights.
+    aw_i64(b, f.branch_weights.len());
+    i = 0;
+    while i < f.branch_weights.len() {
+        var fact: IrBranchWeights = f.branch_weights.get(i);
+        aw_i64(b, fact.block);
+        iw_vec_i64(b, fact.targets);
+        iw_vec_i64(b, fact.weights);
+        i = i + 1;
+    }
 }
 
 /// Deserialize an IrFunction; r.ok is false on any truncation/desync.
@@ -1281,6 +1302,15 @@ pub fn ir_irfunc(r: &mut ArBuf) -> IrFunction {
         i = i + 1;
     }
     f.skip_function_passes = ir_bool(r);
+    n = ar_i64(r);
+    i = 0;
+    while i < n && r.ok {
+        var block: i64 = ar_i64(r);
+        var targets: Vec<i64> = ir_vec_i64(r);
+        var weights: Vec<i64> = ir_vec_i64(r);
+        f.branch_weights.push(IrBranchWeights_new(block, targets, weights));
+        i = i + 1;
+    }
     return f;
 }
 
@@ -2059,11 +2089,12 @@ fn mh_region(h: i64, rg: Region) -> i64 {
 }
 
 fn mh_effects(h0: i64, s: EffectSet) -> i64 {
-    var h: i64 = mec_mix(h0, s.effects.len());
+    val n: i64 = EffectSet_len(&s);
+    var h: i64 = mec_mix(h0, n);
     var i: i64 = 0;
-    while i < s.effects.len() {
+    while i < n {
         var t: i64 = 0;
-        var ef: Effect = s.effects.get(i);
+        var ef: Effect = EffectSet_at(&s, i);
         match ef {
             Effect::Alloc => {
                 t = 0;
@@ -2432,6 +2463,15 @@ pub fn mec_fn_hash(f: IrFunction) -> i64 {
         i = i + 1;
     }
     h = mec_mix(h, mec_b(f.skip_function_passes));
+    h = mec_mix(h, f.branch_weights.len());
+    i = 0;
+    while i < f.branch_weights.len() {
+        var bw: IrBranchWeights = f.branch_weights.get(i);
+        h = mec_mix(h, bw.block);
+        h = mh_vec(h, bw.targets);
+        h = mh_vec(h, bw.weights);
+        i = i + 1;
+    }
     return h;
 }
 
@@ -2488,12 +2528,7 @@ fn mec_rd(r: &mut ArBuf) -> i64 {
         r.ok = false;
         return 0;
     }
-    var v: i64 = 0;
-    var j: i64 = 7;
-    while j >= 0 {
-        v = (v << 8) | (r.v.get(r.pos + j) & 255);
-        j = j - 1;
-    }
+    var v: i64 = Vec_word_at(r.v, r.pos);
     r.pos = r.pos + 8;
     return v;
 }
@@ -3154,10 +3189,8 @@ const IMC_MAX_BYTES: i64 = 768000000;
 /// never recordable: a fixed set re-optimized on every build.
 const IMC_MAX_FN_BYTES: i64 = 64000000;
 
-// Total serialized bytes recorded in one build. A byte lives in a Vec<i64>,
-// so it costs 8 bytes of memory: at compiler scale an unbounded memo adds
-// gigabytes on top of the compile itself and the emit dies out of memory.
-// Past the cap functions stay keyed but are not recorded, so they miss on
+// Total serialized bytes recorded in one build (a byte Vec: one byte of
+// memory each until imc_finish writes them). Past the cap functions stay keyed but are not recorded, so they miss on
 // every build, exactly like a function too big for IMC_MAX_FN_BYTES.
 const IMC_MAX_REC_BYTES: i64 = 192000000;
 
@@ -3297,11 +3330,16 @@ fn imc_path() -> str {
 }
 
 /// The check word of an entry whose bytes are data[off .. off + len].
-fn imc_check_of(key: i64, name_h: i64, post: i64, same: i64, len: i64, data: &Vec<i64>,
+fn imc_check_of(key: i64, name_h: i64, post: i64, same: i64, len: i64, data: Vec<i64>,
         off: i64) -> i64 {
     var h: i64 = mec_mix(mec_mix(mec_mix(IMC_MAGIC, key), name_h), post);
     h = mec_mix(mec_mix(h, same), len);
+    // a word at a time, then the bytes left over
     var i: i64 = 0;
+    while i + 8 <= len {
+        h = mec_mix(h, Vec_word_at(data, off + i));
+        i = i + 8;
+    }
     while i < len {
         h = mec_mix(h, data.get(off + i));
         i = i + 1;
@@ -3317,6 +3355,7 @@ fn imc_parse(vb: Vec<i64>) {
     g_imc_old = Vec::new();
     g_imc_used = Vec::new();
     g_imc_new = Vec::new();
+    g_imc_new_bytes = 0;
     g_imc_ix = HashMap_new();
     if vb.len() < 32 {
         return;
@@ -3396,6 +3435,7 @@ pub fn imc_ran() -> Vec<str> {
 /// The entry for `key` made on a function named `name`: its position + 1,
 /// or 0.
 pub fn imc_lookup(key: i64, name: str) -> i64 {
+    g_imc_files_mark = ir_value_files_mark(name);
     if g_imc_state != 1 {
         return 0;
     }
@@ -3431,6 +3471,160 @@ pub fn imc_nokey_note(name: str) {
     g_imc_ran.push(name);
 }
 
+// Where the source-file records (ir.fd ir_value_file_put) of the function
+// imc_lookup was last asked for ended: the passes run after it add to them.
+var g_imc_files_mark: i64 = 0;
+
+/// The files of `name`'s code before the passes: its own, and what inlining
+/// recorded for its instructions (and for the function it is a clone of).
+/// A copied instruction keeps its original's file, so the result of the
+/// passes depends on them (iropt.fd iro_imc_selfh).
+@wrapping
+pub fn imc_files_hash(name: str) -> i64 {
+    var h: i64 = hash_source(ir_fn_src_file(name));
+    var cur: str = name;
+    var depth: i64 = 0;
+    while depth < 8 && str_len(cur) > 0 {
+        val recs: Vec<ValueIdString> = ir_value_files_since(cur, 0);
+        var last: str = "";
+        var lh: i64 = 0;
+        var i: i64 = 0;
+        while i < recs.len() {
+            if i == 0 || recs.get(i).name != last {
+                last = recs.get(i).name;
+                lh = hash_source(last);
+            }
+            h = mec_mix(mec_mix(h, recs.get(i).id), lh);
+            i = i + 1;
+        }
+        cur = ir_fn_alias_of(cur);
+        depth = depth + 1;
+    }
+    return h;
+}
+
+/// What the memo records of `f` after the passes: iw_irfunc's bytes, then
+/// the source-file records the passes added (count; per record the
+/// instruction, whether the path is the one before's, else the path).
+fn imc_fn_bytes(f: IrFunction) -> Vec<i64> {
+    var b: AwBuf = awbuf_new();
+    iw_irfunc(&mut b, f);
+    val recs: Vec<ValueIdString> = ir_value_files_since(f.name, g_imc_files_mark);
+    aw_i64(&mut b, recs.len());
+    var last: str = "";
+    var i: i64 = 0;
+    while i < recs.len() {
+        aw_i64(&mut b, recs.get(i).id);
+        if i > 0 && recs.get(i).name == last {
+            aw_i64(&mut b, 1);
+        } else {
+            last = recs.get(i).name;
+            aw_i64(&mut b, 0);
+            aw_str(&mut b, last);
+        }
+        i = i + 1;
+    }
+    return awbuf_bytes(&b);
+}
+
+/// An entry's bytes as the memo keeps them. iw_irfunc writes 8-byte words
+/// that are mostly small numbers: for each word a mask of its bytes that are
+/// not 0, then those bytes; the length first, and the bytes after the last
+/// whole word as they are. (The compiler's own functions took 85 KB each
+/// without it, and most of them did not fit IMC_MAX_REC_BYTES.)
+@wrapping
+fn imc_pack(v: Vec<i64>) -> Vec<i64> {
+    var out: Vec<i64> = Vec_new_bytes(v.len() / 3 + 16);
+    val n: i64 = v.len();
+    Vec_append_word(out, n);
+    var i: i64 = 0;
+    while i + 8 <= n {
+        val x: i64 = Vec_word_at(v, i);
+        if x == 0 {
+            out.push(0);
+        } else if x > 0 && x < 256 {
+            out.push(1);
+            out.push(x);
+        } else {
+            var mask: i64 = 0;
+            var k: i64 = 0;
+            while k < 8 {
+                if ((x >> (8 * k)) & 255) != 0 {
+                    mask = mask | (1 << k);
+                }
+                k = k + 1;
+            }
+            out.push(mask);
+            k = 0;
+            while k < 8 {
+                if ((mask >> k) & 1) != 0 {
+                    out.push((x >> (8 * k)) & 255);
+                }
+                k = k + 1;
+            }
+        }
+        i = i + 8;
+    }
+    while i < n {
+        out.push(v.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The bytes imc_pack packed into `len` bytes of `v` at `off`; empty when
+/// they are not what it writes.
+@wrapping
+fn imc_unpack(v: Vec<i64>, off: i64, len: i64) -> Vec<i64> {
+    val none: Vec<i64> = Vec::new();
+    if len < 8 || off < 0 || len > v.len() - off {
+        return none;
+    }
+    val end: i64 = off + len;
+    val n: i64 = Vec_word_at(v, off);
+    if n < 0 || n > IMC_MAX_FN_BYTES {
+        return none;
+    }
+    var out: Vec<i64> = Vec_new_bytes(n);
+    var p: i64 = off + 8;
+    var i: i64 = 0;
+    while i + 8 <= n {
+        if p >= end {
+            return none;
+        }
+        val mask: i64 = v.get(p) & 255;
+        p = p + 1;
+        var x: i64 = 0;
+        if mask == 1 && p < end {
+            x = v.get(p) & 255;
+            p = p + 1;
+        } else if mask != 0 {
+            var k: i64 = 0;
+            while k < 8 {
+                if ((mask >> k) & 1) != 0 {
+                    if p >= end {
+                        return none;
+                    }
+                    x = x | ((v.get(p) & 255) << (8 * k));
+                    p = p + 1;
+                }
+                k = k + 1;
+            }
+        }
+        Vec_append_word(out, x);
+        i = i + 8;
+    }
+    if end - p != n - i {
+        return none;
+    }
+    while i < n {
+        out.push(v.get(p) & 255);
+        p = p + 1;
+        i = i + 1;
+    }
+    return out;
+}
+
 /// The function entry `at` recorded (named `name`), when its bytes are
 /// whole: None when they are not (a damaged file), and the caller runs the
 /// passes. Marks the entry used. File entries decode through a bounded view;
@@ -3442,24 +3636,42 @@ pub fn imc_take(at: i64, name: str) -> OptIrFunction {
     }
     var r: ArBuf = arbuf_poisoned(Vec::new());
     if e.off == -1 {
-        if e.len != e.bytes.len() || imc_check_of(e.key, e.name_h, e.post, e.same, e.len, &e.bytes,
+        if e.len != e.bytes.len() || imc_check_of(e.key, e.name_h, e.post, e.same, e.len, e.bytes,
                 0) != e.chk {
             return OptIrFunction::None;
         }
-        r = arbuf_new(e.bytes);
+        r = arbuf_new(imc_unpack(e.bytes, 0, e.len));
     } else {
         if e.off < 0 || e.off > g_imc_buf.len() || e.len > g_imc_buf.len() - e.off
-                || imc_check_of(e.key, e.name_h, e.post, e.same, e.len, &g_imc_buf,
+                || imc_check_of(e.key, e.name_h, e.post, e.same, e.len, g_imc_buf,
                 e.off) != e.chk {
             return OptIrFunction::None;
         }
-        r = arbuf_bounded(g_imc_buf, e.off, e.len);
+        r = arbuf_new(imc_unpack(g_imc_buf, e.off, e.len));
     }
     var g: IrFunction = ir_irfunc(&mut r);
+    val nrec: i64 = ar_i64(&mut r);
+    var ids: Vec<i64> = Vec::new();
+    var paths: Vec<str> = Vec::new();
+    var last: str = "";
+    var ri: i64 = 0;
+    while ri < nrec && arbuf_ok(&r) {
+        ids.push(ar_i64(&mut r));
+        if ar_i64(&mut r) == 0 {
+            last = ar_str(&mut r);
+        }
+        paths.push(last);
+        ri = ri + 1;
+    }
     // (the key holds the function's IR before the passes, its name too;
     // `name` was checked by imc_lookup)
     if !arbuf_done(&r) {
         return OptIrFunction::None;
+    }
+    ri = 0;
+    while ri < ids.len() {
+        ir_value_file_put(name, ids.get(ri), paths.get(ri));
+        ri = ri + 1;
     }
     imc_use(at);
     return OptIrFunction::Some(g);
@@ -3475,24 +3687,27 @@ pub fn imc_note(key: i64, name: str, pre_h: i64, f: IrFunction, changed: bool) -
     var none: Vec<i64> = Vec::new();
     if !changed {
         g_imc_new.push(ImcEntry_new(key, nh, pre_h, 1, 0 - 1, 0,
-            imc_check_of(key, nh, pre_h, 1, 0, &none, 0), Vec::new()));
+            imc_check_of(key, nh, pre_h, 1, 0, none, 0), Vec::new()));
         g_imc_kept = g_imc_kept + 1;
         return pre_h;
     }
-    var b: AwBuf = awbuf_new();
-    iw_irfunc(&mut b, f);
-    var bytes: Vec<i64> = awbuf_bytes(&b);
+    var bytes: Vec<i64> = imc_fn_bytes(f);
     var post: i64 = irc_hash_bytes(bytes);
     if bytes.len() == 0 || bytes.len() > IMC_MAX_FN_BYTES {
         return post;
     }
+    bytes = imc_pack(bytes);
     if g_imc_rec_bytes + bytes.len() > IMC_MAX_REC_BYTES {
         return post;
     }
     g_imc_rec_bytes = g_imc_rec_bytes + bytes.len();
-    var chk: i64 = imc_check_of(key, nh, post, 0, bytes.len(), &bytes, 0);
+    var chk: i64 = imc_check_of(key, nh, post, 0, bytes.len(), bytes, 0);
     g_imc_new.push(ImcEntry_new(key, nh, post, 0, 0 - 1, bytes.len(), chk, bytes));
     g_imc_kept = g_imc_kept + 1;
+    g_imc_new_bytes = g_imc_new_bytes + bytes.len();
+    if g_imc_new_bytes > cache_spill_bytes() && imc_one_shot() {
+        imc_spill();
+    }
     return post;
 }
 
@@ -3522,9 +3737,170 @@ pub fn imc_verify_post(at: i64, f: IrFunction, changed: bool, pre_h: i64) -> i64
     if at > 0 && at <= g_imc_old.len() && g_imc_old.get(at - 1).same == 1 {
         return mec_fn_hash(f);
     }
-    var b: AwBuf = awbuf_new();
-    iw_irfunc(&mut b, f);
-    return irc_hash_bytes(awbuf_bytes(&b));
+    return irc_hash_bytes(imc_fn_bytes(f));
+}
+
+// The new entries of `fid emit` go to the memo's temporary file as they are
+// made, once they take this many bytes: kept in memory until the end they
+// were 120 MB for the compiler itself, at the build's peak.
+const CACHE_SPILL_BYTES: i64 = 4000000;
+
+var g_cache_spill: i64 = 0 - 1;  // -1: FID_CACHE_SPILL not read yet
+
+/// How many bytes of new cache records a build keeps in memory before it
+/// writes them out (FID_CACHE_SPILL=<bytes>, for the tests).
+pub fn cache_spill_bytes() -> i64 {
+    if g_cache_spill < 0 {
+        g_cache_spill = CACHE_SPILL_BYTES;
+        val v: str = env_or_empty("FID_CACHE_SPILL");
+        if str_len(v) > 0 {
+            g_cache_spill = str_parse_int(v);
+        }
+    }
+    return g_cache_spill;
+}
+
+var g_imc_new_bytes: i64 = 0;  // bytes of g_imc_new's entries
+var g_imc_sp_tmp: str = "";  // the temporary file ("": nothing written yet)
+var g_imc_sp_seen: i64 = 0;  // the keys written to it
+var g_imc_sp_n: i64 = 0;  // entries written
+var g_imc_sp_total: i64 = 0;  // their bytes
+
+/// A cache file written in parts: the name of the temporary file for `path`.
+/// `<path>.tmp` holds that name until cache_tmp_commit, so what a build that
+/// was stopped half way left behind goes with the next one. (Should that
+/// build still run, its later parts make a file without a header, which no
+/// reader takes.)
+pub fn cache_tmp_begin(path: str) -> str {
+    val side: str = path + ".tmp";
+    match read_file(side) {
+        Option::Some(old) => {
+            if str_starts_with(old, path + ".") && str_ends_with(old, ".part") {
+                p_file_delete(old);
+            }
+        }
+        Option::None => {
+        }
+    }
+    val tmp: str = path + "." + int_to_str(p_getpid()) + ".part";
+    p_file_write(side, tmp);
+    return tmp;
+}
+
+/// The temporary file is whole: it takes `path`'s place.
+pub fn cache_tmp_commit(tmp: str, path: str) {
+    if p_rename(tmp, path) != 0 {
+        // Windows' rename does not replace a file
+        p_file_delete(path);
+        if p_rename(tmp, path) != 0 {
+            p_file_delete(tmp);
+        }
+    }
+    p_file_delete(path + ".tmp");
+}
+
+/// Write entry `e` (its bytes in `buf` when it came from the file) to
+/// `scratch`, and that to `tmp` when it is full.
+fn imc_stream(tmp: str, scratch: &mut Vec<i64>, e: ImcEntry, buf: Vec<i64>) {
+    imc_le(scratch, e.key);
+    imc_le(scratch, e.name_h);
+    imc_le(scratch, e.post);
+    imc_le(scratch, e.same);
+    imc_le(scratch, e.len);
+    var j: i64 = 0;
+    if e.off >= 0 {
+        while j + 8 <= e.len {
+            Vec_append_word(scratch, Vec_word_at(buf, e.off + j));
+            j = j + 8;
+            if scratch.len() > 4000000 {
+                imc_flush(tmp, scratch);
+            }
+        }
+        while j < e.len {
+            scratch.push(buf.get(e.off + j));
+            j = j + 1;
+        }
+    } else if e.len >= 1048576 {
+        imc_flush(tmp, scratch);
+        var _big: i64 = p_file_append_vec(tmp, e.bytes);
+    } else {
+        while j + 8 <= e.len {
+            Vec_append_word(scratch, Vec_word_at(e.bytes, j));
+            j = j + 8;
+        }
+        while j < e.len {
+            scratch.push(e.bytes.get(j));
+            j = j + 1;
+        }
+    }
+    imc_le(scratch, e.chk);
+    if scratch.len() > 4000000 {
+        imc_flush(tmp, scratch);
+    }
+}
+
+/// Write the new entries to the temporary file and forget their bytes. The
+/// header's count is the most a file can hold: how many follow is not known
+/// yet, and imc_parse stops where the file ends.
+fn imc_spill() {
+    var scratch: Vec<i64> = Vec_new_bytes(4100000);
+    if str_len(g_imc_sp_tmp) == 0 {
+        g_imc_sp_tmp = cache_tmp_begin(g_imc_path);
+        g_imc_sp_seen = HashMap_new();
+        g_imc_sp_n = 0;
+        g_imc_sp_total = 0;
+        var hdr: Vec<i64> = Vec_new_bytes(32);
+        imc_le(&mut hdr, IMC_MAGIC);
+        imc_le(&mut hdr, IMC_VERSION);
+        imc_le(&mut hdr, inc_compiler_hash());
+        imc_le(&mut hdr, IMC_MAX_ENTRIES);
+        var _h: i64 = p_file_write_vec(g_imc_sp_tmp, hdr);
+    }
+    var i: i64 = 0;
+    while i < g_imc_new.len() {
+        imc_spill_entry(&mut scratch, g_imc_new.get(i));
+        i = i + 1;
+    }
+    imc_flush(g_imc_sp_tmp, &mut scratch);
+    g_imc_new = Vec::new();
+    g_imc_new_bytes = 0;
+}
+
+/// Write `e` unless its key is there or the memo is full.
+fn imc_spill_entry(scratch: &mut Vec<i64>, e: ImcEntry) {
+    if g_imc_sp_n >= IMC_MAX_ENTRIES || g_imc_sp_total + e.len > IMC_MAX_BYTES {
+        return;
+    }
+    if HashMap_get_i(g_imc_sp_seen, e.key) != 0 {
+        return;
+    }
+    HashMap_insert_i(g_imc_sp_seen, e.key, 1);
+    g_imc_sp_n = g_imc_sp_n + 1;
+    g_imc_sp_total = g_imc_sp_total + e.len;
+    imc_stream(g_imc_sp_tmp, scratch, e, g_imc_buf);
+}
+
+/// The rest of a memo imc_spill began: the entries made since, the old ones
+/// this build used, then the other old ones.
+fn imc_spill_finish() {
+    imc_spill();
+    var scratch: Vec<i64> = Vec_new_bytes(4100000);
+    var want: i64 = 1;
+    while want >= 0 {
+        var i: i64 = 0;
+        while i < g_imc_old.len() {
+            if g_imc_used.get(i) == want {
+                imc_spill_entry(&mut scratch, g_imc_old.get(i));
+            }
+            i = i + 1;
+        }
+        want = want - 1;
+    }
+    imc_flush(g_imc_sp_tmp, &mut scratch);
+    cache_tmp_commit(g_imc_sp_tmp, g_imc_path);
+    HashMap_drop(g_imc_sp_seen);
+    g_imc_sp_seen = 0;
+    g_imc_sp_tmp = "";
 }
 
 /// Keep entry `e` (its bytes `total` so far): the new total.
@@ -3558,11 +3934,19 @@ pub fn imc_finish() {
             p_eprint_str("[irocache] ran: " + str_join(g_imc_ran, ", ") + "\n");
         }
     }
+    if str_len(g_imc_sp_tmp) > 0 {
+        imc_spill_finish();
+        imc_forget();
+        return;
+    }
     if g_imc_new.len() == 0 {
         var u: i64 = 0;
         while u < g_imc_used.len() {
             g_imc_used.set(u, 0);
             u = u + 1;
+        }
+        if imc_one_shot() {
+            imc_forget();
         }
         return;
     }
@@ -3603,17 +3987,10 @@ pub fn imc_finish() {
             aw_i64(&mut b, e.post);
             aw_i64(&mut b, e.same);
             aw_i64(&mut b, e.len);
-            var j: i64 = 0;
             if e.off >= 0 {
-                while j < e.len {
-                    aw_u8(&mut b, buf.get(e.off + j));
-                    j = j + 1;
-                }
+                aw_bytes(&mut b, buf, e.off, e.len);
             } else {
-                while j < e.len {
-                    aw_u8(&mut b, e.bytes.get(j));
-                    j = j + 1;
-                }
+                aw_bytes(&mut b, e.bytes, 0, e.len);
             }
             aw_i64(&mut b, e.chk);
             i = i + 1;
@@ -3629,15 +4006,18 @@ pub fn imc_finish() {
             }
         }
         // what was written is the memo now (offsets into these bytes)
-        imc_parse(out);
+        if imc_one_shot() {
+            imc_forget();
+        } else {
+            imc_parse(out);
+        }
         return;
     }
-    // big memo: a Vec<i64> of bytes costs 8 bytes of memory per byte, so the
-    // one-shot buffer above out-of-memory's at compiler scale. Stream instead:
-    // small fixed fields plus small entries through a bounded scratch, big new
+    // big memo: stream instead of building the whole file in memory: small
+    // fixed fields plus small entries through a bounded scratch, big new
     // entries appended whole. Old entries stay backed by the input buffer and
     // fresh entries retain their owned bytes; imc_take replays either form.
-    var hdr: Vec<i64> = Vec::new();
+    var hdr: Vec<i64> = Vec_new_bytes(32);
     imc_le(&mut hdr, IMC_MAGIC);
     imc_le(&mut hdr, IMC_VERSION);
     imc_le(&mut hdr, inc_compiler_hash());
@@ -3645,41 +4025,11 @@ pub fn imc_finish() {
     if p_file_write_vec(tmp, hdr) < 0 {
         return;
     }
-    var scratch: Vec<i64> = Vec::new();
+    var scratch: Vec<i64> = Vec_new_bytes(4100000);
     var buf2: Vec<i64> = g_imc_buf;
     i = 0;
     while i < keep.len() {
-        var e2: ImcEntry = keep.get(i);
-        imc_le(&mut scratch, e2.key);
-        imc_le(&mut scratch, e2.name_h);
-        imc_le(&mut scratch, e2.post);
-        imc_le(&mut scratch, e2.same);
-        imc_le(&mut scratch, e2.len);
-        var j2: i64 = 0;
-        if e2.off >= 0 {
-            while j2 < e2.len {
-                scratch.push(buf2.get(e2.off + j2));
-                j2 = j2 + 1;
-                if scratch.len() > 4000000 {
-                    imc_flush(tmp, &mut scratch);
-                }
-            }
-        } else if e2.len >= 1048576 {
-            imc_flush(tmp, &mut scratch);
-            var _big: i64 = p_file_append_vec(tmp, e2.bytes);
-        } else {
-            while j2 < e2.len {
-                scratch.push(e2.bytes.get(j2));
-                j2 = j2 + 1;
-                if scratch.len() > 4000000 {
-                    imc_flush(tmp, &mut scratch);
-                }
-            }
-        }
-        imc_le(&mut scratch, e2.chk);
-        if scratch.len() > 4000000 {
-            imc_flush(tmp, &mut scratch);
-        }
+        imc_stream(tmp, &mut scratch, keep.get(i), buf2);
         i = i + 1;
     }
     imc_flush(tmp, &mut scratch);
@@ -3690,16 +4040,34 @@ pub fn imc_finish() {
             p_file_delete(tmp);
         }
     }
+    if imc_one_shot() {
+        imc_forget();
+    }
+}
+
+/// `fid emit`: this process builds once, so the memo's bytes are not kept
+/// for a next build (`fid serve` keeps them).
+fn imc_one_shot() -> bool {
+    return argv_count() > 1 && argv_at(1) == "emit";
+}
+
+/// Free the memo; the next imc_begin reads the file again. Code generation
+/// follows, and is where a build's memory peaks.
+fn imc_forget() {
+    g_imc_state = 0;
+    g_imc_buf = Vec::new();
+    g_imc_old = Vec::new();
+    g_imc_used = Vec::new();
+    g_imc_new = Vec::new();
+    g_imc_new_bytes = 0;
+    if g_imc_ix != 0 {
+        HashMap_drop(g_imc_ix);
+        g_imc_ix = 0;
+    }
 }
 
 fn imc_le(v: &mut Vec<i64>, x: i64) {
-    var w: i64 = x;
-    var i: i64 = 0;
-    while i < 8 {
-        v.push(w & 255);
-        w = w >> 8;
-        i = i + 1;
-    }
+    Vec_append_word(v, x);
 }
 
 fn imc_flush(path: str, v: &mut Vec<i64>) {
@@ -3721,7 +4089,7 @@ fn imc_flush(path: str, v: &mut Vec<i64>) {
 // tables are written as they are and re-indexed on reading.
 
 pub const IR_FILE_MAGIC: i64 = 0x31524946;
-pub const IR_FILE_VERSION: i64 = 8;  // 2: has_secret; 3: secret_values; 4: TryUnwrap removed; 5: typed C callback adapters; 6: generic provenance; 7: independent-loop facts; 8: per-function pass diversity
+pub const IR_FILE_VERSION: i64 = 9;  // 2: has_secret; 3: secret_values; 4: TryUnwrap removed; 5: typed C callback adapters; 6: generic provenance; 7: independent-loop facts; 8: per-function pass diversity; 9: branch weights
 
 /// The serialized module (with the target it was lowered for).
 pub fn ir_module_bytes(m: &IrModule, target: str) -> Vec<i64> {

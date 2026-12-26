@@ -8,7 +8,9 @@
 #   1. with FID_PE_CT_OFF=1 `fid emit` builds it (the source check passes:
 #      what rejects it below is the backend), and
 #   2. without it, `fid emit` fails and names the violation it expects
-#      (the "expected:" text in the program's header comment).
+#      (the "expected:" text in the program's header comment). A fixture
+#      marked `expected: "devirtualized"` is instead a positive control: the
+#      mid-end must remove the indirect call and the executable must run.
 # It also checks that tests/bootstrap/test_windows_ct_public_loops.fd (loops
 # on public counters and lengths, secrets in memory) still builds and prints
 # its "Expected output" block.
@@ -34,6 +36,16 @@ for f in scripts/pe-ct/*.fd; do
         continue
     fi
     if "$FID" emit "$f" $EMIT_FLAGS -o "$OUT/$name.exe" > "$OUT/$name.log" 2>&1; then
+        if [ "$want" = "devirtualized" ]; then
+            sed -n '/^\/\/ Expected output:/,/^[^\/]/p' "$f" | sed -n 's|^// ||p' | grep -v '^Expected output:' > "$OUT/$name.want"
+            if "$OUT/$name.exe" > "$OUT/$name.got" 2>&1 && diff -q --strip-trailing-cr "$OUT/$name.want" "$OUT/$name.got" > /dev/null; then
+                echo "  ok    $name: checked direct calls after devirtualization"
+            else
+                echo "  FAIL  $name: devirtualized executable output differs"
+                fail=$((fail + 1))
+            fi
+            continue
+        fi
         echo "  FAIL  $name: built, but its @constant_time code ${want:-violates the rules}"
         fail=$((fail + 1))
         continue

@@ -1,0 +1,88 @@
+// OM36: generate C with the current source compiler, not a stale integrated
+// binary. OM36_C_OUT names the generated C file for the compiled differential.
+use core;
+use file;
+use compiler::lexer;
+use compiler::token;
+use compiler::ast;
+use compiler::parser;
+use compiler::ir;
+use compiler::lower;
+use compiler::codegen_c;
+
+fn fail(message: str, failures: &mut i64) {
+    println("FAIL " + message);
+    *failures = *failures + 1;
+}
+
+fn source_program() -> Program {
+    var source: str = "";
+    match read_file("tests/tooling/om36_extern_pruning.fd") {
+        Option::Some(text) => { source = text; }
+        Option::None => { p_panic("OM36 fixture is missing"); }
+    }
+    var lex: Lexer = Lexer::new(source);
+    var tokens: Vec<Token> = lex.tokenize();
+    if lex.errors.len() != 0 {
+        p_panic("OM36 fixture did not lex");
+    }
+    var p: Parser = Parser::new(tokens);
+    match p.parse() {
+        ParseResultProgram::Ok(program) => { return program; }
+        ParseResultProgram::Err(error) => {
+            p_panic("OM36 fixture did not parse: " + error);
+        }
+    }
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    var lowerer: Lowerer = Lowerer_new();
+    Lowerer_register_runtime(&mut lowerer);
+    var module: IrModule = Lowerer_lower_program(&mut lowerer, source_program());
+    var generator: CCodeGen = CCodeGen_new();
+    var c: str = CCodeGen_generate(&mut generator, module);
+    if str_contains(c, "dead_nsl") || str_contains(c, "fides_nsl_dead")
+            || str_contains(c, "dead_user") {
+        fail("unreachable extern or caller survived", &mut failures);
+    }
+    if str_contains(c, "// PLINK: fides_no_such_library") {
+        fail("unreachable extern retained a link edge", &mut failures);
+    }
+    var start: i64 = str_find(c,
+        "typedef struct { double* data; int64_t len; int64_t ndim; int64_t shape[8]; } PTensor;");
+    var end: i64 = str_find(c, "// --- Runtime types ---");
+    if start < 0 || end <= start {
+        fail("could not isolate user extern emission", &mut failures);
+    } else {
+        var declarations: str = str_slice(c, start, end);
+        if str_contains(declarations, "om36_dead_only.h") {
+            fail("unreachable extern retained its private header", &mut failures);
+        }
+        if !str_contains(declarations, "#include <math.h>")
+                || !str_contains(declarations, "#include <stdlib.h>") {
+            fail("live extern header missing", &mut failures);
+        }
+        if !str_contains(declarations, "// PLINK: m")
+                || !str_contains(declarations, "#define live_sqrt sqrt") {
+            fail("live extern declaration/library missing", &mut failures);
+        }
+    }
+    if !str_contains(c, "int32_t ascending(") || !str_contains(c, "int32_t descending(") {
+        fail("C callback target missing", &mut failures);
+    }
+    match env_var("OM36_C_OUT") {
+        Option::Some(path) => {
+            if file::file_write(path, c) != 0 {
+                fail("could not write generated C", &mut failures);
+            }
+        }
+        Option::None => {
+            fail("OM36_C_OUT is required", &mut failures);
+        }
+    }
+    if failures == 0 {
+        println("om36 extern pruning unit: PASS");
+    }
+    return failures;
+}

@@ -34,6 +34,243 @@ extern "C" include "<stdlib.h>" {
     fn free as fna_c_free(p: *mut u8) -> void;
 }
 
+// SAFETY: kernel32, declared by <windows.h>, which every generated C file
+// includes on Windows (`<stdint.h>` only keeps the C backend from writing a
+// prototype of its own). `info` is the block mem_free_commit allocates.
+// Only its @cfg(windows) variant calls it.
+extern "C" include "<stdint.h>" {
+    fn GlobalMemoryStatusEx as inc_c_memstatus(info: i64) -> i32;
+}
+
+/// The bytes this process can still commit (Windows: ullAvailPageFile, what
+/// is left of the system's commit limit); -1 when that is not known.
+@cfg(windows)
+pub fn mem_free_commit() -> i64 {
+    var out: i64 = 0 - 1;
+    // SAFETY: a 64-byte MEMORYSTATUSEX, its first word set to {64, 0} as the
+    // function asks, read only when it was filled, freed here.
+    unsafe {
+        val b: i64 = p_malloc(64);
+        if b != 0 {
+            var lp: *mut i64 = b;
+            *lp = 64;
+            if inc_c_memstatus(b) != 0 {
+                var ap: *mut i64 = b + 40;
+                out = *ap;
+            }
+            p_free(b);
+        }
+    }
+    return out;
+}
+
+@cfg(linux)
+pub fn mem_free_commit() -> i64 {
+    return 0 - 1;
+}
+
+@cfg(wasi)
+pub fn mem_free_commit() -> i64 {
+    // WASI has no host commit-limit query; let the WASI allocator enforce
+    // its own linear-memory limit instead of estimating host headroom.
+    return 0 - 1;
+}
+
+@cfg(macos)
+pub fn mem_free_commit() -> i64 {
+    return 0 - 1;
+}
+
+/// What a code generation thread may need, and what is left alone for the rest of the build
+/// and of the machine, in bytes.
+const MEM_THREAD_BYTES: i64 = 100000000;
+const MEM_SPARE_BYTES: i64 = 600000000;
+
+/// How many of `want` threads fit in `free` bytes (below 0: not known): at
+/// least 1. A build short of memory takes longer rather than failing.
+pub fn mem_fit_threads(want: i64, free: i64) -> i64 {
+    if free < 0 {
+        return want;
+    }
+    var n: i64 = (free - MEM_SPARE_BYTES) / MEM_THREAD_BYTES;
+    if n < 1 {
+        n = 1;
+    }
+    if n > want {
+        n = want;
+    }
+    return n;
+}
+
+// ─── Memory modes ───
+// How a build trades time for memory. The output is the same in every mode
+// (tests/tooling/mem-modes-check.sh), so neither flag is in a cache key
+// (inc_mem_flag_words).
+//   --memory=low|auto (FID_MEMORY)          low: one code generation thread;
+//       auto (the default): as many as fit in the memory that is free
+//   --max-memory=<size> (FID_MAX_MEMORY)    a target for auto: a big program
+//       may need more
+// Not here because they did not pay (the compiler building itself): packing
+// functions that wait (the optimizer needs them all open, and its peak is
+// the build's) and a mode with a thread for each processor.
+
+pub const MEM_LOW: i64 = 0;
+pub const MEM_AUTO: i64 = 1;
+var g_mem_mode: i64 = 0 - 1;  // -1: not set by a flag, FID_MEMORY not read yet
+var g_mem_max: i64 = 0 - 1;  // -1: likewise; 0: no limit
+
+/// The mode `s` names, -1 for another word.
+pub fn mem_mode_parse(s: str) -> i64 {
+    if s == "low" {
+        return MEM_LOW;
+    }
+    if s == "auto" {
+        return MEM_AUTO;
+    }
+    return 0 - 1;
+}
+
+/// The bytes of a size as `2G`, `1.5G`, `800M` or `900000K` (powers of 1024,
+/// either case, an optional `B` or `iB` after the letter). -1 when `s` is not
+/// one, or is 0; a bare number is not (`fid run --max-memory 64` is in MB).
+pub fn mem_size_parse(s: str) -> i64 {
+    var i: i64 = 0;
+    val n: i64 = str_len(s);
+    var whole: i64 = 0;
+    while i < n && i < 15 && str_byte_at(s, i) >= 48 && str_byte_at(s, i) <= 57 {
+        whole = whole * 10 + (str_byte_at(s, i) - 48);
+        i = i + 1;
+    }
+    if i == 0 {
+        return 0 - 1;
+    }
+    // thousandths after a point
+    var part: i64 = 0;
+    if i < n && str_byte_at(s, i) == 46 {
+        i = i + 1;
+        var place: i64 = 100;
+        val first: i64 = i;
+        while i < n && str_byte_at(s, i) >= 48 && str_byte_at(s, i) <= 57 {
+            part = part + (str_byte_at(s, i) - 48) * place;
+            place = place / 10;
+            i = i + 1;
+        }
+        if i == first {
+            return 0 - 1;
+        }
+    }
+    val unit: str = str_to_lower(str_slice(s, i, n));
+    var mul: i64 = 0;
+    if unit == "k" || unit == "kb" || unit == "kib" {
+        mul = 1024;
+    } else if unit == "m" || unit == "mb" || unit == "mib" {
+        mul = 1048576;
+    } else if unit == "g" || unit == "gb" || unit == "gib" {
+        mul = 1073741824;
+    }
+    // (2^40 bytes and up are no limit worth the overflow)
+    if mul == 0 || whole > 1099511627776 / mul {
+        return 0 - 1;
+    }
+    val b: i64 = whole * mul + part * mul / 1000;
+    if b <= 0 {
+        return 0 - 1;
+    }
+    return b;
+}
+
+pub fn mem_mode_set(m: i64) {
+    g_mem_mode = m;
+}
+
+pub fn mem_max_set(b: i64) {
+    g_mem_max = b;
+}
+
+/// MEM_LOW or MEM_AUTO: the flag, else FID_MEMORY, else auto.
+pub fn mem_mode() -> i64 {
+    if g_mem_mode < 0 {
+        g_mem_mode = mem_mode_parse(env_or_empty("FID_MEMORY"));
+        if g_mem_mode < 0 {
+            g_mem_mode = MEM_AUTO;
+        }
+    }
+    return g_mem_mode;
+}
+
+/// The limit asked for in bytes, 0 for none.
+pub fn mem_max() -> i64 {
+    if g_mem_max < 0 {
+        g_mem_max = mem_size_parse(env_or_empty("FID_MAX_MEMORY"));
+        if g_mem_max < 0 {
+            g_mem_max = 0;
+        }
+    }
+    return g_mem_max;
+}
+
+/// What a build may still take: `free` (mem_free_commit; below 0: not
+/// known), or less when `max` (0: none) minus the `used` bytes is less.
+/// Below 0: not known.
+pub fn mem_room_of(free: i64, max: i64, used: i64) -> i64 {
+    if max <= 0 || used < 0 {
+        return free;
+    }
+    var left: i64 = max - used;
+    if left < 0 {
+        left = 0;
+    }
+    if free >= 0 && free < left {
+        return free;
+    }
+    return left;
+}
+
+/// mem_room_of now, for this process.
+pub fn mem_room() -> i64 {
+    return mem_room_of(mem_free_commit(), mem_max(), p_mem_resident());
+}
+
+/// FID_MEM_EARLY=0 keeps everything a build makes until it ends (syntax
+/// trees, the IR of functions whose code exists). The output is the same.
+pub fn mem_early_on() -> bool {
+    return env_or_empty("FID_MEM_EARLY") != "0";
+}
+
+/// Threads for code generation on `cpus` processors with `room` bytes left
+/// (below 0: not known): half the processors, at most 8 and no more
+/// than fit; low: one.
+pub fn mem_mode_threads(mode: i64, cpus: i64, room: i64) -> i64 {
+    if mode == MEM_LOW {
+        return 1;
+    }
+    var c: i64 = cpus / 2;
+    if c > 8 {
+        c = 8;
+    }
+    if c < 1 {
+        c = 1;
+    }
+    return mem_fit_threads(c, room);
+}
+
+/// How many words of the command line at `i` say only how much memory a
+/// build may use: 0, 1 (`--memory=low`) or 2 (`--max-memory 2G`).
+/// Of `command` emit or build: elsewhere they are other flags.
+pub fn inc_mem_flag_words(command: str, i: i64) -> i64 {
+    if command != "emit" && command != "build" {
+        return 0;
+    }
+    val a: str = argv_at(i);
+    if str_starts_with(a, "--memory=") || str_starts_with(a, "--max-memory=") {
+        return 1;
+    }
+    if a == "--max-memory" {
+        return 2;
+    }
+    return 0;
+}
+
 // --- FNV-1a 64-bit hash --------------------------------------------------
 
 /// Compute a hash of the source content (FNV-1a 64-bit).
@@ -78,16 +315,20 @@ var g_dep_parsed_files: Vec<str> = Vec::new();
 var g_dep_parsed_hashes: Vec<str> = Vec::new();
 var g_deps_init: bool = false;
 fn inc_deps_ensure() {
-    if !g_deps_init {
-        var files: Vec<str> = Vec::new();
-        var hashes: Vec<i64> = Vec::new();
-        var absent: Vec<str> = Vec::new();
-        g_dep_files = files;
-        g_dep_hashes = hashes;
-        g_dep_absent = absent;
-        g_dep_parsed_files = Vec::new();
-        g_dep_parsed_hashes = Vec::new();
-        g_deps_init = true;
+    // SAFETY: never on code generation's worker threads (pe_ir.fd
+    // pe_par_threads leaves such builds and functions on one thread).
+    unsafe {
+        if !g_deps_init {
+            var files: Vec<str> = Vec::new();
+            var hashes: Vec<i64> = Vec::new();
+            var absent: Vec<str> = Vec::new();
+            g_dep_files = files;
+            g_dep_hashes = hashes;
+            g_dep_absent = absent;
+            g_dep_parsed_files = Vec::new();
+            g_dep_parsed_hashes = Vec::new();
+            g_deps_init = true;
+        }
     }
 }
 
@@ -110,12 +351,16 @@ fn inc_str_vec_has(v: Vec<str>, s: str) -> bool {
 
 /// Record that the build read the file at `path`.
 pub fn inc_record_file(path: str) {
-    inc_deps_ensure();
-    if inc_str_vec_has(g_dep_files, path) {
-        return;
+    // SAFETY: never on code generation's worker threads (pe_ir.fd
+    // pe_par_threads leaves such builds and functions on one thread).
+    unsafe {
+        inc_deps_ensure();
+        if inc_str_vec_has(g_dep_files, path) {
+            return;
+        }
+        g_dep_files.push(path);
+        g_dep_hashes.push(p_file_hash(path));
     }
-    g_dep_files.push(path);
-    g_dep_hashes.push(p_file_hash(path));
 }
 
 /// Record the parsed-AST identity produced by the real front end. This is
@@ -141,11 +386,15 @@ pub fn inc_record_parsed_ast(path: str, digest: str) {
 
 /// Record that the build looked for `path` and found nothing there.
 pub fn inc_record_absent(path: str) {
-    inc_deps_ensure();
-    if inc_str_vec_has(g_dep_absent, path) {
-        return;
+    // SAFETY: never on code generation's worker threads (pe_ir.fd
+    // pe_par_threads leaves such builds and functions on one thread).
+    unsafe {
+        inc_deps_ensure();
+        if inc_str_vec_has(g_dep_absent, path) {
+            return;
+        }
+        g_dep_absent.push(path);
     }
-    g_dep_absent.push(path);
 }
 
 /// Every file still has its recorded hash and every missing path is
@@ -264,13 +513,17 @@ var g_argv_req: Vec<str> = Vec::new();
 /// argv[i]: the process's, or, while a `fid serve` request runs, the
 /// request's words (index 0 stays the executable, as for a one-shot run).
 pub fn argv_at(i: i64) -> str {
-    if g_argv_req_on && i > 0 {
-        if i < g_argv_req.len() {
-            return g_argv_req.get(i);
+    // SAFETY: code generation's worker threads read this only: the thread that
+    // starts them wrote it before (peir_analysis_prime, pe_par_threads).
+    unsafe {
+        if g_argv_req_on && i > 0 {
+            if i < g_argv_req.len() {
+                return g_argv_req.get(i);
+            }
+            return "";
         }
-        return "";
+        return p_argv(i);
     }
-    return p_argv(i);
 }
 
 /// SP18: the words of a request ([exe, command, file, flags...]) stand for
@@ -287,10 +540,14 @@ pub fn argv_request_set(words: Vec<str>) {
 
 /// argc to go with argv_at: the request's word count while one runs.
 pub fn argv_count() -> i64 {
-    if g_argv_req_on {
-        return g_argv_req.len();
+    // SAFETY: code generation's worker threads read this only: the thread that
+    // starts them wrote it before (peir_analysis_prime, pe_par_threads).
+    unsafe {
+        if g_argv_req_on {
+            return g_argv_req.len();
+        }
+        return p_argc();
     }
-    return p_argc();
 }
 
 pub fn argv_request_clear() {
@@ -522,6 +779,11 @@ pub fn inc_build_key(command: str, n: i64, start: i64) -> i64 {
     var i: i64 = start + 1;
     while i < n {
         var a: str = argv_at(i);
+        val mw: i64 = inc_mem_flag_words(command, i);
+        if mw > 0 {
+            i = i + mw;
+            continue;
+        }
         if a != "--no-cache" {
             k = k + " " + a;
         }
@@ -544,6 +806,11 @@ pub fn inc_unit_build_key(command: str, n: i64, start: i64, keep_paths: bool) ->
     var i: i64 = start + 1;
     while i < n {
         var a: str = argv_at(i);
+        val mw: i64 = inc_mem_flag_words(command, i);
+        if mw > 0 {
+            i = i + mw;
+            continue;
+        }
         if a == "--seed-store" {
             i = i + 1;
         } else if !keep_paths && a == "-o" {
@@ -602,6 +869,7 @@ pub fn inc_build_env_names() -> Vec<str> {
     v.push("FID_OPENBSD_LIBC");
     v.push("FID_NAT_MUTATE");
     v.push("FID_NAT_REJECT");
+    v.push("FID_PE_REJECT");
     v.push("FID_RULES_ON");
     v.push("FID_RULES_OFF");
     v.push("FID_EGRAPH_OFF");

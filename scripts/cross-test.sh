@@ -13,6 +13,9 @@
 #             scripts/wasm-run.mjs)
 #             aarch64-windows | x86_64-freebsd                (tier 2, PL3:
 #             built here; run on Windows ARM64 / FreeBSD)
+#             x86_64-openbsd | aarch64-openbsd | x86_64-netbsd |
+#             aarch64-netbsd                                (XT63: native
+#             images; build here, run on the named BSD)
 #             x86_64-windows | x86_64-windows-pe              (on Windows; TL6:
 #             from Linux/macOS too, run under wine when installed)
 #             thumbv7m-linux                                  (FC12: Cortex-M
@@ -78,7 +81,7 @@ fi
 TARGET="${1:-}"
 if [ -z "$TARGET" ]; then sed -n '2,22p' "$0"; exit 1; fi
 shift
-case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) HOST=windows ;; Darwin) HOST=macos ;; FreeBSD) HOST=freebsd ;; *) HOST=linux ;; esac
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) HOST=windows ;; Darwin) HOST=macos ;; FreeBSD) HOST=freebsd ;; OpenBSD) HOST=openbsd ;; NetBSD) HOST=netbsd ;; *) HOST=linux ;; esac
 # The host's architecture as targets write it (MSYS on Windows ARM64 runs
 # as x86_64 under emulation: PROCESSOR_ARCHITEW6432/ARCHITECTURE say ARM64)
 case "${PROCESSOR_ARCHITEW6432:-${PROCESSOR_ARCHITECTURE:-}}-$(uname -m)" in
@@ -115,6 +118,8 @@ case "$TARGET" in
   x86_64-windows*)             RUNNER="";           TOS=windows ;;   # NATIVE=1: emit --nat, run here
   aarch64-windows*|arm64-windows*) RUNNER="";       TOS=windows ;;   # PL3: through C (aarch64-windows-gnu)
   *-freebsd*)                  RUNNER="";           TOS=freebsd ;;   # PL3: through C, dynamic against FreeBSD's libc
+  *-openbsd*)                  RUNNER="";           TOS=openbsd ;;   # XT53/XT63: native dynamic-libc images
+  *-netbsd*)                   RUNNER="";           TOS=netbsd ;;    # XT59/XT63: native direct-syscall images
   *-macos*)                    RUNNER="";           TOS=macos ;;
   wasm32-wasi*|wasm*|wasi)     RUNNER="node scripts/wasm-run.mjs"; TOS=wasi ;;
   *) echo "unknown target: $TARGET"; exit 1 ;;
@@ -143,6 +148,8 @@ case "$TOS" in
              { [ "$TARCH" = x86_64 ] && /usr/bin/arch -x86_64 /usr/bin/true > /dev/null 2>&1; } || RUN_HERE=0
            fi ;;
   freebsd) { [ "$HOST" = freebsd ] && [ "$TARCH" = "$HARCH" ]; } || RUN_HERE=0 ;;
+  openbsd) { [ "$HOST" = openbsd ] && [ "$TARCH" = "$HARCH" ]; } || RUN_HERE=0 ;;
+  netbsd)  { [ "$HOST" = netbsd ] && [ "$TARCH" = "$HARCH" ]; } || RUN_HERE=0 ;;
   linux)   case "$HOST" in linux|windows) ;; *) RUN_HERE=0 ;; esac ;;
 esac
 # TL6: Windows x64 executables built on a Linux or macOS host (pe_ir with
@@ -219,7 +226,7 @@ if [ "${#TESTS[@]}" -gt 0 ]; then
       case ",$bl," in *,ccompile,*) ;; *) LSKIP="$LSKIP$bb|its //@ backends: line is $bl"$'\n'; continue ;; esac
     else
       case "$TARGET" in
-        *-linux*|*-macos*)
+        *-linux*|*-macos*|*-freebsd*|*-openbsd*|*-netbsd*)
           case ",$bl," in *",$TARGET,"*) ;; *) LSKIP="$LSKIP$bb|its //@ backends: line is $bl"$'\n'; continue ;; esac ;;
         *-windows-pe)
           case ",$bl," in *,emit,*) ;; *) LSKIP="$LSKIP$bb|its //@ backends: line is $bl"$'\n'; continue ;; esac ;;

@@ -144,7 +144,7 @@ fn test_runtime_effects() -> void {
     match runtime_effects("p_print_int") {
         OptEffectSet::Some(e) => {
             // Direct check
-            var has_io: bool = effect_eq(e.effects.get(0), Effect::IO);
+            var has_io: bool = EffectSet_contains(&e, Effect::IO);
             assert_true(has_io, "p_print_int has IO");
         }
         OptEffectSet::None => {
@@ -153,7 +153,7 @@ fn test_runtime_effects() -> void {
     }
     match runtime_effects("p_alloc") {
         OptEffectSet::Some(e) => {
-            var has_alloc: bool = effect_eq(e.effects.get(0), Effect::Alloc);
+            var has_alloc: bool = EffectSet_contains(&e, Effect::Alloc);
             assert_true(has_alloc, "p_alloc has Alloc");
         }
         OptEffectSet::None => {
@@ -162,7 +162,7 @@ fn test_runtime_effects() -> void {
     }
     match runtime_effects("p_free") {
         OptEffectSet::Some(e) => {
-            var has_alloc: bool = effect_eq(e.effects.get(0), Effect::Alloc);
+            var has_alloc: bool = EffectSet_contains(&e, Effect::Alloc);
             assert_true(has_alloc, "p_free has Alloc");
         }
         OptEffectSet::None => {
@@ -699,39 +699,74 @@ fn test_lower_binary() -> void {
     assert_eq_i64(mod.functions.len(), 1, "binary function lowered");
 }
 
-// ── Test 24: Infer expr type ──
-fn test_infer_expr_type() -> void {
-    print("Test 24: infer_expr_type...\n");
+// ── Test 24: Checked expression-type handoff ──
+fn test_checked_expr_type_handoff() -> void {
+    print("Test 24: checked expression-type handoff...\n");
+    typed_expr_reset();
+
+    var int_expr: Expr = Expr::IntLit(42);
+    var bool_expr: Expr = Expr::BoolLit(true);
+    var str_expr: Expr = Expr::StringLit("hi");
+    var float_expr: Expr = Expr::FloatLit(3.14);
+    typed_expr_note(int_expr, Type::I64);
+    typed_expr_note(bool_expr, Type::Bool);
+    typed_expr_note(str_expr, Type::Str);
+    typed_expr_note(float_expr, Type::F64);
+
+    match typed_expr_type(int_expr) {
+        OptType::Some(t) => { assert_eq(type_to_str(t), "i64", "checked IntLit type"); }
+        OptType::None => { p_panic("checked IntLit type was lost"); }
+    }
+    match typed_expr_type(bool_expr) {
+        OptType::Some(t) => { assert_eq(type_to_str(t), "bool", "checked BoolLit type"); }
+        OptType::None => { p_panic("checked BoolLit type was lost"); }
+    }
+    match typed_expr_type(str_expr) {
+        OptType::Some(t) => { assert_eq(type_to_str(t), "str", "checked StringLit type"); }
+        OptType::None => { p_panic("checked StringLit type was lost"); }
+    }
+    match typed_expr_type(float_expr) {
+        OptType::Some(t) => { assert_eq(type_to_str(t), "f64", "checked FloatLit type"); }
+        OptType::None => { p_panic("checked FloatLit type was lost"); }
+    }
+    match typed_expr_type(Expr::IntLit(42)) {
+        OptType::Some(_) => { p_panic("unrelated literal inherited a checked type"); }
+        OptType::None => { }
+    }
+
     var l: Lowerer = Lowerer_new();
-
-    assert_true(ir_type_eq(Lowerer_infer_expr_type(&l, Expr::IntLit(42)), IrType::I64), "IntLit -> I64");
-    assert_true(ir_type_eq(Lowerer_infer_expr_type(&l, Expr::BoolLit(true)), IrType::Bool), "BoolLit -> Bool");
-    assert_true(ir_type_eq(Lowerer_infer_expr_type(&l, Expr::StringLit("hi")), ptr_u8()), "StringLit -> Ptr");
-    assert_true(ir_type_eq(Lowerer_infer_expr_type(&l, Expr::FloatLit(3.14)), IrType::F64), "FloatLit -> F64");
-
-    val lt_l = Box::new(Expr::IntLit(1));
-    val lt_r = Box::new(Expr::IntLit(2));
-    var cmp: Expr = Expr::Binary(BinOp::Lt, lt_l, lt_r);
-    assert_true(ir_type_eq(Lowerer_infer_expr_type(&l, cmp), IrType::Bool), "Lt -> Bool");
-
-    val add_l = Box::new(Expr::IntLit(1));
-    val add_r = Box::new(Expr::IntLit(2));
-    var add: Expr = Expr::Binary(BinOp::Add, add_l, add_r);
-    assert_true(ir_type_eq(Lowerer_infer_expr_type(&l, add), IrType::I64), "Add -> I64");
+    var unchecked_l: Expr = Expr::IntLit(1);
+    var unchecked_r: Expr = Expr::IntLit(2);
+    assert_true(ir_type_eq(Lowerer_infer_binop_type(&l, BinOp::Add, unchecked_l, unchecked_r), IrType::Void), "unchecked arithmetic has no inferred answer");
 }
 
-// ── Test 25: Infer binop type ──
+// ── Test 25: Binary type from checked operands ──
 fn test_infer_binop_type() -> void {
-    print("Test 25: infer_binop_type...\n");
+    print("Test 25: infer_binop_type from checked operands...\n");
     var l: Lowerer = Lowerer_new();
 
-    assert_true(ir_type_eq(Lowerer_infer_binop_type(&l, BinOp::Eq, Expr::IntLit(1), Expr::IntLit(2)), IrType::Bool), "Eq -> Bool");
-    assert_true(ir_type_eq(Lowerer_infer_binop_type(&l, BinOp::Neq, Expr::IntLit(1), Expr::IntLit(2)), IrType::Bool), "Neq -> Bool");
-    assert_true(ir_type_eq(Lowerer_infer_binop_type(&l, BinOp::Lt, Expr::IntLit(1), Expr::IntLit(2)), IrType::Bool), "Lt -> Bool");
-    assert_true(ir_type_eq(Lowerer_infer_binop_type(&l, BinOp::Gt, Expr::IntLit(1), Expr::IntLit(2)), IrType::Bool), "Gt -> Bool");
-    assert_true(ir_type_eq(Lowerer_infer_binop_type(&l, BinOp::And, Expr::BoolLit(true), Expr::BoolLit(false)), IrType::Bool), "And -> Bool");
-    assert_true(ir_type_eq(Lowerer_infer_binop_type(&l, BinOp::Or, Expr::BoolLit(true), Expr::BoolLit(false)), IrType::Bool), "Or -> Bool");
-    assert_true(ir_type_eq(Lowerer_infer_binop_type(&l, BinOp::Add, Expr::IntLit(1), Expr::IntLit(2)), IrType::I64), "Add(I64,I64) -> I64");
+    var il: Expr = Expr::IntLit(1);
+    var ir: Expr = Expr::IntLit(2);
+    typed_expr_note(il, Type::I64);
+    typed_expr_note(ir, Type::I64);
+    assert_true(ir_type_eq(Lowerer_infer_binop_type(&l, BinOp::Eq, il, ir), IrType::Bool), "Eq -> Bool");
+    assert_true(ir_type_eq(Lowerer_infer_binop_type(&l, BinOp::Neq, il, ir), IrType::Bool), "Neq -> Bool");
+    assert_true(ir_type_eq(Lowerer_infer_binop_type(&l, BinOp::Lt, il, ir), IrType::Bool), "Lt -> Bool");
+    assert_true(ir_type_eq(Lowerer_infer_binop_type(&l, BinOp::Gt, il, ir), IrType::Bool), "Gt -> Bool");
+    assert_true(ir_type_eq(Lowerer_infer_binop_type(&l, BinOp::Add, il, ir), IrType::I64), "Add(I64,I64) -> I64");
+
+    var bl: Expr = Expr::BoolLit(true);
+    var br: Expr = Expr::BoolLit(false);
+    typed_expr_note(bl, Type::Bool);
+    typed_expr_note(br, Type::Bool);
+    assert_true(ir_type_eq(Lowerer_infer_binop_type(&l, BinOp::And, bl, br), IrType::Bool), "And -> Bool");
+    assert_true(ir_type_eq(Lowerer_infer_binop_type(&l, BinOp::Or, bl, br), IrType::Bool), "Or -> Bool");
+
+    var vl: Expr = Expr::Ident("v1");
+    var vr: Expr = Expr::Ident("v2");
+    typed_expr_note(vl, Type::Named("vec2"));
+    typed_expr_note(vr, Type::Named("vec2"));
+    assert_true(ir_type_eq(Lowerer_infer_binop_type(&l, BinOp::Add, vl, vr), IrType::Struct("vec2")), "Add(vec2,vec2) -> vec2");
 }
 
 // ── Test 26: Lower a function with struct literal ──
@@ -898,7 +933,7 @@ fn main() -> i64 {
     test_lower_for_range();
     test_lower_let();
     test_lower_binary();
-    test_infer_expr_type();
+    test_checked_expr_type_handoff();
     test_infer_binop_type();
     test_lower_struct_lit();
     test_lower_match();

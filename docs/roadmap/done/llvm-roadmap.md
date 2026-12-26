@@ -3179,3 +3179,72 @@
       riscv64, brandor and fcallee on some); 176 off-switch rows, 142
       reached with the output unchanged, 34 not reached, none changed.
       The 41 test files of VF5 pass on x86_64-linux and aarch64-linux.
+
+<!-- archived Dec 26 2026 by scripts/roadmap-archive.py -->
+
+## Track TG — Thin targets: selection and encoders (20)
+
+- [x] TG5. A disassembler for our own output (`fid disasm`), table-driven from the
+      same encoder descriptions, so the two cannot drift (L).
+      Nov 16: compiler/disasm.fd decodes what nat_enc.fd (and nat_ir.fd's raw
+      words) emit on x86-64 (prefixes, REX, VEX BMI2/FMA, ModRM/SIB/rip,
+      ALU, shifts, mov/lea/movzx/movsx, setcc/jcc, SSE2/4.1), AArch64 and
+      RISC-V 64 (with Zba/Zbb), anything else as `.word`/`.byte`;
+      `fid disasm <file.fd> [--target <t>] [--fn f]` (no file written),
+      `fid disasm <ELF or PE>` by symbol, `--raw --arch <a>`.
+      scripts/disasm-check.sh compares it with llvm-objdump (x86-64:
+      instruction boundaries; AArch64/RISC-V: no word left undecoded).
+      Nov 17: the table is done: compiler/disasm.fd "The encoding forms:
+      one table" (docs/reference/image-writer.md), checked by
+      tests/nattools/enc_table_unit.fd; scripts/disasm-check.sh now pads
+      with nops for llvm-objdump (tests/nattools/disasm_pad.py) and sends
+      each listed instruction back through clang's assembler.
+      Left: nat_enc.fd's encoders reading the same table (the EFW_*
+      constants) instead of their own constants.
+      Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
+      partly — compiler/disasm.fd decodes from one table (enc_table_unit
+      ok); disasm-check: x86-64 instruction starts agree with objdump,
+      AArch64 and RISC-V round trips all ok, but the x86-64 round trip fails
+      on 3 tests (`shl rbx, 1` emitted as C1 /n 1 reassembles as D1 /n).
+      Left: nat_enc.fd's encoders still use their own words (no EFW_ use),
+      and that round trip (emit D1 or accept the alternative).
+      Nov 22: the round trip half done — x64_shift_imm emits the D1 /ext
+      form for n == 1 (one byte shorter, the canonical form clang gives
+      `C1 /ext 1` back as); disasm already decodes D1. Validated with a
+      built -O0 fid: enc-oracle 1192 forms 0 mismatches, and a 40-step
+      shift loop prints the same on pe_ir, --nat and the interpreter.
+      The EFW_ unification is still open (nat_enc.fd uses its own
+      constants, disasm.fd has all 411 EFW_ references).
+      Dec 24: image disassembly now filters symbols before making code
+      extents. ELF accepts STT_FUNC, plus STT_NOTYPE in an SHF_EXECINSTR
+      section, and excludes sized STT_OBJECT data. PE/COFF accepts only
+      section 1 (.text), type 0x20 symbols and skips auxiliary records.
+      The new tests/nattools/disasm_image_unit.fd constructs synthetic ELF
+      and PE images covering accepted functions and labels, rejected data
+      symbols, whole-image listings and named lookups. A native pre-fix run
+      failed exactly five checks: "ELF object symbol is not disassembled",
+      "ELF object lookup reports no function", "COFF non-function .text
+      symbol is not disassembled", "COFF symbol outside .text is not
+      disassembled", and "COFF data lookup reports no function". The
+      post-fix native x86_64-windows run exited 0 with "disasm image symbols
+      ok". The native enc_table_unit run printed "table ok", "a64 ok" and
+      "rv64 ok", then exited 1 with "no row `bt {rm}, {ib}`": the checked-in
+      test requests that row while the checked-in table has
+      "bt {rms}, {ib}"; that template mismatch is in unchanged code.
+      No llvm-objdump comparison was run because it was unavailable. The
+      encoder-side EFW_ unification remains open; nat_enc.fd was not touched.
+      Dec 24 (later): the encoder side is now shared too. The 174 EFW_ fixed
+      words moved unchanged into dependency-free compiler/enc_forms.fd, imported
+      by both disasm.fd and nat_enc.fd; nat_enc's AArch64 and RISC-V encoders
+      consume those constants (including derived alias, shift, load/store,
+      branch, floating-point and atomic forms), while rv_r/rv_i/rv_s retain
+      their public API for nat_asm.fd. A static comparison against HEAD's
+      decoder table found all 174 names and values identical. The native
+      x86_64-windows FID_VERIFY=1 enc_table_unit run prints "table ok", "a64
+      ok", "rv64 ok" and "x64 ok" and exits 0; the test now covers sh1add,
+      sh2add and sh3add and uses the table's canonical "bt {rms}, {ib}" row.
+      The first run caught and fixed an incorrect sh2add refactor before the
+      green run. disasm_image_unit also builds natively with FID_VERIFY=1,
+      prints "disasm image symbols ok" and exits 0. This closes the remaining
+      EFW_ unification; the earlier x86-64 shift round-trip fix and decoder
+      image checks are unchanged. No llvm-objdump rerun was available here.

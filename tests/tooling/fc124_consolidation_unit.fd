@@ -1,0 +1,257 @@
+// FC124: source-level coverage of the consolidated inliner, forwarder and IV
+// transform. This runs the edited compiler sources through `fid run`.
+use core;
+use vec;
+use compiler::ir;
+use compiler::iropt;
+use compiler::iropt_me;
+use compiler::egraph;
+
+fn check(ok: bool, message: str, failures: &mut Vec<i64>) {
+    if !ok {
+        println("FC124 FAIL: " + message);
+        failures.set(0, failures.get(0) + 1);
+    }
+}
+
+fn call_count(f: &IrFunction, name: str) -> i64 {
+    var n: i64 = 0;
+    var i: i64 = 0;
+    while i < f.insts.len() {
+        match f.insts.get(i).inst {
+            Inst::Call(cn, _, _, _) => {
+                if cn == name {
+                    n = n + 1;
+                }
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+fn load_count(f: &IrFunction) -> i64 {
+    var n: i64 = 0;
+    var b: i64 = 0;
+    while b < f.blocks.len() {
+        var ids: Vec<i64> = f.blocks.get(b).instructions;
+        var k: i64 = 0;
+        while k < ids.len() {
+            match IrFunction_get_inst(f, ids.get(k)) {
+                OptInst::Some(inst) => {
+                    match inst {
+                        Inst::Load(_, _) => {
+                            n = n + 1;
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptInst::None => {
+                }
+            }
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    return n;
+}
+
+fn add_callee(name: str) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    var a: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::I64));
+    var b: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::I64));
+    f.params.push(ValueIdType_new(a, IrType::I64));
+    f.params.push(ValueIdType_new(b, IrType::I64));
+    var sum: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Add, a, b, IrType::I64));
+    var _r: i64 = IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(sum)));
+    return f;
+}
+
+fn caller(name: str, callee: str, a: i64, b: i64) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    var av: i64 = IrFunction_emit(&mut f, Inst::ConstInt(a, IrType::I64));
+    var bv: i64 = IrFunction_emit(&mut f, Inst::ConstInt(b, IrType::I64));
+    var args: Vec<i64> = Vec::new();
+    args.push(av);
+    args.push(bv);
+    var result: i64 = IrFunction_emit(&mut f, Inst::Call(callee, args, IrType::I64, EffectSet_new()));
+    var _r: i64 = IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(result)));
+    return f;
+}
+
+fn inliner_cases(failures: &mut Vec<i64>) {
+    var general: IrModule = IrModule_new();
+    IrModule_add_function(&mut general, add_callee("add_for_fc124"));
+    IrModule_add_function(&mut general, caller("main", "add_for_fc124", 19, 23));
+    iro_inline(&mut general);
+    check(call_count(&general.functions.get(1).func, "add_for_fc124") == 0,
+        "general constant-argument/once-called inline", failures);
+    check(VerificationResult_is_valid(&IrModule_verify(&general)),
+        "general inline IR verification", failures);
+
+    var closure: IrModule = IrModule_new();
+    IrModule_add_function(&mut closure, add_callee("ordinary_once"));
+    IrModule_add_function(&mut closure, add_callee("__closure_fc124"));
+    IrModule_add_function(&mut closure, caller("closure_user", "__closure_fc124", 4, 5));
+    var ordinary_entry: IrFunctionEntry = closure.functions.get(2);
+    var ordinary_f: IrFunction = caller("ordinary_user", "ordinary_once", 7, 8);
+    ordinary_entry.func = ordinary_f;
+    closure.functions.set(2, ordinary_entry);
+    IrModule_add_function(&mut closure, caller("closure_user_2", "__closure_fc124", 4, 5));
+    ime_inline_closures(&mut closure);
+    check(call_count(&closure.functions.get(2).func, "ordinary_once") == 1,
+        "closure-only path retained ordinary call", failures);
+    check(call_count(&closure.functions.get(3).func, "__closure_fc124") == 0,
+        "closure-only path inlined once-called closure", failures);
+    check(VerificationResult_is_valid(&IrModule_verify(&closure)),
+        "closure inline IR verification", failures);
+}
+
+fn local_fixture(name: str) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    var slot: i64 = IrFunction_emit(&mut f, Inst::Alloca(IrType::I64, Region::Stack));
+    var value: i64 = IrFunction_emit(&mut f, Inst::ConstInt(42, IrType::I64));
+    var _s: i64 = IrFunction_emit(&mut f, Inst::Store(slot, value, OptIrType::Some(IrType::I64)));
+    var load: i64 = IrFunction_emit(&mut f, Inst::Load(slot, IrType::I64));
+    var _r: i64 = IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(load)));
+    return f;
+}
+
+fn element_fixture() -> IrFunction {
+    var f: IrFunction = IrFunction_new("element_forward", IrType::I64);
+    var slot: i64 = IrFunction_emit(&mut f,
+        Inst::Alloca(IrType::Array(Box::new(IrType::I64), 4), Region::Stack));
+    var index: i64 = IrFunction_emit(&mut f, Inst::ConstInt(2, IrType::I64));
+    var ptr: i64 = IrFunction_emit(&mut f, Inst::GetElemPtr(slot, index, IrType::I64));
+    var value: i64 = IrFunction_emit(&mut f, Inst::ConstInt(91, IrType::I64));
+    var _s: i64 = IrFunction_emit(&mut f, Inst::Store(ptr, value, OptIrType::Some(IrType::I64)));
+    var load: i64 = IrFunction_emit(&mut f, Inst::Load(ptr, IrType::I64));
+    var _r: i64 = IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(load)));
+    return f;
+}
+
+fn forwarding_cases(failures: &mut Vec<i64>) {
+    var local: IrFunction = local_fixture("canonical_forward");
+    check(ime_forward(&mut local) && load_count(&local) == 0,
+        "canonical local store/load forwarding", failures);
+
+    var element: IrFunction = element_fixture();
+    check(ime_forward(&mut element) && load_count(&element) == 0,
+        "canonical element store/load forwarding", failures);
+
+    var via_egraph: IrModule = IrModule_new();
+    IrModule_add_function(&mut via_egraph, local_fixture("egraph_adapter"));
+    var changes: Vec<i64> = egraph_run(&mut via_egraph);
+    check(changes.get(0) == 1 && load_count(&via_egraph.functions.get(0).func) == 0,
+        "e-graph adapter uses canonical forwarder", failures);
+    check(VerificationResult_is_valid(&IrModule_verify(&via_egraph)),
+        "forwarded IR verification", failures);
+
+    var promoted: IrFunction = local_fixture("non_ssa_promote");
+    check(iro_promote_unit(&mut promoted) && load_count(&promoted) == 0,
+        "non-SSA mem2reg fallback remains available", failures);
+}
+
+fn iv_fixture(wrapping: bool) -> IrFunction {
+    var f: IrFunction = IrFunction_new("iv_bounded", IrType::I64);
+    if wrapping {
+        f = IrFunction_new("iv_wrapping", IrType::I64);
+    }
+    f.is_wrapping = wrapping;
+    var header: i64 = IrFunction_new_block(&mut f);
+    var body: i64 = IrFunction_new_block(&mut f);
+    var exit: i64 = IrFunction_new_block(&mut f);
+
+    var i: i64 = IrFunction_emit(&mut f, Inst::Alloca(IrType::I64, Region::Stack));
+    var out: i64 = IrFunction_emit(&mut f, Inst::Alloca(IrType::I64, Region::Stack));
+    var zero: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    var _init_i: i64 = IrFunction_emit(&mut f, Inst::Store(i, zero, OptIrType::Some(IrType::I64)));
+    var _init_out: i64 = IrFunction_emit(&mut f, Inst::Store(out, zero, OptIrType::Some(IrType::I64)));
+    var _enter: i64 = IrFunction_emit(&mut f, Inst::Jump(header));
+
+    f.current_block_idx = header;
+    var hi: i64 = IrFunction_emit(&mut f, Inst::Load(i, IrType::I64));
+    var limit: i64 = IrFunction_emit(&mut f, Inst::ConstInt(4, IrType::I64));
+    var cond: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Lt, hi, limit, IrType::Bool));
+    var _branch: i64 = IrFunction_emit(&mut f, Inst::Branch(cond, body, exit));
+
+    f.current_block_idx = body;
+    var bi: i64 = IrFunction_emit(&mut f, Inst::Load(i, IrType::I64));
+    var three: i64 = IrFunction_emit(&mut f, Inst::ConstInt(3, IrType::I64));
+    var product: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Mul, bi, three, IrType::I64));
+    var _save: i64 = IrFunction_emit(&mut f, Inst::Store(out, product, OptIrType::Some(IrType::I64)));
+    var ni: i64 = IrFunction_emit(&mut f, Inst::Load(i, IrType::I64));
+    var one: i64 = IrFunction_emit(&mut f, Inst::ConstInt(1, IrType::I64));
+    var next: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Add, ni, one, IrType::I64));
+    var _step: i64 = IrFunction_emit(&mut f, Inst::Store(i, next, OptIrType::Some(IrType::I64)));
+    var _back: i64 = IrFunction_emit(&mut f, Inst::Jump(header));
+
+    f.current_block_idx = exit;
+    var result: i64 = IrFunction_emit(&mut f, Inst::Load(out, IrType::I64));
+    var _ret: i64 = IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(result)));
+    f.current_block_idx = 0;
+    return f;
+}
+
+fn iv_cases(failures: &mut Vec<i64>) {
+    var bounded: IrFunction = iv_fixture(false);
+    check(iro_iv_unit(&mut bounded),
+        "bounded canonical IV strength reduction", failures);
+    var wrapping: IrFunction = iv_fixture(true);
+    check(iro_iv_unit(&mut wrapping),
+        "wrapping canonical IV strength reduction", failures);
+
+    var steps: Vec<str> = ime_pipeline_steps(false);
+    var i: i64 = 0;
+    while i < steps.len() {
+        check(steps.get(i) != "ivsr", "duplicate IV dispatch remained in mid-end", failures);
+        i = i + 1;
+    }
+}
+
+fn name_count(names: &Vec<str>, wanted: str) -> i64 {
+    var n: i64 = 0;
+    var i: i64 = 0;
+    while i < names.len() {
+        if names.get(i) == wanted {
+            n = n + 1;
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+fn policy_cases(failures: &mut Vec<i64>) {
+    var module: IrModule = IrModule_new();
+    IrModule_add_function(&mut module, local_fixture("main"));
+    var passes: Vec<str> = iropt_pipeline_passes(&module, "native");
+    if ime_on("inline2") {
+        check(name_count(&passes, "inline2") == 1
+            && name_count(&passes, "inline") == 0
+            && name_count(&passes, "inlineclo") == 0,
+            "one canonical general inline dispatch", failures);
+    } else {
+        check(name_count(&passes, "inline2") == 0
+            && name_count(&passes, "inline") == 0
+            && name_count(&passes, "inlineclo") == 1,
+            "closure-only fallback with general inlining disabled", failures);
+    }
+    check(name_count(&passes, "iv") == 1 && name_count(&passes, "ivsr") == 0,
+        "IV compatibility name selects canonical dispatch", failures);
+}
+
+fn main() -> i64 {
+    var failures: Vec<i64> = Vec::new();
+    failures.push(0);
+    inliner_cases(&mut failures);
+    forwarding_cases(&mut failures);
+    iv_cases(&mut failures);
+    policy_cases(&mut failures);
+    if failures.get(0) == 0 {
+        println("fc124 consolidated source IR unit: PASS");
+    }
+    return failures.get(0);
+}

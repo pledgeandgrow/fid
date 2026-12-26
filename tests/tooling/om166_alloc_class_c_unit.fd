@@ -1,0 +1,107 @@
+// OM166: current-source C generation for constant allocation size classes.
+// Set FID_OM166_C to save the generated semantic/leak fixture.
+use core;
+use file;
+use compiler::ir;
+use compiler::codegen_c;
+
+fn expect(ok: bool, message: str, failures: &mut i64) {
+    if !ok {
+        println("FAIL " + message);
+        *failures = *failures + 1;
+    }
+}
+
+fn raw_alloc(f: &mut IrFunction, name: str, size: i64) -> i64 {
+    var args: Vec<i64> = Vec::new();
+    args.push(IrFunction_emit(f, Inst::ConstInt(size, IrType::I64)));
+    return IrFunction_emit(f, Inst::Call(name, args, IrType::I64, EffectSet_new()));
+}
+
+fn raw_free(f: &mut IrFunction, ptr: i64) {
+    var args: Vec<i64> = Vec::new();
+    args.push(ptr);
+    IrFunction_emit(f, Inst::Call("p_free", args, IrType::Void, EffectSet_new()));
+}
+
+fn dynamic_probe() -> IrFunction {
+    var f: IrFunction = IrFunction_new("om166_dynamic", IrType::I64);
+    var size: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::I64));
+    f.params.push(ValueIdType_new(size, IrType::I64));
+    var args: Vec<i64> = Vec::new();
+    args.push(size);
+    var ptr: i64 = IrFunction_emit(&mut f,
+        Inst::Call("p_malloc", args, IrType::I64, EffectSet_new()));
+    raw_free(&mut f, ptr);
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(ptr)));
+    return f;
+}
+
+fn main_probe() -> IrFunction {
+    var f: IrFunction = IrFunction_new("main", IrType::I64);
+    IrFunction_emit(&mut f, Inst::ConstFnRef("om166_dynamic"));
+    var zeroed: i64 = raw_alloc(&mut f, "p_malloc", 24);
+    raw_free(&mut f, zeroed);
+    var uninit: i64 = raw_alloc(&mut f, "p_malloc_uninit", 40);
+    raw_free(&mut f, uninit);
+    var oversized: i64 = raw_alloc(&mut f, "p_malloc", 1017);
+    raw_free(&mut f, oversized);
+    var pointer_args: Vec<i64> = Vec::new();
+    pointer_args.push(IrFunction_emit(&mut f, Inst::ConstInt(64, IrType::I64)));
+    var pointer: i64 = IrFunction_emit(&mut f, Inst::Call("p_malloc_uninit", pointer_args,
+        IrType::Ptr(Box::new(IrType::U8)), EffectSet_new()));
+    raw_free(&mut f, pointer);
+    var result: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(result)));
+    return f;
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    expect(cg_small_alloc_class(-1) == -1, "negative size received a class", &mut failures);
+    expect(cg_small_alloc_class(1017) == -1, "oversized allocation received a class",
+        &mut failures);
+    expect(cg_small_alloc_class(0) == 8 && cg_small_alloc_class(8) == 8,
+        "first class boundary differs", &mut failures);
+    expect(cg_small_alloc_class(9) == 9 && cg_small_alloc_class(16) == 9,
+        "24-byte class boundary differs", &mut failures);
+    expect(cg_small_alloc_class(17) == 10 && cg_small_alloc_class(24) == 10,
+        "32-byte class boundary differs", &mut failures);
+    expect(cg_small_alloc_class(40) == 11 && cg_small_alloc_class(41) == 12,
+        "48/64-byte class boundary differs", &mut failures);
+    expect(cg_small_alloc_class(1016) == 20, "last small class differs", &mut failures);
+
+    var module: IrModule = IrModule_new();
+    IrModule_add_function(&mut module, dynamic_probe());
+    IrModule_add_function(&mut module, main_probe());
+    var generator: CCodeGen = CCodeGen_new();
+    var generated: str = CCodeGen_generate(&mut generator, module);
+    expect(str_contains(generated, "(int64_t)(intptr_t)__p_malloc_known(24LL, 10, 1)"),
+        "integer constant allocation did not carry its class and result cast", &mut failures);
+    expect(str_contains(generated, "__p_malloc_known(40LL, 11, 0)"),
+        "uninitialized constant allocation did not carry its class", &mut failures);
+    expect(str_contains(generated, "(void*)__p_malloc_known(64LL, 13, 0)"),
+        "pointer allocation did not retain its pointer result type", &mut failures);
+    expect(!str_contains(generated, "__p_malloc_known(1017LL"),
+        "oversized allocation took the known-class path", &mut failures);
+    expect(str_contains(generated, "if (P_UNLIKELY(k != __p_cls_small"),
+        "known-class helper omitted its invalid-hint fallback", &mut failures);
+    expect(str_contains(generated,
+        "(void)k; return zero ? p_malloc(size) : __p_malloc_uninit(size);"),
+        "debug/leak fallback does not cross the recording allocator", &mut failures);
+
+    match env_var("FID_OM166_C") {
+        Option::Some(path) => {
+            if file::file_write(path, generated) != 0 {
+                println("FAIL could not write " + path);
+                failures = failures + 1;
+            }
+        }
+        Option::None => {
+        }
+    }
+    if failures == 0 {
+        println("om166 allocation class C unit: PASS");
+    }
+    return failures;
+}

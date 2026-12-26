@@ -1,0 +1,61 @@
+// OM19: generic provenance describes an instance; it is not an entry root.
+use core;
+use compiler::ast;
+use compiler::ir;
+use compiler::lower;
+use compiler::reach;
+
+fn provenance(name: str) -> Func {
+    var f: Func = Func_new(name, Type::I64);
+    f.annotations.push(Annotation_new("__generic_origin", Vec::new()));
+    f.annotations.push(Annotation_new("__generic_args", Vec::new()));
+    return f;
+}
+
+fn kept(keep: i64, key: str) -> bool {
+    // reach_keep_set's map is string-keyed; the raw map API takes its word.
+    return HashMap_contains(keep, key as i64);
+}
+
+fn has_function(module: &IrModule, name: str) -> bool {
+    var i: i64 = 0;
+    while i < module.functions.len() {
+        if module.functions.get(i).name == name {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn main() -> i64 {
+    var p: Program = program_new();
+    p.funcs.push(Func_new("main", Type::I64));
+    p.funcs.push(provenance("om19_dead__i64"));
+    var exported: Func = provenance("om19_exported__i64");
+    exported.annotations.push(Annotation_new("export", Vec::new()));
+    p.funcs.push(exported);
+
+    val keep: i64 = reach_keep_set(&p, Vec::new());
+    if !kept(keep, "fn:main") {
+        return 1;
+    }
+    if kept(keep, "fn:om19_dead__i64") {
+        return 2;
+    }
+    if !kept(keep, "fn:om19_exported__i64") {
+        return 3;
+    }
+    g_lower_keep = keep;
+    var module: IrModule = lower(p);
+    g_lower_keep = 0;
+    if has_function(&module, "om19_dead__i64") {
+        return 4;
+    }
+    if !has_function(&module, "main") || !has_function(&module, "om19_exported__i64") {
+        return 5;
+    }
+    HashMap_drop(keep);
+    println("om19 reach/lower unit: PASS");
+    return 0;
+}

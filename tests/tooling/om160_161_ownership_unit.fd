@@ -1,0 +1,354 @@
+// OM160/OM161 direct-IR regressions. Active block lists, not detached insts,
+// are counted after each transform.
+use core;
+use compiler::ast;
+use compiler::ir;
+use compiler::opt_ownership;
+
+fn emit_call(f: &mut IrFunction, name: str, args: Vec<i64>, ret_ty: IrType) -> i64 {
+    return IrFunction_emit(f, Inst::Call(name, args, ret_ty, EffectSet_new()));
+}
+
+fn emit_call_effect(f: &mut IrFunction, name: str, args: Vec<i64>, ret_ty: IrType,
+        write: bool) -> i64 {
+    var effects: EffectSet = EffectSet_new();
+    if write { EffectSet_add(&mut effects, Effect::Write); }
+    return IrFunction_emit(f, Inst::Call(name, args, ret_ty, effects));
+}
+
+fn add_param(f: &mut IrFunction, ty: IrType) -> i64 {
+    var id: i64 = IrFunction_new_value(f, ValueMeta_new(ty));
+    f.params.push(ValueIdType_new(id, ty));
+    return id;
+}
+
+fn unary(f: &mut IrFunction, name: str, env: i64, handle: i64, ret_ty: IrType) -> i64 {
+    var args: Vec<i64> = Vec::new();
+    args.push(env);
+    args.push(handle);
+    return emit_call(f, name, args, ret_ty);
+}
+
+fn return_zero(f: &mut IrFunction) {
+    var zero: i64 = IrFunction_emit(f, Inst::ConstInt(0, IrType::I64));
+    IrFunction_emit(f, Inst::Return(OptValueId::Some(zero)));
+}
+
+fn readonly_vec(name: str) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    var env: i64 = add_param(&mut f, IrType::I64);
+    var handle: i64 = add_param(&mut f, IrType::I64);
+    var len: i64 = unary(&mut f, "p_vec_len", env, handle, IrType::I64);
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(len)));
+    return f;
+}
+
+fn readonly_str() -> IrFunction {
+    var f: IrFunction = IrFunction_new("str_reader", IrType::I64);
+    var env: i64 = add_param(&mut f, IrType::I64);
+    var handle: i64 = add_param(&mut f, IrType::Ptr(Box::new(IrType::U8)));
+    var len: i64 = unary(&mut f, "p_str_len", env, handle, IrType::I64);
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(len)));
+    return f;
+}
+
+fn wrapper() -> IrFunction {
+    var f: IrFunction = IrFunction_new("readonly_wrapper", IrType::I64);
+    var env: i64 = add_param(&mut f, IrType::I64);
+    var handle: i64 = add_param(&mut f, IrType::I64);
+    var len: i64 = unary(&mut f, "vec_reader", env, handle, IrType::I64);
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(len)));
+    return f;
+}
+
+fn retaining() -> IrFunction {
+    var f: IrFunction = IrFunction_new("retaining_reader", IrType::I64);
+    add_param(&mut f, IrType::I64);
+    var handle: i64 = add_param(&mut f, IrType::I64);
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(handle)));
+    return f;
+}
+
+fn dropping() -> IrFunction {
+    var f: IrFunction = IrFunction_new("dropping_reader", IrType::I64);
+    var env: i64 = add_param(&mut f, IrType::I64);
+    var handle: i64 = add_param(&mut f, IrType::I64);
+    unary(&mut f, "Vec_drop", env, handle, IrType::Void);
+    return_zero(&mut f);
+    return f;
+}
+
+fn self_recursive() -> IrFunction {
+    var f: IrFunction = IrFunction_new("self_recursive", IrType::I64);
+    var env: i64 = add_param(&mut f, IrType::I64);
+    var handle: i64 = add_param(&mut f, IrType::I64);
+    var len: i64 = unary(&mut f, "p_vec_len", env, handle, IrType::I64);
+    unary(&mut f, "self_recursive", env, handle, IrType::I64);
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(len)));
+    return f;
+}
+
+fn mutual(name: str, other: str) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    var env: i64 = add_param(&mut f, IrType::I64);
+    var handle: i64 = add_param(&mut f, IrType::I64);
+    var len: i64 = unary(&mut f, other, env, handle, IrType::I64);
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(len)));
+    return f;
+}
+
+fn vec_pair_caller(name: str, reader: str, barrier: bool, callback: bool) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    var env: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    var new_args: Vec<i64> = Vec::new();
+    new_args.push(env);
+    var source: i64 = emit_call(&mut f, "Vec_new", new_args, IrType::I64);
+    var shared: i64 = unary(&mut f, "Vec_share", env, source, IrType::I64);
+    if callback {
+        var fn_args: Vec<i64> = Vec::new();
+        fn_args.push(env);
+        fn_args.push(shared);
+        IrFunction_emit(&mut f, Inst::CallPtr(env, fn_args, IrType::I64, EffectSet_new(), false));
+    } else {
+        unary(&mut f, reader, env, shared, IrType::I64);
+    }
+    if barrier {
+        var escape_args: Vec<i64> = Vec::new();
+        escape_args.push(env);
+        escape_args.push(source);
+        emit_call_effect(&mut f, "unknown_escape", escape_args, IrType::Void, true);
+    }
+    unary(&mut f, "Vec_drop", env, shared, IrType::Void);
+    unary(&mut f, "Vec_drop", env, source, IrType::Void);
+    return_zero(&mut f);
+    return f;
+}
+
+fn str_pair_caller(name: str, drop_source: bool) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    var env: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    var source: i64 = IrFunction_emit(&mut f, Inst::ConstStr("abc"));
+    var input: i64 = IrFunction_emit(&mut f,
+        Inst::BitCast(source, IrType::Ptr(Box::new(IrType::U8)), IrType::I64));
+    var duplicated: i64 = unary(&mut f, "Str_dup", env, input, IrType::I64);
+    var output: i64 = IrFunction_emit(&mut f,
+        Inst::BitCast(duplicated, IrType::I64, IrType::Ptr(Box::new(IrType::U8))));
+    var len: i64 = unary(&mut f, "str_reader", env, output, IrType::I64);
+    var dropped: i64 = duplicated;
+    if drop_source { dropped = input; }
+    unary(&mut f, "Str_drop", env, dropped, IrType::Void);
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(len)));
+    return f;
+}
+
+fn cow_case(name: str, barrier: i64) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    var env: i64 = add_param(&mut f, IrType::I64);
+    var handle: i64 = add_param(&mut f, IrType::I64);
+    unary(&mut f, "vec_own", env, handle, IrType::Void);
+    var value: i64 = IrFunction_emit(&mut f, Inst::ConstInt(7, IrType::I64));
+    if barrier == 0 {
+        var push_args: Vec<i64> = Vec::new();
+        push_args.push(env);
+        push_args.push(handle);
+        push_args.push(value);
+        emit_call_effect(&mut f, "Vec_push", push_args, IrType::Void, true);
+        unary(&mut f, "p_vec_len", env, handle, IrType::I64);
+        var set_args: Vec<i64> = Vec::new();
+        set_args.push(env);
+        set_args.push(handle);
+        set_args.push(value);
+        set_args.push(value);
+        emit_call_effect(&mut f, "Vec_set", set_args, IrType::Void, true);
+    } else if barrier == 1 {
+        unary(&mut f, "Vec_share", env, handle, IrType::I64);
+    } else if barrier == 2 {
+        var slot: i64 = IrFunction_emit(&mut f, Inst::Alloca(IrType::I64, Region::Stack));
+        IrFunction_emit(&mut f, Inst::Store(slot, handle, OptIrType::None));
+    } else if barrier == 3 {
+        IrFunction_emit(&mut f, Inst::TxnBegin);
+    } else if barrier == 4 {
+        unary(&mut f, "unknown_escape", env, handle, IrType::Void);
+    } else if barrier == 5 {
+        unary(&mut f, "p_vec_len", env, handle, IrType::I64);
+    } else if barrier == 6 {
+        var cast: i64 = IrFunction_emit(&mut f,
+            Inst::BitCast(handle, IrType::I64, IrType::Opaque("Vec")));
+        unary(&mut f, "Vec_share", env, cast, IrType::I64);
+    } else if barrier == 7 {
+        IrFunction_emit(&mut f, Inst::PersistLoad("cow_snapshot", handle, IrType::I64));
+    }
+    unary(&mut f, "vec_own", env, handle, IrType::Void);
+    return_zero(&mut f);
+    return f;
+}
+
+fn cow_blocks() -> IrFunction {
+    var f: IrFunction = IrFunction_new("cow_two_blocks", IrType::I64);
+    var env: i64 = add_param(&mut f, IrType::I64);
+    var handle: i64 = add_param(&mut f, IrType::I64);
+    unary(&mut f, "vec_own", env, handle, IrType::Void);
+    var next: i64 = IrFunction_new_block(&mut f);
+    IrFunction_emit(&mut f, Inst::Jump(next));
+    f.current_block_idx = 1;
+    unary(&mut f, "vec_own", env, handle, IrType::Void);
+    return_zero(&mut f);
+    return f;
+}
+
+fn count_call(module: &IrModule, function: str, callee: str) -> i64 {
+    var at: i64 = IrModule_fn_pos(module, function);
+    if at < 0 { return -1; }
+    var f: IrFunction = module.functions.get(at).func;
+    var count: i64 = 0;
+    var b: i64 = 0;
+    while b < f.blocks.len() {
+        var ids: Vec<i64> = f.blocks.get(b).instructions;
+        var k: i64 = 0;
+        while k < ids.len() {
+            match IrFunction_get_inst(&f, ids.get(k)) {
+                OptInst::Some(inst) => {
+                    match inst {
+                        Inst::Call(name, _, _, _) => {
+                            if name == callee { count = count + 1; }
+                        }
+                        _ => {}
+                    }
+                }
+                OptInst::None => {}
+            }
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    return count;
+}
+
+fn expect_count(module: &IrModule, function: str, callee: str, expected: i64,
+        failures: &mut i64) {
+    var actual: i64 = count_call(module, function, callee);
+    if actual != expected {
+        println("FAIL " + function + " " + callee + " count " + int_to_str(actual)
+            + ", expected " + int_to_str(expected));
+        *failures = *failures + 1;
+    }
+}
+
+fn str_reader_uses_literal(module: &IrModule) -> bool {
+    var at: i64 = IrModule_fn_pos(module, "str_pair");
+    if at < 0 { return false; }
+    var f: IrFunction = module.functions.get(at).func;
+    var literal: i64 = -1;
+    var i: i64 = 0;
+    while i < f.insts.len() {
+        match f.insts.get(i).inst {
+            Inst::ConstStr(_) => { literal = f.insts.get(i).id; }
+            _ => {}
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < f.insts.len() {
+        match f.insts.get(i).inst {
+            Inst::Call(name, args, _, _) => {
+                if name == "str_reader" && args.len() == 2 { return args.get(1) == literal; }
+            }
+            _ => {}
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    var module: IrModule = IrModule_new();
+    IrModule_add_function(&mut module, readonly_vec("vec_reader"));
+    IrModule_add_function(&mut module, readonly_str());
+    IrModule_add_function(&mut module, wrapper());
+    IrModule_add_function(&mut module, retaining());
+    IrModule_add_function(&mut module, dropping());
+    IrModule_add_function(&mut module, self_recursive());
+    IrModule_add_function(&mut module, mutual("mutual_a", "mutual_b"));
+    IrModule_add_function(&mut module, mutual("mutual_b", "mutual_a"));
+    IrModule_add_function(&mut module, str_pair_caller("str_pair", false));
+    IrModule_add_function(&mut module, str_pair_caller("str_source_drop", true));
+    IrModule_add_function(&mut module, vec_pair_caller("vec_pair", "vec_reader", false, false));
+    IrModule_add_function(&mut module, vec_pair_caller("wrapper_pair", "readonly_wrapper", false, false));
+    IrModule_add_function(&mut module, vec_pair_caller("retain_barrier", "retaining_reader", false, false));
+    IrModule_add_function(&mut module, vec_pair_caller("unknown_pair", "missing_reader", false, false));
+    IrModule_add_function(&mut module, vec_pair_caller("drop_barrier", "dropping_reader", false, false));
+    IrModule_add_function(&mut module, vec_pair_caller("order_barrier", "vec_reader", true, false));
+    IrModule_add_function(&mut module, vec_pair_caller("self_cycle", "self_recursive", false, false));
+    IrModule_add_function(&mut module, vec_pair_caller("mutual_cycle", "mutual_a", false, false));
+    IrModule_add_function(&mut module, vec_pair_caller("callback_pair", "", false, true));
+    opt_ownership_cancel_calls(&mut module);
+    expect_count(&module, "str_pair", "Str_dup", 0, &mut failures);
+    expect_count(&module, "str_pair", "Str_drop", 0, &mut failures);
+    if !str_reader_uses_literal(&module) {
+        println("FAIL transparent string casts did not preserve the source argument");
+        failures = failures + 1;
+    }
+    expect_count(&module, "str_source_drop", "Str_dup", 1, &mut failures);
+    expect_count(&module, "str_source_drop", "Str_drop", 1, &mut failures);
+    expect_count(&module, "vec_pair", "Vec_share", 0, &mut failures);
+    expect_count(&module, "vec_pair", "Vec_drop", 1, &mut failures);
+    expect_count(&module, "wrapper_pair", "Vec_share", 0, &mut failures);
+    expect_count(&module, "wrapper_pair", "Vec_drop", 1, &mut failures);
+    val barriers: Vec<str> = Vec::new();
+    barriers.push("drop_barrier");
+    barriers.push("retain_barrier");
+    barriers.push("unknown_pair");
+    barriers.push("order_barrier");
+    barriers.push("self_cycle");
+    barriers.push("mutual_cycle");
+    barriers.push("callback_pair");
+    var i: i64 = 0;
+    while i < barriers.len() {
+        expect_count(&module, barriers.get(i), "Vec_share", 1, &mut failures);
+        expect_count(&module, barriers.get(i), "Vec_drop", 2, &mut failures);
+        i = i + 1;
+    }
+
+    var cow: IrModule = IrModule_new();
+    IrModule_add_function(&mut cow, cow_case("cow_repeat", 0));
+    IrModule_add_function(&mut cow, cow_case("cow_share", 1));
+    IrModule_add_function(&mut cow, cow_case("cow_store", 2));
+    IrModule_add_function(&mut cow, cow_case("cow_txn", 3));
+    IrModule_add_function(&mut cow, cow_case("cow_unknown", 4));
+    IrModule_add_function(&mut cow, cow_case("cow_readonly", 5));
+    IrModule_add_function(&mut cow, cow_case("cow_cast_share", 6));
+    IrModule_add_function(&mut cow, cow_case("cow_snapshot", 7));
+    IrModule_add_function(&mut cow, cow_blocks());
+    opt_cow_cache_uniqueness(&mut cow);
+    expect_count(&cow, "cow_repeat", "vec_own", 1, &mut failures);
+    expect_count(&cow, "cow_readonly", "vec_own", 1, &mut failures);
+    expect_count(&cow, "cow_share", "vec_own", 2, &mut failures);
+    expect_count(&cow, "cow_store", "vec_own", 2, &mut failures);
+    expect_count(&cow, "cow_txn", "vec_own", 2, &mut failures);
+    expect_count(&cow, "cow_unknown", "vec_own", 2, &mut failures);
+    expect_count(&cow, "cow_cast_share", "vec_own", 2, &mut failures);
+    expect_count(&cow, "cow_snapshot", "vec_own", 2, &mut failures);
+    expect_count(&cow, "cow_two_blocks", "vec_own", 2, &mut failures);
+    var checked: Vec<IrModule> = Vec::new();
+    checked.push(module);
+    checked.push(cow);
+    var c: i64 = 0;
+    while c < checked.len() {
+        var verification: VerificationResult = IrModule_verify(&checked.get(c));
+        if !VerificationResult_is_valid(&verification) {
+            println("FAIL transformed ownership IR did not verify");
+            var e: i64 = 0;
+            while e < verification.errors.len() {
+                println(verification.errors.get(e));
+                e = e + 1;
+            }
+            failures = failures + 1;
+        }
+        c = c + 1;
+    }
+    if failures == 0 {
+        println("om160 interprocedural counts + om161 local COW cache: PASS");
+    }
+    return failures;
+}

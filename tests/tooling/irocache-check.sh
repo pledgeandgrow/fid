@@ -27,6 +27,8 @@
 #    stale hit would print the old values); bytes equal as in 2.
 # 4. Off: with FID_IROPT_STATS=1, FIDES_NO_CACHE=1 or --no-cache the memo
 #    prints no [irocache] line (the passes run, nothing is read).
+# 5b. Replay: programs with code copied from another file give the same
+#    bytes cold, warm and without the memo (REPLAY= names them).
 # 5. Verify: FID_IROCACHE_VERIFY=1 on a warm memo runs the passes on every
 #    hit and compares: "0 mismatches" and no MISMATCH line, for the test
 #    (and, SUITE=1, each program of the suite: a cold build, then a verified
@@ -195,6 +197,27 @@ if [ "$SUITE" = 1 ]; then
     verify "$(basename "$t")" "$t"
   done
 fi
+
+# 5b. Replay: programs whose passes copy code that came from another file
+# (inlined, then unrolled or versioned): the panic tables name that file, and
+# a replayed function lost it. Same bytes cold, warm and without the memo.
+for r in ${REPLAY-test_hpack test_tzif test_std_acme}; do
+  rm -f "$OUT/$r.imc.bin"
+  FID_FNCACHE=off FID_IROCACHE=off "$FID" emit "tests/bootstrap/$r.fd" -o "$OUT/$r.off.exe" > "$OUT/$r.off.log" 2>&1
+  for run_ in cold warm; do
+    FID_FNCACHE=off FID_IROCACHE="$OUT/$r.imc.bin" FID_IROCACHE_STATS=1 "$FID" emit "tests/bootstrap/$r.fd" -o "$OUT/$r.$run_.exe" > "$OUT/$r.$run_.log" 2>&1
+    if [ ! -s "$OUT/$r.off.exe" ] || ! cmp -s "$OUT/$r.off.exe" "$OUT/$r.$run_.exe"; then
+      echo "FAIL  replay $r: the $run_ build's bytes are not those without the memo"
+      bad=$((bad+1))
+    fi
+  done
+  if ! grep -q '^\[irocache\] [1-9][0-9]* hits, 0 misses' "$OUT/$r.warm.log"; then
+    echo "FAIL  replay $r: $(grep -m1 '^\[irocache\]' "$OUT/$r.warm.log")"
+    bad=$((bad+1))
+  else
+    echo "PASS  replay $r"
+  fi
+done
 
 # 6. timings (informational)
 if [ "$TIME" = 1 ]; then

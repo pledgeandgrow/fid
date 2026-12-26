@@ -910,11 +910,16 @@ pub fn Vec_new_sized(code: i64) -> i64 {
 /// code 1 stores one byte per element (Vec_get still returns 0..255), and the
 /// initial capacity is allocated once instead of reached through doubling.
 pub fn Vec_new_bytes(capacity: i64) -> Vec<i64> {
-    var v: i64 = Vec_new_sized(1);
+    // A raw word put in a Vec variable is a second owner: the raw one is
+    // released here, while the Vec is still empty (it was not, and every
+    // buffer made here leaked)
+    val raw: i64 = Vec_new_sized(1);
+    var v: Vec<i64> = raw as Vec<i64>;
+    Vec_drop(raw);
     if capacity > 0 {
         vec_sz_reserve(v, 1, capacity);
     }
-    return v as Vec<i64>;
+    return v;
 }
 
 /// Append `n` bytes read from `src` to a Vec_new_bytes buffer in one copy.
@@ -932,6 +937,49 @@ pub fn Vec_append_bytes(v: i64, src: i64, n: i64) {
     vec_sz_reserve(v, 1, len + n);
     vec_copy_bytes(vec_sz_hdr(v, 0) + len, src, n);
     vec_sz_put(v, 1, len + n);
+}
+
+/// Append the 8 bytes of `x`, low byte first, to a Vec_new_bytes buffer.
+@wrapping
+pub fn Vec_append_word(v: i64, x: i64) {
+    if vec_code(v) != 1 {
+        p_panic("Vec_append_word: not a byte Vec");
+    }
+    vec_own(v);
+    var len: i64 = vec_sz_hdr(v, 1);
+    vec_sz_reserve(v, 1, len + 8);
+    var p: *mut i64 = vec_sz_hdr(v, 0) + len;
+    // SAFETY: vec_sz_reserve made room for bytes len .. len + 8 of v's own
+    // buffer, and every target reads and writes unaligned words.
+    unsafe {
+        *p = x;
+    }
+    vec_sz_put(v, 1, len + 8);
+}
+
+/// The word at bytes `off` .. `off + 8`, low byte first, of a Vec of bytes:
+/// one load from a Vec_new_bytes buffer, eight elements from any other Vec.
+@wrapping
+pub fn Vec_word_at(v: Vec<i64>, off: i64) -> i64 {
+    if off < 0 || off > v.len() - 8 {
+        p_panic("Vec_word_at: out of range");
+    }
+    var x: i64 = 0;
+    if vec_code(v) == 1 {
+        var p: *mut i64 = vec_sz_hdr(v, 0) + off;
+        // SAFETY: bytes off .. off + 8 are inside v (checked above), whose
+        // elements are one byte each (code 1).
+        unsafe {
+            x = *p;
+        }
+        return x;
+    }
+    var j: i64 = 7;
+    while j >= 0 {
+        x = (x << 8) | (v.get(off + j) & 255);
+        j = j - 1;
+    }
+    return x;
 }
 
 /// An empty Vec of elements stored at `code`'s size that owns them as
@@ -1206,7 +1254,7 @@ pub fn vec_elem_dup(tid: i64, e: i64) -> i64 {
 // Box counts one more owner (the copies share what they hold, as they
 // always did); its last owner drops what it holds and frees the block.
 // The count word is P_BOX_RC + owners; anything else (a Box made another
-// way) is left alone.
+// way) is left alone. The count is atomic, like a string's and a Vec's.
 const P_BOX_RC: i64 = 0x464944424F580000;
 const P_BOX_RC_MAX: i64 = 0x40000000;
 const P_BOX_DEAD: i64 = 0x464944424F57FFFF;  // Element type of a Box: P_TID_BOX + the element type of what it holds
@@ -1226,11 +1274,9 @@ pub fn Box_dup(b: i64) -> i64 {
     }
     var c: i64 = w - P_BOX_RC;
     if c >= 1 && c < P_BOX_RC_MAX - 1 {
-        // SAFETY: the count word read above, written only while it holds a
-        // live P_BOX_RC count.
-        unsafe {
-            *hp = w + 1;
-        }
+        // Atomic, as a string's (EV6): threads that read one syntax tree or
+        // IR type through a module variable copy its boxes.
+        var _bu: i64 = p_atomic_add(b - 8, 1);
     }
     return b;
 }
@@ -1274,11 +1320,9 @@ pub fn Box_drop_t(b: i64, tid: i64) {
     if c < 1 || c >= P_BOX_RC_MAX {
         return;
     }
-    if c > 1 {
-        // SAFETY: the count word, while it holds a live count above 1.
-        unsafe {
-            *hp = w - 1;
-        }
+    // EV6: the decrement's own result decides who frees, not the read above
+    // (a count of 1 is this owner alone: no one else can add to it).
+    if c > 1 && p_atomic_sub(b - 8, 1) - P_BOX_RC > 1 {
         return;
     }
     // SAFETY: the count word of the last owner, marked dead before the block
@@ -2063,17 +2107,18 @@ pub fn read_stdin(n: i64) -> Option<str> {
 }
 
 /// Zero `n` words at `p` (the compiler clears an owning struct variable
-/// with it, proposal 0004).
+/// with it, proposal 0004). `p` must be word-aligned and name `n` words;
+/// nonpositive counts do nothing. Keeping the canonical loop here as the
+/// shared memset intrinsic gives the interpreter and every native backend
+/// the same bounded-size operation instead of only the C fast path seeing it.
 pub fn p_zero_words(p: i64, n: i64) {
-    var i: i64 = 0;
-    while i < n {
-        var wp: *mut i64 = p + i * 8;
-        // SAFETY: the compiler calls it with the address of an owning struct
-        // variable and its size in words: i < n stays inside.
-        unsafe {
-            *wp = 0;
-        }
-        i = i + 1;
+    if n <= 0 {
+        return;
+    }
+    // SAFETY: the caller guarantees a writable word-aligned block of n
+    // words, so the byte count cannot overflow for any valid allocation.
+    unsafe {
+        p_memset(p, 0, n * 8);
     }
 }
 
@@ -2412,6 +2457,48 @@ fn vec_sz_reserve(v: i64, code: i64, need: i64) {
     vec_sz_put(v, 2, nc);
 }
 
+/// Give back the room `v`'s buffer has past its elements, when that is a
+/// quarter of it or more: for a Vec that is built and now only kept. What it
+/// holds does not change. Not for a shared buffer, one on the stack or in a
+/// region, or one with secrets in it (left as they are).
+pub fn Vec_trim(v: i64) {
+    if v == 0 || p_region_word(0, 0) != 0 || Vec_is_stack_data(v) != 0 && vec_sz_hdr(v, 2) >= 0 {
+        return;
+    }
+    var cap: i64 = vec_sz_hdr(v, 2);
+    if cap < 0 {
+        var b0: *mut i64 = 0 - cap - 1;
+        var owners: i64 = 0;
+        // SAFETY: cap < 0: -cap - 1 is v's share box, its owners first.
+        unsafe {
+            owners = *b0;
+        }
+        if owners != 1 {
+            return;
+        }
+        // the last owner: takes the buffer over, copies nothing
+        vec_own(v);
+        cap = vec_sz_hdr(v, 2);
+        if cap < 0 || Vec_is_stack_data(v) != 0 {
+            return;
+        }
+    }
+    val esz: i64 = vec_esz(vec_code(v));
+    val len: i64 = vec_sz_hdr(v, 1);
+    if len <= 0 || (cap - len) * esz < 64 || (cap - len) * 4 < cap {
+        return;
+    }
+    if p_sensitive_check(v) != 0 {
+        return;
+    }
+    val od: i64 = vec_sz_hdr(v, 0);
+    val nd: i64 = vec_buf_alloc_uninit(len * esz);
+    vec_copy_bytes(nd, od, len * esz);
+    vec_buf_free(od);
+    vec_sz_put(v, 0, nd);
+    vec_sz_put(v, 2, len);
+}
+
 pub fn vec_sz_push(v: i64, code: i64, value: i64) {
     var len: i64 = vec_sz_hdr(v, 1);
     vec_sz_reserve(v, code, len + 1);
@@ -2721,10 +2808,25 @@ pub fn Vec_init_filled_at_cap(p: i64, buf: i64, n: i64, cap: i64, x: i64, code: 
 /// `code`'s size): each one more owner of `x` (Vec_filled_typed's fill).
 pub fn vec_fill_at(data: i64, n: i64, x: i64, code: i64, tid: i64) {
     var i: i64 = 0;
-    if code != 0 {
-        while i < n {
+    // a struct's null: nothing is stored (vec_st)
+    if code >= 16 && x == 0 {
+        return;
+    }
+    if code != 0 || tid == 0 {
+        // plain bytes: eight elements, then what is there copied behind
+        // itself, twice as much each time
+        while i < n && i < 8 {
             vec_st(data, i, code, x);
             i = i + 1;
+        }
+        val esz: i64 = vec_esz(code);
+        while i < n {
+            var k: i64 = i;
+            if k > n - i {
+                k = n - i;
+            }
+            p_mem_copy(data + i * esz, data, k * esz);
+            i = i + k;
         }
         return;
     }
@@ -5754,10 +5856,13 @@ fn hm_store_i(m: i64, k: i64) -> i64 {
     var fp: *mut i64 = m + 40;
     var f: i64 = 0;
     // SAFETY: word 5 (+40) of the map m's header: bit 0 set, the seed bits
-    // (HM_SEEDED) kept.
+    // (HM_SEEDED) kept. (Written only when it changes: a lookup in a map that
+    // several threads read must not write to it.)
     unsafe {
         f = *fp;
-        *fp = f | 1;
+        if (f & 1) == 0 {
+            *fp = f | 1;
+        }
     }
     var sk: i64 = k ^ HM_INT_XOR;
     if sk == 0 || sk == -1 {
@@ -9951,19 +10056,28 @@ pub fn str_bytes(s: str) -> Vec<i64> {
 /// allocation (uninit for byte elements) and a checked write per byte, the
 /// loop in the `i < result.len()` form the counted-loop analysis reads.
 pub fn str_bytes_u8(s: str) -> Vec<u8> {
-    var slen: i64 = String_len(s);
-    var result: Vec<u8> = Vec::filled(slen, 0);
-    var i: i64 = 0;
-    while i < result.len() {
-        var addr: i64 = s + i;
-        var ptr: *mut u8 = addr;
-        var b: u8 = 0;
-        // SAFETY: i < result.len() = slen = String_len(s): a byte of s.
-        unsafe {
-            b = *ptr;
+    val slen: i64 = String_len(s);
+    // The bytes in one copy (they went one by one, over a buffer filled
+    // with zeros first)
+    var result: Vec<u8> = Vec::new();
+    if slen > 0 {
+        val h: i64 = result as i64;
+        val data: i64 = vec_buf_alloc_uninit(slen);
+        if data == 0 {
+            p_panic("out of memory");
         }
-        result.set(i, b as i64);
-        i = i + 1;
+        // SAFETY: data holds slen bytes, s has String_len(s) = slen of them,
+        // and h is the header of the empty Vec just made: no buffer to free,
+        // no other owner.
+        unsafe {
+            p_mem_copy(data, s as i64, slen);
+            var p0: *mut i64 = h;
+            *p0 = data;
+            var p8: *mut i64 = h + 8;
+            *p8 = slen;
+            var p16: *mut i64 = h + 16;
+            *p16 = slen;
+        }
     }
     return result;
 }

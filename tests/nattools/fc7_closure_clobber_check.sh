@@ -18,10 +18,10 @@
 #     targets, M with a narrowed clobber mask, R with every target's mask
 #     known". In the closuredevirt-off variant: on AArch64 M > 0; on
 #     x86-64 (x86_64-linux and --nat Windows) K > 0 and R > 0, and M is
-#     only printed: x86-64 allocates no caller-saved integer register
-#     (nat_target_desc: rbx and r12..r15 only, the full call mask is 0)
-#     and every call clobbers the float registers, so there is nothing a
-#     union mask could leave alive there. The default variant's counts are
+#     only printed: FC6 gives x86-64 an r10/r11 caller pool, but entry/exit
+#     scratch accounting gives every recorded function both clobber bits,
+#     so a union currently leaves no integer pool register alive there.
+#     Every call also clobbers the float registers. The default variant's counts are
 #     printed. K = M = R = 0 with FID_NAT_OFF=cloclobber.
 # Every variant's output must equal `fid run`'s (the closuredevirt bug
 # that made the default variant's `table` sum wrong, a closure variable
@@ -116,11 +116,11 @@ for t in $TARGETS; do
                 if [ "$narrow" -gt 0 ] 2>/dev/null; then ok "$name: $known closure calls with known targets, $narrow narrowed"; else bad "$name: no narrowed closure call ($known known, $masked masked)"; fi
             elif [ "$variant" = cdoff ] && [ "$t" = windows ]; then
                 # --nat Windows: closure calls go through the L6C stub, and
-                # FC7 leaves them there (x86-64 could narrow nothing anyway)
+                # FC7 leaves them there with the conservative full mask
                 note "$name: $known closure calls with known targets, $narrow narrowed (the L6C stub path)"
             elif [ "$variant" = cdoff ]; then
-                # x86-64: no caller-saved integer pool register to keep
-                if [ "$known" -gt 0 ] 2>/dev/null && [ "$masked" -gt 0 ] 2>/dev/null; then ok "$name: $known closure calls with known targets, $masked with every target's mask ($narrow narrowed: none possible on x86-64)"; else bad "$name: closure targets not known or not allocated first ($known known, $masked masked)"; fi
+                # x86-64: entry/exit masks currently leave no FC6 pool bit
+                if [ "$known" -gt 0 ] 2>/dev/null && [ "$masked" -gt 0 ] 2>/dev/null; then ok "$name: $known closure calls with known targets, $masked with every target's mask ($narrow narrowed: none currently left by x86-64 entry/exit masks)"; else bad "$name: closure targets not known or not allocated first ($known known, $masked masked)"; fi
             else
                 note "$name: $known closure calls with known targets, $narrow narrowed, $masked masked (default mid-end)"
             fi

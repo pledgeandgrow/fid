@@ -277,6 +277,17 @@ pub struct NatGen {
     pub inl_lo: Vec<i64>,
     pub inl_hi: Vec<i64>,
     pub inl_note: str,
+    // FC8: allocation scratch is worker-local.  A parallel MIR job owns its
+    // liveness error, live-range-split maps and trial flag, float-call count,
+    // deferred debug split and diagnostics; none is shared module state.
+    pub live_err: str,
+    pub split_orig: Vec<i64>,
+    pub split_src: Vec<i64>,
+    pub split_base: Vec<MInst>,
+    pub split_trial: bool,
+    pub fcs_last: i64,
+    pub alloc_log: str,
+    pub alloc_split_note: Vec<i64>,
 }
 
 /// RA14: the fast allocator of debug builds (ng_fast_alloc_on), for main.fd
@@ -368,7 +379,7 @@ pub var g_nat_cpu: str = "";
 pub var g_nat_stats: bool = false;
 pub fn NatGen_new(arch: i64) -> NatGen {
     var g: NatGen = NatGen {
-        arch: arch, e: NatEnc_new(), fn_labels: HashMap_new(), ct_labels: HashMap_new(), all_fns: HashMap_new(), queue: Vec::new(), queued: HashMap_new(), str_labels: HashMap_new(), strs: Vec::new(), glob_labels: HashMap_new(), globs: Vec::new(), panic_labels: Vec::new(), start_sp_label: 0, entry_label: 0, unresolved: Vec::new(), unresolved_seen: HashMap_new(), dyn_types: Vec::new(), named_fns: Vec::new(), named_seen: HashMap_new(), fn_table_label: 0, c_names: HashMap_new(), c_list: Vec::new(), tramp_label: 0, va_off: 0 - 1, vreg: Vec::new(), save_regs: Vec::new(), save_off: 0, names_label: 0, code_end_label: 0, placed_fns: Vec::new(), rec: false, mir: Vec::new(), nvreg: 0, promoted: Vec::new(), frame: 16, recs: Vec::new(), label_fn: HashMap_new(), fn_mask: HashMap_new(), n_folded: 0, n_peep: 0, cur_name: "", cur_wrapping: false, cur_crashfree: false, leaf: 0, wipe: 0, rr_size: HashMap_new(), internal: HashMap_new(), fact_path: "", lib_mask: HashMap_new(), slots: Vec::new(), alloca_data: Vec::new(), block_labels: HashMap_new(), next_block_label: -1, t0: 9, t1: 10, t2: 11, t3: 12, ad: 16, ad2: 17, zr: 31, arg0: 0, win: false, mac: false, mac_got_label: 0, win_slot_labels: Vec::new(), win_slots_label: 0, win_tls_label: 0, win_imp_label: 0, win_imp_end: 0, win_iat_label: 0, win_iat_end: 0, line_fns: HashMap_new(), lrows: Vec::new(), lrow_open: false, lines_cur_fn: false, cur_line: 0, cfi_rows: Vec::new(), unchecked: Vec::new(), cur_inst_line: 0, pl_keys: HashMap_new(), pl_list: Vec::new(), x0_reg: 0 - 1, x1_reg: 0 - 1, br_short: false, pie_table: 0, nc_on: false, nc_path: "", nc_old: Vec::new(), nc_ix: HashMap_new(), nc_new: Vec::new(), nc_hit: HashMap_new(), nc_key: HashMap_new(), nc_salt: 0, label_id: HashMap_new(), fn_label_names: Vec::new(), pl_names: Vec::new(), nc_hit_names: Vec::new(), td: nat_target_desc(arch), cf_fns: HashMap_new(), ld: NatLdyn_new(), sw_pro: 0 - 1, sw_ep: 0 - 1, ldfwd_n: 0, dbg_mpos: Vec::new(), dbg_mark_on: false, tc_taint: Vec::new(), par_w: false, line_fix: 0, par_log: "", wipe_on: false, wipe_regs: 0, wipe_keep1: false, cur_inl: 0, inl_names: Vec::new(), inl_calls: Vec::new(), inl_lo: Vec::new(), inl_hi: Vec::new(), inl_note: "",
+        arch: arch, e: NatEnc_new(), fn_labels: HashMap_new(), ct_labels: HashMap_new(), all_fns: HashMap_new(), queue: Vec::new(), queued: HashMap_new(), str_labels: HashMap_new(), strs: Vec::new(), glob_labels: HashMap_new(), globs: Vec::new(), panic_labels: Vec::new(), start_sp_label: 0, entry_label: 0, unresolved: Vec::new(), unresolved_seen: HashMap_new(), dyn_types: Vec::new(), named_fns: Vec::new(), named_seen: HashMap_new(), fn_table_label: 0, c_names: HashMap_new(), c_list: Vec::new(), tramp_label: 0, va_off: 0 - 1, vreg: Vec::new(), save_regs: Vec::new(), save_off: 0, names_label: 0, code_end_label: 0, placed_fns: Vec::new(), rec: false, mir: Vec::new(), nvreg: 0, promoted: Vec::new(), frame: 16, recs: Vec::new(), label_fn: HashMap_new(), fn_mask: HashMap_new(), n_folded: 0, n_peep: 0, cur_name: "", cur_wrapping: false, cur_crashfree: false, leaf: 0, wipe: 0, rr_size: HashMap_new(), internal: HashMap_new(), fact_path: "", lib_mask: HashMap_new(), slots: Vec::new(), alloca_data: Vec::new(), block_labels: HashMap_new(), next_block_label: -1, t0: 9, t1: 10, t2: 11, t3: 12, ad: 16, ad2: 17, zr: 31, arg0: 0, win: false, mac: false, mac_got_label: 0, win_slot_labels: Vec::new(), win_slots_label: 0, win_tls_label: 0, win_imp_label: 0, win_imp_end: 0, win_iat_label: 0, win_iat_end: 0, line_fns: HashMap_new(), lrows: Vec::new(), lrow_open: false, lines_cur_fn: false, cur_line: 0, cfi_rows: Vec::new(), unchecked: Vec::new(), cur_inst_line: 0, pl_keys: HashMap_new(), pl_list: Vec::new(), x0_reg: 0 - 1, x1_reg: 0 - 1, br_short: false, pie_table: 0, nc_on: false, nc_path: "", nc_old: Vec::new(), nc_ix: HashMap_new(), nc_new: Vec::new(), nc_hit: HashMap_new(), nc_key: HashMap_new(), nc_salt: 0, label_id: HashMap_new(), fn_label_names: Vec::new(), pl_names: Vec::new(), nc_hit_names: Vec::new(), td: nat_target_desc(arch), cf_fns: HashMap_new(), ld: NatLdyn_new(), sw_pro: 0 - 1, sw_ep: 0 - 1, ldfwd_n: 0, dbg_mpos: Vec::new(), dbg_mark_on: false, tc_taint: Vec::new(), par_w: false, line_fix: 0, par_log: "", wipe_on: false, wipe_regs: 0, wipe_keep1: false, cur_inl: 0, inl_names: Vec::new(), inl_calls: Vec::new(), inl_lo: Vec::new(), inl_hi: Vec::new(), inl_note: "", live_err: "", split_orig: Vec::new(), split_src: Vec::new(), split_base: Vec::new(), split_trial: false, fcs_last: 0, alloc_log: "", alloc_split_note: Vec::new(),
     };
     // MI4: the scratch registers come from the target description
     g.t0 = g.td.t0;
@@ -485,10 +496,16 @@ fn nat_target_desc(arch: i64) -> NatTarget {
     fscr.push(1);
     var r: i64 = 0;
     if arch == NAT_X64 {
-        // rbx, r12..r15; no caller-saved pool register (rax, rcx, rdx, rsi,
-        // rdi, r8..r11 are argument, result and scratch registers; RA7 and
-        // RA3 still give rdi, rsi, rdx and rcx to ranges where no operation
-        // uses them: ng_arg_hints, ng_arg_free)
+        // FC6: r10/r11 join the caller-saved pool, but remain the emission's
+        // address scratches. The allocator treats every operation that uses
+        // ad/ad2 as a clobber site (ng_scratch_clobber), including its range
+        // boundaries, so no value is live in one where emission needs it.
+        if ng_on("x64caller") {
+            caller.push(10);
+            caller.push(11);
+        }
+        // rbx, r12..r15; rdi, rsi, rdx and rcx are also available through
+        // RA7/RA3 where no operation uses them implicitly.
         callee.push(3);
         callee.push(12);
         callee.push(13);
@@ -501,15 +518,16 @@ fn nat_target_desc(arch: i64) -> NatTarget {
             }
             r = r + 1;
         }
-        // rdi, rsi, rdx, rcx; the internal convention adds r9 (r8, r10,
-        // r11 are the generator's temporaries)
+        // rdi, rsi, rdx, rcx; the internal convention adds r9 (r8 is spill
+        // scratch; r10/r11 are both address scratches and FC6 pool registers)
         args.push(7);
         args.push(6);
         args.push(2);
         args.push(1);
         args.push(9);
+        var xmask: i64 = nt_mask(&caller);
         return NatTarget {
-            arch: arch, int_caller: caller, int_callee: callee, int_caller_mask: 0, int_callee_mask: (1 << 3) | (1 << 12) | (1 << 13) | (1 << 14) | (1 << 15), float_regs: fregs, float_pool: fpool, float_scratch: fscr, float_class: NG_RC_FLOAT, pairs: false, argregs: args, nregargs: 4, nregargs_int: 5, result_reg: 0, spill_use0: 8, spill_use1: 9, spill_def: 0, t0: 0, t1: 2, t2: 1, t3: 8, ad: 10, ad2: 11, zr: 60, arg0: 7, stack_align: 16, red_zone: 0,
+            arch: arch, int_caller: caller, int_callee: callee, int_caller_mask: xmask, int_callee_mask: (1 << 3) | (1 << 12) | (1 << 13) | (1 << 14) | (1 << 15), float_regs: fregs, float_pool: fpool, float_scratch: fscr, float_class: NG_RC_FLOAT, pairs: false, argregs: args, nregargs: 4, nregargs_int: 5, result_reg: 0, spill_use0: 8, spill_use1: 9, spill_def: 0, t0: 0, t1: 2, t2: 1, t3: 8, ad: 10, ad2: 11, zr: 60, arg0: 7, stack_align: 16, red_zone: 0,
         };
     }
     // CUDA/OpenCL targets: GPUs have a very different execution model -
@@ -1346,14 +1364,17 @@ var g_ng_fcs_sw: i64 = 0;
 
 /// RA18: callee-saved float registers are handed out in this build.
 fn ng_fcs_on(g: &NatGen) -> bool {
-    if g_ng_fcs_sw == 0 {
-        g_ng_fcs_sw = 1;
-        if ng_on("fcallee") {
-            g_ng_fcs_sw = 2;
+    // SAFETY: ng_prep_wave resolves this switch before workers spawn; afterwards it is read-only.
+    unsafe {
+        if g_ng_fcs_sw == 0 {
+            g_ng_fcs_sw = 1;
+            if ng_on("fcallee") {
+                g_ng_fcs_sw = 2;
+            }
         }
-    }
-    if g_ng_fcs_sw != 2 || g_ng_fcs_block || (g.win && ng_x64(g)) || ng_x64(g) {
-        return false;
+        if g_ng_fcs_sw != 2 || g_ng_fcs_block || (g.win && ng_x64(g)) || ng_x64(g) {
+            return false;
+        }
     }
     // RA18 (Nov 21): RISC-V's callee-saved float registers cost more than
     // they win: ra18_float_bench measured a program 1.07x the time of
@@ -2329,8 +2350,8 @@ fn ng_rv_swaps(cc: i64) -> bool {
 /// MI3/MI22: d = a + (b << sh), the address of element b of an array of
 /// 2^sh-byte elements at a, chosen per target: AArch64 one ADD with a
 /// shifted register, x86-64 one LEA with a scaled index (sh <= 3; else
-/// the shift goes through r11, which never holds a value), RISC-V SLLI
-/// into ad2 then ADD (ad2 never holds a value either).
+/// the shift goes through r11, guarded by FC6's clobber sites), RISC-V SLLI
+/// into ad2 then ADD (ad2 is not allocated on that target).
 fn ng_addshl(g: &mut NatGen, d: i64, a: i64, b: i64, sh: i64) {
     if g.rec {
         ng_rec(g, MO_ADDSHL, d, a, b, sh, 0, 0);
@@ -2399,9 +2420,9 @@ fn ng_ldx_regs_ok(g: &NatGen, base: i64, idx: i64) -> bool {
 }
 
 /// MI22: d = *(base + (idx << sh) + disp), `size` bytes, extended. One
-/// instruction where ng_ldx_form_ok holds, else the address into g.ad (it
-/// never holds a value) and an ordinary load: the same as the MO_ADDSHL
-/// and MO_LOAD it replaces.
+/// instruction where ng_ldx_form_ok holds, else the address into g.ad and
+/// an ordinary load: the same as the MO_ADDSHL and MO_LOAD it replaces.
+/// FC6 marks the fallback's ad/ad2 clobbers on x86-64.
 fn ng_ldx(g: &mut NatGen, d: i64, base: i64, idx: i64, sh: i64, disp: i64, size: i64, signed: bool) {
     if g.rec {
         var sg: i64 = sh << 1;
@@ -2690,7 +2711,8 @@ fn ng_x64_bmi1(g: &NatGen) -> bool {
 }
 
 /// MI3: d = ~s & o (MO_ANDN). Only selected where ng_sel_has says so; the
-/// other forms keep it correct anywhere (r11 / ad2 never hold a value).
+/// other forms keep it correct anywhere. The plain x86-64 form's r11 use is
+/// covered by FC6's conservative MO_ANDN clobber mask.
 fn ng_andn(g: &mut NatGen, d: i64, s: i64, o: i64) {
     if g.rec {
         ng_rec(g, MO_ANDN, d, s, o, 0, 0, 0);
@@ -5326,8 +5348,9 @@ fn ng_isel_emit_mem(g: &mut NatGen, form: i64, m: MInst, d: i64, a: i64, b: i64)
         return true;
     }
     if form == NG_IF_MEM_ADDSHL {
-        // the element address into ad (it never holds a value), then the
-        // access at ad + disp: each selected again (table or hand-written)
+        // the element address into ad, then the access at ad + disp: each
+        // selected again (table or hand-written). FC6's LDX/STX mask covers
+        // this fallback whenever it can occur on x86-64.
         ng_mi_dispatch(g, MInst {
             op: MO_ADDSHL, r0: g.ad, r1: base, r2: b, i0: sh, i1: 0, i2: 0
         }, g.ad, base, b);
@@ -6096,7 +6119,8 @@ fn ng_cvt_i2s(g: &mut NatGen, fd: i64, s: i64, uns: bool) {
 /// RISC-V fcvt.d.l / fcvt.d.lu; x86-64 has no unsigned form below
 /// AVX-512, so as pe_ir's peir_u64_to_float: below 2^63 cvtsi2sd; above,
 /// s halved with its low bit kept (so the rounding stays right), converted
-/// and doubled. Clobbers ad and ad2 (r10, r11; they never hold a value).
+/// and doubled. Unsigned x86-64 conversion clobbers ad and ad2 (r10, r11),
+/// which FC6's allocation clobber sites keep free at this operation.
 fn ng_cvt_i2d(g: &mut NatGen, fd: i64, s: i64, uns: bool) {
     if ng_x64(g) {
         if !uns {
@@ -8166,8 +8190,9 @@ fn ng_st_incoming(g: &mut NatGen, k: i64, r: i64) {
 
 /// Copy `size` bytes from the address in src to the address in dst (src
 /// and dst are kept). The word in flight is ad2; a long copy walks ad over
-/// dst and x13 / t6 over src, counting in the third spill register: none of
-/// them ever holds a value, so a copy clobbers nothing allocated.
+/// dst and x13 / t6 over src, counting in the third spill register. On
+/// x86-64 FC6 records ad/ad2 as clobbers; the other targets do not allocate
+/// those scratch registers, so a copy clobbers nothing allocated there.
 fn ng_copy(g: &mut NatGen, dst: i64, src: i64, size: i64) {
     if g.rec {
         ng_rec(g, MO_COPY, dst, src, 0, size, 0, 0);
@@ -8994,6 +9019,19 @@ fn ng_env_dump() -> str {
     return dv;
 }
 
+/// FC8: compare in place, without returning a shared counted string to a
+/// worker.  The cached environment is written before workers spawn.
+fn ng_env_dump_is(name: str) -> bool {
+    // SAFETY: g_ng_env_ok/g_ng_env_dump are written before workers spawn and read-only after.
+    unsafe {
+        if g_ng_env_ok {
+            return g_ng_env_dump == name || g_ng_env_dump == "*";
+        }
+    }
+    var dv: str = p_getenv("FID_NAT_DUMP");
+    return (dv as i64) != 0 && (dv == name || dv == "*");
+}
+
 /// A backend switch, on unless FID_NAT_OFF names it.
 pub var g_nat_wasm_select: bool = false;
 
@@ -9212,8 +9250,9 @@ fn ng_ext_keeps(k1: i64, k2: i64) -> bool {
 ///   PANICIF r, r known 0                    -> nothing (it cannot fire)
 ///   EXT d2, d1, k2 of an EXT d1, s, k1 (d1 unchanged) that k2 leaves as
 ///   it is (sign 8 then sign 32, zero 8 then sign 16, ...) -> MOV d2, d1
-/// The MIR has no flags between operations, so the "dead flags" pattern
-/// has nothing to act on here. `FID_NAT_OFF=mirfold`: none of these.
+/// Generic arithmetic identities are canonical mid-end rewrites, not MIR
+/// peepholes. The MIR has no flags between operations, so the "dead flags"
+/// pattern has nothing to act on here. `FID_NAT_OFF=mirfold`: none of these.
 fn ng_peep_fold(mir: &mut Vec<MInst>, zr: i64) -> i64 {
     if !ng_on("mirfold") {
         return 0;
@@ -9317,54 +9356,10 @@ fn ng_peep_fold(mir: &mut Vec<MInst>, zr: i64) -> i64 {
             };
             mir.set(k, m);
             changed = changed + 1;
-        } else if m.op == MO_ADD || m.op == MO_SUB || m.op == MO_MUL || m.op == MO_DIV {
-            // Algebraic simplifications: ADD d, s, 0 → MOV d, s; MUL d, s, 1 → MOV d, s;
-            // SUB d, s, s → LI d, 0; NEG d, 0 → LI d, 0. r0=dest, r1=left, r2=right.
-            var l_known: bool = ng_pf_known(&kst, m.r1, blk);
-            var r_known: bool = ng_pf_known(&kst, m.r2, blk);
-            var lv: i64 = 0;
-            var rv: i64 = 0;
-            if l_known { lv = kval.get(m.r1); }
-            if r_known { rv = kval.get(m.r2); }
-            var rewritten: bool = false;
-            if m.op == MO_ADD {
-                if r_known && rv == 0 {
-                    m = MInst { op: MO_MOV, r0: m.r0, r1: m.r1, r2: 0, i0: 0, i1: 0, i2: 0 };
-                    rewritten = true;
-                } else if l_known && lv == 0 {
-                    m = MInst { op: MO_MOV, r0: m.r0, r1: m.r2, r2: 0, i0: 0, i1: 0, i2: 0 };
-                    rewritten = true;
-                }
-            } else if m.op == MO_SUB {
-                if r_known && rv == 0 {
-                    m = MInst { op: MO_MOV, r0: m.r0, r1: m.r1, r2: 0, i0: 0, i1: 0, i2: 0 };
-                    rewritten = true;
-                } else if m.r1 == m.r2 {
-                    m = MInst { op: MO_LI, r0: m.r0, r1: 0, r2: 0, i0: 0, i1: 0, i2: 0 };
-                    rewritten = true;
-                }
-            } else if m.op == MO_MUL {
-                if r_known && rv == 1 {
-                    m = MInst { op: MO_MOV, r0: m.r0, r1: m.r1, r2: 0, i0: 0, i1: 0, i2: 0 };
-                    rewritten = true;
-                } else if l_known && lv == 1 {
-                    m = MInst { op: MO_MOV, r0: m.r0, r1: m.r2, r2: 0, i0: 0, i1: 0, i2: 0 };
-                    rewritten = true;
-                } else if m.r1 == m.r2 && l_known && lv == 0 {
-                    m = MInst { op: MO_LI, r0: m.r0, r1: 0, r2: 0, i0: 0, i1: 0, i2: 0 };
-                    rewritten = true;
-                }
-            } else if m.op == MO_DIV {
-                if r_known && rv == 1 {
-                    m = MInst { op: MO_MOV, r0: m.r0, r1: m.r1, r2: 0, i0: 0, i1: 0, i2: 0 };
-                    rewritten = true;
-                }
-            }
-            if rewritten {
-                mir.set(k, m);
-                changed = changed + 1;
-            }
         }
+        // Generic algebraic identities belong to the canonical mid-end.
+        // Keep this MIR pass limited to constants and extension forms exposed
+        // by machine lowering; target-specific peepholes run afterwards.
         // What this instruction leaves in its destination
         if m.op >= 0 && mi_defines(m.op) && m.r0 >= NG_VBASE && m.r0 < kst.len() {
             var d: i64 = m.r0;
@@ -9413,6 +9408,12 @@ fn ng_peep_fold(mir: &mut Vec<MInst>, zr: i64) -> i64 {
         j = j + 1;
     }
     return changed;
+}
+
+/// Source-level MIR tests exercise the edited fold through `fid run`, without
+/// requiring a compiler rebuild or exposing another production pass entry.
+pub fn nat_mir_fold_unit(mir: &mut Vec<MInst>, zr: i64) -> i64 {
+    return ng_peep_fold(mir, zr);
 }
 
 /// TG18: vreg v's entry in a per-register table is stamped with block blk.
@@ -10036,7 +10037,7 @@ fn ng_dead_mir(mir: &mut Vec<MInst>, nvreg: i64, keep: i64) -> i64 {
 /// in the chain (`EXT v, v`, the lowering's normalization of a bool, or
 /// `EXT d, s`) is followed like a copy: any extension of the compare's 0
 /// or 1 is the same 0 or 1 (`FID_NAT_OFF=brext`).
-fn ng_fuse_branches(mir: &mut Vec<MInst>, nvreg: i64, zr: i64) -> i64 {
+fn ng_fuse_branches(g: &mut NatGen, mir: &mut Vec<MInst>, nvreg: i64, zr: i64) -> i64 {
     var gap_on: bool = ng_on("brgap");
     var not_on: bool = ng_on("brnot");
     // RA19: an EXT in the chain (`EXT v, v` normalizing a bool, or EXT d,
@@ -10185,7 +10186,7 @@ fn ng_fuse_branches(mir: &mut Vec<MInst>, nvreg: i64, zr: i64) -> i64 {
     var lin: Vec<i64> = Vec::new();
     var lout: Vec<i64> = Vec::new();
     // (RA2: from use lists)
-    ng_alloc_liveness(mir, &mb, &sel, words, &mut lin, &mut lout);
+    ng_alloc_liveness(g, mir, &mb, &sel, words, &mut lin, &mut lout);
     var fused: i64 = 0;
     var c: i64 = 0;
     while c < cand_br.len() {
@@ -12512,9 +12513,9 @@ fn ng_fb_is_li(mir: &Vec<MInst>, p: i64, v: i64, want: i64) -> bool {
 
 /// The registers values may be allocated to: caller-saved (lost at a call
 /// that clobbers them) and callee-saved. The argument registers, sp, fp,
-/// lr, the platform register and the scratch registers the operations use
-/// themselves (ad, ad2, the copy cursor, the three spill registers) are
-/// never allocated.
+/// lr, the platform register, the copy cursor and the three spill registers
+/// are never allocated. x86-64's ad/ad2 are the exception: FC6 admits them
+/// to the caller pool with ng_scratch_clobber sites around their other uses.
 fn ng_pool_caller(g: &NatGen) -> Vec<i64> {
     // MI4: the integer class's caller-saved pool of the target description
     return ng_class_pool(g, NG_RC_INT, false);
@@ -12548,6 +12549,48 @@ fn ng_full_mask(g: &NatGen) -> i64 {
         i = i + 1;
     }
     return m;
+}
+
+/// FC6: the pool registers that emitting `m` itself overwrites on x86-64.
+/// r10/r11 stay ad/ad2, so a range may use one only where none of these
+/// operations occurs. Entry/exit contribute to the callee-clobber mask but
+/// are not range sites. Some masks are deliberately conservative where the
+/// selected form depends on the physical registers only known after RA.
+fn ng_scratch_clobber(g: &NatGen, m: MInst) -> i64 {
+    if g.arch != NAT_X64 {
+        return 0;
+    }
+    var both: i64 = (1 << g.td.ad) | (1 << g.td.ad2);
+    if m.op == MO_PROLOGUE || m.op == MO_EPILOGUE || m.op == MO_COPY || m.op == MO_JTAB {
+        return both;
+    }
+    if m.op == MO_I2F && m.i1 != 0 {
+        return both;
+    }
+    // Equality float compares need both condition-byte temporaries. Use the
+    // same mask for ordered compares rather than depending on m.i0 here.
+    if m.op == MO_FCMP {
+        return both;
+    }
+    // ALUM, SETCCM and SUB need ad2 only for particular register aliases;
+    // ADDSHL needs it only when the shift cannot use the SIB form. DIV, REM,
+    // MULH, SETCC, ANDN, BLSR and CALLR name r11 in their x86-64 emission.
+    if m.op == MO_ALUM || m.op == MO_SETCCM || m.op == MO_SUB || m.op == MO_DIV || m.op == MO_REM || m.op == MO_MULH || m.op == MO_SETCC || m.op == MO_ANDN || m.op == MO_BLSR || m.op == MO_CALLR {
+        return 1 << g.td.ad2;
+    }
+    if m.op == MO_ADDSHL && (m.i0 > 3 || m.r2 == 4) {
+        return 1 << g.td.ad2;
+    }
+    if m.op == MO_LDX || m.op == MO_STX {
+        // Mirror the selector's complete SIB precondition. Its fallback
+        // forms the address in ad and may use ad2 for the shift; allocated
+        // vregs can never be rsp, but physical MIR operands and unusual
+        // shifts, widths or displacements still need this guard.
+        if !ng_ldx_form_ok(g, m.i2 >> 1, m.i0, m.i1) || m.r2 == 4 {
+            return both;
+        }
+    }
+    return 0;
 }
 
 // --- Promotion of locals (roadmap ME3 in the backend) -------------------
@@ -13316,6 +13359,8 @@ fn ng_clo_set_id(func: &IrFunction, fp: i64) -> i64 {
 
 /// FC7: the names of target set `set` (none when it is unknown).
 fn ng_clo_set_names(set: i64) -> Vec<str> {
+    // SAFETY: recording builds the closure sets before MIR workers spawn; they only read them.
+    unsafe {
     if set == 0 || g_ng_clo_sets == 0 {
         return Vec::new();
     }
@@ -13325,6 +13370,7 @@ fn ng_clo_set_names(set: i64) -> Vec<str> {
     }
     var joined: str = HashMap_get(g_ng_clo_sets, key);
     return str_split(joined, ",");
+    }
 }
 
 /// FC7: the union of the clobber masks of target set `set`, or -1 when
@@ -13363,8 +13409,9 @@ fn ng_clo_count(g: &NatGen, rec: &NatFnRec) {
                 var cm: i64 = ng_clo_set_mask(g, m.i1);
                 // masked: every target allocated first, its mask known;
                 // narrowed: the union leaves a caller-saved pool register
-                // alive. x86-64 has no caller-saved pool register (the
-                // full mask is 0: nat_target_desc), so nothing narrows there
+                // alive. x86-64's FC6 pool is r10/r11; entry/exit scratch
+                // accounting currently gives every function both clobber
+                // bits, so a union does not narrow there.
                 if ng_on("ipra") && ng_on("cloclobber") && cm >= 0 {
                     g_ng_clo_n_masked = g_ng_clo_n_masked + 1;
                     if cm != ng_full_mask(g) {
@@ -13480,6 +13527,33 @@ fn ng_call_mask_i(g: &NatGen, mir: &Vec<MInst>, mb: &MBlocks, k: i64) -> i64 {
     return ng_full_mask(g);
 }
 
+/// FC6/RA15: the ordered call and emission-scratch sites that constrain
+/// integer allocation. Actual calls are also returned in `fcalls` for the
+/// float allocator. The result is the entry/exit scratch contribution to the
+/// function's callee-clobber mask; prologue/epilogue are not range sites.
+fn ng_alloc_sites(g: &NatGen, mir: &Vec<MInst>, mb: &MBlocks, calls: &mut Vec<i64>, masks: &mut Vec<i64>, fcalls: &mut Vec<i64>) -> i64 {
+    var boundary_mask: i64 = 0;
+    var k: i64 = 0;
+    while k < mir.len() {
+        var m: MInst = mir.get(k);
+        if mi_is_call(m.op) {
+            fcalls.push(k);
+            calls.push(k);
+            masks.push(ng_call_mask_i(g, mir, mb, k) | ng_scratch_clobber(g, m));
+        } else {
+            var scratch_mask: i64 = ng_scratch_clobber(g, m);
+            if m.op == MO_PROLOGUE || m.op == MO_EPILOGUE {
+                boundary_mask = boundary_mask | scratch_mask;
+            } else if scratch_mask != 0 {
+                calls.push(k);
+                masks.push(scratch_mask);
+            }
+        }
+        k = k + 1;
+    }
+    return boundary_mask;
+}
+
 /// RA2: two lists of segments [lo, hi] (pairs, in order, disjoint inside a
 /// list) share no position.
 fn ng_segs_disjoint(a: &Vec<i64>, b: &Vec<i64>) -> bool {
@@ -13526,11 +13600,11 @@ fn ng_segs_disjoint(a: &Vec<i64>, b: &Vec<i64>) -> bool {
 // chance; `FID_NAT_OFF=uselive`: the block fixed point.
 // ---------------------------------------------------------------------------
 
-/// RA2 (FID_VERIFY=1): the first difference found between the use-list
-/// liveness and the block fixed point in the function being allocated, ""
-/// while they agree. ng_mir_alloc resets it and reports it as an
-/// allocation error.
-var g_ng_live_err: str = "";
+/// RA2 (FID_VERIFY=1): NatGen.live_err is the first difference found between
+/// the use-list liveness and the block fixed point in the function being
+/// allocated, "" while they agree. ng_mir_alloc reports it as an allocation
+/// error. It belongs to the generator so parallel jobs cannot overwrite one
+/// another's error.
 
 /// RA2: block liveness in mi_liveness's form (`words` words per block, bit
 /// sel[vi] for vreg index vi, sel[vi] < 0: not tracked), from use lists
@@ -13707,21 +13781,21 @@ fn ng_use_liveness(mir: &Vec<MInst>, mb: &MBlocks, sel: &Vec<i64>, words: i64, l
 
 /// RA2: the allocator's block liveness: from use lists (ng_use_liveness),
 /// or the block fixed point with FID_NAT_OFF=uselive. FID_VERIFY=1 runs
-/// both and records the first difference in g_ng_live_err.
-fn ng_alloc_liveness(mir: &Vec<MInst>, mb: &MBlocks, sel: &Vec<i64>, words: i64, live_in: &mut Vec<i64>, live_out: &mut Vec<i64>) {
+/// both and records the first difference in g.live_err.
+fn ng_alloc_liveness(g: &mut NatGen, mir: &Vec<MInst>, mb: &MBlocks, sel: &Vec<i64>, words: i64, live_in: &mut Vec<i64>, live_out: &mut Vec<i64>) {
     if !ng_on("uselive") {
         mi_liveness(mir, mb, sel, words, live_in, live_out);
         return;
     }
     ng_use_liveness(mir, mb, sel, words, live_in, live_out);
-    if ng_verify_on() && g_ng_live_err == "" && words > 0 {
+    if ng_verify_on() && g.live_err == "" && words > 0 {
         var fin: Vec<i64> = Vec::new();
         var fout: Vec<i64> = Vec::new();
         mi_liveness(mir, mb, sel, words, &mut fin, &mut fout);
         var j: i64 = 0;
-        while j < fin.len() && g_ng_live_err == "" {
+        while j < fin.len() && g.live_err == "" {
             if fin.get(j) != live_in.get(j) || fout.get(j) != live_out.get(j) {
-                g_ng_live_err = "RA2: the use-list liveness differs from the block fixed point at block " + int_to_str(j / words) + " (word " + int_to_str(j % words) + ")";
+                g.live_err = "RA2: the use-list liveness differs from the block fixed point at block " + int_to_str(j / words) + " (word " + int_to_str(j % words) + ")";
             }
             j = j + 1;
         }
@@ -13788,7 +13862,7 @@ fn ng_seg_union(a: &Vec<i64>, b: &Vec<i64>) -> Vec<i64> {
 /// a block), as the allocation checker walks it. Indexed by vreg index:
 /// a class representative (crep) holds the union of its members' segments
 /// (pairs in order, joined where they touch); a member keeps its own.
-fn ng_class_segs(mir: &Vec<MInst>, mb: &MBlocks, sel: &Vec<i64>, words: i64, lout: &Vec<i64>, crep: &mut Vec<i64>, nv: i64) -> Vec<Vec<i64>> {
+fn ng_class_segs(g: &mut NatGen, mir: &Vec<MInst>, mb: &MBlocks, sel: &Vec<i64>, words: i64, lout: &Vec<i64>, crep: &mut Vec<i64>, nv: i64) -> Vec<Vec<i64>> {
     var nb: i64 = mb.start.len();
     var nbits: i64 = 0;
     var i: i64 = 0;
@@ -14289,7 +14363,7 @@ pub fn nat_seg_unit(arch: i64, seed: i64, nblk: i64, nvr: i64, stats: bool) -> s
         }
         i = i + 1;
     }
-    var segs: Vec<Vec<i64>> = ng_class_segs(&mir, &mb, &sel, words, &uout, &mut crep, nvr);
+    var segs: Vec<Vec<i64>> = ng_class_segs(&mut g, &mir, &mb, &sel, words, &uout, &mut crep, nvr);
     // exact liveness per instruction: each block walked back from live out
     var after: Vec<i64> = Vec::new();
     var before: Vec<i64> = Vec::new();
@@ -14557,7 +14631,7 @@ pub fn nat_seg_designed(arch: i64) -> str {
     var lin: Vec<i64> = Vec::new();
     var lout: Vec<i64> = Vec::new();
     ng_use_liveness(&mir, &mb, &sel, words, &mut lin, &mut lout);
-    var segs: Vec<Vec<i64>> = ng_class_segs(&mir, &mb, &sel, words, &lout, &mut crep, nvr);
+    var segs: Vec<Vec<i64>> = ng_class_segs(&mut g, &mir, &mb, &sel, words, &lout, &mut crep, nvr);
     var lo: Vec<i64> = Vec::new();
     var hi: Vec<i64> = Vec::new();
     var hint: Vec<i64> = Vec::new();
@@ -14647,7 +14721,7 @@ pub fn nat_seg_designed(arch: i64) -> str {
 /// of the block-level ones (ng_seg_reg_ok for the calls): a range evicted
 /// late in the scan may still fit where the ranges holding a register are
 /// not live. `FID_NAT_OFF=holes`: none.
-fn ng_alloc_holes(g: &NatGen, mir: &Vec<MInst>, mb: &MBlocks, sel: &Vec<i64>, ng: i64, crep: &mut Vec<i64>, assign: &mut Vec<i64>, remat: &Vec<i64>, weight: &Vec<i64>, calls: &Vec<i64>, masks: &Vec<i64>, nv: i64, xsegs: &Vec<Vec<i64>>) -> i64 {
+fn ng_alloc_holes(g: &mut NatGen, mir: &Vec<MInst>, mb: &MBlocks, sel: &Vec<i64>, ng: i64, crep: &mut Vec<i64>, assign: &mut Vec<i64>, remat: &Vec<i64>, weight: &Vec<i64>, calls: &Vec<i64>, masks: &Vec<i64>, nv: i64, xsegs: &Vec<Vec<i64>>) -> i64 {
     var exact: bool = nv > 0 && xsegs.len() == nv;
     // The candidates: spilled representatives
     var cand: Vec<i64> = Vec::new();
@@ -14690,7 +14764,7 @@ fn ng_alloc_holes(g: &NatGen, mir: &Vec<MInst>, mb: &MBlocks, sel: &Vec<i64>, ng
     var lout: Vec<i64> = Vec::new();
     var gv: Vec<i64> = Vec::new();
     if ng > 0 && !exact {
-        ng_alloc_liveness(mir, mb, sel, words, &mut lin, &mut lout);
+        ng_alloc_liveness(g, mir, mb, sel, words, &mut lin, &mut lout);
         i = 0;
         while i < ng {
             gv.push(0);
@@ -14910,9 +14984,10 @@ fn ng_alloc_holes(g: &NatGen, mir: &Vec<MInst>, mb: &MBlocks, sel: &Vec<i64>, ng
 //     argument register some path wrote since the last call (all of them
 //     at entry: the parameters); an epilogue reads the result registers;
 //     on x86-64 division, remainder and high multiply write rdx (with rax
-//     and r11, which never hold values), shifts rcx (the CL count, also
-//     when BMI2 needs none), a copy rdx (the long copy's source cursor);
-//     prologue, epilogue and vector operations touch them all.
+//     and r11, now an FC6 pool register guarded by ng_scratch_clobber),
+//     shifts rcx (the CL count, also when BMI2 needs none), a copy rdx (the
+//     long copy's source cursor); prologue, epilogue and vector operations
+//     touch them all.
 // An argument register's own value lives from such a write to its last
 // read (backward liveness over the blocks). Range [lo, hi] may take
 // argument register R when no operation in [lo, hi] touches R implicitly
@@ -14932,13 +15007,16 @@ fn ng_alloc_holes(g: &NatGen, mir: &Vec<MInst>, mb: &MBlocks, sel: &Vec<i64>, ng
 /// RA7: argument-register hints on (read once per process).
 var g_ng_arghint: i64 = 0;
 fn ng_arghint_on() -> bool {
-    if g_ng_arghint == 0 {
-        g_ng_arghint = 1;
-        if ng_on("arghint") {
-            g_ng_arghint = 2;
+    // SAFETY: ng_prep_wave resolves this switch before workers spawn; afterwards it is read-only.
+    unsafe {
+        if g_ng_arghint == 0 {
+            g_ng_arghint = 1;
+            if ng_on("arghint") {
+                g_ng_arghint = 2;
+            }
         }
+        return g_ng_arghint == 2;
     }
-    return g_ng_arghint == 2;
 }
 
 /// RA7: the argument registers a value may hold, as a mask: the platform
@@ -15260,7 +15338,7 @@ fn ng_arg_hints(g: &NatGen, mir: &Vec<MInst>, mb: &MBlocks, lo: &Vec<i64>, hi: &
     if cands == 0 || nv <= 0 {
         return 0;
     }
-    var blind: bool = ng_mutant("arghint") || g_ng_arg_blind;
+    var blind: bool = ng_mutant("arghint") || ng_arg_blind_on();
     var ph: NgPhys = ng_ra7_info(g, mir, mb, cands);
     var sb: Vec<i64> = Vec::new();
     var se: Vec<i64> = Vec::new();
@@ -15516,7 +15594,7 @@ fn ng_arg_free(g: &NatGen, mir: &Vec<MInst>, mb: &MBlocks, lo: &Vec<i64>, hi: &V
     if cands == 0 || nv <= 0 || !ng_on("argfree") {
         return 0;
     }
-    var blind: bool = ng_mutant("argfree") || g_ng_arg_blind;
+    var blind: bool = ng_mutant("argfree") || ng_arg_blind_on();
     var ph: NgPhys = ng_ra7_info(g, mir, mb, cands);
     var n: i64 = mir.len();
     var pimp: Vec<Vec<i64>> = Vec::new();
@@ -15884,6 +15962,12 @@ fn ng_mir_check_args(g: &NatGen, rec: &NatFnRec, mb: &MBlocks, al: &NatAlloc) ->
 /// RA7: tests/nattools/arghint_unit.fd sets this to make the hints ignore
 /// the implicit uses (as FID_NAT_MUTATE=arghint does).
 var g_ng_arg_blind: bool = false;
+fn ng_arg_blind_on() -> bool {
+    // SAFETY: this is a serial unit-hook override; ng_prep_on disables workers while it is set.
+    unsafe {
+        return g_ng_arg_blind;
+    }
+}
 
 /// RA7: hand-made MIR for the unit test: `flat` holds 7 numbers per
 /// operation (op, r0, r1, r2, i0, i1, i2).
@@ -15967,6 +16051,63 @@ pub fn nat_arghint_check_unit(arch: i64, flat: &Vec<i64>, nv: i64, assign: &Vec<
         assign: a, remat: Vec::new(), remat_val: Vec::new(), spill: Vec::new(), frame: 16, save_regs: Vec::new(), save_off: 0, mask: 0, err: "", cls: Vec::new()
     };
     return ng_mir_check_args(&g, &rec, &mb, &al);
+}
+
+/// FC6: expose the target's integer pools. The result is caller count,
+/// caller registers, caller mask and callee mask.
+pub fn nat_fc6_pool_unit(arch: i64) -> Vec<i64> {
+    var g: NatGen = NatGen_new(arch);
+    var out: Vec<i64> = Vec::new();
+    out.push(g.td.int_caller.len());
+    var i: i64 = 0;
+    while i < g.td.int_caller.len() {
+        out.push(g.td.int_caller.get(i));
+        i = i + 1;
+    }
+    out.push(g.td.int_caller_mask);
+    out.push(g.td.int_callee_mask);
+    return out;
+}
+
+/// FC6: the emission-scratch clobber mask of one hand-made MIR operation.
+pub fn nat_fc6_scratch_unit(arch: i64, op: i64, i0: i64, i1: i64) -> i64 {
+    var g: NatGen = NatGen_new(arch);
+    return ng_scratch_clobber(&g, ng_mi(op, 0, 0, 0, i0, i1, 0));
+}
+
+/// FC6: the same hook with an explicit index and packed shift/sign field,
+/// for indexed-memory fallback cases.
+pub fn nat_fc6_scratch_ex_unit(arch: i64, op: i64, r2: i64, i0: i64, i1: i64, i2: i64) -> i64 {
+    var g: NatGen = NatGen_new(arch);
+    return ng_scratch_clobber(&g, ng_mi(op, 0, 0, r2, i0, i1, i2));
+}
+
+/// FC6/RA15: run the full allocation checker with explicit vreg registers.
+/// This uses the same clobber-site construction as ng_mir_alloc_body.
+pub fn nat_fc6_check_unit(arch: i64, flat: &Vec<i64>, nv: i64, assign: &Vec<i64>) -> str {
+    g_ng_arghint = 2;
+    var g: NatGen = NatGen_new(arch);
+    var mir: Vec<MInst> = ng_unit_mir(flat);
+    var a: Vec<i64> = Vec::new();
+    var cls: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < nv {
+        a.push(assign.get(i));
+        cls.push(NG_RC_INT);
+        i = i + 1;
+    }
+    var rec: NatFnRec = NatFnRec {
+        name: "fc6-unit", mir: mir, nvreg: NG_VBASE + nv, base_frame: 0, slots: Vec::new(), is_ct: false, sret_v: 0 - 1, sret_size: 0, secret: false
+    };
+    var mb: MBlocks = mi_blocks(&rec.mir);
+    var al: NatAlloc = NatAlloc {
+        assign: a, remat: Vec::new(), remat_val: Vec::new(), spill: Vec::new(), frame: 16, save_regs: Vec::new(), save_off: 0, mask: 0, err: "", cls: cls
+    };
+    var calls: Vec<i64> = Vec::new();
+    var masks: Vec<i64> = Vec::new();
+    var fcalls: Vec<i64> = Vec::new();
+    al.mask = ng_alloc_sites(&g, &rec.mir, &mb, &mut calls, &mut masks, &mut fcalls);
+    return ng_mir_check(&g, &rec, &mb, &al, &calls, &masks);
 }
 
 /// WP6/RA7: expose the candidate and implicit read/write masks for a
@@ -16055,13 +16196,13 @@ pub fn nat_argfree_unit(arch: i64, flat: &Vec<i64>, nv: i64, init: &Vec<i64>, bl
 // Nov 17): it changes no container of g (no label, no insert or push) and
 // no global container; what it sets is integers and flags (g_ng_fcs_*,
 // g_ng_arghint, g_ng_fregs, g.wipe_on / wipe_regs / wipe_keep1) or
-// g_ng_live_err, which it sets back to "" before it returns; it builds no
+// g.live_err, which it sets back to "" before it returns; it builds no
 // table lazily.
 // The containers made before the window that it takes an owner of are
 // pinned (shared once before the window, the pin kept past its end):
 // rec.mir (ng_mir_alloc_body, ng_mir_check, ng_mir_check_args), rec.slots,
 // g.td.int_callee and g.td.int_caller (ng_class_pool), and RA4's
-// g_ng_split_base / _orig / _src (ng_mir_check while a split function is
+// g.split_base / _orig / _src (ng_mir_check while a split function is
 // allocated). The emission stays outside: it grows the image's containers
 // (g.e's code, labels and fixups, the line and frame rows), which a
 // window would give back. Without FID_FN_ARENA, or when a window cannot
@@ -16071,16 +16212,18 @@ pub fn nat_argfree_unit(arch: i64, flat: &Vec<i64>, nv: i64, init: &Vec<i64>, bl
 /// Allocate the vregs of one recorded function (SP11: in an arena window
 /// with FID_FN_ARENA=1, see above).
 fn ng_mir_alloc(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
-    if !fn_arena_on() {
+    // FC8: fn_arena_*'s marks and hold block are process-global.  A MIR
+    // worker uses the ordinary allocator even when FID_FN_ARENA is set.
+    if g.par_w || !fn_arena_on() {
         return ng_mir_alloc_body(g, rec);
     }
     var pin_mir: Vec<MInst> = rec.mir;
     var pin_slots: Vec<i64> = rec.slots;
     var pin_callee: Vec<i64> = g.td.int_callee;
     var pin_caller: Vec<i64> = g.td.int_caller;
-    var pin_sbase: Vec<MInst> = g_ng_split_base;
-    var pin_sorig: Vec<i64> = g_ng_split_orig;
-    var pin_ssrc: Vec<i64> = g_ng_split_src;
+    var pin_sbase: Vec<MInst> = g.split_base;
+    var pin_sorig: Vec<i64> = g.split_orig;
+    var pin_ssrc: Vec<i64> = g.split_src;
     var m: i64 = fn_arena_begin();
     if m == 0 {
         return ng_mir_alloc_body(g, rec);
@@ -16208,6 +16351,14 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
     var ng: i64 = 0;
     var calls: Vec<i64> = Vec::new();
     var masks: Vec<i64> = Vec::new();
+    // Actual calls alone constrain the float pools; calls also includes
+    // FC6's x86-64 scratch-clobber sites for the integer allocator/checker.
+    var fcalls: Vec<i64> = Vec::new();
+    // Entry/exit scratches belong to this function's callee-clobber mask,
+    // not to its value ranges: no vreg is live before the prologue or after
+    // the epilogue, and segmented ranges deliberately include one position
+    // of padding on either side.
+    var boundary_mask: i64 = ng_alloc_sites(g, &mir, &mb, &mut calls, &mut masks, &mut fcalls);
     var hint: Vec<i64> = Vec::new();
     var def_in: Vec<i64> = Vec::new();
     i = 0;
@@ -16243,10 +16394,6 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
         if mi_defines(m.op) && m.r0 >= NG_VBASE && m.r0 - NG_VBASE < nv {
             def_in.set(m.r0 - NG_VBASE, bk);
         }
-        if mi_is_call(m.op) {
-            calls.push(k);
-            masks.push(ng_call_mask_i(g, &mir, &mb, k));
-        }
         if m.op == MO_MOV && m.r0 >= NG_VBASE && m.r1 >= NG_VBASE && ng_on("hint") {
             if m.r0 - NG_VBASE < nv && m.r1 - NG_VBASE < nv {
                 hint.set(m.r0 - NG_VBASE, m.r1 - NG_VBASE);
@@ -16272,7 +16419,7 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
         var words: i64 = (ng + 63) / 64;
         a_words = words;
         var lin: Vec<i64> = Vec::new();
-        ng_alloc_liveness(&mir, &mb, &sel, words, &mut lin, &mut lout);
+        ng_alloc_liveness(g, &mir, &mb, &sel, words, &mut lin, &mut lout);
         var gv: Vec<i64> = Vec::new();
         i = 0;
         while i < ng {
@@ -16341,7 +16488,7 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
         while k < n {
             var cm: MInst = mir.get(k);
             // (RA4: not the moves that join a value to its pieces)
-            if cm.op == MO_MOV && cm.r0 >= NG_VBASE && cm.r1 >= NG_VBASE && cm.r0 - NG_VBASE < nv && cm.r1 - NG_VBASE < nv && !ng_split_pair(cm.r0, cm.r1) {
+            if cm.op == MO_MOV && cm.r0 >= NG_VBASE && cm.r1 >= NG_VBASE && cm.r0 - NG_VBASE < nv && cm.r1 - NG_VBASE < nv && !ng_split_pair(g, cm.r0, cm.r1) {
                 var cd: i64 = ng_find(&mut crep, cm.r0 - NG_VBASE);
                 var cs: i64 = ng_find(&mut crep, cm.r1 - NG_VBASE);
                 if cd != cs && lo.get(cd) >= 0 && lo.get(cs) >= 0 {
@@ -16397,14 +16544,14 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
             var xin: Vec<i64> = Vec::new();
             var xout: Vec<i64> = Vec::new();
             if ng > 0 {
-                ng_alloc_liveness(&mir, &mb, &sel, xw, &mut xin, &mut xout);
+                ng_alloc_liveness(g, &mir, &mb, &sel, xw, &mut xin, &mut xout);
             }
             // (the classes of the copy classes the first round made)
             var xcls: Vec<i64> = ng_mir_classes_c(g, &mir, nv, &mut crep);
             k = 0;
             while k < n {
                 var xm: MInst = mir.get(k);
-                if xm.op == MO_MOV && xm.r0 >= NG_VBASE && xm.r1 >= NG_VBASE && xm.r0 - NG_VBASE < nv && xm.r1 - NG_VBASE < nv && !ng_split_pair(xm.r0, xm.r1) {
+                if xm.op == MO_MOV && xm.r0 >= NG_VBASE && xm.r1 >= NG_VBASE && xm.r0 - NG_VBASE < nv && xm.r1 - NG_VBASE < nv && !ng_split_pair(g, xm.r0, xm.r1) {
                     var xd: i64 = ng_find(&mut crep, xm.r0 - NG_VBASE);
                     var xs: i64 = ng_find(&mut crep, xm.r1 - NG_VBASE);
                     if xd != xs && lo.get(xd) >= 0 && lo.get(xs) >= 0 && xcls.get(xd) == xcls.get(xs) {
@@ -16510,7 +16657,14 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
         // OP30: blocks a profiled run never entered weigh 1 per use
         // (`FID_NAT_OFF=pgoweights`: loop depth only)
         var pcold_w: i64 = 0;
-        if g_pgo_use_path != "" && ng_on("pgoweights") {
+        var pgo_use: bool;
+        // SAFETY: main.fd parses --profile-use and pgo_apply loads the profile
+        // before native generation; the path stays read-only until every
+        // preparation/emission worker has joined.
+        unsafe {
+            pgo_use = g_pgo_use_path != "";
+        }
+        if pgo_use && ng_on("pgoweights") {
             pcold_w = ng_pgo_cold_labels(rec.name, &mir);
         }
         weight = ng_spill_weights(&mir, nv, pcold_w);
@@ -16532,8 +16686,8 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
             i = i + 1;
         }
         // LF20: a secret value is the last to spill (ng_secret_weights)
-        var n_sec: i64 = ng_secret_weights(rec, nv, &mut crep, &remat, &mut weight);
-        if n_sec > 0 && ng_alloc_dump_wanted(rec.name) && !g_ng_split_trial {
+        var n_sec: i64 = ng_secret_weights(g, rec, nv, &mut crep, &remat, &mut weight);
+        if n_sec > 0 && ng_alloc_dump_wanted(rec.name) && !g.split_trial {
             p_eprint_str("[mir] " + rec.name + ": " + int_to_str(n_sec) + " secret values weigh more than any other\n");
         }
     }
@@ -16659,12 +16813,12 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
     var seg_on: bool = !fast && nb > 0 && total > 0 && ng_on("holes") && ng_on("segscan");
     var segs: Vec<Vec<i64>> = Vec::new();
     if seg_on {
-        segs = ng_class_segs(&mir, &mb, &sel, a_words, &lout, &mut crep, nv);
+        segs = ng_class_segs(g, &mir, &mb, &sel, a_words, &lout, &mut crep, nv);
     }
     // RA9: FID_NAT_ON=greedycmp with --stats (the linear scan allocates):
     // the greedy assignment on a copy, compared with the scan's after it
     // (an `[ra9]` line per function: spills and their weight, each way)
-    var cmp_on: bool = !fast && g_nat_stats && ng_opt_in("greedycmp") && !ng_opt_in("greedy");
+    var cmp_on: bool = !fast && ng_alloc_stats(g) && ng_opt_in("greedycmp") && !ng_opt_in("greedy");
     var cmp_assign: Vec<i64> = Vec::new();
     var cmp_ev: i64 = 0;
     if cmp_on {
@@ -16679,7 +16833,7 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
     // not with the fast allocator of debug builds)
     if !fast && ng_opt_in("greedy") {
         var n_ev: i64 = ng_greedy_assign(g, &lo, &hi, &segs, &ghint, &weight, &calls, &masks, nv, &mut assign);
-        if g_nat_stats {
+        if ng_alloc_stats(g) {
             var n_sp: i64 = 0;
             var gi2: i64 = 0;
             while gi2 < nv {
@@ -16688,7 +16842,7 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
                 }
                 gi2 = gi2 + 1;
             }
-            p_eprint_str("[greedy] " + rec.name + ": " + int_to_str(total) + " ranges, " + int_to_str(n_ev) + " evictions, " + int_to_str(n_sp) + " spilled before holes\n");
+            ng_alloc_print(g, "[greedy] " + rec.name + ": " + int_to_str(total) + " ranges, " + int_to_str(n_ev) + " evictions, " + int_to_str(n_sp) + " spilled before holes\n");
         }
         total = 0;
     }
@@ -16696,7 +16850,7 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
     // (FID_NAT_ON=graphcolor; not with the fast allocator of debug builds)
     if !fast && ng_opt_in("graphcolor") {
         var n_gc: i64 = ng_graphcolor_assign(g, &lo, &hi, &segs, &ghint, &weight, &calls, &masks, nv, &mut assign);
-        if g_nat_stats {
+        if ng_alloc_stats(g) {
             var n_gsp: i64 = 0;
             var gi3: i64 = 0;
             while gi3 < nv {
@@ -16705,7 +16859,7 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
                 }
                 gi3 = gi3 + 1;
             }
-            p_eprint_str("[graphcolor] " + rec.name + ": " + int_to_str(total) + " ranges, " + int_to_str(n_gc) + " spilled\n");
+            ng_alloc_print(g, "[graphcolor] " + rec.name + ": " + int_to_str(total) + " ranges, " + int_to_str(n_gc) + " spilled\n");
         }
         total = 0;
     }
@@ -16715,7 +16869,7 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
     if seg_on && total > 0 {
         var n_sev: i64 = ng_seg_scan(g, &order, total, &lo, &hi, &segs, &ghint, &weight, weights_on, &calls, &masks, nv, &mut assign);
         seg_done = true;
-        if g_nat_stats {
+        if ng_alloc_stats(g) {
             var n_holed: i64 = 0;
             var n_ssp: i64 = 0;
             var si2: i64 = 0;
@@ -16730,7 +16884,7 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
                 }
                 si2 = si2 + 1;
             }
-            p_eprint_str("[segs] " + rec.name + ": " + int_to_str(total) + " ranges, " + int_to_str(n_holed) + " with holes, " + int_to_str(n_sev) + " evictions, " + int_to_str(n_ssp) + " spilled before holes\n");
+            ng_alloc_print(g, "[segs] " + rec.name + ": " + int_to_str(total) + " ranges, " + int_to_str(n_holed) + " with holes, " + int_to_str(n_sev) + " evictions, " + int_to_str(n_ssp) + " spilled before holes\n");
         }
     }
     var active: Vec<i64> = Vec::new();
@@ -16851,14 +17005,14 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
             }
             i = i + 1;
         }
-        p_eprint_str("[ra9] " + rec.name + ": " + int_to_str(total) + " ranges; linear scan spills " + int_to_str(c_ls) + " (weight " + int_to_str(c_lw) + "), greedy " + int_to_str(c_gs) + " (weight " + int_to_str(c_gw) + ", " + int_to_str(cmp_ev) + " evictions)\n");
+        ng_alloc_print(g, "[ra9] " + rec.name + ": " + int_to_str(total) + " ranges; linear scan spills " + int_to_str(c_ls) + " (weight " + int_to_str(c_lw) + "), greedy " + int_to_str(c_gs) + " (weight " + int_to_str(c_gw) + ", " + int_to_str(cmp_ev) + " evictions)\n");
     }
 
     // RA2: the ranges the scan spilled, again over segments with holes
     if !fast && ng_on("holes") && nb > 0 {
         var n_holes: i64 = ng_alloc_holes(g, &mir, &mb, &sel, ng, &mut crep, &mut assign, &remat, &weight, &calls, &masks, nv, &segs);
-        if g_nat_stats && n_holes > 0 {
-            p_eprint_str("[holes] " + rec.name + ": " + int_to_str(n_holes) + " spilled ranges given a register\n");
+        if ng_alloc_stats(g) && n_holes > 0 {
+            ng_alloc_print(g, "[holes] " + rec.name + ": " + int_to_str(n_holes) + " spilled ranges given a register\n");
         }
     }
 
@@ -16867,8 +17021,8 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
     // scan and RA2, so their pools never see these registers.
     if !fast && nb > 0 && ng_arg_cands(g) != 0 {
         var n_ah: i64 = ng_arg_hints(g, &mir, &mb, &lo, &hi, &segs, &mut crep, &rcls, nv, &mut assign);
-        if g_nat_stats && n_ah > 0 {
-            p_eprint_str("[arghint] " + rec.name + ": " + int_to_str(n_ah) + " ranges in argument registers\n");
+        if ng_alloc_stats(g) && n_ah > 0 {
+            ng_alloc_print(g, "[arghint] " + rec.name + ": " + int_to_str(n_ah) + " ranges in argument registers\n");
         }
     }
 
@@ -16884,8 +17038,8 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
         if n_af > 0 && af.get(2) > 0 && ng_on("holes") {
             n_af_h = ng_alloc_holes(g, &mir, &mb, &sel, ng, &mut crep, &mut assign, &remat, &weight, &calls, &masks, nv, &segs);
         }
-        if g_nat_stats && n_af > 0 {
-            p_eprint_str("[argfree] " + rec.name + ": " + int_to_str(af.get(0)) + " spilled ranges in argument registers, " + int_to_str(af.get(1)) + " ranges moved off " + int_to_str(af.get(2)) + " callee-saved registers, " + int_to_str(n_af_h) + " spilled ranges then given one\n");
+        if ng_alloc_stats(g) && n_af > 0 {
+            ng_alloc_print(g, "[argfree] " + rec.name + ": " + int_to_str(af.get(0)) + " spilled ranges in argument registers, " + int_to_str(af.get(1)) + " ranges moved off " + int_to_str(af.get(2)) + " callee-saved registers, " + int_to_str(n_af_h) + " spilled ranges then given one\n");
         }
     }
 
@@ -16903,15 +17057,15 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
     if n_fl > 0 {
         var n_fa: i64 = 0;
         if !fast && segs.len() == nv {
-            n_fa = ng_float_assign_segs(g, &flo, &hi, &weight, &calls, &segs, n, nv, &mut assign);
+            n_fa = ng_float_assign_segs(g, &flo, &hi, &weight, &fcalls, &segs, n, nv, &mut assign);
         } else {
-            n_fa = ng_float_assign(g, &flo, &hi, &weight, &calls, &sel, fast, n, nv, &mut assign);
+            n_fa = ng_float_assign(g, &flo, &hi, &weight, &fcalls, &sel, fast, n, nv, &mut assign);
         }
-        if g_nat_stats {
-            p_eprint_str("[fregs] " + rec.name + ": " + int_to_str(n_fl) + " float ranges, " + int_to_str(n_fa) + " in float registers\n");
-            if g_ng_fcs_last > 0 {
+        if ng_alloc_stats(g) {
+            ng_alloc_print(g, "[fregs] " + rec.name + ": " + int_to_str(n_fl) + " float ranges, " + int_to_str(n_fa) + " in float registers\n");
+            if g.fcs_last > 0 {
                 // RA18
-                p_eprint_str("[fcallee] " + rec.name + ": " + int_to_str(g_ng_fcs_last) + " float ranges across calls in callee-saved float registers\n");
+                ng_alloc_print(g, "[fcallee] " + rec.name + ": " + int_to_str(g.fcs_last) + " float ranges across calls in callee-saved float registers\n");
             }
         }
         i = 0;
@@ -17047,6 +17201,7 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
         mask = mask | masks.get(i);
         i = i + 1;
     }
+    mask = mask | boundary_mask;
     // MI8 (Nov 21 evening): RA2/RA7/RA3 above may have rescued spilled
     // ranges into registers (argfree's trade moved 242 ranges off the
     // callee-saved pair in test_machine_frame's `big`, whose frame was
@@ -17087,7 +17242,7 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
     }
     // LF20 (`--stats`): the secret values that took a register, and the
     // registers each return zeroes
-    if g_nat_stats && rec.secret {
+    if ng_alloc_stats(g) && rec.secret {
         ng_secret_stats(g, rec, nv, &assign, &remat, mask);
     }
     var al: NatAlloc = NatAlloc {
@@ -17114,12 +17269,8 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
     }
     // MI11: FID_NAT_DUMP=<function> (or `*`: every function; main.fd may
     // set g_nat_dump instead) prints the function's MIR with its allocation
-    var dump: str = ng_env_dump();
-    var dump_on: bool = g_nat_dump == rec.name || g_nat_dump == "*";
-    if (dump as i64) != 0 && str_len(dump) > 0 && (dump == rec.name || dump == "*") {
-        dump_on = true;
-    }
-    if g_ng_split_trial {
+    var dump_on: bool = ng_alloc_dump_wanted(rec.name);
+    if g.split_trial {
         // RA4: an allocation ng_mir_alloc_split may throw away
         dump_on = false;
     }
@@ -17146,11 +17297,11 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
     }
     // RA2 (FID_VERIFY=1): the use-list liveness of this function's passes
     // against the block fixed point
-    if g_ng_live_err != "" {
+    if g.live_err != "" {
         if al.err == "" {
-            al.err = rec.name + ": " + g_ng_live_err;
+            al.err = rec.name + ": " + g.live_err;
         }
-        g_ng_live_err = "";
+        g.live_err = "";
     }
     if ng_verify_on() && al.err == "" {
         al.err = ng_mir_check(g, rec, &mb, &al, &calls, &masks);
@@ -17164,14 +17315,11 @@ fn ng_mir_alloc_body(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
 /// piece's value (vreg - NG_VBASE -> vreg, -1: no piece), each
 /// instruction's original index (-1: inserted) and the machine IR before
 /// the split, for the coalescer (ng_split_pair) and the checker
-/// (ng_mir_check -> ng_split_check). Empty otherwise.
-var g_ng_split_orig: Vec<i64> = Vec::new();
-var g_ng_split_src: Vec<i64> = Vec::new();
-var g_ng_split_base: Vec<MInst> = Vec::new();
+/// (ng_mir_check -> ng_split_check). These are NatGen fields, empty outside
+/// a split allocation, so each FC8 worker has its own.
 /// RA4: an allocation that may be thrown away prints nothing (no
 /// `--stats` lines, no FID_NAT_DUMP listing): the one kept is run again
-/// when they were asked for.
-var g_ng_split_trial: bool = false;
+/// when they were asked for. NatGen.split_trial is worker-local.
 /// RA4 unit hooks (nat_split_alloc_unit): the checkers on as with
 /// FID_VERIFY=1; g_ng_split_unit_mode 0: not in a unit hook (the switches
 /// decide), 1: the default, 2: the split forced off, 3: every value split
@@ -17185,11 +17333,21 @@ var g_ng_split_unit_mode: i64 = 0;
 var g_ng_split_last: Vec<i64> = Vec::new();
 var g_ng_split_why: str = "";
 
+fn ng_split_mode(g: &NatGen) -> i64 {
+    if g.par_w {
+        return 0;
+    }
+    // SAFETY: parallel preparation is disabled while the serial unit hook owns this state.
+    unsafe {
+        return g_ng_split_unit_mode;
+    }
+}
+
 /// RA4: a move between a value and one of its pieces (or two pieces of one
 /// value), which the coalescer must leave alone: the pieces exist to take
 /// registers or slots of their own.
-fn ng_split_pair(a: i64, b: i64) -> bool {
-    var n: i64 = g_ng_split_orig.len();
+fn ng_split_pair(g: &NatGen, a: i64, b: i64) -> bool {
+    var n: i64 = g.split_orig.len();
     if n == 0 {
         return false;
     }
@@ -17198,34 +17356,58 @@ fn ng_split_pair(a: i64, b: i64) -> bool {
     if ai < 0 || bi < 0 || ai >= n || bi >= n {
         return false;
     }
-    var oa: i64 = g_ng_split_orig.get(ai);
-    var ob: i64 = g_ng_split_orig.get(bi);
+    var oa: i64 = g.split_orig.get(ai);
+    var ob: i64 = g.split_orig.get(bi);
     return oa == b || ob == a || (oa >= 0 && oa == ob);
 }
 
-fn ng_split_globals_clear() {
-    g_ng_split_orig = Vec::new();
-    g_ng_split_src = Vec::new();
-    g_ng_split_base = Vec::new();
+fn ng_split_globals_clear(g: &mut NatGen) {
+    g.split_orig = Vec::new();
+    g.split_src = Vec::new();
+    g.split_base = Vec::new();
 }
 
 /// RA4: FID_NAT_DUMP names this function (the listing ng_mir_alloc prints).
 fn ng_alloc_dump_wanted(name: str) -> bool {
-    if g_nat_dump == name || g_nat_dump == "*" {
-        return true;
+    var cli_dump: bool;
+    // SAFETY: main.fd sets g_nat_dump while parsing a build request. Both
+    // worker paths join before generation returns and serve resets this flag.
+    unsafe {
+        cli_dump = g_nat_dump == name || g_nat_dump == "*";
     }
-    var dump: str = ng_env_dump();
-    return (dump as i64) != 0 && str_len(dump) > 0 && (dump == name || dump == "*");
+    return cli_dump || ng_env_dump_is(name);
 }
 
-/// RA4: ng_mir_alloc printing nothing (g_ng_split_trial).
+/// Read --stats where serial setup and all worker paths need the same value.
+fn ng_nat_stats_on() -> bool {
+    var stats: bool;
+    // SAFETY: main.fd sets g_nat_stats before native generation. The value is
+    // read-only while workers run; serve resets it only after their joins.
+    unsafe {
+        stats = g_nat_stats;
+    }
+    return stats;
+}
+
+/// RA4: allocation diagnostics are printed by the serial caller. A worker
+/// appends them to its own log, which the deterministic commit prints.
+fn ng_alloc_stats(g: &NatGen) -> bool {
+    return ng_nat_stats_on() && !g.split_trial;
+}
+
+fn ng_alloc_print(g: &mut NatGen, s: str) {
+    if g.par_w {
+        g.alloc_log = g.alloc_log + s;
+    } else {
+        p_eprint_str(s);
+    }
+}
+
+/// RA4: ng_mir_alloc printing nothing (g.split_trial).
 fn ng_alloc_quiet(g: &mut NatGen, rec: &NatFnRec) -> NatAlloc {
-    var stats: bool = g_nat_stats;
-    g_nat_stats = false;
-    g_ng_split_trial = true;
+    g.split_trial = true;
     var al: NatAlloc = ng_mir_alloc(g, rec);
-    g_nat_stats = stats;
-    g_ng_split_trial = false;
+    g.split_trial = false;
     return al;
 }
 
@@ -17370,17 +17552,23 @@ fn ng_secret_note(name: str, func: &IrFunction, n: i64) {
 
 /// LF20: function `name` has secret values noted.
 fn ng_secret_has(name: str) -> bool {
-    return g_ng_sec != 0 && HashMap_contains(g_ng_sec, name) && HashMap_get(g_ng_sec, name) > 0;
+    // SAFETY: recording finishes g_ng_sec before MIR workers spawn; they only read it.
+    unsafe {
+        return g_ng_sec != 0 && HashMap_contains(g_ng_sec, name) && HashMap_get(g_ng_sec, name) > 0;
+    }
 }
 
 /// LF20: vreg index i of function `name`, being allocated, holds a secret
-/// (a piece of a split value as that value, RA4: g_ng_split_orig).
-fn ng_secret_at(name: str, i: i64) -> bool {
+/// (a piece of a split value as that value, RA4: g.split_orig).
+fn ng_secret_at(g: &NatGen, name: str, i: i64) -> bool {
     var v: i64 = NG_VBASE + i;
-    if i < g_ng_split_orig.len() && g_ng_split_orig.get(i) >= NG_VBASE {
-        v = g_ng_split_orig.get(i);
+    if i < g.split_orig.len() && g.split_orig.get(i) >= NG_VBASE {
+        v = g.split_orig.get(i);
     }
-    return HashMap_contains(g_ng_sec, name + ":" + int_to_str(v));
+    // SAFETY: recording finishes g_ng_sec before MIR workers spawn; they only read it.
+    unsafe {
+        return HashMap_contains(g_ng_sec, name + ":" + int_to_str(v));
+    }
 }
 
 /// LF20: for each vreg of `rec` (index below nv): 0 no secret, 1 a secret
@@ -17393,11 +17581,11 @@ fn ng_secret_at(name: str, i: i64) -> bool {
 /// An IR value with no machine life (the alloca of a local, the id of a
 /// store, a load the mid-end forwarded away) is in no register and in no
 /// memory: `--stats` does not count it.
-fn ng_secret_mir(rec: &NatFnRec, nv: i64) -> Vec<i64> {
+fn ng_secret_mir(g: &NatGen, rec: &NatFnRec, nv: i64) -> Vec<i64> {
     var sec: Vec<i64> = Vec::new();
     var i: i64 = 0;
     while i < nv {
-        if ng_secret_at(rec.name, i) {
+        if ng_secret_at(g, rec.name, i) {
             sec.push(1);
         } else {
             sec.push(0);
@@ -17451,11 +17639,11 @@ fn ng_secret_mir(rec: &NatFnRec, nv: i64) -> Vec<i64> {
 /// copy class's representative, which the scan allocates) above every
 /// other weight; a rematerialized value is left alone (it is recomputed,
 /// never stored). The number of secret values raised.
-fn ng_secret_weights(rec: &NatFnRec, nv: i64, crep: &mut Vec<i64>, remat: &Vec<i64>, weight: &mut Vec<i64>) -> i64 {
+fn ng_secret_weights(g: &NatGen, rec: &NatFnRec, nv: i64, crep: &mut Vec<i64>, remat: &Vec<i64>, weight: &mut Vec<i64>) -> i64 {
     if !rec.secret || weight.len() != nv || !ng_on("secretregs") || !ng_secret_has(rec.name) {
         return 0;
     }
-    var sec: Vec<i64> = ng_secret_mir(rec, nv);
+    var sec: Vec<i64> = ng_secret_mir(g, rec, nv);
     var big: i64 = 1 << 40;
     var c: i64 = 0;
     var i: i64 = 0;
@@ -17482,7 +17670,7 @@ fn ng_secret_stats(g: &mut NatGen, rec: &NatFnRec, nv: i64, assign: &Vec<i64>, r
     var s: i64 = 0;
     var r: i64 = 0;
     if ng_secret_has(rec.name) {
-        var sec: Vec<i64> = ng_secret_mir(rec, nv);
+        var sec: Vec<i64> = ng_secret_mir(g, rec, nv);
         var i: i64 = 0;
         while i < nv {
             if sec.get(i) == 2 && !ng_remat_is(remat.get(i)) {
@@ -17499,7 +17687,7 @@ fn ng_secret_stats(g: &mut NatGen, rec: &NatFnRec, nv: i64, assign: &Vec<i64>, r
     if g.wipe_on {
         w = ng_wipe_reg_count(g);
     }
-    p_eprint_str("[lf20] " + rec.name + ": " + int_to_str(s) + " secret values, " + int_to_str(r) + " in registers; each return zeroes " + int_to_str(w) + " registers\n");
+    ng_alloc_print(g, "[lf20] " + rec.name + ": " + int_to_str(s) + " secret values, " + int_to_str(r) + " in registers; each return zeroes " + int_to_str(w) + " registers\n");
 }
 
 /// RA4: the loop depth of each instruction (each jump back to a label
@@ -17611,12 +17799,13 @@ fn ng_alloc_unsplit(g: &mut NatGen, rec: &NatFnRec, al: NatAlloc, loud: bool) ->
 /// `--stats` a `[split] <fn>: ...` line tells what was split and whether it
 /// was kept. `FID_NAT_OFF=split`: ng_mir_alloc alone.
 fn ng_mir_alloc_split(g: &mut NatGen, rec: &mut NatFnRec) -> NatAlloc {
+    var split_mode: i64 = ng_split_mode(g);
     // (MI27: no split moves on the fall-throughs of a jump table's entries)
-    if !ng_on("split") || g_ng_split_unit_mode == 2 || ng_fast_alloc_on() || rec.is_ct || rec.mir.len() == 0 || mi_has_jtab(&rec.mir) {
+    if !ng_on("split") || split_mode == 2 || ng_fast_alloc_on() || rec.is_ct || rec.mir.len() == 0 || mi_has_jtab(&rec.mir) {
         return ng_mir_alloc(g, rec);
     }
-    var all: bool = ng_opt_in("splitall") || g_ng_split_unit_mode == 3;
-    var loud: bool = g_nat_stats || ng_alloc_dump_wanted(rec.name);
+    var all: bool = ng_opt_in("splitall") || split_mode == 3;
+    var loud: bool = ng_nat_stats_on() || ng_alloc_dump_wanted(rec.name);
     var al: NatAlloc = ng_alloc_quiet(g, rec);
     if al.err != "" {
         return al;
@@ -17644,7 +17833,7 @@ fn ng_mir_alloc_split(g: &mut NatGen, rec: &mut NatFnRec) -> NatAlloc {
         cand.push(cn);
         i = i + 1;
     }
-    if g_ng_split_unit_mode != 0 {
+    if split_mode != 0 {
         var l0: Vec<i64> = Vec::new();
         var z: i64 = 0;
         while z < 6 {
@@ -17652,19 +17841,25 @@ fn ng_mir_alloc_split(g: &mut NatGen, rec: &mut NatFnRec) -> NatAlloc {
             z = z + 1;
         }
         l0.push(ncand);
-        g_ng_split_last = l0;
+        // SAFETY: split_mode is nonzero only in the serial unit hook.
+        unsafe {
+            g_ng_split_last = l0;
+        }
     }
     if ncand == 0 {
         return ng_alloc_unsplit(g, rec, al, loud);
     }
     var label0: i64 = g.e.labels.len();
-    var sp: NgSplit = ng_split_plan(&rec.mir, rec.nvreg, &cand, label0, ng_mutant("split"));
-    if g_ng_split_unit_mode != 0 {
-        g_ng_split_why = sp.err;
+    var sp: NgSplit = ng_split_plan(g, &rec.mir, rec.nvreg, &cand, label0, ng_mutant("split"));
+    if split_mode != 0 {
+        // SAFETY: split_mode is nonzero only in the serial unit hook.
+        unsafe {
+            g_ng_split_why = sp.err;
+        }
     }
     if sp.n_split == 0 {
-        if g_nat_stats && sp.err != "" {
-            p_eprint_str("[split] " + rec.name + ": not split: " + sp.err + "\n");
+        if ng_nat_stats_on() && sp.err != "" {
+            ng_alloc_print(g, "[split] " + rec.name + ": not split: " + sp.err + "\n");
         }
         return ng_alloc_unsplit(g, rec, al, loud);
     }
@@ -17688,11 +17883,11 @@ fn ng_mir_alloc_split(g: &mut NatGen, rec: &mut NatFnRec) -> NatAlloc {
         }
     }
     var base: Vec<MInst> = rec.mir;
-    g_ng_split_orig = sp.orig;
-    g_ng_split_src = sp.src;
-    g_ng_split_base = base;
+    g.split_orig = sp.orig;
+    g.split_src = sp.src;
+    g.split_base = base;
     var al2: NatAlloc = ng_alloc_quiet(g, &rs);
-    ng_split_globals_clear();
+    ng_split_globals_clear(g);
     if al2.err != "" {
         return al2;
     }
@@ -17733,7 +17928,7 @@ fn ng_mir_alloc_split(g: &mut NatGen, rec: &mut NatFnRec) -> NatAlloc {
         }
         if n2 > 0 && n2 < ncand {
             var label1: i64 = g.e.labels.len();
-            var sp2: NgSplit = ng_split_plan(&base, rec.nvreg, &cand2, label1, ng_mutant("split"));
+            var sp2: NgSplit = ng_split_plan(g, &base, rec.nvreg, &cand2, label1, ng_mutant("split"));
             var lab_ok: bool = sp2.n_split > 0;
             var lj: i64 = 0;
             while lab_ok && lj < sp2.n_edges {
@@ -17754,11 +17949,11 @@ fn ng_mir_alloc_split(g: &mut NatGen, rec: &mut NatFnRec) -> NatAlloc {
                         return al;
                     }
                 }
-                g_ng_split_orig = sp2.orig;
-                g_ng_split_src = sp2.src;
-                g_ng_split_base = base;
+                g.split_orig = sp2.orig;
+                g.split_src = sp2.src;
+                g.split_base = base;
                 var al2b: NatAlloc = ng_alloc_quiet(g, &rs2);
-                ng_split_globals_clear();
+                ng_split_globals_clear(g);
                 if al2b.err != "" {
                     return al2b;
                 }
@@ -17774,7 +17969,7 @@ fn ng_mir_alloc_split(g: &mut NatGen, rec: &mut NatFnRec) -> NatAlloc {
         }
     }
     var keep: bool = c2 < c1 || all;
-    if g_ng_split_unit_mode != 0 {
+    if split_mode != 0 {
         var last: Vec<i64> = Vec::new();
         last.push(sp.n_split);
         last.push(sp.n_loops);
@@ -17788,9 +17983,12 @@ fn ng_mir_alloc_split(g: &mut NatGen, rec: &mut NatFnRec) -> NatAlloc {
         }
         last.push(ncand);
         last.push(n_pruned);
-        g_ng_split_last = last;
+        // SAFETY: split_mode is nonzero only in the serial unit hook.
+        unsafe {
+            g_ng_split_last = last;
+        }
     }
-    if g_nat_stats {
+    if ng_nat_stats_on() {
         var verdict: str = "kept";
         if !keep {
             verdict = "not kept";
@@ -17799,20 +17997,24 @@ fn ng_mir_alloc_split(g: &mut NatGen, rec: &mut NatFnRec) -> NatAlloc {
         if n_pruned > 0 {
             pruned = int_to_str(n_pruned) + " values left whole, ";
         }
-        p_eprint_str("[split] " + rec.name + ": " + int_to_str(sp.n_split) + " pieces (" + int_to_str(sp.n_loops) + " around loops), " + int_to_str(sp.n_edges) + " edge blocks, " + pruned + "cost " + int_to_str(c1) + " -> " + int_to_str(c2) + ", " + verdict + "\n");
+        ng_alloc_print(g, "[split] " + rec.name + ": " + int_to_str(sp.n_split) + " pieces (" + int_to_str(sp.n_loops) + " around loops), " + int_to_str(sp.n_edges) + " edge blocks, " + pruned + "cost " + int_to_str(c1) + " -> " + int_to_str(c2) + ", " + verdict + "\n");
     }
     if !keep {
         return ng_alloc_unsplit(g, rec, al, loud);
     }
     rec.mir = rs.mir;
     rec.nvreg = rs.nvreg;
-    ng_dbg_split_note(rec.name, &sp.orig);
+    if g.par_w {
+        g.alloc_split_note = sp.orig;
+    } else {
+        ng_dbg_split_note(rec.name, &sp.orig);
+    }
     if loud {
-        g_ng_split_orig = sp.orig;
-        g_ng_split_src = sp.src;
-        g_ng_split_base = base;
+        g.split_orig = sp.orig;
+        g.split_src = sp.src;
+        g.split_base = base;
         var al3: NatAlloc = ng_mir_alloc(g, rec);
-        ng_split_globals_clear();
+        ng_split_globals_clear(g);
         return al3;
     }
     return al2;
@@ -18169,7 +18371,7 @@ fn ng_split_none(nvreg: i64, why: str) -> NgSplit {
 /// label0 + 1, ... (the caller makes them). `mutate` (FID_NAT_MUTATE=split)
 /// leaves the stores at loop exits out. n_split == 0: nothing was split
 /// (err says why when something prevented it).
-fn ng_split_plan(mir: &Vec<MInst>, nvreg: i64, cand: &Vec<i64>, label0: i64, mutate: bool) -> NgSplit {
+fn ng_split_plan(g: &mut NatGen, mir: &Vec<MInst>, nvreg: i64, cand: &Vec<i64>, label0: i64, mutate: bool) -> NgSplit {
     var nv: i64 = nvreg - NG_VBASE;
     var n: i64 = mir.len();
     if n == 0 || nv <= 0 {
@@ -18239,7 +18441,7 @@ fn ng_split_plan(mir: &Vec<MInst>, nvreg: i64, cand: &Vec<i64>, label0: i64, mut
     var lin: Vec<i64> = Vec::new();
     var lout: Vec<i64> = Vec::new();
     // (RA2: from use lists)
-    ng_alloc_liveness(mir, &mb, &sel, words, &mut lin, &mut lout);
+    ng_alloc_liveness(g, mir, &mb, &sel, words, &mut lin, &mut lout);
     // Predecessors (each once) and the blocks holding a call, the prologue
     // or an epilogue
     var preds: Vec<Vec<i64>> = Vec::new();
@@ -19119,7 +19321,8 @@ fn ng_split_unit_plan(flat: &Vec<i64>, nv: i64, spilled: &Vec<i64>, mutate: bool
         }
         i = i + 1;
     }
-    return ng_split_plan(&mir, NG_VBASE + nv, &cand, label0, mutate);
+    var g: NatGen = NatGen_new(NAT_X64);
+    return ng_split_plan(&mut g, &mir, NG_VBASE + nv, &cand, label0, mutate);
 }
 
 /// RA4 unit hook: "pieces N loops L edges E" and the checker's verdict
@@ -19398,9 +19601,8 @@ fn ng_float_call_in(calls: &Vec<i64>, lo: i64, hi: i64) -> bool {
 /// gives its register up when that costs less than spilling this one,
 /// among the active ranges whose register this one may hold. Fills
 /// `assign` (register, or -1 spilled) for those ranges; returns how many
-/// got a register (g_ng_fcs_last: how many of those that a call falls
-/// inside are in callee-saved ones).
-var g_ng_fcs_last: i64 = 0;
+/// got a register (g.fcs_last: how many of those that a call falls
+/// inside are in callee-saved ones; NatGen.fcs_last is worker-local).
 
 fn ng_float_segs_cross_call(calls: &Vec<i64>, s: &Vec<i64>) -> bool {
     var i: i64 = 0;
@@ -19418,7 +19620,7 @@ fn ng_float_segs_cross_call(calls: &Vec<i64>, s: &Vec<i64>) -> bool {
 /// RA2: allocate float ranges against their live segments, so values in
 /// different arms can share a float register even when their hulls overlap.
 /// Calls constrain only segments that are live through them.
-fn ng_float_assign_segs(g: &NatGen, flo: &Vec<i64>, hi: &Vec<i64>, weight: &Vec<i64>, calls: &Vec<i64>, segs: &Vec<Vec<i64>>, n: i64, nv: i64, assign: &mut Vec<i64>) -> i64 {
+fn ng_float_assign_segs(g: &mut NatGen, flo: &Vec<i64>, hi: &Vec<i64>, weight: &Vec<i64>, calls: &Vec<i64>, segs: &Vec<Vec<i64>>, n: i64, nv: i64, assign: &mut Vec<i64>) -> i64 {
     var pool: Vec<i64> = ng_float_pool(g);
     var cpool: Vec<i64> = ng_float_callee_pool(g);
     var by_w: bool = weight.len() == nv;
@@ -19562,14 +19764,14 @@ fn ng_float_assign_segs(g: &NatGen, flo: &Vec<i64>, hi: &Vec<i64>, weight: &Vec<
         i = i + 1;
     }
     var placed: i64 = 0;
-    g_ng_fcs_last = 0;
+    g.fcs_last = 0;
     i = 0;
     while i < nv {
         if flo.get(i) >= 0 && assign.get(i) >= 0 {
             placed = placed + 1;
             var s: Vec<i64> = ng_seg_of(segs, &sb, &se, i);
             if ng_ao_has(&cpool, assign.get(i)) && ng_float_segs_cross_call(calls, &s) {
-                g_ng_fcs_last = g_ng_fcs_last + 1;
+                g.fcs_last = g.fcs_last + 1;
             }
         }
         i = i + 1;
@@ -19577,10 +19779,10 @@ fn ng_float_assign_segs(g: &NatGen, flo: &Vec<i64>, hi: &Vec<i64>, weight: &Vec<
     return placed;
 }
 
-fn ng_float_assign(g: &NatGen, flo: &Vec<i64>, hi: &Vec<i64>, weight: &Vec<i64>, calls: &Vec<i64>, sel: &Vec<i64>, fast: bool, n: i64, nv: i64, assign: &mut Vec<i64>) -> i64 {
+fn ng_float_assign(g: &mut NatGen, flo: &Vec<i64>, hi: &Vec<i64>, weight: &Vec<i64>, calls: &Vec<i64>, sel: &Vec<i64>, fast: bool, n: i64, nv: i64, assign: &mut Vec<i64>) -> i64 {
     var pool: Vec<i64> = ng_float_pool(g);
     var cpool: Vec<i64> = ng_float_callee_pool(g);
-    g_ng_fcs_last = 0;
+    g.fcs_last = 0;
     var by_w: bool = weight.len() == nv;
     var busy: Vec<i64> = Vec::new();
     var i: i64 = 0;
@@ -19712,7 +19914,7 @@ fn ng_float_assign(g: &NatGen, flo: &Vec<i64>, hi: &Vec<i64>, weight: &Vec<i64>,
         if flo.get(i) >= 0 && assign.get(i) >= 0 {
             placed = placed + 1;
             if ng_ao_has(&cpool, assign.get(i)) && ng_float_call_in(calls, flo.get(i), hi.get(i)) {
-                g_ng_fcs_last = g_ng_fcs_last + 1;
+                g.fcs_last = g.fcs_last + 1;
             }
         }
         i = i + 1;
@@ -20387,11 +20589,20 @@ fn ng_graphcolor_assign(g: &NatGen, lo: &Vec<i64>, hi: &Vec<i64>, segs: &Vec<Vec
 /// RA14: the fast allocator is on (main.fd's g_nat_fast, or FID_NAT_FAST
 /// set to anything but "" or "0").
 fn ng_fast_alloc_on() -> bool {
-    if g_nat_fast {
+    var cli_fast: bool;
+    // SAFETY: main.fd sets g_nat_fast before native generation. It remains
+    // read-only through every worker join; serve resets it afterwards.
+    unsafe {
+        cli_fast = g_nat_fast;
+    }
+    if cli_fast {
         return true;
     }
-    if g_ng_env_ok {
-        return g_ng_env_fast;
+    // SAFETY: the environment cache is written before workers spawn and read-only after.
+    unsafe {
+        if g_ng_env_ok {
+            return g_ng_env_fast;
+        }
     }
     var v: str = p_getenv("FID_NAT_FAST");
     if (v as i64) == 0 {
@@ -20610,24 +20821,27 @@ fn ng_spill_weights(mir: &Vec<MInst>, nv: i64, cold: i64) -> Vec<i64> {
     return w;
 }
 
-/// Register r may hold a value live over [lo, hi]: callee-saved, or no call
-/// strictly inside clobbers it.
+/// Register r may hold a value live over [lo, hi]: callee-saved, or no
+/// clobber site strictly inside. FC6's ad/ad2 registers also reject a site
+/// at either boundary: their own operands must not be overwritten by the
+/// operation's emission, and a value live just after a call cannot take one.
 fn ng_reg_ok(g: &NatGen, r: i64, lo: i64, hi: i64, calls: &Vec<i64>, masks: &Vec<i64>) -> bool {
     if ng_is_callee_saved(g, r) {
         return true;
     }
-    // the first call after lo (binary search)
+    var scratch: bool = g.arch == NAT_X64 && (r == g.td.ad || r == g.td.ad2);
+    // the first site after lo (at lo too for an FC6 scratch register)
     var a: i64 = 0;
     var b: i64 = calls.len();
     while a < b {
         var mid: i64 = (a + b) / 2;
-        if calls.get(mid) <= lo {
+        if calls.get(mid) < lo || (!scratch && calls.get(mid) == lo) {
             a = mid + 1;
         } else {
             b = mid;
         }
     }
-    while a < calls.len() && calls.get(a) < hi {
+    while a < calls.len() && (calls.get(a) < hi || (scratch && calls.get(a) == hi)) {
         if (masks.get(a) & (1 << r)) != 0 {
             return false;
         }
@@ -21140,8 +21354,8 @@ fn ng_bparams_round(g: &mut NatGen, rec: &mut NatFnRec) -> str {
     }
     rec.mir = lw.mir;
     rec.nvreg = lw.nvreg;
-    if g_nat_stats {
-        p_eprint_str("[bparams] " + rec.name + ": " + int_to_str(fm.n_params) + " parameters, " + int_to_str(lw.n_labels) + " edge blocks, " + int_to_str(lw.nvreg - fm.nvreg) + " cycle temporaries\n");
+    if ng_nat_stats_on() {
+        ng_alloc_print(g, "[bparams] " + rec.name + ": " + int_to_str(fm.n_params) + " parameters, " + int_to_str(lw.n_labels) + " edge blocks, " + int_to_str(lw.nvreg - fm.nvreg) + " cycle temporaries\n");
     }
     return "";
 }
@@ -21234,12 +21448,32 @@ fn ng_mir_check(g: &NatGen, rec: &NatFnRec, mb: &MBlocks, al: &NatAlloc, calls: 
                     }
                 }
             }
+            var cm: i64 = HashMap_get(call_at, int_to_str(k));
             if mi_is_call(m.op) {
-                var cm: i64 = HashMap_get(call_at, int_to_str(k)) | fmask;
+                cm = cm | fmask;
+            } else if cm != 0 {
+                // Unlike a call, an emission-scratch operation can overwrite
+                // one of its own inputs before it has finished reading it.
+                // Backward liveness has not added the current uses yet, so
+                // check those explicitly as well as values live across it.
+                var sf: i64 = 0;
+                var sum: i64 = mi_use_mask(m.op);
+                while sf < 3 {
+                    var sv: i64 = mi_field(m, sf) - NG_VBASE;
+                    if (sum & (1 << sf)) != 0 && sv >= 0 && sv < nv {
+                        var sr: i64 = al.assign.get(sv);
+                        if sr >= 0 && (cm & (1 << sr)) != 0 {
+                            return rec.name + ": instruction " + int_to_str(k) + " clobbers register " + int_to_str(sr) + ", which holds one of its operands";
+                        }
+                    }
+                    sf = sf + 1;
+                }
+            }
+            if cm != 0 {
                 var r: i64 = 0;
                 while r < 64 {
                     if (cm & (1 << r)) != 0 && cnt.get(r) > 0 {
-                        return rec.name + ": the call at " + int_to_str(k) + " clobbers register " + int_to_str(r) + ", which holds a live value";
+                        return rec.name + ": instruction " + int_to_str(k) + " clobbers register " + int_to_str(r) + ", which holds a live value";
                     }
                     r = r + 1;
                 }
@@ -21281,10 +21515,10 @@ fn ng_mir_check(g: &NatGen, rec: &NatFnRec, mb: &MBlocks, al: &NatAlloc, calls: 
     // RA4: a split function (ng_mir_alloc_split) reads, at every read, a
     // vreg holding the value the original read, and is the original but
     // for the split's moves and edge blocks
-    if g_ng_split_src.len() > 0 && g_ng_split_src.len() == rec.mir.len() {
-        var sbase: Vec<MInst> = g_ng_split_base;
-        var sorig: Vec<i64> = g_ng_split_orig;
-        var ssrc: Vec<i64> = g_ng_split_src;
+    if g.split_src.len() > 0 && g.split_src.len() == rec.mir.len() {
+        var sbase: Vec<MInst> = g.split_base;
+        var sorig: Vec<i64> = g.split_orig;
+        var ssrc: Vec<i64> = g.split_src;
         return ng_split_check(rec.name, &sbase, &mir, mb, &sorig, &ssrc);
     }
     return "";
@@ -23503,11 +23737,24 @@ fn ng_inl_span(g: &mut NatGen, ri: i64, s: i64, e: i64) {
 /// when the two fell out of step: the records are dropped then, not
 /// misplaced).
 fn ng_inl_fns_for(names: &Vec<str>) -> Vec<str> {
-    if g_ng_inl_fns.len() == names.len() {
-        return g_ng_inl_fns;
+    // Read each function's inlined call info from g_ng_inl_fndata, which is
+    // populated by ng_inl_setup on the main thread and persists across builds
+    // (unlike g_ng_inl_fns, which is reset by ng_image_reset on every build).
+    // This keeps DWARF inline abbrev entries identical between a cache-hit
+    // build and a fresh build (known-bugs 2g.82).
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < names.len() {
+        var descs: str = "";
+        unsafe {
+            if g_ng_inl_fndata != 0 && HashMap_contains(g_ng_inl_fndata, names.get(i)) {
+                descs = HashMap_get(g_ng_inl_fndata, names.get(i));
+            }
+        }
+        out.push(descs);
+        i = i + 1;
     }
-    var none: Vec<str> = Vec::new();
-    return none;
+    return out;
 }
 
 /// BG243: the function's inlined calls with code, in nat_enc.fd
@@ -25587,8 +25834,9 @@ pub struct NatParBuf {
     pub inl: str,
 }
 
-/// FID_NAT_PAR set and not "0". Not with the function cache (CS6, whose
-/// capture reads the image) or a line sequence left open before the code.
+/// Parallel emission is not with the function cache (CS6, whose serial
+/// replay and capture own the image) or a line sequence left open before
+/// the code.  FC8's MIR/allocation workers do run with the cache.
 fn ng_par_on(g: &NatGen) -> bool {
     if ng_par_workers() == 0 {
         return false;
@@ -25596,11 +25844,28 @@ fn ng_par_on(g: &NatGen) -> bool {
     return !g.nc_on && !g.lrow_open;
 }
 
-/// SP5: the threads FID_NAT_PAR asks for: 0 off (unset, empty or "0"), a
-/// number n (1..16; 1: the workers run on this thread), any other value 4.
+/// FC8: prepare MIR and allocate on workers by default.  Dump modes keep
+/// their serial, ordered listings; the split unit hook keeps its module
+/// globals.  FID_NAT_PAR=0 disables both preparation and emission workers.
+fn ng_prep_on(g: &NatGen) -> bool {
+    if ng_par_workers() == 0 || g_ng_split_unit_mode != 0 || g_ng_arg_blind {
+        return false;
+    }
+    if str_len(g_nat_dump) > 0 || str_len(env_or_empty("FID_NAT_DUMP")) > 0 {
+        return false;
+    }
+    return true;
+}
+
+/// SP5/FC8: FID_NAT_PAR=0 disables workers; unset or empty defaults to 4,
+/// a number n (1..16) chooses n (1 runs the worker machinery on this
+/// thread), and any other value chooses 4.
 fn ng_par_workers() -> i64 {
     var v: str = p_getenv("FID_NAT_PAR");
-    if (v as i64) == 0 || str_len(v) == 0 || v == "0" {
+    if (v as i64) == 0 || str_len(v) == 0 {
+        return 4;
+    }
+    if v == "0" {
         return 0;
     }
     var n: i64 = 0;
@@ -26352,6 +26617,389 @@ fn ng_fold_key_ids(g: &NatGen, rec: &NatFnRec, al: &NatAlloc) -> str {
     return ng_mir_key(&r2, al);
 }
 
+/// FC8: one function's MIR passes and allocation, prepared independently of
+/// its place in the image.  Labels at label0 and above belong to this worker
+/// and are remapped by ng_prep_relabel at the serial commit.
+pub struct NatPrepBuf {
+    pub rec: NatFnRec,
+    pub al: NatAlloc,
+    pub label0: i64,
+    pub n_labels: i64,
+    pub n_peep: i64,
+    pub alloc_ms: i64,
+    pub log: str,
+    pub split_note: Vec<i64>,
+    pub err: str,
+}
+
+fn ng_prep_result(g: &NatGen, rec: NatFnRec, al: NatAlloc, err: str, label0: i64, alloc_ms: i64, np0: i64) -> NatPrepBuf {
+    return NatPrepBuf {
+        rec: rec, al: al, label0: label0, n_labels: g.e.labels.len() - label0, n_peep: g.n_peep - np0, alloc_ms: alloc_ms, log: g.alloc_log, split_note: g.alloc_split_note, err: err,
+    };
+}
+
+fn ng_prep_empty_alloc() -> NatAlloc {
+    return NatAlloc {
+        assign: Vec::new(), remat: Vec::new(), remat_val: Vec::new(), spill: Vec::new(), frame: 0, save_regs: Vec::new(), save_off: 0, mask: 0, err: "", cls: Vec::new(),
+    };
+}
+
+/// The recorded MIR passes and allocation of one function.  With g.par_w,
+/// every diagnostic and split-debug note is deferred to the ordered commit.
+fn ng_mir_prepare(g: &mut NatGen, rec0: NatFnRec, cold_calls: i64) -> NatPrepBuf {
+    var rec2: NatFnRec = rec0;
+    var label0: i64 = g.e.labels.len();
+    var np0: i64 = g.n_peep;
+    var empty: NatAlloc = ng_prep_empty_alloc();
+    // OP15: blocks calling a cold function after the hot code (not in
+    // @constant_time code, nor a function cache hit, whose recorded MIR is
+    // only a summary), then the profile's cold blocks.
+    if !rec2.is_ct {
+        var pcold: i64 = 0;
+        if ng_on("pgolayout") {
+            pcold = ng_pgo_cold_labels(rec2.name, &rec2.mir);
+        }
+        if pcold != 0 || (cold_calls != 0 && ng_mir_calls_cold(&rec2.mir, cold_calls)) {
+            var relaid: Vec<MInst> = ng_cold_last(&rec2.mir, cold_calls, pcold);
+            rec2.mir = relaid;
+        }
+    }
+    ng_dump_mir(rec2.name, "the cold-path layout", &rec2.mir);
+    if ng_on("peep") {
+        var pzr: i64 = g.zr;
+        if ng_a64(g) {
+            pzr = 0 - 1;
+        }
+        g.n_peep = g.n_peep + ng_peep(&mut rec2.mir, pzr);
+        ng_dump_mir(rec2.name, "the peephole", &rec2.mir);
+    }
+    var n_opw: i64 = ng_fuse_opw(g, &mut rec2.mir, rec2.nvreg, rec2.sret_v);
+    if n_opw > 0 {
+        g.n_peep = g.n_peep + n_opw;
+        ng_dump_mir(rec2.name, "32-bit operations", &rec2.mir);
+    }
+    var n_ext: i64 = ng_fold_ext_state(&mut rec2.mir, rec2.nvreg);
+    if n_ext > 0 {
+        g.n_peep = g.n_peep + n_ext;
+        ng_dump_mir(rec2.name, "extension state", &rec2.mir);
+    }
+    if !rec2.is_ct {
+        var nsel: i64 = ng_fuse_select(g, &mut rec2);
+        if nsel > 0 {
+            g.n_peep = g.n_peep + nsel;
+            ng_dump_mir(rec2.name, "select formation", &rec2.mir);
+        }
+    }
+    if ng_on("brfuse") {
+        g.n_peep = g.n_peep + ng_dead_mir(&mut rec2.mir, rec2.nvreg, rec2.sret_v);
+        g.n_peep = g.n_peep + ng_fuse_branches(g, &mut rec2.mir, rec2.nvreg, g.zr);
+        ng_dump_mir(rec2.name, "branch fusion", &rec2.mir);
+    }
+    if !rec2.is_ct {
+        var ntb: i64 = ng_fuse_tbz(&mut rec2.mir, rec2.nvreg, rec2.sret_v, g.zr);
+        if ntb > 0 {
+            g.n_peep = g.n_peep + ntb;
+            ng_dump_mir(rec2.name, "test-bit branches", &rec2.mir);
+        }
+    }
+    var nfb: i64 = ng_fuse_bits(g, &mut rec2.mir, rec2.nvreg, rec2.sret_v);
+    if nfb > 0 {
+        g.n_peep = g.n_peep + nfb;
+        ng_dump_mir(rec2.name, "bit-operation selection", &rec2.mir);
+    }
+    var nfa: i64 = ng_fuse_addr(g, &mut rec2.mir, rec2.nvreg, rec2.sret_v);
+    if nfa > 0 {
+        g.n_peep = g.n_peep + nfa;
+        ng_dump_mir(rec2.name, "address-mode selection", &rec2.mir);
+    }
+    if !rec2.is_ct {
+        var nle: i64 = ng_fuse_ldext(g, &mut rec2.mir, rec2.nvreg, rec2.sret_v);
+        if nle > 0 {
+            g.n_peep = g.n_peep + nle;
+            ng_dump_mir(rec2.name, "extending loads", &rec2.mir);
+        }
+    }
+    if !rec2.is_ct {
+        var nrmw: i64 = ng_fuse_rmw(g, &mut rec2.mir, rec2.nvreg, rec2.sret_v);
+        var nmc: i64 = ng_fuse_memcmp(g, &mut rec2.mir, rec2.nvreg, rec2.sret_v);
+        if nrmw + nmc > 0 {
+            g.n_peep = g.n_peep + nrmw + nmc;
+            ng_dump_mir(rec2.name, "memory compares and read-modify-writes", &rec2.mir);
+        }
+    }
+    var nlo: i64 = ng_fuse_ldop(g, &mut rec2.mir, rec2.nvreg, rec2.sret_v);
+    if nlo > 0 {
+        g.n_peep = g.n_peep + nlo;
+        ng_dump_mir(rec2.name, "memory-operand selection", &rec2.mir);
+    }
+    var nai: i64 = ng_fuse_addi(g, &mut rec2.mir, rec2.nvreg, rec2.sret_v);
+    if nai > 0 {
+        g.n_peep = g.n_peep + nai;
+        ng_dump_mir(rec2.name, "add-immediate selection", &rec2.mir);
+    }
+    if !rec2.is_ct {
+        var nwb: i64 = ng_wb_pair(g, &mut rec2.mir, rec2.nvreg, rec2.sret_v);
+        if nwb > 0 {
+            g.n_peep = g.n_peep + nwb;
+            ng_dump_mir(rec2.name, "pointer steps by their accesses", &rec2.mir);
+        }
+    }
+    if rec2.is_ct {
+        var cterr: str = ng_ct_check(g, &rec2);
+        if cterr != "" {
+            return ng_prep_result(g, rec2, empty, "native backend: @constant_time violated: " + cterr, label0, 0, np0);
+        }
+    }
+    if HashMap_contains(g.cf_fns, rec2.name) && ng_on("unchecked") {
+        var cferr: str = ng_crashfree_check(&rec2);
+        if cferr != "" {
+            return ng_prep_result(g, rec2, empty, "native backend: @crashfree violated: " + cferr, label0, 0, np0);
+        }
+    }
+    if ng_verify_on() {
+        var verr: str = ng_mir_verify(g, &rec2);
+        if verr != "" {
+            return ng_prep_result(g, rec2, empty, "native backend: MIR verifier: " + verr, label0, 0, np0);
+        }
+    }
+    var bperr: str = ng_bparams_round(g, &mut rec2);
+    if bperr != "" {
+        return ng_prep_result(g, rec2, empty, "native backend: " + bperr, label0, 0, np0);
+    }
+    var t_al: i64 = p_clock_now_ms();
+    var al: NatAlloc = ng_mir_alloc_split(g, &mut rec2);
+    var alloc_ms: i64 = p_clock_now_ms() - t_al;
+    var err: str = "";
+    if al.err != "" {
+        err = "native backend: register allocation check failed: " + al.err;
+    }
+    return ng_prep_result(g, rec2, al, err, label0, alloc_ms, np0);
+}
+
+/// FC8 worker inputs, written before a wave and cleared after its join.
+/// Every generator and recorded function has its own buffers; maps shared
+/// through ng_par_gen are read-only until every worker has finished.
+pub var g_ng_prep_gens: Vec<NatGen> = Vec::new();
+pub var g_ng_prep_recs: Vec<NatFnRec> = Vec::new();
+pub var g_ng_prep_n0: i64 = 0;
+pub var g_ng_prep_cold_calls: i64 = 0;
+
+pub fn ng_prep_thread(wi: i64, s: i64, e: i64) -> Vec<NatPrepBuf> {
+    var out: Vec<NatPrepBuf> = Vec::new();
+    var scratch: Vec<i64> = Vec::new();
+    var n0: i64;
+    // SAFETY: the wave inputs are written before spawning and read-only here.
+    unsafe {
+        n0 = g_ng_prep_n0;
+    }
+    var i: i64 = 0;
+    while i < n0 {
+        scratch.push(0 - 1);
+        i = i + 1;
+    }
+    var ji: i64 = s;
+    while ji < e {
+        var w: NatGen;
+        // SAFETY: each worker index is owned by this one thread.
+        unsafe {
+            w = g_ng_prep_gens.get(wi);
+        }
+        w.e.labels = scratch;
+        scratch = Vec::new();
+        var rec: NatFnRec;
+        var cold_calls: i64;
+        // SAFETY: the wave inputs are written before spawning and read-only here.
+        unsafe {
+            rec = g_ng_prep_recs.get(ji);
+            cold_calls = g_ng_prep_cold_calls;
+        }
+        w.cur_name = rec.name;
+        w.n_peep = 0;
+        w.live_err = "";
+        w.split_trial = false;
+        w.alloc_log = "";
+        w.alloc_split_note = Vec::new();
+        ng_split_globals_clear(&mut w);
+        var b: NatPrepBuf = ng_mir_prepare(&mut w, rec, cold_calls);
+        w.e.labels.truncate(n0);
+        scratch = w.e.labels;
+        w.e.labels = Vec::new();
+        out.push(b);
+        ji = ji + 1;
+    }
+    return out;
+}
+
+/// Contiguous chunks of preparation jobs of about the same MIR size.
+fn ng_prep_chunks(recs: &Vec<NatFnRec>, nw: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var sizes: Vec<i64> = Vec::new();
+    var total: i64 = 0;
+    var j: i64 = 0;
+    while j < recs.len() {
+        var sz: i64 = recs.get(j).mir.len() + 1;
+        sizes.push(sz);
+        total = total + sz;
+        j = j + 1;
+    }
+    var target: i64 = (total + nw - 1) / nw;
+    if target < 1 {
+        target = 1;
+    }
+    var s: i64 = 0;
+    var acc: i64 = 0;
+    j = 0;
+    while j < recs.len() {
+        acc = acc + sizes.get(j);
+        if acc >= target && out.len() / 2 < nw - 1 {
+            out.push(s);
+            out.push(j + 1);
+            s = j + 1;
+            acc = 0;
+        }
+        j = j + 1;
+    }
+    if s < recs.len() {
+        out.push(s);
+        out.push(recs.len());
+    }
+    return out;
+}
+
+/// Would candidate `at` read a callee mask which serial order does not know
+/// yet?  Positions before `from` are committed or replayed.  A dependency at
+/// or after `at` has no mask in serial order either (cycles and forward
+/// references), so it deliberately does not delay the candidate.
+fn ng_prep_dep_later(name: str, by_name: i64, order_pos: &Vec<i64>, from: i64, at: i64) -> bool {
+    if !HashMap_contains(by_name, name) {
+        return false;
+    }
+    var p: i64 = order_pos.get(HashMap_get(by_name, name));
+    return p >= from && p < at;
+}
+
+fn ng_prep_ready(g: &NatGen, rec: &NatFnRec, by_name: i64, order_pos: &Vec<i64>, from: i64, at: i64) -> bool {
+    var k: i64 = 0;
+    while k < rec.mir.len() {
+        var m: MInst = rec.mir.get(k);
+        if (m.op == MO_CALL || m.op == MO_ADDR) && HashMap_contains(g.label_fn, int_to_str(m.i0)) {
+            if ng_prep_dep_later(HashMap_get(g.label_fn, int_to_str(m.i0)), by_name, order_pos, from, at) {
+                return false;
+            }
+        }
+        if m.op == MO_CALLR && m.i1 != 0 {
+            var names: Vec<str> = ng_clo_set_names(m.i1);
+            var ni: i64 = 0;
+            while ni < names.len() {
+                if ng_prep_dep_later(names.get(ni), by_name, order_pos, from, at) {
+                    return false;
+                }
+                ni = ni + 1;
+            }
+        }
+        k = k + 1;
+    }
+    return true;
+}
+
+/// Prepare one dependency wave.  Results are committed later at their exact
+/// serial positions; their masks are not published early, so cache-hit
+/// validation sees the same state as the serial loop.
+fn ng_prep_wave(g: &mut NatGen, order: &Vec<i64>, by_name: i64, order_pos: &Vec<i64>, from: i64, cold_calls: i64, preps: &mut Vec<NatPrepBuf>, prep_pos: &mut Vec<i64>) -> str {
+    var jobs: Vec<NatFnRec> = Vec::new();
+    var positions: Vec<i64> = Vec::new();
+    var oi: i64 = from;
+    while oi < order.len() {
+        var rec: NatFnRec = g.recs.get(order.get(oi));
+        if prep_pos.get(oi) == 0 && nc_hit_at(g, rec.name) == 0 && ng_prep_ready(g, &rec, by_name, order_pos, from, oi) {
+            rec.name = ng_par_own_str(rec.name);
+            rec.mir = ng_par_own_mir(&rec.mir);
+            rec.slots = ng_par_own_i64s(&rec.slots);
+            jobs.push(rec);
+            positions.push(oi);
+        }
+        oi = oi + 1;
+    }
+    if jobs.len() == 0 {
+        return "native backend: parallel MIR preparation made no progress";
+    }
+    // Lazy switches are process globals: resolve all of them before spawning.
+    var ah: bool = ng_arghint_on();
+    var fcs: bool = ng_fcs_on(g);
+    var nw: i64 = ng_par_workers();
+    var bounds: Vec<i64> = ng_prep_chunks(&jobs, nw);
+    var nch: i64 = bounds.len() / 2;
+    var gens: Vec<NatGen> = Vec::new();
+    var gi: i64 = 0;
+    while gi < nch || gi == 0 {
+        gens.push(ng_par_gen(g));
+        gi = gi + 1;
+    }
+    g_ng_prep_gens = gens;
+    g_ng_prep_recs = jobs;
+    g_ng_prep_n0 = g.e.labels.len();
+    g_ng_prep_cold_calls = cold_calls;
+    var bufs: Vec<NatPrepBuf> = Vec::new();
+    if nw <= 1 || nch <= 1 {
+        bufs = ng_prep_thread(0, 0, jobs.len());
+    } else {
+        var futs: Vec<Future<Vec<NatPrepBuf>> > = Vec::new();
+        var wi: i64 = 0;
+        while wi < nch {
+            futs.push(spawn ng_prep_thread(wi, bounds.get(2 * wi), bounds.get(2 * wi + 1)));
+            wi = wi + 1;
+        }
+        wi = 0;
+        while wi < futs.len() {
+            var part: Vec<NatPrepBuf> = await futs.get(wi);
+            var pi: i64 = 0;
+            while pi < part.len() {
+                bufs.push(part.get(pi));
+                pi = pi + 1;
+            }
+            wi = wi + 1;
+        }
+    }
+    g_ng_prep_gens = Vec::new();
+    g_ng_prep_recs = Vec::new();
+    g_ng_prep_n0 = 0;
+    g_ng_prep_cold_calls = 0;
+    if bufs.len() != positions.len() {
+        return "native backend: parallel MIR preparation returned " + int_to_str(bufs.len()) + " results for " + int_to_str(positions.len()) + " jobs";
+    }
+    var bi: i64 = 0;
+    while bi < bufs.len() {
+        prep_pos.set(positions.get(bi), preps.len() + 1);
+        preps.push(bufs.get(bi));
+        bi = bi + 1;
+    }
+    return "";
+}
+
+/// Give a prepared function the labels the serial pipeline would create at
+/// this point, after any intervening cache replay created its own labels.
+fn ng_prep_relabel(g: &mut NatGen, rec: &mut NatFnRec, label0: i64, n_labels: i64) -> str {
+    var base: i64 = g.e.labels.len();
+    var i: i64 = 0;
+    while i < n_labels {
+        var lab: i64 = NatEnc_label(&mut g.e);
+        if lab != base + i {
+            return "native backend: parallel MIR preparation created a noncontiguous label";
+        }
+        i = i + 1;
+    }
+    var k: i64 = 0;
+    while k < rec.mir.len() {
+        var m: MInst = rec.mir.get(k);
+        if (m.op == MO_PLACE || m.op == MO_CALL || m.op == MO_ADDR || mi_is_br(m.op)) && m.i0 >= label0 && m.i0 < label0 + n_labels {
+            m.i0 = base + m.i0 - label0;
+            rec.mir.set(k, m);
+        }
+        k = k + 1;
+    }
+    return "";
+}
+
 /// Allocate and emit every recorded function, callees first.
 /// SP2: milliseconds ng_mir_finish spent in register allocation.
 var g_nat_alloc_ms: i64 = 0;
@@ -26523,7 +27171,26 @@ fn ng_mir_finish(g: &mut NatGen) -> str {
     // of its own and the buffers are joined in order after this loop
     // (ng_par_finish); the loop only allocates and decides the folds
     var par_on: bool = ng_par_on(g);
+    var prep_on: bool = ng_prep_on(g);
     var pst: NatParState = ng_par_state_new();
+    var order_pos: Vec<i64> = Vec::new();
+    var oi0: i64 = 0;
+    while oi0 < order.len() {
+        order_pos.push(0);
+        oi0 = oi0 + 1;
+    }
+    oi0 = 0;
+    while oi0 < order.len() {
+        order_pos.set(order.get(oi0), oi0);
+        oi0 = oi0 + 1;
+    }
+    var preps: Vec<NatPrepBuf> = Vec::new();
+    var prep_pos: Vec<i64> = Vec::new();
+    oi0 = 0;
+    while oi0 < order.len() {
+        prep_pos.push(0);
+        oi0 = oi0 + 1;
+    }
     // SP7: the last build's places of the functions, kept in this process
     // (nl_begin: that much code reserved, each function back in its slot
     // when it fits)
@@ -26532,6 +27199,10 @@ fn ng_mir_finish(g: &mut NatGen) -> str {
     while oi < order.len() {
         var rec2: NatFnRec = g.recs.get(order.get(oi));
         g.cur_name = rec2.name;
+        g_nat_line_file_ix = nat_line_fn_file(rec2.name);
+        // Prepared misses run this whole region in ng_mir_prepare.  Cache
+        // hits keep the serial skeleton passes below, exactly as before.
+        if !prep_on || nc_hit_at(g, rec2.name) != 0 {
         // FC7 (--stats): its closure calls, the masks of their targets
         // known now (the post-order allocated them first)
         if g_nat_stats && nc_hit_at(g, rec2.name) == 0 {
@@ -26593,7 +27264,7 @@ fn ng_mir_finish(g: &mut NatGen) -> str {
             // RA19: values nothing reads first (a dead read of a compare
             // keeps it out of the flags)
             g.n_peep = g.n_peep + ng_dead_mir(&mut rec2.mir, rec2.nvreg, rec2.sret_v);
-            g.n_peep = g.n_peep + ng_fuse_branches(&mut rec2.mir, rec2.nvreg, g.zr);
+            g.n_peep = g.n_peep + ng_fuse_branches(g, &mut rec2.mir, rec2.nvreg, g.zr);
             ng_dump_mir(rec2.name, "branch fusion", &rec2.mir);
         }
         // TG8/TG7: branches on one bit as one test-bit branch (not in
@@ -26673,6 +27344,7 @@ fn ng_mir_finish(g: &mut NatGen) -> str {
                 return "native backend: @crashfree violated: " + cferr;
             }
         }
+        }
         var hix: i64 = nc_hit_at(g, rec2.name);
         if hix != 0 {
             // CS6: a cache hit — the recorded bytes replay at this offset and
@@ -26733,26 +27405,58 @@ fn ng_mir_finish(g: &mut NatGen) -> str {
             }
             nl_block(fbase, nl_lr, g.lrows.len(), nl_cf, g.cfi_rows.len());
         } else {
-            if ng_verify_on() {
-                // MI10: the machine IR's structure, before allocation
-                var verr: str = ng_mir_verify(g, &rec2);
-                if verr != "" {
-                    return "native backend: MIR verifier: " + verr;
+            var al: NatAlloc = ng_prep_empty_alloc();
+            if prep_on {
+                if prep_pos.get(oi) == 0 {
+                    var pwerr: str = ng_prep_wave(g, &order, by_name, &order_pos, oi, cold_calls, &mut preps, &mut prep_pos);
+                    if pwerr != "" {
+                        return pwerr;
+                    }
                 }
-            }
-            // MI1: FID_NAT_ON=bparams: into block-parameter form and out
-            // again before allocation (verified under FID_VERIFY=1)
-            var bperr: str = ng_bparams_round(g, &mut rec2);
-            if bperr != "" {
-                return "native backend: " + bperr;
-            }
-            var t_al: i64 = p_clock_now_ms();
-            // (RA4: with live-range splitting, which may replace rec2's
-            // machine IR and vreg count)
-            var al: NatAlloc = ng_mir_alloc_split(g, &mut rec2);
-            g_nat_alloc_ms = g_nat_alloc_ms + p_clock_now_ms() - t_al;
-            if al.err != "" {
-                return "native backend: register allocation check failed: " + al.err;
+                var pb: NatPrepBuf = preps.get(prep_pos.get(oi) - 1);
+                if g_nat_stats {
+                    ng_clo_count(g, &rec2);
+                }
+                rec2 = pb.rec;
+                al = pb.al;
+                if pb.err != "" {
+                    return pb.err;
+                }
+                var rlerr: str = ng_prep_relabel(g, &mut rec2, pb.label0, pb.n_labels);
+                if rlerr != "" {
+                    return rlerr;
+                }
+                g.n_peep = g.n_peep + pb.n_peep;
+                g_nat_alloc_ms = g_nat_alloc_ms + pb.alloc_ms;
+                g_nat_line_file_ix = nat_line_fn_file(rec2.name);
+                if str_len(pb.log) > 0 {
+                    p_eprint_str(pb.log);
+                }
+                if pb.split_note.len() > 0 {
+                    ng_dbg_split_note(rec2.name, &pb.split_note);
+                }
+            } else {
+                if ng_verify_on() {
+                    // MI10: the machine IR's structure, before allocation
+                    var verr: str = ng_mir_verify(g, &rec2);
+                    if verr != "" {
+                        return "native backend: MIR verifier: " + verr;
+                    }
+                }
+                // MI1: FID_NAT_ON=bparams: into block-parameter form and out
+                // again before allocation (verified under FID_VERIFY=1)
+                var bperr: str = ng_bparams_round(g, &mut rec2);
+                if bperr != "" {
+                    return "native backend: " + bperr;
+                }
+                var t_al: i64 = p_clock_now_ms();
+                // (RA4: with live-range splitting, which may replace rec2's
+                // machine IR and vreg count)
+                al = ng_mir_alloc_split(g, &mut rec2);
+                g_nat_alloc_ms = g_nat_alloc_ms + p_clock_now_ms() - t_al;
+                if al.err != "" {
+                    return "native backend: register allocation check failed: " + al.err;
+                }
             }
             if g_nat_stats {
                 ng_mir_stats(&rec2, &al);
@@ -26879,11 +27583,13 @@ fn ng_mir_finish(g: &mut NatGen) -> str {
 // x86-64 Linux (own-backend roadmap MI15): the target's description and its
 // primitives. The internal convention: arguments in rdi, rsi, rdx, rcx, the
 // rest on the stack; the result in rdi (argument register 0, as on the other
-// targets). Reserved: r10 (ad), r11 (ad2), r8 / r9 / rax (the spill
-// registers; rax also for division and the high half of products), rcx (the
-// shift count), rdx (division, the copy cursor). Values live in rbx and
-// r12-r15. The runtime's system call numbers are Linux's generic ones: the
-// nat_syscall primitive maps them to x86-64's.
+// targets). Reserved outside FC6's guarded caller pool: r8 / r9 / rax (the
+// spill registers; rax also for division and the high half of products),
+// rcx (the shift count), rdx (division, the copy cursor). r10 (ad) and r11
+// (ad2) are emission scratches and caller-pool registers whose ranges avoid
+// every scratch site. Other values live in rbx and r12-r15. The runtime's
+// system call numbers are Linux's generic ones: the nat_syscall primitive
+// maps them to x86-64's.
 // ===========================================================================
 
 fn ng_x64(g: &NatGen) -> bool {
@@ -26897,8 +27603,8 @@ fn ng_nregargs(g: &NatGen) -> i64 {
 
 /// WP6: functions only ever called from inside the program may use the
 /// extended convention — argument registers the platform ABI spends on
-/// nothing else. x64 gains r9 (r8/r10/r11 are the generator's temporaries),
-/// AArch64 gains x13–x15, RISC-V gains t6.
+/// nothing else. x64 gains r9 (r8 is spill scratch; r10/r11 are guarded FC6
+/// pool registers), AArch64 gains x13–x15, RISC-V gains t6.
 fn ng_nregargs_i(g: &NatGen, internal: bool) -> i64 {
     if !internal {
         return ng_nregargs(g);
@@ -27383,7 +28089,8 @@ fn ng_x64_alum_code(kind: i64) -> i64 {
 /// OP18: d = a op *(base + off) (MO_ALUM, x86-64): MOV d, a when they
 /// differ, then the operation's memory form. When d is base (and not a)
 /// the MOV would overwrite the address first, so the result is formed in
-/// ad2 (r11, never allocated) and moved to d.
+/// ad2 (r11) and moved to d. FC6 conservatively excludes r11 from every
+/// value range touching MO_ALUM, including forms that need no temporary.
 fn ng_x64_alum(g: &mut NatGen, d: i64, a: i64, base: i64, off: i64, kind: i64) {
     if g.rec {
         ng_rec(g, MO_ALUM, d, a, base, off, kind, 0);
@@ -29288,7 +29995,10 @@ const NG_RC_VEC: i64 = 8;
 
 /// RISC-V with the V extension (RVA23 makes it mandatory).
 fn ng_rv_v(g: &NatGen) -> bool {
-    return g.arch == NAT_RV64 && (g_nat_cpu == "rva23u64" || g_nat_cpu == "rv64gcv");
+    // SAFETY: g_nat_cpu is fixed before MIR workers spawn and read-only while they run.
+    unsafe {
+        return g.arch == NAT_RV64 && (g_nat_cpu == "rva23u64" || g_nat_cpu == "rv64gcv");
+    }
 }
 
 /// TG11: 32-byte vectors, x86-64 AVX2 (--cpu x86-64-v3|v4|v5).
@@ -34011,32 +34721,11 @@ fn ng_gen_inst(g: &mut NatGen, id: i64, inst: Inst, func: &IrFunction, module: &
         }
         Inst::GetFieldPtr(struct_ptr, field_index, _) => {
             var offset: i64 = field_index * 8;
-            var sname: str = "";
-            match ng_meta_ty(func, struct_ptr) {
-                IrType::Ptr(inner) => {
-                    match box_ir_type_unbox(inner) {
-                        IrType::Struct(n) => {
-                            sname = n;
-                        }
-                        _ => {
-                        }
-                    }
+            match IrModule_field_offset(module, ng_meta_ty(func, struct_ptr), field_index) {
+                OptI64::Some(typed_offset) => {
+                    offset = typed_offset;
                 }
-                IrType::Struct(n2) => {
-                    sname = n2;
-                }
-                _ => {
-                }
-            }
-            if sname != "" {
-                match IrModule_get_struct(module, sname) {
-                    OptStructLayout::Some(layout) => {
-                        if field_index >= 0 && field_index < layout.fields.len() {
-                            offset = layout.fields.get(field_index).offset;
-                        }
-                    }
-                    OptStructLayout::None => {
-                    }
+                OptI64::None => {
                 }
             }
             ng_ld_val(g, g.t0, struct_ptr);
@@ -34147,8 +34836,8 @@ fn ng_gen_inst(g: &mut NatGen, id: i64, inst: Inst, func: &IrFunction, module: &
             // closure is called directly
             // FC7: the functions the closure can be, when its creation is
             // in sight: their union clobber mask at allocation. Not through
-            // the L6C stub (--nat Windows): bypassing it would gain nothing
-            // there, x86-64 allocates no caller-saved register (FC6)
+            // the L6C stub (--nat Windows): the indirect stub call keeps the
+            // conservative full mask there.
             var cfp_stub: i64 = 0 - 1;
             if g_ng_cfp_on && !cp_sret {
                 cfp_stub = ng_cfp_stub_label(g, ng_cfp_sig(g, func, id, args));
@@ -34688,10 +35377,11 @@ fn ng_gen_function(g: &mut NatGen, name: str, func: &IrFunction, module: &IrModu
     while bi < func.blocks.len() {
         var blab: i64 = NatEnc_label(&mut g.e);
         HashMap_insert(g.block_labels, int_to_str(func.blocks.get(bi).id), blab);
-        // OP15: which IR block each label starts, for the profile's block
-        // counts (ng_pgo_cold_labels)
-        if g_pgo_use_path != "" {
-            ng_note_block_label(blab, func.blocks.get(bi).id);
+        // OP15/OM148: which IR block each label starts, and its validated
+        // explicit incoming weight, for the profile's block counts.
+        if g_pgo_use_path != "" || func.branch_weights.len() > 0 {
+            ng_note_block_label(blab, func.blocks.get(bi).id,
+                IrFunction_explicit_block_weight(func, func.blocks.get(bi).id));
         }
         bi = bi + 1;
     }
@@ -37532,11 +38222,14 @@ fn ng_image_reset() {
     g_ng_inl_index = 0;
     g_ng_inl_index_n = 0 - 1;
     g_ng_inl_index_gen = 0 - 1;
-    g_ng_inl_fndata = 0;
+    // g_ng_inl_fndata is intentionally NOT reset here: it persists across
+    // builds so that ng_inl_fns_for can read cached inline info during
+    // cache-hit builds (known-bugs 2g.82).
     // (built again from g_nat_lines_names, which a serve request may change)
     g_ng_decl_map = 0;
-    // OP15: label -> IR block (label numbers are this image's)
+    // OP15/OM148: label -> IR block and explicit incoming weight (per image)
     g_ng_label_block = 0;
+    g_ng_label_explicit = 0;
     // DB4 / CE8: each function's variables, splits, code sizes, positions
     g_ng_dbg_pend = 0;
     g_ng_dbg_vars = 0;
@@ -37557,7 +38250,7 @@ fn ng_image_reset() {
     g_ng_cbx_names = Vec::new();
     g_ng_cbx_sigs = Vec::new();
     g_ng_cbx_labels = Vec::new();
-    g_ng_live_err = "";
+    // FC8: liveness errors are per NatGen, so there is no image global to reset.
     // FC105: this image's asm! errors
     g_ng_asm_errors = Vec::new();
     // SP5: the parallel workers' inputs (cleared by ng_par_finish, but not
@@ -37573,6 +38266,11 @@ fn ng_image_reset() {
     g_ng_par_fix = Vec::new();
     g_ng_par_fold = Vec::new();
     g_ng_par_n0 = 0;
+    // FC8: a failed image must not retain a preparation wave's inputs.
+    g_ng_prep_gens = Vec::new();
+    g_ng_prep_recs = Vec::new();
+    g_ng_prep_n0 = 0;
+    g_ng_prep_cold_calls = 0;
 }
 
 fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> ResultBytes {
@@ -40089,6 +40787,8 @@ pub var g_ng_dbg_split: i64 = 0;
 /// (NgSplit.orig), for ng_dbg_vars_resolve; only for a function with
 /// variables (g_ng_dbg_pend).
 pub fn ng_dbg_split_note(name: str, orig: &Vec<i64>) {
+    // SAFETY: workers defer to g.alloc_split_note; this function runs only at the serial commit.
+    unsafe {
     if g_ng_dbg_pend == 0 || !HashMap_contains(g_ng_dbg_pend, name) {
         return;
     }
@@ -40102,6 +40802,7 @@ pub fn ng_dbg_split_note(name: str, orig: &Vec<i64>) {
         g_ng_dbg_split = HashMap_new();
     }
     HashMap_insert(g_ng_dbg_split, name, str_join(parts, ","));
+    }
 }
 
 /// DB4: the pieces ng_dbg_split_note recorded for `name` (empty: none).
@@ -40748,11 +41449,20 @@ pub var g_ng_dbg_size: i64 = 0;
 const NG_DBG_FRAMES_MAGIC: i64 = 0x464944464D455331;
 
 fn ng_dbg_frames_on() -> bool {
-    if g_nat_dbg_frames {
+    var cli_frames: bool;
+    // SAFETY: main.fd sets g_nat_dbg_frames before native generation. It stays
+    // read-only through every worker join; serve resets it afterwards.
+    unsafe {
+        cli_frames = g_nat_dbg_frames;
+    }
+    if cli_frames {
         return true;
     }
-    if g_ng_env_ok {
-        return g_ng_env_frames;
+    // SAFETY: the environment cache is written before workers spawn and read-only after.
+    unsafe {
+        if g_ng_env_ok {
+            return g_ng_env_frames;
+        }
     }
     var v: str = p_getenv("FID_NAT_FRAMES");
     if (v as i64) == 0 {
@@ -40795,6 +41505,8 @@ fn ng_dbg_lines_ok(g: &NatGen) -> bool {
 /// source variables that selection left in values (g_ng_dbg_pend's
 /// "R<id>"); empty when the frame table is off or `name` has none.
 fn ng_dbg_frame_vregs(name: str, nv: i64, crep: &mut Vec<i64>) -> Vec<i64> {
+    // SAFETY: g_ng_dbg_pend is built by recording and read-only during MIR preparation.
+    unsafe {
     var out: Vec<i64> = Vec::new();
     if g_ng_dbg_pend == 0 || !HashMap_contains(g_ng_dbg_pend, name) || !ng_dbg_frames_on() {
         return out;
@@ -40818,6 +41530,7 @@ fn ng_dbg_frame_vregs(name: str, nv: i64, crep: &mut Vec<i64>) -> Vec<i64> {
         li = li + 1;
     }
     return out;
+    }
 }
 
 /// CE8: how the runtime reads a variable of g_ng_dbg_vars' type name, size
@@ -41883,16 +42596,24 @@ fn ng_seg_has_prologue(mir: &Vec<MInst>, s: i64, e: i64) -> bool {
 /// 0 until a profile is in use), filled as functions are recorded; label
 /// ids are absolute, so one map serves every function.
 var g_ng_label_block: i64 = 0;
+// OM148: label -> explicit incoming weight; membership distinguishes zero.
+var g_ng_label_explicit: i64 = 0;
 
 /// OP15: a profile's block counts below 1/NG_PGO_COLD_RATIO of the
 /// function's calls make the block cold.
 const NG_PGO_COLD_RATIO: i64 = 1000;
 
-fn ng_note_block_label(label: i64, block_id: i64) {
+fn ng_note_block_label(label: i64, block_id: i64, explicit: i64) {
     if g_ng_label_block == 0 {
         g_ng_label_block = HashMap_new();
     }
     HashMap_insert_i(g_ng_label_block, label, block_id);
+    if explicit >= 0 {
+        if g_ng_label_explicit == 0 {
+            g_ng_label_explicit = HashMap_new();
+        }
+        HashMap_insert_i(g_ng_label_explicit, label, explicit);
+    }
 }
 
 /// OP15: the block profile of function `name` as ng_cold_last's
@@ -41906,11 +42627,13 @@ fn ng_note_block_label(label: i64, block_id: i64) {
 /// (1: never; a block it does not name, one optimization made, counts as
 /// hot).
 fn ng_pgo_cold_labels(name: str, mir: &Vec<MInst>) -> i64 {
+    // SAFETY: recording and profile loading finish these maps before MIR workers spawn.
+    unsafe {
     if g_ng_label_block == 0 {
         return 0;
     }
     var calls: i64 = pgo_count(name);
-    if calls <= 0 {
+    if calls <= 0 && g_ng_label_explicit == 0 {
         return 0;
     }
     var m: i64 = HashMap_new();
@@ -41919,8 +42642,18 @@ fn ng_pgo_cold_labels(name: str, mir: &Vec<MInst>) -> i64 {
     while k < mir.len() {
         var pm: MInst = mir.get(k);
         if pm.op == MO_PLACE && HashMap_contains_i(g_ng_label_block, pm.i0) && !HashMap_contains_i(m, pm.i0) {
-            var c: i64 = pgo_count(name + "@" + int_to_str(HashMap_get_i(g_ng_label_block, pm.i0)));
-            if c >= 1 && (c - 1) * NG_PGO_COLD_RATIO < calls {
+            var explicit: i64 = 0 - 1;
+            if g_ng_label_explicit != 0 && HashMap_contains_i(g_ng_label_explicit, pm.i0) {
+                explicit = HashMap_get_i(g_ng_label_explicit, pm.i0);
+            }
+            var cold: bool = false;
+            if explicit >= 0 {
+                cold = explicit == 0;
+            } else if calls > 0 {
+                var c: i64 = pgo_count(name + "@" + int_to_str(HashMap_get_i(g_ng_label_block, pm.i0)));
+                cold = c >= 1 && pgo_cold_at_ratio(c - 1, calls, NG_PGO_COLD_RATIO);
+            }
+            if cold {
                 HashMap_insert_i(m, pm.i0, 1);
                 ncold = ncold + 1;
             } else {
@@ -41933,6 +42666,7 @@ fn ng_pgo_cold_labels(name: str, mir: &Vec<MInst>) -> i64 {
         return 0;
     }
     return m;
+    }
 }
 
 /// OP15: the labels of the functions whose call marks the block making it
@@ -42489,9 +43223,9 @@ fn nc_hunop(h: i64, op: UnaryOp) -> i64 {
 
 fn nc_heff(h: i64, e: EffectSet) -> i64 {
     var i: i64 = 0;
-    while i < e.effects.len() {
+    while i < EffectSet_len(&e) {
         var tag: i64 = 0;
-        match e.effects.get(i) {
+        match EffectSet_at(&e, i) {
             Effect::Alloc => {
                 tag = 1;
             }
@@ -44159,8 +44893,8 @@ pub var g_nat_fncache_path: str = "";
 /// (as pe_ir's B5 cache sits beside its output). No default cache with
 /// --no-cache, --no-fncache or FIDES_NO_CACHE, for an object file, or for
 /// a build whose output reports on each function it compiles: --stats,
-/// dump-mir (g_nat_dump, FID_NAT_DUMP), FID_VERIFY, FID_NAT_PAR (whose
-/// workers do not run with the cache).
+/// dump-mir (g_nat_dump, FID_NAT_DUMP) and FID_VERIFY.  FC8's preparation
+/// workers run with the cache; only their parallel emitter stays off.
 fn nc_path_pick() -> str {
     var v: str = env_or_empty("FID_FNCACHE");
     if v == "0" || v == "off" || v == "no" || v == "none" || v == "false" {
@@ -44175,7 +44909,7 @@ fn nc_path_pick() -> str {
     if str_len(env_or_empty("FIDES_NO_CACHE")) > 0 || nc_argv_has("--no-cache") || nc_argv_has("--no-fncache") {
         return "";
     }
-    if g_nat_object || g_nat_stats || ng_verify_on() || str_len(g_nat_dump) > 0 || str_len(env_or_empty("FID_NAT_DUMP")) > 0 || ng_par_workers() > 0 {
+    if g_nat_object || g_nat_stats || ng_verify_on() || str_len(g_nat_dump) > 0 || str_len(env_or_empty("FID_NAT_DUMP")) > 0 {
         return "";
     }
     if str_len(g_nat_fncache_path) > 0 {
@@ -45679,14 +46413,7 @@ fn ng_gen_mac_got(g: &mut NatGen) {
 /// DB7: is the MIR of `name` to be printed (g_nat_dump, which `fid explain
 /// --stages` sets, or FID_NAT_DUMP; `*`: every function)?
 fn ng_dump_wanted(name: str) -> bool {
-    if g_nat_dump == name || g_nat_dump == "*" {
-        return true;
-    }
-    var dump: str = ng_env_dump();
-    if (dump as i64) == 0 || str_len(dump) == 0 {
-        return false;
-    }
-    return dump == name || dump == "*";
+    return ng_alloc_dump_wanted(name);
 }
 
 /// DB7: print function `name`'s MIR after `stage` on stderr, one operation

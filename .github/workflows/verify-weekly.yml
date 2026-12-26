@@ -81,6 +81,118 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+  om95-budget:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    env:
+      CC: zig cc
+      FID: release/fid-dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+      - name: Build fid (one stage)
+        run: bash scripts/ci/build-fid.sh
+      - name: OM95 nine-program C-mode time, memory, runtime and size budget
+        run: |
+          RUNS=5 BASELINE=build/om95/no-old-baseline OUT=build/om95 \
+            bash tests/tooling/om10-c-modes-bench.sh
+      - name: OM95 evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: om95-budget-${{ github.run_id }}
+          path: build/om95/
+          if-no-files-found: ignore
+          retention-days: 90
+
+  om196-memory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    permissions:
+      contents: read
+      actions: read
+    env:
+      CC: zig cc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+      - name: Build fid (one stage)
+        run: bash scripts/ci/build-fid.sh
+      - name: Previous compiler-memory baseline, when one exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p build/om196-previous
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=om196-memory-baseline&per_page=1" \
+               -q '.artifacts[0].id' 2>/dev/null || true)
+          if [ -n "$id" ] && [ "$id" != null ]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > build/om196-previous/base.zip
+            unzip -o -q build/om196-previous/base.zip -d build/om196-previous
+          else
+            echo "no earlier OM196 baseline: the absolute cap still applies"
+          fi
+      - name: OM196 compiler-sized total and per-pass peak memory
+        run: |
+          base=""
+          [ ! -f build/om196-previous/results.json ] || base="--baseline build/om196-previous/results.json"
+          python3 scripts/end_om196_memory.py --fid release/fid-dev --program compiler/main.fd \
+            --command dump-c --cap-mb 8192 --limit-pct 25 --out build/om196 $base
+      - name: OM196 full evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: om196-memory-${{ github.run_id }}
+          path: build/om196/
+          if-no-files-found: ignore
+          retention-days: 90
+      - name: OM196 next baseline
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: om196-memory-baseline
+          path: build/om196/results.json
+          if-no-files-found: ignore
+          retention-days: 400
+
+  chain-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    permissions:
+      contents: read
+    env:
+      CC: zig cc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # replay clones this checkout and checks out an older release commit.
+          fetch-depth: 0
+      - uses: ./.github/actions/fid-toolchain
+        with:
+          rust: 'false'
+      - name: Fetch the latest published release-chain evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p build/chain-package
+          tag=$(gh release list --limit 1 --json tagName -q '.[0].tagName')
+          test -n "$tag"
+          gh release download "$tag" --pattern fides-bootstrap-chain.tar.gz --dir build/chain-package
+          tar -xzf build/chain-package/fides-bootstrap-chain.tar.gz -C build/chain-package
+          test -f build/chain-package/x86_64-linux.json
+          python3 scripts/release_chain.py verify build/chain-package/x86_64-linux.json
+      - name: CN101 replay one previous-release -> release link end to end
+        run: |
+          python3 scripts/release_chain.py replay \
+            --evidence build/chain-package/x86_64-linux.json --work build/chain-replay
+      - name: CN101 replay evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chain-replay-${{ github.run_id }}
+          path: build/chain-replay/
+          if-no-files-found: ignore
+          retention-days: 90
+
   mutants:
     runs-on: ubuntu-latest
     timeout-minutes: 350
@@ -321,11 +433,11 @@ jobs:
           FID: ${{ github.workspace }}/release/fid-dev
           RUNS: "5"
         run: |
-          mkdir -p build/bench
-          bash bench/run.sh | tee build/bench/run-linux.md
+          mkdir -p build/bench/results
+          RESULTS=build/bench/results/core.json bash bench/run.sh | tee build/bench/run-linux.md
           # BM3 (the Benchmarks Game set) and BM4 (real work)
-          SUITE=game bash bench/run.sh | tee build/bench/game-linux.md
-          SUITE=work bash bench/run.sh | tee build/bench/work-linux.md
+          RESULTS=build/bench/results/game.json SUITE=game bash bench/run.sh | tee build/bench/game-linux.md
+          RESULTS=build/bench/results/work.json SUITE=work bash bench/run.sh | tee build/bench/work-linux.md
           cat build/bench/run-linux.md build/bench/game-linux.md build/bench/work-linux.md >> "$GITHUB_STEP_SUMMARY"
       - name: BM6 compile speed (hello, 10k, 100k lines)
         if: always()
@@ -401,6 +513,49 @@ jobs:
         run: |
           bash bench/compile-speed.sh | tee build/bench/compile-1m-linux.md
           cat build/bench/compile-1m-linux.md >> "$GITHUB_STEP_SUMMARY"
+      # CN100: compare this week's actual JSON results with the previous
+      # weekly baseline. A missing first baseline stays missing in the
+      # comparison artifact, so cons-check reports it OPEN rather than green.
+      - name: CN100 benchmark ratios against the previous weekly run
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p build/bench/comparisons build/bench/next-baseline build/bench/previous
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=bench-weekly-baselines&per_page=1" \
+               -q '.artifacts[0].id' 2>/dev/null || true)
+          if [ -n "$id" ] && [ "$id" != null ] &&
+             gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > build/bench/previous/base.zip 2>/dev/null &&
+             unzip -o -q build/bench/previous/base.zip -d build/bench/previous; then
+            for s in core game work; do
+              if [ -f "build/bench/previous/$s.json" ] && [ -f "build/bench/results/$s.json" ]; then
+                python3 bench/compare.py --limit 5 --langs fides,fides-c --require-quiet \
+                  --json "build/bench/comparisons/compare-$s.json" \
+                  "build/bench/previous/$s.json" "build/bench/results/$s.json" || true
+              fi
+            done
+          else
+            echo "no previous bench-weekly-baselines artifact: CN100 will report the comparisons OPEN"
+          fi
+          for s in core game work; do
+            [ ! -f "build/bench/results/$s.json" ] || cp "build/bench/results/$s.json" "build/bench/next-baseline/$s.json"
+          done
+      - name: CN100 benchmark comparisons
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-weekly-comparisons-${{ github.run_id }}
+          path: build/bench/comparisons/
+          if-no-files-found: ignore
+          retention-days: 90
+      - name: Next week's benchmark baselines
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-weekly-baselines
+          path: build/bench/next-baseline/
+          if-no-files-found: ignore
+          retention-days: 400
       # BM10: this run's tables go into the results history without a hand
       # step. weekly-history.md (a `## Results` line, then one section per
       # run, newest first) is last week's `bench-weekly-history` artifact plus
@@ -450,6 +605,57 @@ jobs:
           path: build/bench/
           if-no-files-found: ignore
           retention-days: 400
+
+  cons-check:
+    needs: [bench, suite-fid]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      actions: read
+    env:
+      CC: zig cc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+      - name: Build fid (one stage)
+        run: bash scripts/ci/build-fid.sh
+      - name: This run's benchmark comparisons
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: bench-weekly-comparisons-${{ github.run_id }}
+          path: build/cons-check/benchmarks
+      - name: This run's Linux and Windows suite counts
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: suite-fid-*-${{ github.run_id }}
+          path: build/cons-check/suite
+      - name: CN100 all weakness indicators; missing evidence is OPEN
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          FID=release/fid-dev bash scripts/cons-check.sh --fid release/fid-dev \
+            --out build/cons-check 2>&1 | tee build/cons-check-console.txt
+          rc=${PIPESTATUS[0]}
+          cat build/cons-check/report.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+          exit "$rc"
+      - name: CN100 report for Pages, including a failing report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cons-check
+          path: |
+            build/cons-check/results.json
+            build/cons-check/report.md
+          if-no-files-found: error
+          retention-days: 90
 
   suite-fid:
     # release-roadmap A4: the suite on the self-hosted compiler. fidesc's

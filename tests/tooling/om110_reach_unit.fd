@@ -1,0 +1,783 @@
+// OM110: differential coverage for the shared root/edge-configured walk.
+use core;
+use compiler::reach;
+use compiler::ir;
+use compiler::ast;
+use compiler::codegen_c;
+
+fn contains(names: Vec<str>, name: str) -> bool {
+    var i: i64 = 0;
+    while i < names.len() {
+        if names.get(i) == name {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn same_set(actual: Vec<str>, expected: Vec<str>) -> bool {
+    if actual.len() != expected.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < actual.len() {
+        if !contains(expected, actual.get(i)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// Deliberately independent of ReachGraph_build/reach_compute: a monotone
+// rescan is the small oracle for the indexed worklist.
+fn reference(graph: &ReachGraph, config: i64) -> Vec<str> {
+    var seen: Vec<str> = Vec::new();
+    var ri: i64 = 0;
+    while ri < graph.roots.len() {
+        var root: ReachRoot = graph.roots.get(ri);
+        if (config & root.kind) != 0 && !contains(seen, root.name) {
+            seen.push(root.name);
+        }
+        ri = ri + 1;
+    }
+    var changed: bool = true;
+    while changed {
+        changed = false;
+        var ei: i64 = 0;
+        while ei < graph.edges.len() {
+            var edge: ReachEdge = graph.edges.get(ei);
+            if (config & edge.kind) != 0 && contains(seen, edge.from)
+                    && !contains(seen, edge.to) {
+                seen.push(edge.to);
+                changed = true;
+            }
+            ei = ei + 1;
+        }
+    }
+    return seen;
+}
+
+fn graph() -> ReachGraph {
+    var g: ReachGraph = ReachGraph_new();
+    g.roots.push(ReachRoot_new("entry", REACH_ROOT_ENTRY));
+    g.roots.push(ReachRoot_new("export", REACH_ROOT_EXPORT));
+    g.roots.push(ReachRoot_new("runtime", REACH_ROOT_RUNTIME));
+    g.roots.push(ReachRoot_new("callback", REACH_ROOT_CALLBACK));
+    g.roots.push(ReachRoot_new("extern_missing", REACH_ROOT_EXTERN));
+    g.roots.push(ReachRoot_new("data", REACH_ROOT_DATA));
+    g.roots.push(ReachRoot_new("global_init", REACH_ROOT_GLOBAL_INIT));
+    g.roots.push(ReachRoot_new("map_new", REACH_ROOT_C_MAP));
+    g.roots.push(ReachRoot_new("map_print", REACH_ROOT_C_PRINT));
+    // A duplicate root must not duplicate a result.
+    g.roots.push(ReachRoot_new("entry", REACH_ROOT_ENTRY));
+
+    g.edges.push(ReachEdge_new("entry", "call", REACH_EDGE_CALL));
+    g.edges.push(ReachEdge_new("call", "fnref", REACH_EDGE_FUNCTION_REF));
+    g.edges.push(ReachEdge_new("fnref", "string", REACH_EDGE_STRING));
+    g.edges.push(ReachEdge_new("string", "dyn", REACH_EDGE_DYN));
+    g.edges.push(ReachEdge_new("dyn", "generated", REACH_EDGE_GENERATED));
+    g.edges.push(ReachEdge_new("runtime", "stub", REACH_EDGE_STUB));
+    g.edges.push(ReachEdge_new("stub", "formatter", REACH_EDGE_FORMATTER));
+    g.edges.push(ReachEdge_new("formatter", "autograd", REACH_EDGE_AUTOGRAD));
+    g.edges.push(ReachEdge_new("entry", "alias", REACH_EDGE_ALIAS));
+    g.edges.push(ReachEdge_new("entry", "machine", REACH_EDGE_MACHINE));
+    g.edges.push(ReachEdge_new("global_init", "init_name", REACH_EDGE_NAME));
+    g.edges.push(ReachEdge_new("entry", "global_edge", REACH_EDGE_GLOBAL_INIT));
+    g.edges.push(ReachEdge_new("entry", "c_string", REACH_EDGE_C_STRING));
+    g.edges.push(ReachEdge_new("entry", "c_map", REACH_EDGE_C_MAP));
+    g.edges.push(ReachEdge_new("export", "export_call", REACH_EDGE_CALL));
+    g.edges.push(ReachEdge_new("callback", "callback_call", REACH_EDGE_CALL));
+    g.edges.push(ReachEdge_new("data", "data_call", REACH_EDGE_CALL));
+    // Reverse-only and wholly unreachable rows must never become roots.
+    g.edges.push(ReachEdge_new("dead", "entry", REACH_EDGE_CALL));
+    g.edges.push(ReachEdge_new("dead", "dead_leaf", REACH_EDGE_CALL));
+    // Duplicate edges likewise have no effect on the closure's cardinality.
+    g.edges.push(ReachEdge_new("entry", "call", REACH_EDGE_CALL));
+    return g;
+}
+
+fn expect(actual: Vec<str>, expected: Vec<str>, label: str, failures: &mut i64) {
+    if !same_set(actual, expected) {
+        println("FAIL " + label + ": actual=" + int_to_str(actual.len())
+            + " expected=" + int_to_str(expected.len()));
+        *failures = *failures + 1;
+    }
+}
+
+fn native_fixture() -> IrModule {
+    var m: IrModule = IrModule_new();
+    var main_fn: IrFunction = IrFunction_new("main", IrType::I64);
+    IrFunction_emit(&mut main_fn,
+        Inst::Call("direct", Vec::new(), IrType::I64, EffectSet_new()));
+    IrModule_add_function(&mut m, main_fn);
+
+    var direct_fn: IrFunction = IrFunction_new("direct", IrType::I64);
+    IrFunction_emit(&mut direct_fn, Inst::ConstFnRef("__c_fn_by_ref"));
+    IrModule_add_function(&mut m, direct_fn);
+
+    var ref_fn: IrFunction = IrFunction_new("by_ref", IrType::I64);
+    IrFunction_emit(&mut ref_fn, Inst::ConstStr("by_string"));
+    IrModule_add_function(&mut m, ref_fn);
+
+    var string_fn: IrFunction = IrFunction_new("by_string", IrType::I64);
+    IrFunction_emit(&mut string_fn,
+        Inst::DynCall("Show", "run", Vec::new(), IrType::I64, EffectSet_new()));
+    IrModule_add_function(&mut m, string_fn);
+    IrModule_add_function(&mut m, IrFunction_new("Alpha_run", IrType::I64));
+    IrModule_add_function(&mut m, IrFunction_new("Beta_run", IrType::I64));
+    IrModule_add_function(&mut m, IrFunction_new("data_root", IrType::I64));
+    IrModule_add_function(&mut m, IrFunction_new("callback", IrType::I64));
+
+    var dead_fn: IrFunction = IrFunction_new("dead", IrType::I64);
+    IrFunction_emit(&mut dead_fn,
+        Inst::Call("dead_leaf", Vec::new(), IrType::I64, EffectSet_new()));
+    IrModule_add_function(&mut m, dead_fn);
+    IrModule_add_function(&mut m, IrFunction_new("dead_leaf", IrType::I64));
+    IrModule_add_function(&mut m, IrFunction_new("orphan", IrType::I64));
+    return m;
+}
+
+fn native_names(roots: Vec<ReachRoot>, config: i64) -> Vec<str> {
+    var m: IrModule = native_fixture();
+    return pe_ir_reachable_typed(&m, roots, config);
+}
+
+fn test_native(failures: &mut i64) {
+    var entry: Vec<ReachRoot> = Vec::new();
+    entry.push(ReachRoot_new("main", REACH_ROOT_ENTRY));
+    var live: Vec<str> = native_names(entry, REACH_CONFIG_NATIVE);
+    var expected: Vec<str> = Vec::new();
+    expected.push("main");
+    expected.push("direct");
+    expected.push("by_ref");
+    expected.push("by_string");
+    expected.push("Alpha_run");
+    expected.push("Beta_run");
+    expect(live, expected, "native call/ref/string/dyn closure", failures);
+    if contains(live, "__c_fn_by_ref") || contains(live, "dead")
+            || contains(live, "dead_leaf") || contains(live, "orphan") {
+        println("FAIL native stage admitted an alias or unreachable code");
+        *failures = *failures + 1;
+    }
+
+    var pe88_live: Vec<str> = native_names(entry, REACH_CONFIG_PE88);
+    if !contains(pe88_live, "__c_fn_by_ref") || !contains(pe88_live, "Alpha_run")
+            || contains(pe88_live, "dead") || contains(pe88_live, "orphan") {
+        println("FAIL pe88 typed entry/alias closure differs from its contract");
+        *failures = *failures + 1;
+    }
+
+    var roots: Vec<ReachRoot> = Vec::new();
+    roots.push(ReachRoot_new("data_root", REACH_ROOT_DATA));
+    roots.push(ReachRoot_new("callback", REACH_ROOT_CALLBACK));
+    var rooted: Vec<str> = native_names(roots, REACH_CONFIG_NATIVE);
+    var rooted_expected: Vec<str> = Vec::new();
+    rooted_expected.push("data_root");
+    rooted_expected.push("callback");
+    expect(rooted, rooted_expected, "native data and callback roots", failures);
+
+    // Generated C bodies are native/deadf edges, but were not pe88 edges.
+    var generated: IrModule = IrModule_new();
+    IrModule_add_function(&mut generated, IrFunction_new("Vec_push", IrType::Void));
+    IrModule_add_function(&mut generated, IrFunction_new("vec_own", IrType::Void));
+    IrModule_add_function(&mut generated, IrFunction_new("rg_vec_fit", IrType::Void));
+    var generated_root: Vec<ReachRoot> = Vec::new();
+    generated_root.push(ReachRoot_new("Vec_push", REACH_ROOT_RUNTIME));
+    var native_generated: Vec<str> = pe_ir_reachable_typed(&generated,
+        generated_root, REACH_CONFIG_NATIVE);
+    if !contains(native_generated, "vec_own") || !contains(native_generated, "rg_vec_fit") {
+        println("FAIL generated-body edges missing from native closure");
+        *failures = *failures + 1;
+    }
+    var pe88_generated: Vec<str> = pe_ir_reachable_typed(&generated,
+        generated_root, REACH_CONFIG_PE88);
+    if contains(pe88_generated, "vec_own") || contains(pe88_generated, "rg_vec_fit") {
+        println("FAIL pe88 acquired a generated-body edge its stage did not have");
+        *failures = *failures + 1;
+    }
+
+    var unknown_generated: IrModule = IrModule_new();
+    var unknown_native: Vec<str> = pe_ir_reachable_typed(&unknown_generated,
+        generated_root, REACH_CONFIG_NATIVE);
+    if !contains(unknown_native, "Vec_push") || !contains(unknown_native, "vec_own")
+            || !contains(unknown_native, "rg_vec_fit") {
+        println("FAIL unknown generated-body leaf lost its historical edges");
+        *failures = *failures + 1;
+    }
+    var machine_root: Vec<ReachRoot> = Vec::new();
+    machine_root.push(ReachRoot_new("pe_co_new_block", REACH_ROOT_EXTERN));
+    var unknown_pe88: Vec<str> = pe_ir_reachable_typed(&unknown_generated,
+        machine_root, REACH_CONFIG_PE88);
+    if !contains(unknown_pe88, "pert_task_chain") {
+        println("FAIL pe88 unknown machine leaf lost its task-chain edge");
+        *failures = *failures + 1;
+    }
+
+    var dfe: IrModule = native_fixture();
+    dfe.c_callbacks.push("callback");
+    dfe.string_constants.push(StringStringEntry_new("data_root", "data_root"));
+    val removed: i64 = IrModule_dead_function_elimination(&mut dfe);
+    if removed != 3 {
+        println("FAIL deadf removed " + int_to_str(removed) + " instead of 3");
+        *failures = *failures + 1;
+    }
+    var after: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < dfe.functions.len() {
+        after.push(dfe.functions.get(i).name);
+        i = i + 1;
+    }
+    if !contains(after, "main") || !contains(after, "direct")
+            || !contains(after, "by_ref") || !contains(after, "by_string")
+            || !contains(after, "Alpha_run") || !contains(after, "Beta_run")
+            || !contains(after, "data_root") || !contains(after, "callback") {
+        println("FAIL deadf lost a root or reachable edge target");
+        *failures = *failures + 1;
+    }
+    if contains(after, "dead") || contains(after, "dead_leaf") || contains(after, "orphan") {
+        println("FAIL deadf retained unreachable code");
+        *failures = *failures + 1;
+    }
+}
+
+fn ast_function(name: str) -> Func {
+    return Func_new(name, Type::I64);
+}
+
+fn ast_expression(function: &mut Func, expression: Expr) {
+    function.body.push(Stmt::Expr(expression, 1));
+}
+
+fn ast_call(name: str) -> Expr {
+    return Expr::Call(name, Vec::new());
+}
+
+fn ast_kept(keep: i64, key: str) -> bool {
+    return HashMap_contains(keep, key as i64);
+}
+
+fn test_ast(failures: &mut i64) {
+    var p: Program = program_new();
+    var main_fn: Func = ast_function("main");
+    ast_expression(&mut main_fn, ast_call("direct"));
+    p.funcs.push(main_fn);
+    var direct_fn: Func = ast_function("direct");
+    ast_expression(&mut direct_fn, Expr::Ident("by_ref"));
+    p.funcs.push(direct_fn);
+    var ref_fn: Func = ast_function("by_ref");
+    ast_expression(&mut ref_fn, Expr::StringLit("by_string"));
+    p.funcs.push(ref_fn);
+    var string_fn: Func = ast_function("by_string");
+    ast_expression(&mut string_fn, Expr::MethodCall(
+        box_expr_new(Expr::Ident("receiver")), "run", Vec::new()));
+    // This source string resembles an external keep-set key. It must neither
+    // collide with function `collision` nor manufacture a keep-set entry.
+    ast_expression(&mut string_fn, Expr::StringLit("fn:collision"));
+    ast_expression(&mut string_fn, Expr::Cast(box_expr_new(Expr::Ident("receiver")),
+        Type::Dyn("Show")));
+    p.funcs.push(string_fn);
+    p.funcs.push(ast_function("Slot__run__i64"));
+    p.funcs.push(ast_function("Slot__other__i64"));
+    var trait_methods: Vec<TraitMethod> = Vec::new();
+    trait_methods.push(TraitMethod_new("run", Type::I64, true));
+    p.traits.push(TraitDef_new("Show", trait_methods));
+
+    var dead_fn: Func = ast_function("dead");
+    ast_expression(&mut dead_fn, ast_call("dead_leaf"));
+    ast_expression(&mut dead_fn, ast_call("main"));
+    p.funcs.push(dead_fn);
+    p.funcs.push(ast_function("dead_leaf"));
+    p.funcs.push(ast_function("collision"));
+    var async_dead: Func = ast_function("async_dead");
+    async_dead.is_async = true;
+    ast_expression(&mut async_dead, ast_call("async_leaf"));
+    p.funcs.push(async_dead);
+    p.funcs.push(ast_function("async_leaf"));
+    // The pre-scan must still notice async machinery and root its runtime
+    // family, without rooting the dead async function's own call edge.
+    p.funcs.push(ast_function("pert_co_demo"));
+
+    var global_root: Func = ast_function("global_root");
+    ast_expression(&mut global_root, ast_call("global_leaf"));
+    p.funcs.push(global_root);
+    p.funcs.push(ast_function("global_leaf"));
+    p.globals.push(GlobalVar { name: "g", ty: Type::I64,
+        init: ast_call("global_root"), is_pub: false, is_thread_local: false });
+
+    var imp: ImplDef = ImplDef_new("Widget");
+    imp.methods.push(ast_function("run"));
+    imp.methods.push(ast_function("dead_method"));
+    p.impls.push(imp);
+
+    val keep: i64 = reach_keep_set(&p, Vec::new());
+    var expected: Vec<str> = Vec::new();
+    expected.push("fn:main");
+    expected.push("fn:direct");
+    expected.push("fn:by_ref");
+    expected.push("fn:by_string");
+    expected.push("fn:global_root");
+    expected.push("fn:global_leaf");
+    expected.push("fn:pert_co_demo");
+    expected.push("fn:Slot__run__i64");
+    expected.push("impl:Widget:run");
+    var ei: i64 = 0;
+    while ei < expected.len() {
+        if !ast_kept(keep, expected.get(ei)) {
+            println("FAIL AST closure missing " + expected.get(ei));
+            *failures = *failures + 1;
+        }
+        ei = ei + 1;
+    }
+    if ast_kept(keep, "fn:dead") || ast_kept(keep, "fn:dead_leaf")
+            || ast_kept(keep, "fn:collision") || ast_kept(keep, "fn:async_dead")
+            || ast_kept(keep, "fn:async_leaf") || ast_kept(keep, "fn:Slot__other__i64")
+            || ast_kept(keep, "impl:Widget:dead_method")
+            || HashMap_len(keep) != expected.len() {
+        println("FAIL AST closure retained unreachable code or a namespace collision");
+        *failures = *failures + 1;
+    }
+    HashMap_drop(keep);
+}
+
+fn expected_names(names: str) -> Vec<str> {
+    return str_split(names, ",");
+}
+
+fn module_names(module: &IrModule) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < module.functions.len() {
+        out.push(module.functions.get(i).name);
+        i = i + 1;
+    }
+    return out;
+}
+
+/// One corpus row compares every IR consumer, including the real generated-C
+/// query and deadf's own root population. Each stage deliberately has its own
+/// expected set: OM15/OM16 and PE aliases are not forced to agree.
+fn check_ir_corpus_case(label: str, m: IrModule, native_expected: str,
+        pe_expected: str, c_expected: str, deadf_expected: str,
+        failures: &mut i64) {
+    var entry: Vec<ReachRoot> = Vec::new();
+    entry.push(ReachRoot_new("main", REACH_ROOT_ENTRY));
+    expect(pe_ir_reachable_typed(&m, entry, REACH_CONFIG_NATIVE),
+        expected_names(native_expected), label + " native", failures);
+    entry = Vec::new();
+    entry.push(ReachRoot_new("main", REACH_ROOT_ENTRY));
+    expect(pe_ir_reachable_typed(&m, entry, REACH_CONFIG_PE88),
+        expected_names(pe_expected), label + " pe88", failures);
+    expect(cg_reachable_names(m), expected_names(c_expected), label + " C", failures);
+    var deadf: IrModule = m;
+    IrModule_dead_function_elimination(&mut deadf);
+    expect(module_names(&deadf), expected_names(deadf_expected), label + " deadf", failures);
+}
+
+fn lookup_fixture() -> IrModule {
+    var m: IrModule = IrModule_new();
+    var main_fn: IrFunction = IrFunction_new("main", IrType::I64);
+    IrFunction_emit(&mut main_fn, Inst::ConstStr("string_root"));
+    var fp: i64 = IrFunction_emit(&mut main_fn, Inst::ConstNull(IrType::I64));
+    IrFunction_emit(&mut main_fn,
+        Inst::CallPtr(fp, Vec::new(), IrType::I64, EffectSet_new(), false));
+    IrFunction_emit(&mut main_fn, Inst::MakeDyn(fp, "Alpha", "Show"));
+    IrFunction_emit(&mut main_fn, Inst::MakeDyn(fp, "Beta", "Show"));
+    IrModule_add_function(&mut m, main_fn);
+    var string_fn: IrFunction = IrFunction_new("string_root", IrType::I64);
+    IrFunction_emit(&mut string_fn,
+        Inst::DynCall("Show", "run", Vec::new(), IrType::I64, EffectSet_new()));
+    IrModule_add_function(&mut m, string_fn);
+    IrModule_add_function(&mut m, IrFunction_new("Alpha_run", IrType::I64));
+    IrModule_add_function(&mut m, IrFunction_new("Beta_run", IrType::I64));
+    IrModule_add_function(&mut m, IrFunction_new("lookup_dead", IrType::I64));
+    return m;
+}
+
+fn generated_fixture() -> IrModule {
+    var m: IrModule = IrModule_new();
+    var main_fn: IrFunction = IrFunction_new("main", IrType::Void);
+    IrFunction_emit(&mut main_fn,
+        Inst::Call("Vec_push", Vec::new(), IrType::Void, EffectSet_new()));
+    IrModule_add_function(&mut m, main_fn);
+    IrModule_add_function(&mut m, IrFunction_new("Vec_push", IrType::Void));
+    IrModule_add_function(&mut m, IrFunction_new("vec_own", IrType::Void));
+    IrModule_add_function(&mut m, IrFunction_new("rg_vec_fit", IrType::Void));
+    IrModule_add_function(&mut m, IrFunction_new("orphan", IrType::Void));
+    return m;
+}
+
+fn generic_map_fixture() -> IrModule {
+    var m: IrModule = IrModule_new();
+    var main_fn: IrFunction = IrFunction_new("main", IrType::Void);
+    IrFunction_emit(&mut main_fn,
+        Inst::Call("vec_drop_range", Vec::new(), IrType::Void, EffectSet_new()));
+    IrModule_add_function(&mut m, main_fn);
+    var range_fn: IrFunction = IrFunction_new("vec_drop_range", IrType::Void);
+    IrFunction_emit(&mut range_fn,
+        Inst::Call("HashMap_drop", Vec::new(), IrType::Void, EffectSet_new()));
+    IrModule_add_function(&mut m, range_fn);
+    IrModule_add_function(&mut m, IrFunction_new("HashMap_drop", IrType::Void));
+    IrModule_add_function(&mut m, IrFunction_new("HashMap_new", IrType::Void));
+    IrModule_add_function(&mut m, IrFunction_new("HashMap_to_str", IrType::Void));
+    IrModule_add_function(&mut m, IrFunction_new("orphan", IrType::Void));
+    return m;
+}
+
+fn map_use_fixture() -> IrModule {
+    var m: IrModule = IrModule_new();
+    var main_fn: IrFunction = IrFunction_new("main", IrType::Void);
+    IrFunction_emit(&mut main_fn,
+        Inst::Call("HashMap_insert", Vec::new(), IrType::Void, EffectSet_new()));
+    IrModule_add_function(&mut m, main_fn);
+    IrModule_add_function(&mut m, IrFunction_new("HashMap_insert", IrType::Void));
+    IrModule_add_function(&mut m, IrFunction_new("HashMap_new", IrType::Void));
+    IrModule_add_function(&mut m, IrFunction_new("HashMap_to_str", IrType::Void));
+    IrModule_add_function(&mut m, IrFunction_new("orphan", IrType::Void));
+    return m;
+}
+
+fn map_print_fixture() -> IrModule {
+    var m: IrModule = IrModule_new();
+    var main_fn: IrFunction = IrFunction_new("main", IrType::Void);
+    var args: Vec<IrType> = Vec::new();
+    args.push(IrType::I64);
+    args.push(IrType::I64);
+    IrFunction_emit(&mut main_fn,
+        Inst::Print(0, IrType::Generic("HashMap", args)));
+    IrModule_add_function(&mut m, main_fn);
+    IrModule_add_function(&mut m, IrFunction_new("HashMap_new", IrType::Void));
+    IrModule_add_function(&mut m, IrFunction_new("HashMap_to_str", IrType::Void));
+    IrModule_add_function(&mut m, IrFunction_new("orphan", IrType::Void));
+    return m;
+}
+
+fn global_fixture() -> IrModule {
+    var m: IrModule = IrModule_new();
+    var main_fn: IrFunction = IrFunction_new("main", IrType::I64);
+    IrFunction_emit(&mut main_fn, Inst::GlobalAddr("used", IrType::I64));
+    IrModule_add_function(&mut m, main_fn);
+    IrModule_add_function(&mut m, IrFunction_new("used_seed", IrType::I64));
+    IrModule_add_function(&mut m, IrFunction_new("eager_seed", IrType::I64));
+    IrModule_add_function(&mut m, IrFunction_new("dead_seed", IrType::I64));
+    IrModule_add_function(&mut m, IrFunction_new("orphan", IrType::I64));
+    m.globals.push(GlobalEntry_new("used", IrType::I64,
+        Expr::StringLit("used_seed")));
+    m.globals.push(GlobalEntry_new("eager", IrType::I64, ast_call("eager_seed")));
+    m.globals.push(GlobalEntry_new("dead", IrType::I64,
+        Expr::StringLit("dead_seed")));
+    return m;
+}
+
+fn test_ir_corpus(failures: &mut i64) {
+    val basic_native: str = "main,direct,by_ref,by_string,Alpha_run,Beta_run";
+    check_ir_corpus_case("basic", native_fixture(), basic_native,
+        basic_native + ",__c_fn_by_ref", "main,direct,by_ref", basic_native,
+        failures);
+    val lookup_live: str = "main,string_root,Alpha_run,Beta_run";
+    check_ir_corpus_case("lookup-dyn", lookup_fixture(), lookup_live,
+        lookup_live, lookup_live, lookup_live, failures);
+    val generated_live: str = "main,Vec_push,vec_own,rg_vec_fit";
+    check_ir_corpus_case("generated-body", generated_fixture(), generated_live,
+        "main,Vec_push", generated_live, generated_live, failures);
+    val generic_live: str = "main,vec_drop_range,HashMap_drop";
+    check_ir_corpus_case("generic-map", generic_map_fixture(), generic_live,
+        generic_live, generic_live, generic_live + ",HashMap_to_str", failures);
+    check_ir_corpus_case("map-use", map_use_fixture(), "main,HashMap_insert",
+        "main,HashMap_insert", "main,HashMap_insert,HashMap_new",
+        "main,HashMap_insert,HashMap_to_str", failures);
+    val print_native: str = "main,HashMap_to_str,p_print_float,p_print_int,p_print_str,p_print_bool,p_to_str_float,p_to_str,p_to_str_str,p_to_str_bool";
+    check_ir_corpus_case("map-print", map_print_fixture(), print_native,
+        print_native, "main,HashMap_new,HashMap_to_str",
+        "main,HashMap_to_str", failures);
+    check_ir_corpus_case("globals", global_fixture(), "main", "main",
+        "main,used_seed,eager_seed", "main,used_seed,dead_seed", failures);
+    var callbacks: IrModule = native_fixture();
+    callbacks.c_callbacks.push("callback");
+    check_ir_corpus_case("callback", callbacks, basic_native,
+        basic_native + ",__c_fn_by_ref", "main,direct,by_ref,callback",
+        basic_native + ",callback", failures);
+
+    // OM104 fallback: without main and outside --lib, every C body is a root.
+    var nomain: IrModule = IrModule_new();
+    IrModule_add_function(&mut nomain, IrFunction_new("first", IrType::I64));
+    IrModule_add_function(&mut nomain, IrFunction_new("second", IrType::I64));
+    expect(cg_reachable_names(nomain), expected_names("first,second"),
+        "no-main C fallback", failures);
+}
+
+fn expect_ast_program(p: Program, expected: Vec<str>, label: str,
+        failures: &mut i64) {
+    val keep: i64 = reach_keep_set(&p, Vec::new());
+    var i: i64 = 0;
+    while i < expected.len() {
+        if !ast_kept(keep, expected.get(i)) {
+            println("FAIL " + label + " AST missing " + expected.get(i));
+            *failures = *failures + 1;
+        }
+        i = i + 1;
+    }
+    if HashMap_len(keep) != expected.len() {
+        println("FAIL " + label + " AST expected-set cardinality");
+        *failures = *failures + 1;
+    }
+    HashMap_drop(keep);
+}
+
+fn test_ast_corpus(failures: &mut i64) {
+    var chain: Program = program_new();
+    var main_fn: Func = ast_function("main");
+    ast_expression(&mut main_fn, ast_call("a"));
+    chain.funcs.push(main_fn);
+    var a_fn: Func = ast_function("a");
+    ast_expression(&mut a_fn, ast_call("b"));
+    chain.funcs.push(a_fn);
+    chain.funcs.push(ast_function("b"));
+    var dead_fn: Func = ast_function("dead");
+    ast_expression(&mut dead_fn, ast_call("main"));
+    chain.funcs.push(dead_fn);
+    chain.funcs.push(ast_function("orphan"));
+    expect_ast_program(chain, expected_names("fn:main,fn:a,fn:b"),
+        "chain/dead-reverse", failures);
+
+    var strings: Program = program_new();
+    var string_main: Func = ast_function("main");
+    ast_expression(&mut string_main, Expr::StringLit("named"));
+    strings.funcs.push(string_main);
+    strings.funcs.push(ast_function("named"));
+    strings.funcs.push(ast_function("global_named"));
+    strings.funcs.push(ast_function("dead"));
+    strings.globals.push(GlobalVar { name: "g", ty: Type::I64,
+        init: Expr::StringLit("global_named"), is_pub: false, is_thread_local: false });
+    expect_ast_program(strings,
+        expected_names("fn:main,fn:named,fn:global_named"),
+        "strings/global", failures);
+}
+
+fn c_function_emitted(c: str, name: str) -> bool {
+    return str_contains(c, "int64_t " + name + "(")
+        || str_contains(c, "void " + name + "(");
+}
+
+fn test_c_stage(failures: &mut i64) {
+    var generator: CCodeGen = CCodeGen_new();
+    var m: IrModule = native_fixture();
+    val c: str = CCodeGen_generate(&mut generator, m);
+    if !c_function_emitted(c, "main_entry") || !c_function_emitted(c, "direct")
+            || !c_function_emitted(c, "by_ref") {
+        println("FAIL C stage lost entry/call/function-reference edges");
+        *failures = *failures + 1;
+    }
+    // C string roots are lookup-gated (OM16), unlike native IR's conservative
+    // string edge. This stage-specific difference must survive OM110.
+    if c_function_emitted(c, "by_string") || c_function_emitted(c, "Alpha_run")
+            || c_function_emitted(c, "Beta_run") {
+        println("FAIL C stage rooted a string/dyn target without a lookup");
+        *failures = *failures + 1;
+    }
+    if c_function_emitted(c, "dead") || c_function_emitted(c, "dead_leaf")
+            || c_function_emitted(c, "orphan") || c_function_emitted(c, "data_root")
+            || c_function_emitted(c, "callback") {
+        println("FAIL C stage retained an unconfigured root or unreachable code");
+        *failures = *failures + 1;
+    }
+
+    var lookup: IrModule = IrModule_new();
+    var lookup_main: IrFunction = IrFunction_new("main", IrType::I64);
+    IrFunction_emit(&mut lookup_main, Inst::ConstStr("string_root"));
+    var fp: i64 = IrFunction_emit(&mut lookup_main, Inst::ConstNull(IrType::I64));
+    IrFunction_emit(&mut lookup_main,
+        Inst::CallPtr(fp, Vec::new(), IrType::I64, EffectSet_new(), false));
+    IrModule_add_function(&mut lookup, lookup_main);
+    IrModule_add_function(&mut lookup, IrFunction_new("string_root", IrType::I64));
+    IrModule_add_function(&mut lookup, IrFunction_new("lookup_dead", IrType::I64));
+    var lookup_generator: CCodeGen = CCodeGen_new();
+    val lookup_c: str = CCodeGen_generate(&mut lookup_generator, lookup);
+    if !c_function_emitted(lookup_c, "string_root")
+            || c_function_emitted(lookup_c, "lookup_dead") {
+        println("FAIL C lookup-gated string root or unreachable negative differs");
+        *failures = *failures + 1;
+    }
+
+    var map_generator: CCodeGen = CCodeGen_new();
+    val map_c: str = CCodeGen_generate(&mut map_generator, map_use_fixture());
+    if !c_function_emitted(map_c, "HashMap_insert")
+            || !c_function_emitted(map_c, "HashMap_new")
+            || c_function_emitted(map_c, "HashMap_to_str")
+            || c_function_emitted(map_c, "orphan") {
+        println("FAIL generated C OM15 constructor-only expected set");
+        *failures = *failures + 1;
+    }
+    var print_generator: CCodeGen = CCodeGen_new();
+    val print_c: str = CCodeGen_generate(&mut print_generator, map_print_fixture());
+    if !c_function_emitted(print_c, "HashMap_new")
+            || !c_function_emitted(print_c, "HashMap_to_str")
+            || c_function_emitted(print_c, "orphan") {
+        println("FAIL generated C OM15 print/constructor expected set");
+        *failures = *failures + 1;
+    }
+
+    // The two whole-emission fallbacks still bypass membership at cg_is_live.
+    set_c_register_all(true);
+    var all_generator: CCodeGen = CCodeGen_new();
+    val all_c: str = CCodeGen_generate(&mut all_generator, native_fixture());
+    set_c_register_all(false);
+    if !c_function_emitted(all_c, "dead") || !c_function_emitted(all_c, "dead_leaf")
+            || !c_function_emitted(all_c, "orphan") || !c_function_emitted(all_c, "by_string") {
+        println("FAIL register-all no longer emits the complete module");
+        *failures = *failures + 1;
+    }
+    set_c_no_prune(true);
+    var off_generator: CCodeGen = CCodeGen_new();
+    val off_c: str = CCodeGen_generate(&mut off_generator, native_fixture());
+    set_c_no_prune(false);
+    if !c_function_emitted(off_c, "dead") || !c_function_emitted(off_c, "dead_leaf")
+            || !c_function_emitted(off_c, "orphan") || !c_function_emitted(off_c, "by_string") {
+        println("FAIL prune-off no longer emits the complete module");
+        *failures = *failures + 1;
+    }
+}
+
+fn lines_contain(lines: Vec<str>, needle: str) -> bool {
+    var i: i64 = 0;
+    while i < lines.len() {
+        if str_contains(lines.get(i), needle) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn test_c_explain(failures: &mut i64) {
+    var m: IrModule = IrModule_new();
+    var main_fn: IrFunction = IrFunction_new("main", IrType::I64);
+    IrFunction_emit(&mut main_fn,
+        Inst::Call("mid", Vec::new(), IrType::I64, EffectSet_new()));
+    IrFunction_emit(&mut main_fn,
+        Inst::Call("leaf", Vec::new(), IrType::I64, EffectSet_new()));
+    IrModule_add_function(&mut m, main_fn);
+    var mid_fn: IrFunction = IrFunction_new("mid", IrType::I64);
+    IrFunction_emit(&mut mid_fn,
+        Inst::Call("leaf", Vec::new(), IrType::I64, EffectSet_new()));
+    IrModule_add_function(&mut m, mid_fn);
+    IrModule_add_function(&mut m, IrFunction_new("leaf", IrType::I64));
+    val explained: Vec<str> = cg_explain_reach(m, "leaf");
+    if !lines_contain(explained, "shortest root path: 1 edge(s)")
+            || !lines_contain(explained, "<- main (call)")
+            || !lines_contain(explained, "mid (call)") {
+        println("FAIL current-source C explain lost BFS parent or live referrer");
+        *failures = *failures + 1;
+    }
+    val map_explained: Vec<str> = cg_explain_reach(map_print_fixture(), "HashMap_to_str");
+    if !lines_contain(map_explained,
+            "a reachable print of a map calls HashMap_to_str by name (OM15)") {
+        println("FAIL current-source C explain lost the OM15 late-root reason");
+        *failures = *failures + 1;
+    }
+}
+
+fn test_all_late_fallback() -> i64 {
+    var failures: i64 = 0;
+    val all_strings: str = "main,direct,by_ref,by_string";
+    expect(cg_reachable_names(native_fixture()), expected_names(all_strings),
+        "FID_C_STR_ROOTS=all", &mut failures);
+    expect(cg_reachable_names(map_use_fixture()),
+        expected_names("main,HashMap_insert,HashMap_new,HashMap_to_str"),
+        "FID_C_RT_ROOTS=all", &mut failures);
+    if failures == 0 {
+        println("om110 C compatibility roots: PASS");
+    }
+    return failures;
+}
+
+fn all_late_fallback_mode() -> bool {
+    match env_var("OM110_ALL_LATE") {
+        Option::Some(v) => {
+            return v == "1";
+        }
+        Option::None => {
+            return false;
+        }
+    }
+    return false;
+}
+
+fn main() -> i64 {
+    if all_late_fallback_mode() {
+        return test_all_late_fallback();
+    }
+    var failures: i64 = 0;
+    test_ast(&mut failures);
+    test_ast_corpus(&mut failures);
+    test_native(&mut failures);
+    test_ir_corpus(&mut failures);
+    test_c_stage(&mut failures);
+    test_c_explain(&mut failures);
+    var g: ReachGraph = graph();
+    var masks: Vec<i64> = Vec::new();
+    masks.push(0);
+    masks.push(REACH_ROOT_ENTRY | REACH_EDGE_CALL);
+    masks.push(REACH_ROOT_EXPORT | REACH_ROOT_CALLBACK | REACH_EDGE_CALL);
+    masks.push(REACH_ROOT_ENTRY | REACH_ROOT_RUNTIME | REACH_EDGES_NATIVE);
+    masks.push(REACH_CONFIG_NATIVE);
+    masks.push(REACH_CONFIG_PE88);
+    masks.push(REACH_CONFIG_C);
+    masks.push(REACH_CONFIG_C | REACH_CONFIG_C_LATE);
+    masks.push(REACH_ROOT_ENTRY | REACH_ROOT_C_MAP | REACH_EDGE_C_MAP);
+    masks.push(REACH_ROOT_ENTRY | REACH_ROOT_GLOBAL_INIT | REACH_EDGE_NAME
+        | REACH_EDGE_GLOBAL_INIT);
+    masks.push(-1);
+    var mi: i64 = 0;
+    while mi < masks.len() {
+        val mask: i64 = masks.get(mi);
+        expect(reach_compute(&g, mask), reference(&g, mask),
+            "differential mask " + int_to_str(mask), &mut failures);
+        mi = mi + 1;
+    }
+
+    var entry: Vec<str> = reach_compute(&g, REACH_ROOT_ENTRY | REACH_EDGE_CALL);
+    var expected_entry: Vec<str> = Vec::new();
+    expected_entry.push("entry");
+    expected_entry.push("call");
+    expect(entry, expected_entry, "entry and direct call", &mut failures);
+    if contains(entry, "fnref") || contains(entry, "alias") || contains(entry, "dead") {
+        println("FAIL disabled edges or unreachable code entered the entry set");
+        failures = failures + 1;
+    }
+
+    var native: Vec<str> = reach_compute(&g, REACH_CONFIG_NATIVE);
+    if !contains(native, "generated") || !contains(native, "autograd")
+            || !contains(native, "extern_missing") {
+        println("FAIL native roots/edges or unknown extern leaf missing");
+        failures = failures + 1;
+    }
+    if contains(native, "alias") || contains(native, "machine")
+            || contains(native, "global_edge") || contains(native, "init_name") {
+        println("FAIL native stage admitted a disabled edge kind");
+        failures = failures + 1;
+    }
+    if contains(native, "dead") || contains(native, "dead_leaf") {
+        println("FAIL unreachable function or reverse edge became live");
+        failures = failures + 1;
+    }
+
+    var pe88: Vec<str> = reach_compute(&g, REACH_CONFIG_PE88);
+    if !contains(pe88, "alias") || !contains(pe88, "machine") {
+        println("FAIL pe88 stage lost its configured conservative edges");
+        failures = failures + 1;
+    }
+
+    var initializer: Vec<str> = reach_compute(&g,
+        REACH_ROOT_GLOBAL_INIT | REACH_EDGE_NAME);
+    var expected_init: Vec<str> = Vec::new();
+    expected_init.push("global_init");
+    expected_init.push("init_name");
+    expect(initializer, expected_init, "global initializer name edge", &mut failures);
+
+    if failures == 0 {
+        println("om110 shared reach differential: PASS");
+    }
+    return failures;
+}

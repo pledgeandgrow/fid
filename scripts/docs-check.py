@@ -46,7 +46,10 @@ def tracked_markdown() -> list[Path]:
     output = subprocess.check_output(
         ["git", "ls-files", "-z", "--", "*.md"], cwd=ROOT
     )
-    return [ROOT / p.decode("utf-8") for p in output.split(b"\0") if p]
+    names = [p.decode("utf-8") for p in output.split(b"\0") if p]
+    # artifacts-preserved-* are frozen copies of other trees: their links
+    # point into the tree they were copied from.
+    return [ROOT / n for n in names if not n.startswith("artifacts-preserved-")]
 
 
 def main() -> int:

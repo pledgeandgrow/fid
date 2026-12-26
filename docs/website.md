@@ -55,32 +55,33 @@ this on a push to `main` that changes a page, after merging the weekly
 benchmark runs into `docs/benchmarks.md` (`bench/page-merge.sh`). A section's `README.md` is also
 written as its `index.html`, so `/docs/book/` works without a server.
 
-## Playground assets (deploying embed.js)
+## Playground assets (self-hosted fid)
 
-The embeddable playground (`docs/playground/README.md`) ships four files:
-`embed.js`, `embed.html`, `example.html` and, built by the website, the
-compiler `fidesc.wasm` plus `stdlib.json`. They must be served next to each
-other from the website's `public/playground/`, so the URLs in
-`docs/playground/README.md` (`https://fid-lang.org/playground/...`) work.
-Deploy checklist, in the website checkout (`../fides-lang` beside this
-repository):
+The playground (`docs/playground/README.md`) is a self-contained static bundle:
+`index.html`, `embed.js`, `embed.html`, `example.html`, the **self-hosted**
+`fid.wasm`, `stdlib.json`, `compiler.json` and the pinned WASI shim under
+`wasi-shim/`. It never loads the frozen Rust `fidesc` compiler. The visible
+compiler label names the source commit; `compiler.json` also hashes the exact
+source inputs and WASM bytes.
 
-1. Build the playground assets: `fidesc.wasm` (the WASI build of the
-   bootstrap compiler) and `stdlib.json`, into `public/playground/`.
-2. Copy `docs/playground/embed.js`, `embed.html` and `example.html` of this
-   repository into the same directory — the website's
-   `scripts/sync-playground-assets.mjs` does this copy.
-3. Add `Access-Control-Allow-Origin: *` for `embed.js`, `fidesc.wasm` and
-   `stdlib.json` on that directory: a page on another origin that uses the
-   `<script src=...>` form fetches those three files cross-origin. The
-   `<iframe>` form (`embed.html#<hash>`) needs no CORS header.
-4. Commit and let Pages publish; then check
-   `https://fid-lang.org/playground/embed.html` runs its default program
-   and that `node scripts/playground-embed-check.mjs` (here) still passes
-   against the deployed assets.
+Both Pages deployment routes build the bundle at `_site/playground/` with
+`scripts/playground-build.py` after rendering the Markdown site. Before the
+upload they run:
 
-Until step 2 lands, the full playground and share links work, but the embed
-form 404s; `docs/playground/README.md` says so.
+1. `scripts/playground-embed-check.mjs`, which drives the page's worker offline
+   and checks its presets, inspection modes and artifact identity.
+2. `scripts/playground-browser-check.mjs`, which runs hello in headless Chrome
+   and compares stdout and exit status with host `fid run`.
+
+The full browser conformance comparison is available from the same browser
+script with `--conformance`; a limited smoke run is not recorded as a full
+pass. See `docs/playground/README.md` for local build commands and the virtual
+module/environment behavior.
+
+When mirroring the bundle into the separate `fid-lang.org` website checkout,
+copy the complete directory rather than only the JavaScript. Cross-origin
+script embeds need `Access-Control-Allow-Origin: *` on the WASM, JSON and WASI
+shim modules as well as `embed.js`; the iframe form needs no CORS header.
 
 ## URLs
 

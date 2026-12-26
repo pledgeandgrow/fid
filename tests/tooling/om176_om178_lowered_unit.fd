@@ -1,0 +1,58 @@
+// OM176/OM178: exact local function values and primitive println survive real lowering.
+use core;
+use file;
+use compiler::ast;
+use compiler::lexer;
+use compiler::token;
+use compiler::parser;
+use compiler::ir;
+use compiler::lower;
+use compiler::codegen_c;
+
+fn main() -> i64 {
+    val source: str = "extern fn println(s: str);\n"
+        + "fn inc(x: i64) -> i64 { return x + 1; }\n"
+        + "fn main() -> i64 {\n"
+        + "    val f: fn(i64) -> i64 = inc;\n"
+        + "    println(\"lowered\");\n"
+        + "    return f(11);\n"
+        + "}\n";
+    var lex: Lexer = Lexer::new(source);
+    var tokens: Vec<Token> = lex.tokenize();
+    if lex.errors.len() != 0 { p_panic("OM176/OM178 fixture did not lex"); }
+    var parser: Parser = Parser::new(tokens);
+    var program: Program = program_new();
+    match parser.parse() {
+        ParseResultProgram::Ok(built) => { program = built; }
+        ParseResultProgram::Err(error) => {
+            println(error);
+            return 1;
+        }
+    }
+    var lowerer: Lowerer = Lowerer_new();
+    Lowerer_register_runtime(&mut lowerer);
+    var module: IrModule = Lowerer_lower_program(&mut lowerer, program);
+    var generator: CCodeGen = CCodeGen_new();
+    var c: str = CCodeGen_generate(&mut generator, module);
+    var failures: i64 = 0;
+    if !str_contains(c, "OM176 exact inc: direct typed call")
+            || str_contains(c, "strcmp(_fn_name, \"inc\")") {
+        println("FAIL lowered exact function value retained name dispatch");
+        failures = failures + 1;
+    }
+    if !str_contains(c, "p_print_str_line(") {
+        println("FAIL lowered primitive println did not use typed line wrapper");
+        failures = failures + 1;
+    }
+    match env_var("FID_OM176_LOWERED_C") {
+        Option::Some(path) => {
+            if file::file_write(path, c) != 0 {
+                println("FAIL could not write lowered fixture");
+                failures = failures + 1;
+            }
+        }
+        Option::None => {}
+    }
+    if failures == 0 { println("om176/om178 lowered source unit: PASS"); }
+    return failures;
+}

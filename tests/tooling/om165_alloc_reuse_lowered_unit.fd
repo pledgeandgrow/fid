@@ -1,0 +1,134 @@
+// OM165: core-style environment-carrying calls through real source lowering.
+// Set FID_OM165_C to save the generated C semantic/leak fixture.
+use core;
+use file;
+use compiler::ast;
+use compiler::lexer;
+use compiler::token;
+use compiler::parser;
+use compiler::ir;
+use compiler::lower;
+use compiler::interp;
+use compiler::codegen_c;
+
+fn source_program() -> Program {
+    val source: str = "fn p_malloc_uninit(size: i64) -> i64 { return p_malloc(size); }\n"
+        + "fn main() -> i64 {\n" + "    p_free(p_malloc_uninit(64));\n"
+        + "    p_free(p_malloc_uninit(64));\n" + "    return 0;\n" + "}\n";
+    var lex: Lexer = Lexer::new(source);
+    var tokens: Vec<Token> = lex.tokenize();
+    if lex.errors.len() != 0 {
+        p_panic("OM165 source did not lex");
+    }
+    var p: Parser = Parser_new(tokens);
+    match p.parse() {
+        ParseResultProgram::Ok(program) => {
+            return program;
+        }
+        ParseResultProgram::Err(error) => {
+            p_panic("OM165 source did not parse: " + error);
+        }
+    }
+}
+
+fn main_call_count(module: &IrModule, callee: str) -> i64 {
+    var count: i64 = 0;
+    var fi: i64 = 0;
+    while fi < module.functions.len() {
+        var f: IrFunction = module.functions.get(fi).func;
+        if f.name == "main" {
+            var bi: i64 = 0;
+            while bi < f.blocks.len() {
+                var ids: Vec<i64> = f.blocks.get(bi).instructions;
+                var i: i64 = 0;
+                while i < ids.len() {
+                    match IrFunction_get_inst(&f, ids.get(i)) {
+                        OptInst::Some(inst) => {
+                            match inst {
+                                Inst::Call(name, _, _, _) => {
+                                    if name == callee {
+                                        count = count + 1;
+                                    }
+                                }
+                                _ => {
+                                }
+                            }
+                        }
+                        OptInst::None => {
+                        }
+                    }
+                    i = i + 1;
+                }
+                bi = bi + 1;
+            }
+        }
+        fi = fi + 1;
+    }
+    return count;
+}
+
+fn observe(module: IrModule, failures: &mut i64) {
+    var ip: Interpreter = Interpreter_new(module);
+    match Interpreter_run(&mut ip) {
+        RunResult::Return(value) => {
+            match value {
+                Value::Int(code) => {
+                    if code != 0 {
+                        println("FAIL reuse program returned " + int_to_str(code));
+                        *failures = *failures + 1;
+                    }
+                }
+                _ => {
+                    println("FAIL reuse program returned a non-integer");
+                    *failures = *failures + 1;
+                }
+            }
+        }
+        RunResult::Panic(message) => {
+            println("FAIL reuse program panicked: " + message);
+            *failures = *failures + 1;
+        }
+        _ => {
+            println("FAIL reuse program did not return");
+            *failures = *failures + 1;
+        }
+    }
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    var lowerer: Lowerer = Lowerer_new();
+    Lowerer_register_runtime(&mut lowerer);
+    var module: IrModule = Lowerer_lower_program(&mut lowerer, source_program());
+    lower_finish(&mut module);
+    if main_call_count(&module, "p_malloc_uninit") != 1 || main_call_count(&module, "p_free") != 1 {
+        println("FAIL lowered core-style pair did not become one allocation and one free");
+        failures = failures + 1;
+    }
+    var verification: VerificationResult = IrModule_verify(&module);
+    if !VerificationResult_is_valid(&verification) {
+        var i: i64 = 0;
+        while i < verification.errors.len() {
+            println(verification.errors.get(i));
+            i = i + 1;
+        }
+        failures = failures + 1;
+    }
+    observe(module, &mut failures);
+    match env_var("FID_OM165_C") {
+        Option::Some(path) => {
+            var generator: CCodeGen = CCodeGen_new();
+            var generated: str = CCodeGen_generate(&mut generator, module);
+            if file::file_write(path, generated) != 0 {
+                println("FAIL could not write " + path);
+                failures = failures + 1;
+            }
+        }
+        Option::None => {
+        }
+    }
+    if failures == 0 {
+        println("om165 lowered allocation reuse unit: PASS");
+    }
+    return failures;
+}

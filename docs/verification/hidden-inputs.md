@@ -12,12 +12,13 @@ is a stale-artifact bug waiting for someone to set that variable.
 
 ## Summary
 
-- environment variables read by compiler/*.fd: 199 (95 output-affecting, 6 host, 98 no output)
-- in the registry inc_build_env_names (compiler/inc.fd): 80
-- command-line flags: 121 (51 output-affecting)
+- environment variables read by compiler/*.fd: 251 (138 output-affecting, 6 host, 107 no output)
+- in the registry inc_build_env_names (compiler/inc.fd): 108
+- command-line flags: 151 (78 output-affecting)
 - caches examined: 11
-- output-affecting variables missing from a cache that replays their stage: 35
+- output-affecting variables missing from a cache that replays their stage: 355
 - output-affecting flags whose setting a per-function cache may not see: 9
+- UNREVIEWED: 34 variables, 27 flags (add them to the script's tables)
 
 ## Missing from a key
 
@@ -25,39 +26,359 @@ is a stale-artifact bug waiting for someone to set that variable.
 |---|---|---|---|
 | stamp | `C_INCLUDE_PATH` | c,parse | as FID_INCLUDE, after it |
 | unit | `C_INCLUDE_PATH` | c,parse | as FID_INCLUDE, after it |
+| stamp | `FIDES_COLLECTIONS_CACHE` | c,cc,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| unit | `FIDES_COLLECTIONS_CACHE` | c,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| artifact | `FIDES_COLLECTIONS_CACHE` | cc | UNREVIEWED |
+| ircache | `FIDES_COLLECTIONS_CACHE` | lower,mono | UNREVIEWED |
+| irocache | `FIDES_COLLECTIONS_CACHE` | iropt | UNREVIEWED |
+| mecache-rules | `FIDES_COLLECTIONS_CACHE` | rules | UNREVIEWED |
+| mecache-egraph | `FIDES_COLLECTIONS_CACHE` | egraph | UNREVIEWED |
+| nat-fncache | `FIDES_COLLECTIONS_CACHE` | nat | UNREVIEWED |
+| pe-fncache | `FIDES_COLLECTIONS_CACHE` | pe | UNREVIEWED |
+| astcache | `FIDES_COLLECTIONS_CACHE` | parse | UNREVIEWED |
+| impcache | `FIDES_COLLECTIONS_CACHE` | parse | UNREVIEWED |
 | artifact | `FIDES_NO_REPRO` | cc | drops the reproducibility flags (-ffile-prefix-map, SOURCE_DATE_EPOCH); in inc_build_env_names |
-| stamp | `FID_C_GC` | cc,link | FID_C_GC=0 drops -ffunction-sections/--gc-sections from the C link (main.fd): other image bytes |
-| unit | `FID_C_GC` | link | FID_C_GC=0 drops -ffunction-sections/--gc-sections from the C link (main.fd): other image bytes |
+| stamp | `FIDES_PYTHON` | c,cc,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| unit | `FIDES_PYTHON` | c,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| artifact | `FIDES_PYTHON` | cc | UNREVIEWED |
+| ircache | `FIDES_PYTHON` | lower,mono | UNREVIEWED |
+| irocache | `FIDES_PYTHON` | iropt | UNREVIEWED |
+| mecache-rules | `FIDES_PYTHON` | rules | UNREVIEWED |
+| mecache-egraph | `FIDES_PYTHON` | egraph | UNREVIEWED |
+| nat-fncache | `FIDES_PYTHON` | nat | UNREVIEWED |
+| pe-fncache | `FIDES_PYTHON` | pe | UNREVIEWED |
+| astcache | `FIDES_PYTHON` | parse | UNREVIEWED |
+| impcache | `FIDES_PYTHON` | parse | UNREVIEWED |
+| artifact | `FID_CT_MEMORY` | cc | UNREVIEWED |
+| irocache | `FID_CT_MEMORY` | iropt | UNREVIEWED |
+| mecache-rules | `FID_CT_MEMORY` | rules | UNREVIEWED |
+| mecache-egraph | `FID_CT_MEMORY` | egraph | UNREVIEWED |
+| nat-fncache | `FID_CT_MEMORY` | nat | UNREVIEWED |
+| pe-fncache | `FID_CT_MEMORY` | pe | UNREVIEWED |
+| astcache | `FID_CT_MEMORY` | parse | UNREVIEWED |
+| impcache | `FID_CT_MEMORY` | parse | UNREVIEWED |
 | artifact | `FID_C_GC` | cc | FID_C_GC=0 drops -ffunction-sections/--gc-sections from the C link (main.fd): other image bytes |
+| artifact | `FID_EGRAPH_MAX_NODES` | cc | UNREVIEWED |
+| irocache | `FID_EGRAPH_MAX_NODES` | iropt | UNREVIEWED |
+| mecache-rules | `FID_EGRAPH_MAX_NODES` | rules | UNREVIEWED |
+| mecache-egraph | `FID_EGRAPH_MAX_NODES` | egraph | UNREVIEWED |
+| nat-fncache | `FID_EGRAPH_MAX_NODES` | nat | UNREVIEWED |
+| pe-fncache | `FID_EGRAPH_MAX_NODES` | pe | UNREVIEWED |
+| astcache | `FID_EGRAPH_MAX_NODES` | parse | UNREVIEWED |
+| impcache | `FID_EGRAPH_MAX_NODES` | parse | UNREVIEWED |
+| artifact | `FID_EGRAPH_MAX_ROUNDS` | cc | UNREVIEWED |
+| irocache | `FID_EGRAPH_MAX_ROUNDS` | iropt | UNREVIEWED |
+| mecache-rules | `FID_EGRAPH_MAX_ROUNDS` | rules | UNREVIEWED |
+| mecache-egraph | `FID_EGRAPH_MAX_ROUNDS` | egraph | UNREVIEWED |
+| nat-fncache | `FID_EGRAPH_MAX_ROUNDS` | nat | UNREVIEWED |
+| pe-fncache | `FID_EGRAPH_MAX_ROUNDS` | pe | UNREVIEWED |
+| astcache | `FID_EGRAPH_MAX_ROUNDS` | parse | UNREVIEWED |
+| impcache | `FID_EGRAPH_MAX_ROUNDS` | parse | UNREVIEWED |
+| artifact | `FID_EGRAPH_MAX_WORK` | cc | UNREVIEWED |
+| irocache | `FID_EGRAPH_MAX_WORK` | iropt | UNREVIEWED |
+| mecache-rules | `FID_EGRAPH_MAX_WORK` | rules | UNREVIEWED |
+| mecache-egraph | `FID_EGRAPH_MAX_WORK` | egraph | UNREVIEWED |
+| nat-fncache | `FID_EGRAPH_MAX_WORK` | nat | UNREVIEWED |
+| pe-fncache | `FID_EGRAPH_MAX_WORK` | pe | UNREVIEWED |
+| astcache | `FID_EGRAPH_MAX_WORK` | parse | UNREVIEWED |
+| impcache | `FID_EGRAPH_MAX_WORK` | parse | UNREVIEWED |
 | astcache | `FID_ENSURE_OFF` | parse | no run-time `given`/`ensure` checks: the parser leaves them out of the AST (parser.fd pd_ensure_off); in inc_build_env_names |
 | impcache | `FID_ENSURE_OFF` | parse | no run-time `given`/`ensure` checks: the parser leaves them out of the AST (parser.fd pd_ensure_off); in inc_build_env_names |
+| stamp | `FID_EXPLAIN_SLOTS` | c,cc,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| unit | `FID_EXPLAIN_SLOTS` | c,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| artifact | `FID_EXPLAIN_SLOTS` | cc | UNREVIEWED |
+| ircache | `FID_EXPLAIN_SLOTS` | lower,mono | UNREVIEWED |
+| irocache | `FID_EXPLAIN_SLOTS` | iropt | UNREVIEWED |
+| mecache-rules | `FID_EXPLAIN_SLOTS` | rules | UNREVIEWED |
+| mecache-egraph | `FID_EXPLAIN_SLOTS` | egraph | UNREVIEWED |
+| nat-fncache | `FID_EXPLAIN_SLOTS` | nat | UNREVIEWED |
+| pe-fncache | `FID_EXPLAIN_SLOTS` | pe | UNREVIEWED |
+| astcache | `FID_EXPLAIN_SLOTS` | parse | UNREVIEWED |
+| impcache | `FID_EXPLAIN_SLOTS` | parse | UNREVIEWED |
+| artifact | `FID_GAS_METER` | cc | UNREVIEWED |
+| irocache | `FID_GAS_METER` | iropt | UNREVIEWED |
+| mecache-rules | `FID_GAS_METER` | rules | UNREVIEWED |
+| mecache-egraph | `FID_GAS_METER` | egraph | UNREVIEWED |
+| nat-fncache | `FID_GAS_METER` | nat | UNREVIEWED |
+| pe-fncache | `FID_GAS_METER` | pe | UNREVIEWED |
+| astcache | `FID_GAS_METER` | parse | UNREVIEWED |
+| impcache | `FID_GAS_METER` | parse | UNREVIEWED |
 | stamp | `FID_INCLUDE` | c,parse | where @import("x.h") finds a system header (compiler.fd cc_system_include_dirs) |
 | unit | `FID_INCLUDE` | c,parse | where @import("x.h") finds a system header (compiler.fd cc_system_include_dirs) |
+| artifact | `FID_INFER_TIES` | cc | UNREVIEWED |
+| irocache | `FID_INFER_TIES` | iropt | UNREVIEWED |
+| mecache-rules | `FID_INFER_TIES` | rules | UNREVIEWED |
+| mecache-egraph | `FID_INFER_TIES` | egraph | UNREVIEWED |
+| nat-fncache | `FID_INFER_TIES` | nat | UNREVIEWED |
+| pe-fncache | `FID_INFER_TIES` | pe | UNREVIEWED |
+| astcache | `FID_INFER_TIES` | parse | UNREVIEWED |
+| impcache | `FID_INFER_TIES` | parse | UNREVIEWED |
+| stamp | `FID_IRCACHE_BORROW` | c,cc,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| unit | `FID_IRCACHE_BORROW` | c,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| artifact | `FID_IRCACHE_BORROW` | cc | UNREVIEWED |
+| ircache | `FID_IRCACHE_BORROW` | lower,mono | UNREVIEWED |
+| irocache | `FID_IRCACHE_BORROW` | iropt | UNREVIEWED |
+| mecache-rules | `FID_IRCACHE_BORROW` | rules | UNREVIEWED |
+| mecache-egraph | `FID_IRCACHE_BORROW` | egraph | UNREVIEWED |
+| nat-fncache | `FID_IRCACHE_BORROW` | nat | UNREVIEWED |
+| pe-fncache | `FID_IRCACHE_BORROW` | pe | UNREVIEWED |
+| astcache | `FID_IRCACHE_BORROW` | parse | UNREVIEWED |
+| impcache | `FID_IRCACHE_BORROW` | parse | UNREVIEWED |
+| stamp | `FID_IROPT_INPLACE` | c,cc,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| unit | `FID_IROPT_INPLACE` | c,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| artifact | `FID_IROPT_INPLACE` | cc | UNREVIEWED |
+| ircache | `FID_IROPT_INPLACE` | lower,mono | UNREVIEWED |
+| irocache | `FID_IROPT_INPLACE` | iropt | UNREVIEWED |
+| mecache-rules | `FID_IROPT_INPLACE` | rules | UNREVIEWED |
+| mecache-egraph | `FID_IROPT_INPLACE` | egraph | UNREVIEWED |
+| nat-fncache | `FID_IROPT_INPLACE` | nat | UNREVIEWED |
+| pe-fncache | `FID_IROPT_INPLACE` | pe | UNREVIEWED |
+| astcache | `FID_IROPT_INPLACE` | parse | UNREVIEWED |
+| impcache | `FID_IROPT_INPLACE` | parse | UNREVIEWED |
+| artifact | `FID_IROPT_MAX_DSPEC_CLONES` | cc | UNREVIEWED |
+| irocache | `FID_IROPT_MAX_DSPEC_CLONES` | iropt | UNREVIEWED |
+| mecache-rules | `FID_IROPT_MAX_DSPEC_CLONES` | rules | UNREVIEWED |
+| mecache-egraph | `FID_IROPT_MAX_DSPEC_CLONES` | egraph | UNREVIEWED |
+| nat-fncache | `FID_IROPT_MAX_DSPEC_CLONES` | nat | UNREVIEWED |
+| pe-fncache | `FID_IROPT_MAX_DSPEC_CLONES` | pe | UNREVIEWED |
+| astcache | `FID_IROPT_MAX_DSPEC_CLONES` | parse | UNREVIEWED |
+| impcache | `FID_IROPT_MAX_DSPEC_CLONES` | parse | UNREVIEWED |
+| stamp | `FID_IR_FN_IDS` | c,cc,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| unit | `FID_IR_FN_IDS` | c,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| artifact | `FID_IR_FN_IDS` | cc | UNREVIEWED |
+| ircache | `FID_IR_FN_IDS` | lower,mono | UNREVIEWED |
+| irocache | `FID_IR_FN_IDS` | iropt | UNREVIEWED |
+| mecache-rules | `FID_IR_FN_IDS` | rules | UNREVIEWED |
+| mecache-egraph | `FID_IR_FN_IDS` | egraph | UNREVIEWED |
+| nat-fncache | `FID_IR_FN_IDS` | nat | UNREVIEWED |
+| pe-fncache | `FID_IR_FN_IDS` | pe | UNREVIEWED |
+| astcache | `FID_IR_FN_IDS` | parse | UNREVIEWED |
+| impcache | `FID_IR_FN_IDS` | parse | UNREVIEWED |
 | nat-fncache | `FID_LIBFACTS_IN` | nat | library facts written/read; in inc_build_env_names |
 | stamp | `FID_LIB_PATH` | link | adds -L<dir> for a pact's `link` library (main.fd): which library is linked |
 | unit | `FID_LIB_PATH` | link | adds -L<dir> for a pact's `link` library (main.fd): which library is linked |
-| stamp | `FID_MAC_ENTITLEMENTS` | link | entitlements embedded in the code signature (nat_obj.fd) |
-| unit | `FID_MAC_ENTITLEMENTS` | link | entitlements embedded in the code signature (nat_obj.fd) |
-| stamp | `FID_MAC_HARDENED` | link | the hardened-runtime flag of the code signature (nat_obj.fd) |
-| unit | `FID_MAC_HARDENED` | link | the hardened-runtime flag of the code signature (nat_obj.fd) |
-| stamp | `FID_MAC_IDENTIFIER` | link | the code signature's identifier in a Mach-O image (nat_obj.fd) |
-| unit | `FID_MAC_IDENTIFIER` | link | the code signature's identifier in a Mach-O image (nat_obj.fd) |
+| artifact | `FID_OPENBSD_LIBC` | cc | UNREVIEWED |
+| irocache | `FID_OPENBSD_LIBC` | iropt | UNREVIEWED |
+| mecache-rules | `FID_OPENBSD_LIBC` | rules | UNREVIEWED |
+| mecache-egraph | `FID_OPENBSD_LIBC` | egraph | UNREVIEWED |
+| nat-fncache | `FID_OPENBSD_LIBC` | nat | UNREVIEWED |
+| pe-fncache | `FID_OPENBSD_LIBC` | pe | UNREVIEWED |
+| astcache | `FID_OPENBSD_LIBC` | parse | UNREVIEWED |
+| impcache | `FID_OPENBSD_LIBC` | parse | UNREVIEWED |
+| artifact | `FID_OWN_VERIFY` | cc | UNREVIEWED |
+| irocache | `FID_OWN_VERIFY` | iropt | UNREVIEWED |
+| mecache-rules | `FID_OWN_VERIFY` | rules | UNREVIEWED |
+| mecache-egraph | `FID_OWN_VERIFY` | egraph | UNREVIEWED |
+| nat-fncache | `FID_OWN_VERIFY` | nat | UNREVIEWED |
+| pe-fncache | `FID_OWN_VERIFY` | pe | UNREVIEWED |
+| astcache | `FID_OWN_VERIFY` | parse | UNREVIEWED |
+| impcache | `FID_OWN_VERIFY` | parse | UNREVIEWED |
+| artifact | `FID_PE88_SHARP` | cc | UNREVIEWED |
+| irocache | `FID_PE88_SHARP` | iropt | UNREVIEWED |
+| mecache-rules | `FID_PE88_SHARP` | rules | UNREVIEWED |
+| mecache-egraph | `FID_PE88_SHARP` | egraph | UNREVIEWED |
+| nat-fncache | `FID_PE88_SHARP` | nat | UNREVIEWED |
+| pe-fncache | `FID_PE88_SHARP` | pe | UNREVIEWED |
+| astcache | `FID_PE88_SHARP` | parse | UNREVIEWED |
+| impcache | `FID_PE88_SHARP` | parse | UNREVIEWED |
+| artifact | `FID_PE_FRAME_METADATA` | cc | UNREVIEWED |
+| irocache | `FID_PE_FRAME_METADATA` | iropt | UNREVIEWED |
+| mecache-rules | `FID_PE_FRAME_METADATA` | rules | UNREVIEWED |
+| mecache-egraph | `FID_PE_FRAME_METADATA` | egraph | UNREVIEWED |
+| nat-fncache | `FID_PE_FRAME_METADATA` | nat | UNREVIEWED |
+| pe-fncache | `FID_PE_FRAME_METADATA` | pe | UNREVIEWED |
+| astcache | `FID_PE_FRAME_METADATA` | parse | UNREVIEWED |
+| impcache | `FID_PE_FRAME_METADATA` | parse | UNREVIEWED |
+| artifact | `FID_PE_HIDE` | cc | UNREVIEWED |
+| irocache | `FID_PE_HIDE` | iropt | UNREVIEWED |
+| mecache-rules | `FID_PE_HIDE` | rules | UNREVIEWED |
+| mecache-egraph | `FID_PE_HIDE` | egraph | UNREVIEWED |
+| nat-fncache | `FID_PE_HIDE` | nat | UNREVIEWED |
+| pe-fncache | `FID_PE_HIDE` | pe | UNREVIEWED |
+| astcache | `FID_PE_HIDE` | parse | UNREVIEWED |
+| impcache | `FID_PE_HIDE` | parse | UNREVIEWED |
 | pe-fncache | `FID_PE_RULES` | pe | rules and e-graph on pe_ir's emit (FC114); in inc_build_env_names |
 | pe-fncache | `FID_PE_TEST_UNPLACED` | pe | a test hook leaving a label unplaced; in inc_build_env_names |
-| stamp | `FID_SCOPE_EXEC_OFF` | lower | FID_SCOPE_EXEC_OFF=1 lowers a scoped spawn to p_thread_spawn, as before (lower.fd lw_scope_exec_on) |
-| unit | `FID_SCOPE_EXEC_OFF` | lower | FID_SCOPE_EXEC_OFF=1 lowers a scoped spawn to p_thread_spawn, as before (lower.fd lw_scope_exec_on) |
-| ircache | `FID_SCOPE_EXEC_OFF` | lower | FID_SCOPE_EXEC_OFF=1 lowers a scoped spawn to p_thread_spawn, as before (lower.fd lw_scope_exec_on) |
+| nat-fncache | `FID_REACH_CORE` | nat | core functions roots only when the compiler names them (OM13); in inc_build_env_names |
+| pe-fncache | `FID_REACH_CORE` | pe | core functions roots only when the compiler names them (OM13); in inc_build_env_names |
+| artifact | `FID_REACH_SHARP` | cc | UNREVIEWED |
+| irocache | `FID_REACH_SHARP` | iropt | UNREVIEWED |
+| mecache-rules | `FID_REACH_SHARP` | rules | UNREVIEWED |
+| mecache-egraph | `FID_REACH_SHARP` | egraph | UNREVIEWED |
+| nat-fncache | `FID_REACH_SHARP` | nat | UNREVIEWED |
+| pe-fncache | `FID_REACH_SHARP` | pe | UNREVIEWED |
+| astcache | `FID_REACH_SHARP` | parse | UNREVIEWED |
+| impcache | `FID_REACH_SHARP` | parse | UNREVIEWED |
+| stamp | `FID_SEMANTIC_CACHE` | c,cc,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| unit | `FID_SEMANTIC_CACHE` | c,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| artifact | `FID_SEMANTIC_CACHE` | cc | UNREVIEWED |
+| ircache | `FID_SEMANTIC_CACHE` | lower,mono | UNREVIEWED |
+| irocache | `FID_SEMANTIC_CACHE` | iropt | UNREVIEWED |
+| mecache-rules | `FID_SEMANTIC_CACHE` | rules | UNREVIEWED |
+| mecache-egraph | `FID_SEMANTIC_CACHE` | egraph | UNREVIEWED |
+| nat-fncache | `FID_SEMANTIC_CACHE` | nat | UNREVIEWED |
+| pe-fncache | `FID_SEMANTIC_CACHE` | pe | UNREVIEWED |
+| astcache | `FID_SEMANTIC_CACHE` | parse | UNREVIEWED |
+| impcache | `FID_SEMANTIC_CACHE` | parse | UNREVIEWED |
+| stamp | `FID_STR_INTERN` | c,cc,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| unit | `FID_STR_INTERN` | c,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| artifact | `FID_STR_INTERN` | cc | UNREVIEWED |
+| ircache | `FID_STR_INTERN` | lower,mono | UNREVIEWED |
+| irocache | `FID_STR_INTERN` | iropt | UNREVIEWED |
+| mecache-egraph | `FID_STR_INTERN` | egraph | UNREVIEWED |
+| nat-fncache | `FID_STR_INTERN` | nat | UNREVIEWED |
+| pe-fncache | `FID_STR_INTERN` | pe | UNREVIEWED |
+| astcache | `FID_STR_INTERN` | parse | UNREVIEWED |
+| impcache | `FID_STR_INTERN` | parse | UNREVIEWED |
+| stamp | `FID_STR_INTERN_STATS` | c,cc,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| unit | `FID_STR_INTERN_STATS` | c,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| artifact | `FID_STR_INTERN_STATS` | cc | UNREVIEWED |
+| ircache | `FID_STR_INTERN_STATS` | lower,mono | UNREVIEWED |
+| irocache | `FID_STR_INTERN_STATS` | iropt | UNREVIEWED |
+| mecache-egraph | `FID_STR_INTERN_STATS` | egraph | UNREVIEWED |
+| nat-fncache | `FID_STR_INTERN_STATS` | nat | UNREVIEWED |
+| pe-fncache | `FID_STR_INTERN_STATS` | pe | UNREVIEWED |
+| astcache | `FID_STR_INTERN_STATS` | parse | UNREVIEWED |
+| impcache | `FID_STR_INTERN_STATS` | parse | UNREVIEWED |
+| stamp | `FID_TC_BODY_END` | c,cc,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| unit | `FID_TC_BODY_END` | c,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| artifact | `FID_TC_BODY_END` | cc | UNREVIEWED |
+| ircache | `FID_TC_BODY_END` | lower,mono | UNREVIEWED |
+| irocache | `FID_TC_BODY_END` | iropt | UNREVIEWED |
+| mecache-rules | `FID_TC_BODY_END` | rules | UNREVIEWED |
+| mecache-egraph | `FID_TC_BODY_END` | egraph | UNREVIEWED |
+| nat-fncache | `FID_TC_BODY_END` | nat | UNREVIEWED |
+| pe-fncache | `FID_TC_BODY_END` | pe | UNREVIEWED |
+| astcache | `FID_TC_BODY_END` | parse | UNREVIEWED |
+| impcache | `FID_TC_BODY_END` | parse | UNREVIEWED |
+| stamp | `FID_TC_BODY_REPORT` | c,cc,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| unit | `FID_TC_BODY_REPORT` | c,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| artifact | `FID_TC_BODY_REPORT` | cc | UNREVIEWED |
+| ircache | `FID_TC_BODY_REPORT` | lower,mono | UNREVIEWED |
+| irocache | `FID_TC_BODY_REPORT` | iropt | UNREVIEWED |
+| mecache-rules | `FID_TC_BODY_REPORT` | rules | UNREVIEWED |
+| mecache-egraph | `FID_TC_BODY_REPORT` | egraph | UNREVIEWED |
+| nat-fncache | `FID_TC_BODY_REPORT` | nat | UNREVIEWED |
+| pe-fncache | `FID_TC_BODY_REPORT` | pe | UNREVIEWED |
+| astcache | `FID_TC_BODY_REPORT` | parse | UNREVIEWED |
+| impcache | `FID_TC_BODY_REPORT` | parse | UNREVIEWED |
+| stamp | `FID_TC_BODY_SEED` | c,cc,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| unit | `FID_TC_BODY_SEED` | c,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| artifact | `FID_TC_BODY_SEED` | cc | UNREVIEWED |
+| ircache | `FID_TC_BODY_SEED` | lower,mono | UNREVIEWED |
+| irocache | `FID_TC_BODY_SEED` | iropt | UNREVIEWED |
+| mecache-rules | `FID_TC_BODY_SEED` | rules | UNREVIEWED |
+| mecache-egraph | `FID_TC_BODY_SEED` | egraph | UNREVIEWED |
+| nat-fncache | `FID_TC_BODY_SEED` | nat | UNREVIEWED |
+| pe-fncache | `FID_TC_BODY_SEED` | pe | UNREVIEWED |
+| astcache | `FID_TC_BODY_SEED` | parse | UNREVIEWED |
+| impcache | `FID_TC_BODY_SEED` | parse | UNREVIEWED |
+| stamp | `FID_TC_BODY_START` | c,cc,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| unit | `FID_TC_BODY_START` | c,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| artifact | `FID_TC_BODY_START` | cc | UNREVIEWED |
+| ircache | `FID_TC_BODY_START` | lower,mono | UNREVIEWED |
+| irocache | `FID_TC_BODY_START` | iropt | UNREVIEWED |
+| mecache-rules | `FID_TC_BODY_START` | rules | UNREVIEWED |
+| mecache-egraph | `FID_TC_BODY_START` | egraph | UNREVIEWED |
+| nat-fncache | `FID_TC_BODY_START` | nat | UNREVIEWED |
+| pe-fncache | `FID_TC_BODY_START` | pe | UNREVIEWED |
+| astcache | `FID_TC_BODY_START` | parse | UNREVIEWED |
+| impcache | `FID_TC_BODY_START` | parse | UNREVIEWED |
+| stamp | `FID_TC_BODY_TOTAL` | c,cc,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| unit | `FID_TC_BODY_TOTAL` | c,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| artifact | `FID_TC_BODY_TOTAL` | cc | UNREVIEWED |
+| ircache | `FID_TC_BODY_TOTAL` | lower,mono | UNREVIEWED |
+| irocache | `FID_TC_BODY_TOTAL` | iropt | UNREVIEWED |
+| mecache-rules | `FID_TC_BODY_TOTAL` | rules | UNREVIEWED |
+| mecache-egraph | `FID_TC_BODY_TOTAL` | egraph | UNREVIEWED |
+| nat-fncache | `FID_TC_BODY_TOTAL` | nat | UNREVIEWED |
+| pe-fncache | `FID_TC_BODY_TOTAL` | pe | UNREVIEWED |
+| astcache | `FID_TC_BODY_TOTAL` | parse | UNREVIEWED |
+| impcache | `FID_TC_BODY_TOTAL` | parse | UNREVIEWED |
+| stamp | `FID_TC_BODY_WORKER` | c,cc,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| unit | `FID_TC_BODY_WORKER` | c,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| artifact | `FID_TC_BODY_WORKER` | cc | UNREVIEWED |
+| ircache | `FID_TC_BODY_WORKER` | lower,mono | UNREVIEWED |
+| irocache | `FID_TC_BODY_WORKER` | iropt | UNREVIEWED |
+| mecache-rules | `FID_TC_BODY_WORKER` | rules | UNREVIEWED |
+| mecache-egraph | `FID_TC_BODY_WORKER` | egraph | UNREVIEWED |
+| nat-fncache | `FID_TC_BODY_WORKER` | nat | UNREVIEWED |
+| pe-fncache | `FID_TC_BODY_WORKER` | pe | UNREVIEWED |
+| astcache | `FID_TC_BODY_WORKER` | parse | UNREVIEWED |
+| impcache | `FID_TC_BODY_WORKER` | parse | UNREVIEWED |
+| stamp | `FID_TC_PAR_FORCE` | c,cc,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| unit | `FID_TC_PAR_FORCE` | c,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| artifact | `FID_TC_PAR_FORCE` | cc | UNREVIEWED |
+| ircache | `FID_TC_PAR_FORCE` | lower,mono | UNREVIEWED |
+| irocache | `FID_TC_PAR_FORCE` | iropt | UNREVIEWED |
+| mecache-rules | `FID_TC_PAR_FORCE` | rules | UNREVIEWED |
+| mecache-egraph | `FID_TC_PAR_FORCE` | egraph | UNREVIEWED |
+| nat-fncache | `FID_TC_PAR_FORCE` | nat | UNREVIEWED |
+| pe-fncache | `FID_TC_PAR_FORCE` | pe | UNREVIEWED |
+| astcache | `FID_TC_PAR_FORCE` | parse | UNREVIEWED |
+| impcache | `FID_TC_PAR_FORCE` | parse | UNREVIEWED |
+| stamp | `FID_TC_PAR_TEST_CORRUPT` | c,cc,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| unit | `FID_TC_PAR_TEST_CORRUPT` | c,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| artifact | `FID_TC_PAR_TEST_CORRUPT` | cc | UNREVIEWED |
+| ircache | `FID_TC_PAR_TEST_CORRUPT` | lower,mono | UNREVIEWED |
+| irocache | `FID_TC_PAR_TEST_CORRUPT` | iropt | UNREVIEWED |
+| mecache-rules | `FID_TC_PAR_TEST_CORRUPT` | rules | UNREVIEWED |
+| mecache-egraph | `FID_TC_PAR_TEST_CORRUPT` | egraph | UNREVIEWED |
+| nat-fncache | `FID_TC_PAR_TEST_CORRUPT` | nat | UNREVIEWED |
+| pe-fncache | `FID_TC_PAR_TEST_CORRUPT` | pe | UNREVIEWED |
+| astcache | `FID_TC_PAR_TEST_CORRUPT` | parse | UNREVIEWED |
+| impcache | `FID_TC_PAR_TEST_CORRUPT` | parse | UNREVIEWED |
+| stamp | `FID_TC_PAR_TEST_MERGE_MARK` | c,cc,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| unit | `FID_TC_PAR_TEST_MERGE_MARK` | c,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| artifact | `FID_TC_PAR_TEST_MERGE_MARK` | cc | UNREVIEWED |
+| ircache | `FID_TC_PAR_TEST_MERGE_MARK` | lower,mono | UNREVIEWED |
+| irocache | `FID_TC_PAR_TEST_MERGE_MARK` | iropt | UNREVIEWED |
+| mecache-rules | `FID_TC_PAR_TEST_MERGE_MARK` | rules | UNREVIEWED |
+| mecache-egraph | `FID_TC_PAR_TEST_MERGE_MARK` | egraph | UNREVIEWED |
+| nat-fncache | `FID_TC_PAR_TEST_MERGE_MARK` | nat | UNREVIEWED |
+| pe-fncache | `FID_TC_PAR_TEST_MERGE_MARK` | pe | UNREVIEWED |
+| astcache | `FID_TC_PAR_TEST_MERGE_MARK` | parse | UNREVIEWED |
+| impcache | `FID_TC_PAR_TEST_MERGE_MARK` | parse | UNREVIEWED |
 | stamp | `FID_THUMB_BOARD` | thumb | the Cortex-M board when no --board is given (nat_thumb.fd): memory map of the image |
 | unit | `FID_THUMB_BOARD` | thumb | the Cortex-M board when no --board is given (nat_thumb.fd): memory map of the image |
 | stamp | `FID_THUMB_FLAT` | thumb | FID_THUMB_FLAT=1 writes raw flash contents instead of the image (nat_thumb.fd) |
 | unit | `FID_THUMB_FLAT` | thumb | FID_THUMB_FLAT=1 writes raw flash contents instead of the image (nat_thumb.fd) |
-| stamp | `FID_TV_INJECT_KIND` | iropt,tv | FID_TV_INJECT_KIND=float: the injected fault is a float one (tv.fd); goes with FID_TV_INJECT |
-| unit | `FID_TV_INJECT_KIND` | iropt,tv | FID_TV_INJECT_KIND=float: the injected fault is a float one (tv.fd); goes with FID_TV_INJECT |
+| stamp | `FID_TYPE_INTERN` | c,cc,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| unit | `FID_TYPE_INTERN` | c,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| artifact | `FID_TYPE_INTERN` | cc | UNREVIEWED |
+| ircache | `FID_TYPE_INTERN` | lower,mono | UNREVIEWED |
+| irocache | `FID_TYPE_INTERN` | iropt | UNREVIEWED |
+| mecache-egraph | `FID_TYPE_INTERN` | egraph | UNREVIEWED |
+| nat-fncache | `FID_TYPE_INTERN` | nat | UNREVIEWED |
+| pe-fncache | `FID_TYPE_INTERN` | pe | UNREVIEWED |
+| astcache | `FID_TYPE_INTERN` | parse | UNREVIEWED |
+| impcache | `FID_TYPE_INTERN` | parse | UNREVIEWED |
 | irocache | `FID_VERIFY_INJECT` | iropt | a fault put in on purpose for the verifier; in inc_build_env_names |
 | stamp | `INCLUDE` | c,parse | MSVC's header path, as FID_INCLUDE, after it |
 | unit | `INCLUDE` | c,parse | MSVC's header path, as FID_INCLUDE, after it |
+| stamp | `NUMBER_OF_PROCESSORS` | c,cc,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| unit | `NUMBER_OF_PROCESSORS` | c,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| artifact | `NUMBER_OF_PROCESSORS` | cc | UNREVIEWED |
+| ircache | `NUMBER_OF_PROCESSORS` | lower,mono | UNREVIEWED |
+| irocache | `NUMBER_OF_PROCESSORS` | iropt | UNREVIEWED |
+| mecache-rules | `NUMBER_OF_PROCESSORS` | rules | UNREVIEWED |
+| mecache-egraph | `NUMBER_OF_PROCESSORS` | egraph | UNREVIEWED |
+| nat-fncache | `NUMBER_OF_PROCESSORS` | nat | UNREVIEWED |
+| pe-fncache | `NUMBER_OF_PROCESSORS` | pe | UNREVIEWED |
+| astcache | `NUMBER_OF_PROCESSORS` | parse | UNREVIEWED |
+| impcache | `NUMBER_OF_PROCESSORS` | parse | UNREVIEWED |
+| stamp | `PWD` | c,cc,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| unit | `PWD` | c,check,dbg,egraph,iropt,link,lower,mono,nat,parse,pe,rules,thumb,tv,wasm | UNREVIEWED |
+| artifact | `PWD` | cc | UNREVIEWED |
+| ircache | `PWD` | lower,mono | UNREVIEWED |
+| irocache | `PWD` | iropt | UNREVIEWED |
+| mecache-rules | `PWD` | rules | UNREVIEWED |
+| mecache-egraph | `PWD` | egraph | UNREVIEWED |
+| nat-fncache | `PWD` | nat | UNREVIEWED |
+| pe-fncache | `PWD` | pe | UNREVIEWED |
+| astcache | `PWD` | parse | UNREVIEWED |
+| impcache | `PWD` | parse | UNREVIEWED |
 | stamp | `SOURCE_DATE_EPOCH` | cc | kept when set, else 0 is put in front of the C compiler (main.fd repro_env_prefix): timestamps in the image |
-| artifact | `SOURCE_DATE_EPOCH` | cc | kept when set, else 0 is put in front of the C compiler (main.fd repro_env_prefix): timestamps in the image |
 
 What would add them: a variable that changes a whole build goes into
 `inc_build_env_names` (compiler/inc.fd), which feeds the stamp, the unit key and
@@ -85,7 +406,7 @@ near where it is read (it may reach the code another way): check by hand.
 | nat-fncache | `--no-pass` | untraced | passes off by name (checks.fd iro_cli_off, read by iro_named_off with FID_IROPT_OFF/FID_NAT_OFF) |
 | pe-fncache | `--no-pass` | untraced | passes off by name (checks.fd iro_cli_off, read by iro_named_off with FID_IROPT_OFF/FID_NAT_OFF) |
 | irocache | `--release` | untraced | release build (C -O level) |
-| ircache | `--target` | sets g_cfg_arch,g_cfg_os,g_main_codegen_nat,g_main_codegen_obj,g_main_codegen_target,g_nat_elf_os_ver; none in the key | the target (@cfg, the backend, the image) |
+| ircache | `--target` | sets g_cfg_arch,g_cfg_os,g_main_codegen_nat,g_main_codegen_obj,g_main_codegen_target,g_nat_bare_rpi4,g_nat_elf_os_ver; none in the key | the target (@cfg, the backend, the image) |
 
 ## Caches and what their keys hold
 
@@ -93,21 +414,23 @@ near where it is read (it may reach the code another way): check by hand.
 
 <output>.fides-stamp: an emit/ccompile is skipped when key and inputs match. Stages replayed: all. Argument words: all.
 
-Output-affecting variables held (82): `CC`, `FIDES_BUILD_VIA_C`, `FIDES_CC_OPT`, `FIDES_CFLAGS`, `FIDES_COW_CHECK`, `FIDES_NO_REPRO`, `FID_CAP_TRANSITIVE`, `FID_CT_FALLBACK`, `FID_CT_FUEL`, `FID_C_CT_OFF`, `FID_C_DEF_DROP`, `FID_C_DYN_ALL`, `FID_C_INIT_ROOTS`, `FID_C_IROPT`, `FID_C_LINE_ALL`, `FID_C_LINE_MARKS`, `FID_C_LT_OFF`, `FID_C_OFF`, `FID_C_PRUNE`, `FID_C_PRUNE_DROP`, `FID_C_REACH`, `FID_C_REGISTER_ALL`, `FID_C_RT_ROOTS`, `FID_C_STR_ROOTS`, `FID_C_WO_GLOBALS`, `FID_DEBUG_PREFIX_MAP`, `FID_EGRAPH_OFF`, `FID_ENSURE_OFF`, `FID_EV6_STATIC`, `FID_HOME`, `FID_HOST_ARCH`, `FID_IMAGE_ONLY`, `FID_INIT_PRUNE`, `FID_INLINE2_LIMITS`, `FID_IROPT_OFF`, `FID_IROPT_ON`, `FID_LIBFACTS`, `FID_LIBFACTS_IN`, `FID_LOCKCHECK`, `FID_LOWER_ALL`, `FID_MONO_SHARE_OFF`, `FID_NAT_DEBUG`, `FID_NAT_DWARF`, `FID_NAT_FAST`, `FID_NAT_FRAMES`, `FID_NAT_LIBPATH`, `FID_NAT_LINES`, `FID_NAT_MUTATE`, `FID_NAT_OFF`, `FID_NAT_ON`, `FID_NAT_REJECT`, `FID_OWN_MOVE_OFF`, `FID_PDB`, `FID_PDB_OUT`, `FID_PE_CT_OFF`, `FID_PE_DEBUG`, `FID_PE_NX`, `FID_PE_OFF`, `FID_PE_PRUNE`, `FID_PE_RULES`, `FID_PE_SYMS`, `FID_PE_TEST_UNPLACED`, `FID_PGO_BLOCKS`, `FID_RC_SLOTS_OFF`, `FID_REACH_ANN_ALL`, `FID_REGION_ARENA`, `FID_REGION_DEBUG`, `FID_RULES_OFF`, `FID_RULES_ON`, `FID_SWITCH`, `FID_TC_LOOSE`, `FID_TV_INJECT`, `FID_TV_INJECT_IN`, `FID_TV_PAIRS`, `FID_UNSAFE_COMPILER`, `FID_UPSERT_OFF`, `FID_VALIDATE`, `FID_VALIDATE_SMT`, `FID_VERIFY`, `FID_VERIFY_INJECT`, `FID_WASM_MIR`, `FID_WASM_SWITCH`
+Output-affecting variables held (110): `CC`, `FIDES_BUILD_VIA_C`, `FIDES_CC_OPT`, `FIDES_CFLAGS`, `FIDES_COW_CHECK`, `FIDES_NO_REPRO`, `FID_AUTOGRAD`, `FID_CAP_TRANSITIVE`, `FID_CT_FALLBACK`, `FID_CT_FUEL`, `FID_CT_MEMORY`, `FID_C_CT_OFF`, `FID_C_DEF_DROP`, `FID_C_DYN_ALL`, `FID_C_GC`, `FID_C_INIT_ROOTS`, `FID_C_IROPT`, `FID_C_LINE_ALL`, `FID_C_LINE_MARKS`, `FID_C_LT_OFF`, `FID_C_OFF`, `FID_C_ON`, `FID_C_PRUNE`, `FID_C_PRUNE_DROP`, `FID_C_REACH`, `FID_C_REGISTER_ALL`, `FID_C_RT_ROOTS`, `FID_C_STR_ROOTS`, `FID_C_WO_GLOBALS`, `FID_DEBUG_PREFIX_MAP`, `FID_DROP_EARLY`, `FID_EGRAPH_MAX_NODES`, `FID_EGRAPH_MAX_ROUNDS`, `FID_EGRAPH_MAX_WORK`, `FID_EGRAPH_OFF`, `FID_ENSURE_OFF`, `FID_EV6_STATIC`, `FID_GAS_METER`, `FID_HOME`, `FID_HOST_ARCH`, `FID_IMAGE_ONLY`, `FID_INFER_TIES`, `FID_INIT_PRUNE`, `FID_INLINE2_LIMITS`, `FID_IROPT_MAX_DSPEC_CLONES`, `FID_IROPT_OFF`, `FID_IROPT_ON`, `FID_LIBFACTS`, `FID_LIBFACTS_IN`, `FID_LOCKCHECK`, `FID_LOWER_ALL`, `FID_MAC_ENTITLEMENTS`, `FID_MAC_HARDENED`, `FID_MAC_IDENTIFIER`, `FID_MAC_SIGN_CERT`, `FID_MAC_SIGN_KEY`, `FID_MATCH_TAG_ONCE`, `FID_MONO_SHARE_OFF`, `FID_NAT_DEBUG`, `FID_NAT_DWARF`, `FID_NAT_FAST`, `FID_NAT_FRAMES`, `FID_NAT_LIBPATH`, `FID_NAT_LINES`, `FID_NAT_MUTATE`, `FID_NAT_OFF`, `FID_NAT_ON`, `FID_NAT_REJECT`, `FID_OPENBSD_LIBC`, `FID_OWN_MOVE_OFF`, `FID_OWN_PAYLOAD`, `FID_OWN_VERIFY`, `FID_PDB`, `FID_PDB_OUT`, `FID_PE88_SHARP`, `FID_PE_CT_OFF`, `FID_PE_DEBUG`, `FID_PE_FRAME_METADATA`, `FID_PE_HIDE`, `FID_PE_NX`, `FID_PE_OFF`, `FID_PE_PRUNE`, `FID_PE_REJECT`, `FID_PE_RULES`, `FID_PE_SYMS`, `FID_PE_TEST_UNPLACED`, `FID_PGO_BLOCKS`, `FID_RC_SLOTS_OFF`, `FID_REACH_ANN_ALL`, `FID_REACH_CORE`, `FID_REACH_SHARP`, `FID_REGION_ARENA`, `FID_REGION_DEBUG`, `FID_RULES_OFF`, `FID_RULES_ON`, `FID_SCOPE_EXEC_OFF`, `FID_SWITCH`, `FID_TC_LOOSE`, `FID_TV_INJECT`, `FID_TV_INJECT_IN`, `FID_TV_INJECT_KIND`, `FID_TV_PAIRS`, `FID_UNSAFE_COMPILER`, `FID_UPSERT_OFF`, `FID_VALIDATE`, `FID_VALIDATE_SMT`, `FID_VERIFY`, `FID_VERIFY_INJECT`, `FID_WASM_MIR`, `FID_WASM_SWITCH`
+
+Argument words its key's code reads itself: `--max-memory`, `--memory`
 
 ### unit
 
 ccompile --inc unit objects (inc_unit_build_key, then .fidcache). Stages replayed: c, check, dbg, egraph, iropt, link, lower, mono, nat, parse, pe, rules, thumb, tv, wasm. Argument words: all but input, -o, --inc, --seed-store.
 
-Output-affecting variables held (81): `CC`, `FIDES_BUILD_VIA_C`, `FIDES_CC_OPT`, `FIDES_CFLAGS`, `FIDES_COW_CHECK`, `FIDES_NO_REPRO`, `FID_CAP_TRANSITIVE`, `FID_CT_FALLBACK`, `FID_CT_FUEL`, `FID_C_CT_OFF`, `FID_C_DEF_DROP`, `FID_C_DYN_ALL`, `FID_C_INIT_ROOTS`, `FID_C_IROPT`, `FID_C_LINE_ALL`, `FID_C_LINE_MARKS`, `FID_C_LT_OFF`, `FID_C_OFF`, `FID_C_PRUNE`, `FID_C_PRUNE_DROP`, `FID_C_REACH`, `FID_C_REGISTER_ALL`, `FID_C_RT_ROOTS`, `FID_C_STR_ROOTS`, `FID_C_WO_GLOBALS`, `FID_DEBUG_PREFIX_MAP`, `FID_EGRAPH_OFF`, `FID_ENSURE_OFF`, `FID_EV6_STATIC`, `FID_HOST_ARCH`, `FID_IMAGE_ONLY`, `FID_INIT_PRUNE`, `FID_INLINE2_LIMITS`, `FID_IROPT_OFF`, `FID_IROPT_ON`, `FID_LIBFACTS`, `FID_LIBFACTS_IN`, `FID_LOCKCHECK`, `FID_LOWER_ALL`, `FID_MONO_SHARE_OFF`, `FID_NAT_DEBUG`, `FID_NAT_DWARF`, `FID_NAT_FAST`, `FID_NAT_FRAMES`, `FID_NAT_LIBPATH`, `FID_NAT_LINES`, `FID_NAT_MUTATE`, `FID_NAT_OFF`, `FID_NAT_ON`, `FID_NAT_REJECT`, `FID_OWN_MOVE_OFF`, `FID_PDB`, `FID_PDB_OUT`, `FID_PE_CT_OFF`, `FID_PE_DEBUG`, `FID_PE_NX`, `FID_PE_OFF`, `FID_PE_PRUNE`, `FID_PE_RULES`, `FID_PE_SYMS`, `FID_PE_TEST_UNPLACED`, `FID_PGO_BLOCKS`, `FID_RC_SLOTS_OFF`, `FID_REACH_ANN_ALL`, `FID_REGION_ARENA`, `FID_REGION_DEBUG`, `FID_RULES_OFF`, `FID_RULES_ON`, `FID_SWITCH`, `FID_TC_LOOSE`, `FID_TV_INJECT`, `FID_TV_INJECT_IN`, `FID_TV_PAIRS`, `FID_UNSAFE_COMPILER`, `FID_UPSERT_OFF`, `FID_VALIDATE`, `FID_VALIDATE_SMT`, `FID_VERIFY`, `FID_VERIFY_INJECT`, `FID_WASM_MIR`, `FID_WASM_SWITCH`
+Output-affecting variables held (109): `CC`, `FIDES_BUILD_VIA_C`, `FIDES_CC_OPT`, `FIDES_CFLAGS`, `FIDES_COW_CHECK`, `FIDES_NO_REPRO`, `FID_AUTOGRAD`, `FID_CAP_TRANSITIVE`, `FID_CT_FALLBACK`, `FID_CT_FUEL`, `FID_CT_MEMORY`, `FID_C_CT_OFF`, `FID_C_DEF_DROP`, `FID_C_DYN_ALL`, `FID_C_GC`, `FID_C_INIT_ROOTS`, `FID_C_IROPT`, `FID_C_LINE_ALL`, `FID_C_LINE_MARKS`, `FID_C_LT_OFF`, `FID_C_OFF`, `FID_C_ON`, `FID_C_PRUNE`, `FID_C_PRUNE_DROP`, `FID_C_REACH`, `FID_C_REGISTER_ALL`, `FID_C_RT_ROOTS`, `FID_C_STR_ROOTS`, `FID_C_WO_GLOBALS`, `FID_DEBUG_PREFIX_MAP`, `FID_DROP_EARLY`, `FID_EGRAPH_MAX_NODES`, `FID_EGRAPH_MAX_ROUNDS`, `FID_EGRAPH_MAX_WORK`, `FID_EGRAPH_OFF`, `FID_ENSURE_OFF`, `FID_EV6_STATIC`, `FID_GAS_METER`, `FID_HOST_ARCH`, `FID_IMAGE_ONLY`, `FID_INFER_TIES`, `FID_INIT_PRUNE`, `FID_INLINE2_LIMITS`, `FID_IROPT_MAX_DSPEC_CLONES`, `FID_IROPT_OFF`, `FID_IROPT_ON`, `FID_LIBFACTS`, `FID_LIBFACTS_IN`, `FID_LOCKCHECK`, `FID_LOWER_ALL`, `FID_MAC_ENTITLEMENTS`, `FID_MAC_HARDENED`, `FID_MAC_IDENTIFIER`, `FID_MAC_SIGN_CERT`, `FID_MAC_SIGN_KEY`, `FID_MATCH_TAG_ONCE`, `FID_MONO_SHARE_OFF`, `FID_NAT_DEBUG`, `FID_NAT_DWARF`, `FID_NAT_FAST`, `FID_NAT_FRAMES`, `FID_NAT_LIBPATH`, `FID_NAT_LINES`, `FID_NAT_MUTATE`, `FID_NAT_OFF`, `FID_NAT_ON`, `FID_NAT_REJECT`, `FID_OPENBSD_LIBC`, `FID_OWN_MOVE_OFF`, `FID_OWN_PAYLOAD`, `FID_OWN_VERIFY`, `FID_PDB`, `FID_PDB_OUT`, `FID_PE88_SHARP`, `FID_PE_CT_OFF`, `FID_PE_DEBUG`, `FID_PE_FRAME_METADATA`, `FID_PE_HIDE`, `FID_PE_NX`, `FID_PE_OFF`, `FID_PE_PRUNE`, `FID_PE_REJECT`, `FID_PE_RULES`, `FID_PE_SYMS`, `FID_PE_TEST_UNPLACED`, `FID_PGO_BLOCKS`, `FID_RC_SLOTS_OFF`, `FID_REACH_ANN_ALL`, `FID_REACH_CORE`, `FID_REACH_SHARP`, `FID_REGION_ARENA`, `FID_REGION_DEBUG`, `FID_RULES_OFF`, `FID_RULES_ON`, `FID_SCOPE_EXEC_OFF`, `FID_SWITCH`, `FID_TC_LOOSE`, `FID_TV_INJECT`, `FID_TV_INJECT_IN`, `FID_TV_INJECT_KIND`, `FID_TV_PAIRS`, `FID_UNSAFE_COMPILER`, `FID_UPSERT_OFF`, `FID_VALIDATE`, `FID_VALIDATE_SMT`, `FID_VERIFY`, `FID_VERIFY_INJECT`, `FID_WASM_MIR`, `FID_WASM_SWITCH`
 
-Argument words its key's code reads itself: `--seed-store`, `-o`
+Argument words its key's code reads itself: `--max-memory`, `--memory`, `--seed-store`, `-o`
 
 ### artifact
 
 .fidcache/<key>.exe: a C compile keyed on the canonical C, the tool and its flags. Stages replayed: cc. Argument words: via the flags string.
 
-Output-affecting variables held (4): `CC`, `FIDES_CC_OPT`, `FIDES_CFLAGS`, `FID_LIB_PATH`
+Output-affecting variables held (6): `CC`, `FIDES_CC_OPT`, `FIDES_CFLAGS`, `FID_C_LT_OFF`, `FID_LIB_PATH`, `SOURCE_DATE_EPOCH`
 
 - artifact: values cc_opt,target,extra_libs,art_cpu,lim_defs,cc of main.cmd_ccompile
 - artifact: values gcc_opt,flags,cc of main.build_c_units_ir
@@ -116,7 +439,7 @@ Output-affecting variables held (4): `CC`, `FIDES_CC_OPT`, `FIDES_CFLAGS`, `FID_
 
 FID_IRCACHE: lowered IR per function (ir_ser.fd irc_salt). Stages replayed: lower, mono. Argument words: none.
 
-Output-affecting variables held (80): `FIDES_BUILD_VIA_C`, `FIDES_CC_OPT`, `FIDES_CFLAGS`, `FIDES_COW_CHECK`, `FIDES_NO_REPRO`, `FID_CAP_TRANSITIVE`, `FID_CT_FALLBACK`, `FID_CT_FUEL`, `FID_C_CT_OFF`, `FID_C_DEF_DROP`, `FID_C_DYN_ALL`, `FID_C_INIT_ROOTS`, `FID_C_IROPT`, `FID_C_LINE_ALL`, `FID_C_LINE_MARKS`, `FID_C_LT_OFF`, `FID_C_OFF`, `FID_C_PRUNE`, `FID_C_PRUNE_DROP`, `FID_C_REACH`, `FID_C_REGISTER_ALL`, `FID_C_RT_ROOTS`, `FID_C_STR_ROOTS`, `FID_C_WO_GLOBALS`, `FID_DEBUG_PREFIX_MAP`, `FID_EGRAPH_OFF`, `FID_ENSURE_OFF`, `FID_EV6_STATIC`, `FID_HOST_ARCH`, `FID_IMAGE_ONLY`, `FID_INIT_PRUNE`, `FID_INLINE2_LIMITS`, `FID_IROPT_OFF`, `FID_IROPT_ON`, `FID_LIBFACTS`, `FID_LIBFACTS_IN`, `FID_LOCKCHECK`, `FID_LOWER_ALL`, `FID_MONO_SHARE_OFF`, `FID_NAT_DEBUG`, `FID_NAT_DWARF`, `FID_NAT_FAST`, `FID_NAT_FRAMES`, `FID_NAT_LIBPATH`, `FID_NAT_LINES`, `FID_NAT_MUTATE`, `FID_NAT_OFF`, `FID_NAT_ON`, `FID_NAT_REJECT`, `FID_OWN_MOVE_OFF`, `FID_PDB`, `FID_PDB_OUT`, `FID_PE_CT_OFF`, `FID_PE_DEBUG`, `FID_PE_NX`, `FID_PE_OFF`, `FID_PE_PRUNE`, `FID_PE_RULES`, `FID_PE_SYMS`, `FID_PE_TEST_UNPLACED`, `FID_PGO_BLOCKS`, `FID_RC_SLOTS_OFF`, `FID_REACH_ANN_ALL`, `FID_REGION_ARENA`, `FID_REGION_DEBUG`, `FID_RULES_OFF`, `FID_RULES_ON`, `FID_SWITCH`, `FID_TC_LOOSE`, `FID_TV_INJECT`, `FID_TV_INJECT_IN`, `FID_TV_PAIRS`, `FID_UNSAFE_COMPILER`, `FID_UPSERT_OFF`, `FID_VALIDATE`, `FID_VALIDATE_SMT`, `FID_VERIFY`, `FID_VERIFY_INJECT`, `FID_WASM_MIR`, `FID_WASM_SWITCH`
+Output-affecting variables held (108): `FIDES_BUILD_VIA_C`, `FIDES_CC_OPT`, `FIDES_CFLAGS`, `FIDES_COW_CHECK`, `FIDES_NO_REPRO`, `FID_AUTOGRAD`, `FID_CAP_TRANSITIVE`, `FID_CT_FALLBACK`, `FID_CT_FUEL`, `FID_CT_MEMORY`, `FID_C_CT_OFF`, `FID_C_DEF_DROP`, `FID_C_DYN_ALL`, `FID_C_GC`, `FID_C_INIT_ROOTS`, `FID_C_IROPT`, `FID_C_LINE_ALL`, `FID_C_LINE_MARKS`, `FID_C_LT_OFF`, `FID_C_OFF`, `FID_C_ON`, `FID_C_PRUNE`, `FID_C_PRUNE_DROP`, `FID_C_REACH`, `FID_C_REGISTER_ALL`, `FID_C_RT_ROOTS`, `FID_C_STR_ROOTS`, `FID_C_WO_GLOBALS`, `FID_DEBUG_PREFIX_MAP`, `FID_DROP_EARLY`, `FID_EGRAPH_MAX_NODES`, `FID_EGRAPH_MAX_ROUNDS`, `FID_EGRAPH_MAX_WORK`, `FID_EGRAPH_OFF`, `FID_ENSURE_OFF`, `FID_EV6_STATIC`, `FID_GAS_METER`, `FID_HOST_ARCH`, `FID_IMAGE_ONLY`, `FID_INFER_TIES`, `FID_INIT_PRUNE`, `FID_INLINE2_LIMITS`, `FID_IROPT_MAX_DSPEC_CLONES`, `FID_IROPT_OFF`, `FID_IROPT_ON`, `FID_LIBFACTS`, `FID_LIBFACTS_IN`, `FID_LOCKCHECK`, `FID_LOWER_ALL`, `FID_MAC_ENTITLEMENTS`, `FID_MAC_HARDENED`, `FID_MAC_IDENTIFIER`, `FID_MAC_SIGN_CERT`, `FID_MAC_SIGN_KEY`, `FID_MATCH_TAG_ONCE`, `FID_MONO_SHARE_OFF`, `FID_NAT_DEBUG`, `FID_NAT_DWARF`, `FID_NAT_FAST`, `FID_NAT_FRAMES`, `FID_NAT_LIBPATH`, `FID_NAT_LINES`, `FID_NAT_MUTATE`, `FID_NAT_OFF`, `FID_NAT_ON`, `FID_NAT_REJECT`, `FID_OPENBSD_LIBC`, `FID_OWN_MOVE_OFF`, `FID_OWN_PAYLOAD`, `FID_OWN_VERIFY`, `FID_PDB`, `FID_PDB_OUT`, `FID_PE88_SHARP`, `FID_PE_CT_OFF`, `FID_PE_DEBUG`, `FID_PE_FRAME_METADATA`, `FID_PE_HIDE`, `FID_PE_NX`, `FID_PE_OFF`, `FID_PE_PRUNE`, `FID_PE_REJECT`, `FID_PE_RULES`, `FID_PE_SYMS`, `FID_PE_TEST_UNPLACED`, `FID_PGO_BLOCKS`, `FID_RC_SLOTS_OFF`, `FID_REACH_ANN_ALL`, `FID_REACH_CORE`, `FID_REACH_SHARP`, `FID_REGION_ARENA`, `FID_REGION_DEBUG`, `FID_RULES_OFF`, `FID_RULES_ON`, `FID_SCOPE_EXEC_OFF`, `FID_SWITCH`, `FID_TC_LOOSE`, `FID_TV_INJECT`, `FID_TV_INJECT_IN`, `FID_TV_INJECT_KIND`, `FID_TV_PAIRS`, `FID_UNSAFE_COMPILER`, `FID_UPSERT_OFF`, `FID_VALIDATE`, `FID_VALIDATE_SMT`, `FID_VERIFY`, `FID_VERIFY_INJECT`, `FID_WASM_MIR`, `FID_WASM_SWITCH`
 
 Argument words its key's code reads itself: `--no-cache`
 
@@ -134,7 +457,7 @@ Argument words its key's code reads itself: `--debug`, `--dump-mir`, `--explain`
 
 FID_MECACHE: the rewrite rules' per-function results (rules.fd). Stages replayed: rules. Argument words: none.
 
-Output-affecting variables held (5): `FID_IROPT_OFF`, `FID_LIBFACTS_IN`, `FID_NAT_MUTATE`, `FID_NAT_OFF`, `FID_RULES_OFF`
+Output-affecting variables held (8): `FID_IROPT_OFF`, `FID_LIBFACTS_IN`, `FID_NAT_MUTATE`, `FID_NAT_OFF`, `FID_RULES_OFF`, `FID_STR_INTERN`, `FID_STR_INTERN_STATS`, `FID_TYPE_INTERN`
 
 Argument words its key's code reads itself: `--no-cache`, `--no-pass`, `--size`
 
@@ -162,7 +485,7 @@ Argument words its key's code reads itself: `--no-cache`, `--no-fncache`, `-o`
 
 pe_ir's per-function machine code (PeirGen_fc_salt). Stages replayed: pe. Argument words: none.
 
-Output-affecting variables held (2): `FID_PE_CT_OFF`, `FID_PE_OFF`
+Output-affecting variables held (3): `FID_IROPT_OFF`, `FID_PE_CT_OFF`, `FID_PE_OFF`
 
 Argument words its key's code reads itself: `--no-cache`, `--no-fncache`, `-o`
 
@@ -186,341 +509,423 @@ Output-affecting variables held (0): none
 
 | variable | class | stages | reason | read at | held by |
 |---|---|---|---|---|---|
-| `ARK_CACHE` | no |  | `fid ark`: package cache | ark.fd:2230 |  |
-| `ARK_FID` | no |  | `fid ark`: compiler to run | ark.fd:6352 |  |
+| `ARK_CACHE` | no |  | `fid ark`: package cache | ark.fd:2244 |  |
+| `ARK_FID` | no |  | `fid ark`: compiler to run | ark.fd:6518 |  |
 | `ARK_HOME` | no |  | `fid ark` | ark.fd:1430 |  |
 | `ARK_INDEX` | no |  | `fid ark`: package index | ark.fd:1460 |  |
 | `ARK_INDEX_KEY` | no |  | `fid ark` | ark.fd:1808 |  |
-| `ARK_INDEX_SEED` | no |  | `fid ark` | ark.fd:1895 |  |
-| `ARK_LINK` | no |  | `fid ark` | ark.fd:2481 |  |
+| `ARK_INDEX_SEED` | no |  | `fid ark` | ark.fd:1909 |  |
+| `ARK_LINK` | no |  | `fid ark` | ark.fd:2495 |  |
 | `ARK_REQUIRE_SIGNED` | no |  | `fid ark` | ark.fd:1831 |  |
-| `ARK_TARGET` | no |  | `fid ark`: the target it passes to the build (as --target, in argv) | ark.fd:7327 |  |
-| `CC` | out | cc | the C compiler ccompile runs; in the stamp (inc_key_env with_cc) and the artifact store's tool | codegen_c.fd:12036, inc.fd:512, main.fd:4122 (+4) | stamp, unit, artifact |
-| `C_INCLUDE_PATH` | out | parse,c | as FID_INCLUDE, after it | compiler.fd:11143 |  |
-| `FIDES_BUILD_VIA_C` | out | c | emit/build through C instead of the native backend; in inc_build_env_names | inc.fd:533, main.fd:9844 | stamp, unit, ircache |
-| `FIDES_CAS` | no |  | remote artifact store address (inc.fd inc_cas_base); content-keyed | inc.fd:1502 |  |
-| `FIDES_CC_OPT` | out | cc | the C compiler's -O level; in inc_build_env_names | inc.fd:530, main.fd:6712 | stamp, unit, artifact, ircache |
-| `FIDES_CFLAGS` | out | cc | extra C compiler flags; in inc_build_env_names | inc.fd:531, main.fd:6911, main.fd:6992 | stamp, unit, artifact, ircache |
-| `FIDES_CHECK_CORE` | no |  | checks core's bodies again; output the same | inc.fd:450 |  |
-| `FIDES_COW_CHECK` | out | lower | copy-on-write checks in lowered code; in inc_build_env_names | compiler.fd:6581, inc.fd:534 | stamp, unit, ircache |
-| `FIDES_INC_DEBUG` | no |  | prints the incremental cache's decisions | compiler.fd:14646, compiler.fd:14897, compiler.fd:15607 (+6) |  |
-| `FIDES_INC_DISPATCH` | no |  | incremental front-end switch, same output (fc21 list) | compiler.fd:16687, compiler.fd:16852 |  |
-| `FIDES_INC_EFFECTS` | no |  | incremental front-end switch, same output | compiler.fd:15245, compiler.fd:15271, compiler.fd:16733 (+1) |  |
-| `FIDES_INC_EQ` | no |  | incremental front-end switch, same output | compiler.fd:15183, compiler.fd:16709, compiler.fd:16852 |  |
-| `FIDES_INC_FLAT` | no |  | incremental front-end switch, same output | compiler.fd:15117, compiler.fd:15734 |  |
-| `FIDES_INC_INSTANCES` | no |  | incremental front-end switch, same output | compiler.fd:15234, compiler.fd:15244, compiler.fd:16679 (+2) |  |
-| `FIDES_INC_IR` | no |  | incremental front-end switch, same output | compiler.fd:15734 |  |
-| `FIDES_INC_LAYOUTS` | no |  | incremental front-end switch, same output | compiler.fd:15298, compiler.fd:16852, compiler.fd:17072 |  |
-| `FIDES_INC_OWN_NAMES` | no |  | incremental front-end switch, same output | compiler.fd:16181 |  |
-| `FIDES_INC_SCOPE_DATA` | no |  | incremental front-end switch, same output | compiler.fd:16852, compiler.fd:17033 |  |
-| `FIDES_NO_CACHE` | no |  | turns every cache off | ir_ser.fd:1444, ir_ser.fd:2259, ir_ser.fd:3052 (+5) | ircache, irocache, mecache-rules, mecache-egraph, nat-fncache, pe-fncache |
-| `FIDES_NO_REPRO` | out | cc | drops the reproducibility flags (-ffile-prefix-map, SOURCE_DATE_EPOCH); in inc_build_env_names | inc.fd:532, main.fd:10657 | stamp, unit, ircache |
-| `FIDES_SEED_STORE` | no |  | a seed artifact store (content-keyed) | inc.fd:1436 |  |
-| `FIDES_SELF_HASH` | no |  | FIDES_SELF_HASH=exe: the compiler's identity from its bytes (stricter key) | inc.fd:380 | stamp, unit, ircache, irocache, mecache-rules, mecache-egraph, nat-fncache, pe-fncache, astcache, impcache |
-| `FIDES_SELF_HASH_MEMO` | no |  | off: hash the executable every time | inc.fd:255 | stamp, unit, ircache, irocache, mecache-rules, mecache-egraph, nat-fncache, pe-fncache, astcache, impcache |
-| `FIDES_TEST_NOW` | no |  | `fid test` clock | main.fd:2386, main.fd:2477 |  |
-| `FIDES_TEST_SEED` | no |  | `fid test` seed | main.fd:2401, main.fd:2474, main.fd:2479 |  |
-| `FID_ARK_CAPS` | no |  | ark capability listing (fc21 list) | compiler.fd:3376 |  |
-| `FID_ARK_DEV` | no |  | ark dev mode (fc21 list) | compiler.fd:2819 |  |
-| `FID_ASTCACHE` | no |  | path of the checked-stdlib AST cache | compiler.fd:4104, compiler.fd:4126 | astcache |
-| `FID_CAP_TRANSITIVE` | out | check | transitive capability check; in inc_build_env_names | inc.fd:579, typechecker.fd:22404 | stamp, unit, ircache |
-| `FID_CB2` | no |  | a compile-time experiment switch with the same output (fc21 list) | compiler.fd:4295 |  |
-| `FID_CB2_DEBUG` | no |  | its trace | compiler.fd:4296 |  |
-| `FID_CPU_LIMIT` | no |  | `fid run` interpreter limit | interp.fd:11725 |  |
-| `FID_CRASH_REPORT` | no |  | where a compiler crash report goes | interp.fd:10474, main.fd:2140 |  |
-| `FID_CRASH_TEST` | no |  | makes the compiler crash on purpose (no artifact) | iropt_me.fd:1099, main.fd:10722 |  |
-| `FID_CRASH_TRACE` | no |  | crash trace | iropt_me.fd:1089, main.fd:234, main.fd:10708 |  |
-| `FID_CT_FALLBACK` | out | lower | comptime fallback to run time; in inc_build_env_names | comptime_eval.fd:623, comptime_eval.fd:2084, inc.fd:581 | stamp, unit, ircache |
-| `FID_CT_FUEL` | out | lower,check | comptime fuel (a limit can fail or fold); in inc_build_env_names | comptime_eval.fd:366, inc.fd:582 | stamp, unit, ircache |
-| `FID_CT_FULL` | no |  | comptime substitution on every function (same output) | comptime_eval.fd:2092 |  |
-| `FID_C_CT_OFF` | out | c,check | the C path's constant-time check off; in inc_build_env_names | codegen_c.fd:12851, compiler.fd:16085, compiler.fd:16852 (+1) | stamp, unit, ircache |
-| `FID_C_DEF_DROP` | out | c | definitions left out on purpose (OM119 test hook); in inc_build_env_names | codegen_c.fd:14089, inc.fd:611 | stamp, unit, ircache |
-| `FID_C_DYN_ALL` | out | c | every _<method> kept for dyn (OM17); in inc_build_env_names | codegen_c.fd:7016, inc.fd:606 | stamp, unit, ircache |
-| `FID_C_GC` | out | cc,link | FID_C_GC=0 drops -ffunction-sections/--gc-sections from the C link (main.fd): other image bytes | main.fd:6808 |  |
-| `FID_C_INIT_ROOTS` | out | c | pruning roots (OM38); in inc_build_env_names | codegen_c.fd:7118, inc.fd:600 | stamp, unit, ircache |
-| `FID_C_IROPT` | out | iropt,c | the IR optimizer on the C path (OM21); in inc_build_env_names | compiler.fd:6684, compiler.fd:9046, inc.fd:594 | stamp, unit, ircache |
-| `FID_C_LINE_ALL` | out | c,dbg | -g line stores everywhere (OM72); in inc_build_env_names | codegen_c.fd:10207, inc.fd:608 | stamp, unit, ircache |
-| `FID_C_LINE_MARKS` | out | c | #line marks; in inc_build_env_names | codegen_c.fd:176, inc.fd:588 | stamp, unit, ircache |
-| `FID_C_LT_OFF` | out | c | line tables off; in inc_build_env_names | codegen_c.fd:198, inc.fd:585 | stamp, unit, ircache |
-| `FID_C_OFF` | out | c | the C generator's shape switches (OM42/OM78); in inc_build_env_names | codegen_c.fd:13709, inc.fd:590 | stamp, unit, ircache |
-| `FID_C_PRUNE` | out | c | C pruning; in inc_build_env_names | codegen_c.fd:6987, inc.fd:586 | stamp, unit, ircache |
-| `FID_C_PRUNE_DIAG` | no |  | prints why the C generator pruned | codegen_c.fd:6953 |  |
-| `FID_C_PRUNE_DROP` | out | c | pruned definitions dropped; in inc_build_env_names | codegen_c.fd:7252, inc.fd:609 | stamp, unit, ircache |
-| `FID_C_REACH` | out | c | reachability on the C path; in inc_build_env_names | codegen_c.fd:6987, compiler.fd:6684, compiler.fd:8977 (+1) | stamp, unit, ircache |
-| `FID_C_REGISTER_ALL` | out | c | every function registered dynamically (OM31); in inc_build_env_names | codegen_c.fd:6981, inc.fd:598 | stamp, unit, ircache |
-| `FID_C_RT_ROOTS` | out | c | the map runtime as roots (OM15); in inc_build_env_names | codegen_c.fd:6057, inc.fd:602 | stamp, unit, ircache |
-| `FID_C_STR_ROOTS` | out | c | string runtime roots; in inc_build_env_names | codegen_c.fd:6002, inc.fd:603 | stamp, unit, ircache |
-| `FID_C_WO_GLOBALS` | out | c | write-only globals; in inc_build_env_names | codegen_c.fd:6670, inc.fd:604 | stamp, unit, ircache |
-| `FID_DEBUG_DAP` | no |  | `fid debug` protocol | debugger.fd:2658 |  |
-| `FID_DEBUG_IRCACHE` | no |  | the IR cache in a debug build (same output) | main.fd:9090 |  |
-| `FID_DEBUG_PREFIX_MAP` | out | dbg | paths in debug info; in inc_build_env_names | inc.fd:626, nat_dwarf.fd:977 | stamp, unit, ircache |
+| `ARK_TARGET` | no |  | `fid ark`: the target it passes to the build (as --target, in argv) | ark.fd:7493 |  |
+| `CC` | out | cc | the C compiler ccompile runs; in the stamp (inc_key_env with_cc) and the artifact store's tool | codegen_c.fd:13998, inc.fd:833, main.fd:4485 (+4) | stamp, unit, artifact |
+| `C_INCLUDE_PATH` | out | parse,c | as FID_INCLUDE, after it | compiler.fd:11833 |  |
+| `FIDES_BUILD_VIA_C` | out | c | emit/build through C instead of the native backend; in inc_build_env_names | inc.fd:854, main.fd:10795 | stamp, unit, ircache |
+| `FIDES_CAS` | no |  | remote artifact store address (inc.fd inc_cas_base); content-keyed | inc.fd:1966 |  |
+| `FIDES_CC_OPT` | out | cc | the C compiler's -O level; in inc_build_env_names | inc.fd:851, main.fd:7268 | stamp, unit, artifact, ircache |
+| `FIDES_CFLAGS` | out | cc | extra C compiler flags; in inc_build_env_names | inc.fd:852, main.fd:7547, main.fd:7632 | stamp, unit, artifact, ircache |
+| `FIDES_CHECK_CORE` | no |  | checks core's bodies again; output the same | inc.fd:761 |  |
+| `FIDES_COLLECTIONS_CACHE` | UNREVIEWED |  |  | main.fd:7537, main.fd:7636 |  |
+| `FIDES_COW_CHECK` | out | lower | copy-on-write checks in lowered code; in inc_build_env_names | compiler.fd:7089, inc.fd:855 | stamp, unit, ircache |
+| `FIDES_INC_DEBUG` | no |  | prints the incremental cache's decisions | compiler.fd:15415, compiler.fd:15666, compiler.fd:16376 (+6) |  |
+| `FIDES_INC_DISPATCH` | no |  | incremental front-end switch, same output (fc21 list) | compiler.fd:17499, compiler.fd:17664 |  |
+| `FIDES_INC_EFFECTS` | no |  | incremental front-end switch, same output | compiler.fd:16014, compiler.fd:16040, compiler.fd:17545 (+1) |  |
+| `FIDES_INC_EQ` | no |  | incremental front-end switch, same output | compiler.fd:15952, compiler.fd:17521, compiler.fd:17664 |  |
+| `FIDES_INC_FLAT` | no |  | incremental front-end switch, same output | compiler.fd:15886, compiler.fd:16503 |  |
+| `FIDES_INC_INSTANCES` | no |  | incremental front-end switch, same output | compiler.fd:16003, compiler.fd:16013, compiler.fd:17491 (+2) |  |
+| `FIDES_INC_IR` | no |  | incremental front-end switch, same output | compiler.fd:16503 |  |
+| `FIDES_INC_LAYOUTS` | no |  | incremental front-end switch, same output | compiler.fd:16067, compiler.fd:17664, compiler.fd:17885 |  |
+| `FIDES_INC_OWN_NAMES` | no |  | incremental front-end switch, same output | compiler.fd:16950 |  |
+| `FIDES_INC_SCOPE_DATA` | no |  | incremental front-end switch, same output | compiler.fd:17664, compiler.fd:17845 |  |
+| `FIDES_NO_CACHE` | no |  | turns every cache off | ir_ser.fd:1589, ir_ser.fd:2498, ir_ser.fd:3301 (+5) | ircache, irocache, mecache-rules, mecache-egraph, nat-fncache, pe-fncache |
+| `FIDES_NO_REPRO` | out | cc | drops the reproducibility flags (-ffile-prefix-map, SOURCE_DATE_EPOCH); in inc_build_env_names | inc.fd:853, main.fd:11794 | stamp, unit, ircache |
+| `FIDES_PYTHON` | UNREVIEWED |  |  | main.fd:8573 |  |
+| `FIDES_SEED_STORE` | no |  | a seed artifact store (content-keyed) | inc.fd:1900 |  |
+| `FIDES_SELF_HASH` | no |  | FIDES_SELF_HASH=exe: the compiler's identity from its bytes (stricter key) | inc.fd:691 | stamp, unit, ircache, irocache, mecache-rules, mecache-egraph, nat-fncache, pe-fncache, astcache, impcache |
+| `FIDES_SELF_HASH_MEMO` | no |  | off: hash the executable every time | inc.fd:566 | stamp, unit, ircache, irocache, mecache-rules, mecache-egraph, nat-fncache, pe-fncache, astcache, impcache |
+| `FIDES_TEST_NOW` | no |  | `fid test` clock | main.fd:2749, main.fd:2840 |  |
+| `FIDES_TEST_SEED` | no |  | `fid test` seed | main.fd:2764, main.fd:2837, main.fd:2842 |  |
+| `FID_ARK_CAPS` | no |  | ark capability listing (fc21 list) | compiler.fd:3632 |  |
+| `FID_ARK_DEV` | no |  | ark dev mode (fc21 list) | compiler.fd:3026 |  |
+| `FID_ASTCACHE` | no |  | path of the checked-stdlib AST cache | compiler.fd:4507, compiler.fd:4529 | astcache |
+| `FID_AUTOGRAD` | out | lower | FID_AUTOGRAD=tape leaves every grad block on the run-time tape (autograd.fd, AI68); in inc_build_env_names | inc.fd:920 | stamp, unit, ircache |
+| `FID_CACHE_SPILL` | no |  | when cache records go to disk, same bytes | ir_ser.fd:3755 |  |
+| `FID_CAP_TRANSITIVE` | out | check | transitive capability check; in inc_build_env_names | inc.fd:915, typechecker.fd:23928 | stamp, unit, ircache |
+| `FID_CB2` | no |  | a compile-time experiment switch with the same output (fc21 list) | compiler.fd:4718 |  |
+| `FID_CB2_DEBUG` | no |  | its trace | compiler.fd:4719 |  |
+| `FID_CPU_LIMIT` | no |  | `fid run` interpreter limit | interp.fd:12140 |  |
+| `FID_CRASH_REPORT` | no |  | where a compiler crash report goes | interp.fd:10882, main.fd:2409 |  |
+| `FID_CRASH_TEST` | no |  | makes the compiler crash on purpose (no artifact) | iropt_me.fd:1132, main.fd:11859 |  |
+| `FID_CRASH_TRACE` | no |  | crash trace | iropt_me.fd:1122, main.fd:241, main.fd:11845 |  |
+| `FID_CT_FALLBACK` | out | lower | comptime fallback to run time; in inc_build_env_names | comptime_eval.fd:656, comptime_eval.fd:2168, inc.fd:917 | stamp, unit, ircache |
+| `FID_CT_FUEL` | out | lower,check | comptime fuel (a limit can fail or fold); in inc_build_env_names | comptime_eval.fd:367, inc.fd:918 | stamp, unit, ircache |
+| `FID_CT_FULL` | no |  | comptime substitution on every function (same output) | comptime_eval.fd:2176 |  |
+| `FID_CT_MEMORY` | UNREVIEWED |  |  | comptime_budget.fd:28, inc.fd:919 | stamp, unit, ircache |
+| `FID_C_CT_OFF` | out | c,check | the C path's constant-time check off; in inc_build_env_names | codegen_c.fd:14815, compiler.fd:16854, compiler.fd:17664 (+1) | stamp, unit, ircache |
+| `FID_C_DEF_DROP` | out | c | definitions left out on purpose (OM119 test hook); in inc_build_env_names | codegen_c.fd:16262, inc.fd:955 | stamp, unit, ircache |
+| `FID_C_DYN_ALL` | out | c | every _<method> kept for dyn (OM17); in inc_build_env_names | codegen_c.fd:7802, inc.fd:950 | stamp, unit, ircache |
+| `FID_C_GC` | out | cc,link | FID_C_GC=0 drops -ffunction-sections/--gc-sections from the C link (main.fd): other image bytes | inc.fd:938, main.fd:7398 | stamp, unit, ircache |
+| `FID_C_INIT_ROOTS` | out | c | pruning roots (OM38); in inc_build_env_names | codegen_c.fd:7836, inc.fd:944 | stamp, unit, ircache |
+| `FID_C_IROPT` | out | iropt,c | the IR optimizer on the C path (OM21); in inc_build_env_names | compiler.fd:7195, compiler.fd:9666, inc.fd:936 | stamp, unit, ircache |
+| `FID_C_LINE_ALL` | out | c,dbg | -g line stores everywhere (OM72); in inc_build_env_names | codegen_c.fd:11788, inc.fd:952 | stamp, unit, ircache |
+| `FID_C_LINE_MARKS` | out | c | #line marks; in inc_build_env_names | codegen_c.fd:188, inc.fd:928 | stamp, unit, ircache |
+| `FID_C_LT_OFF` | out | c | line tables off; in inc_build_env_names | codegen_c.fd:210, inc.fd:925 | stamp, unit, artifact, ircache |
+| `FID_C_OFF` | out | c | the C generator's shape switches (OM42/OM78); in inc_build_env_names | codegen_c.fd:15873, inc.fd:930 | stamp, unit, ircache |
+| `FID_C_ON` | out | c | the C generator's opt-in switches (OM64 castsame); in inc_build_env_names | codegen_c.fd:9580, inc.fd:932 | stamp, unit, ircache |
+| `FID_C_PRUNE` | out | c | C pruning; in inc_build_env_names | codegen_c.fd:7772, inc.fd:926 | stamp, unit, ircache |
+| `FID_C_PRUNE_DIAG` | no |  | prints why the C generator pruned | codegen_c.fd:7730 |  |
+| `FID_C_PRUNE_DROP` | out | c | pruned definitions dropped; in inc_build_env_names | codegen_c.fd:8290, inc.fd:953 | stamp, unit, ircache |
+| `FID_C_REACH` | out | c | reachability on the C path; in inc_build_env_names | codegen_c.fd:7773, compiler.fd:7195, compiler.fd:9570 (+1) | stamp, unit, ircache |
+| `FID_C_REGISTER_ALL` | out | c | every function registered dynamically (OM31); in inc_build_env_names | codegen_c.fd:7766, compiler.fd:7195, compiler.fd:9688 (+1) | stamp, unit, ircache |
+| `FID_C_RT_ROOTS` | out | c | the map runtime as roots (OM15); in inc_build_env_names | codegen_c.fd:6767, inc.fd:946 | stamp, unit, ircache |
+| `FID_C_STR_ROOTS` | out | c | string runtime roots; in inc_build_env_names | codegen_c.fd:6735, inc.fd:947 | stamp, unit, ircache |
+| `FID_C_WO_GLOBALS` | out | c | write-only globals; in inc_build_env_names | codegen_c.fd:7447, inc.fd:948 | stamp, unit, ircache |
+| `FID_DEBUG_DAP` | no |  | `fid debug` protocol | debugger.fd:2676, main.fd:13265 |  |
+| `FID_DEBUG_IRCACHE` | no |  | the IR cache in a debug build (same output) | main.fd:10004 |  |
+| `FID_DEBUG_PREFIX_MAP` | out | dbg | paths in debug info; in inc_build_env_names | inc.fd:977, nat_dwarf.fd:1142, wasm.fd:7471 | stamp, unit, ircache |
 | `FID_DOC_VERSION` | no |  | `fid doc` version string | scribe.fd:1873 |  |
-| `FID_EGRAPH_OFF` | out | egraph,nat | e-graph passes off; in inc_build_env_names | egraph.fd:3337, inc.fd:551, nat_ir.fd:41097 | stamp, unit, ircache, mecache-egraph, nat-fncache |
-| `FID_EGRAPH_STATS` | no |  | statistics | egraph.fd:3354, egraph.fd:3435 | mecache-egraph |
-| `FID_ENSURE_OFF` | out | parse | no run-time `given`/`ensure` checks: the parser leaves them out of the AST (parser.fd pd_ensure_off); in inc_build_env_names | inc.fd:576, parser.fd:13348 | stamp, unit, ircache |
-| `FID_EV6_STATIC` | out | lower | static event loops; in inc_build_env_names | inc.fd:571, lower.fd:10026 | stamp, unit, ircache |
-| `FID_FMT_WIDTH` | no |  | `fid fmt` line width | fmt.fd:2407 |  |
-| `FID_FNCACHE` | no |  | path/switch of the per-function code caches | main.fd:9086, nat_ir.fd:42319, pe_ir.fd:9604 | nat-fncache, pe-fncache |
-| `FID_FN_ARENA` | no |  | per-function arena allocation in the compiler (memory only) | inc.fd:1731 |  |
-| `FID_HOF_DBG` | no |  | debug print | iropt.fd:7955 |  |
-| `FID_HOME` | out | parse | where stdlib imports resolve (the stamp holds it by name: inc_build_key; the IR cache holds the declarations, not the path) | compiler.fd:2597, compiler.fd:3932, inc.fd:476 | stamp |
-| `FID_HOST_ARCH` | out | nat,pe,link | the host architecture the default target follows; in inc_build_env_names | inc.fd:629, main.fd:1283 | stamp, unit, ircache |
-| `FID_IMAGE_ONLY` | out | link | write the image only; in inc_build_env_names | inc.fd:630, main.fd:1244 | stamp, unit, ircache |
-| `FID_IMPCACHE` | no |  | the import cache on/off | compiler.fd:1069 | impcache |
-| `FID_IMPCACHE_DIR` | no |  | where the import cache is | compiler.fd:1262 |  |
-| `FID_INCLUDE` | out | parse,c | where @import("x.h") finds a system header (compiler.fd cc_system_include_dirs) | compiler.fd:11142 |  |
-| `FID_INIT_PRUNE` | out | lower,c | unobservable initializers of private globals dropped (OM108); in inc_build_env_names | compiler.fd:6684, inc.fd:592, lower.fd:6381 | stamp, unit, ircache |
-| `FID_INLINE2_LIMITS` | out | iropt | the second inliner's limits (iropt_me); in inc_build_env_names | inc.fd:538, iropt_me.fd:1172 | stamp, unit, ircache |
-| `FID_IRCACHE` | no |  | path/switch of the lowered-IR cache | ir_ser.fd:1440, main.fd:9091 | ircache |
-| `FID_IRCACHE_STATS` | no |  | IR cache statistics | ir_ser.fd:1636 |  |
-| `FID_IROCACHE` | no |  | the iropt per-function cache on/off | ir_ser.fd:3045 | irocache |
-| `FID_IROCACHE_PRM` | no |  | FID_IROCACHE_PRM=0 turns the iropt cache off with paramrange (a cache switch) | iropt.fd:572 |  |
-| `FID_IROCACHE_STATS` | no |  | statistics | ir_ser.fd:3314 |  |
-| `FID_IROCACHE_VERIFY` | no |  | verifies replayed entries | ir_ser.fd:3012 |  |
-| `FID_IROPT_OFF` | out | iropt,rules,egraph,nat | IR optimizer passes off; in inc_build_env_names | checks.fd:184, checks.fd:5241, checks.fd:6190 (+18) | stamp, unit, ircache, irocache, mecache-rules, mecache-egraph, nat-fncache |
-| `FID_IROPT_ON` | out | iropt,egraph,nat | opt-in IR optimizer passes (egskel, egplace in the e-graph); in inc_build_env_names | egraph.fd:2132, inc.fd:537, iropt.fd:1132 (+3) | stamp, unit, ircache, irocache, nat-fncache |
-| `FID_IROPT_STATS` | no |  | statistics | egraph.fd:3448, iropt.fd:3466, iropt.fd:3472 | irocache |
-| `FID_IR_UNITS` | no |  | round-trips the IR through units (a check; same output) | compiler.fd:8985, compiler.fd:9060 |  |
-| `FID_ITASK_QUIET` | no |  | the interpreter's task messages (fid run) | interp.fd:12405 |  |
-| `FID_IV_DBG` | no |  | debug print | iropt.fd:2615 |  |
-| `FID_LIBFACTS` | out | iropt,nat | library facts file read by iropt and nat_ir; in inc_build_env_names | inc.fd:552, iropt.fd:10862, nat_ir.fd:35699 (+2) | stamp, unit, ircache, nat-fncache |
-| `FID_LIBFACTS_IN` | out | iropt,nat | library facts written/read; in inc_build_env_names | inc.fd:553, iropt.fd:576, iropt.fd:10798 (+1) | stamp, unit, ircache, irocache, mecache-rules |
-| `FID_LIB_PATH` | out | link | adds -L<dir> for a pact's `link` library (main.fd): which library is linked | main.fd:6654 | artifact |
-| `FID_LOCKCHECK` | out | check | lock-order check; in inc_build_env_names | compiler.fd:8928, inc.fd:580, main.fd:4884 | stamp, unit, ircache |
-| `FID_LOWER_ALL` | out | lower,nat,pe | lower everything, not only what reach finds; in inc_build_env_names | codegen_c.fd:6987, compiler.fd:6684, inc.fd:572 (+3) | stamp, unit, ircache |
+| `FID_DROP_EARLY` | out | lower | a str, Vec or map local is dropped after its last use; in inc_build_env_names | inc.fd:898, lower.fd:8810 | stamp, unit, ircache |
+| `FID_EGRAPH_MAX_NODES` | UNREVIEWED |  |  | egraph.fd:3302, inc.fd:876 | stamp, unit, ircache |
+| `FID_EGRAPH_MAX_ROUNDS` | UNREVIEWED |  |  | egraph.fd:3326, inc.fd:878 | stamp, unit, ircache |
+| `FID_EGRAPH_MAX_WORK` | UNREVIEWED |  |  | egraph.fd:3313, inc.fd:877 | stamp, unit, ircache |
+| `FID_EGRAPH_OFF` | out | egraph,nat | e-graph passes off; in inc_build_env_names | egraph.fd:3255, egraph.fd:3294, inc.fd:875 (+1) | stamp, unit, ircache, mecache-egraph, nat-fncache |
+| `FID_EGRAPH_STATS` | no |  | statistics | egraph.fd:3352, egraph.fd:3436 | mecache-egraph |
+| `FID_ENSURE_OFF` | out | parse | no run-time `given`/`ensure` checks: the parser leaves them out of the AST (parser.fd pd_ensure_off); in inc_build_env_names | inc.fd:912, parser.fd:13958 | stamp, unit, ircache |
+| `FID_EV6_STATIC` | out | lower | static event loops; in inc_build_env_names | inc.fd:907, lower.fd:10994 | stamp, unit, ircache |
+| `FID_EXPLAIN_SLOTS` | UNREVIEWED |  |  | main.fd:6191 |  |
+| `FID_FMT_WIDTH` | no |  | `fid fmt` line width | fmt.fd:2511 |  |
+| `FID_FNCACHE` | no |  | path/switch of the per-function code caches | main.fd:10000, nat_ir.fd:44899, pe_ir.fd:10290 | nat-fncache, pe-fncache |
+| `FID_FN_ARENA` | no |  | per-function arena allocation in the compiler (memory only) | inc.fd:2215 |  |
+| `FID_GAS_METER` | UNREVIEWED |  |  | gas.fd:19, inc.fd:903 | stamp, unit, ircache |
+| `FID_HOF_DBG` | no |  | debug print | iropt.fd:9681 |  |
+| `FID_HOME` | out | parse | where stdlib imports resolve (the stamp holds it by name: inc_build_key; the IR cache holds the declarations, not the path) | compiler.fd:2804, compiler.fd:4333, inc.fd:792 | stamp |
+| `FID_HOST_ARCH` | out | nat,pe,link | the host architecture the default target follows; in inc_build_env_names | inc.fd:980, main.fd:1371 | stamp, unit, ircache |
+| `FID_IMAGE_ONLY` | out | link | write the image only; in inc_build_env_names | inc.fd:981, main.fd:1332 | stamp, unit, ircache |
+| `FID_IMPCACHE` | no |  | the import cache on/off | compiler.fd:1073 | impcache |
+| `FID_IMPCACHE_DIR` | no |  | where the import cache is | compiler.fd:1266 |  |
+| `FID_INCLUDE` | out | parse,c | where @import("x.h") finds a system header (compiler.fd cc_system_include_dirs) | compiler.fd:11832 |  |
+| `FID_INFER_TIES` | UNREVIEWED |  |  | borrowck.fd:571, inc.fd:922 | stamp, unit, ircache |
+| `FID_INIT_PRUNE` | out | lower,c | unobservable initializers of private globals dropped (OM108); in inc_build_env_names | compiler.fd:7195, inc.fd:934, lower.fd:6674 | stamp, unit, ircache |
+| `FID_INLINE2_LIMITS` | out | iropt | the second inliner's limits (iropt_me); in inc_build_env_names | inc.fd:860, iropt_me.fd:1216 | stamp, unit, ircache |
+| `FID_IRCACHE` | no |  | path/switch of the lowered-IR cache | ir_ser.fd:1585, main.fd:10005 | ircache |
+| `FID_IRCACHE_BORROW` | UNREVIEWED |  |  | ir_ser.fd:1712 |  |
+| `FID_IRCACHE_STATS` | no |  | IR cache statistics | ir_ser.fd:1847 |  |
+| `FID_IROCACHE` | no |  | the iropt per-function cache on/off | ir_ser.fd:3294 | irocache |
+| `FID_IROCACHE_PRM` | no |  | FID_IROCACHE_PRM=0 turns the iropt cache off with paramrange (a cache switch) | iropt.fd:251, iropt.fd:931 |  |
+| `FID_IROCACHE_STATS` | no |  | statistics | ir_ser.fd:3926 |  |
+| `FID_IROCACHE_VERIFY` | no |  | verifies replayed entries | ir_ser.fd:3261 |  |
+| `FID_IROPT_INPLACE` | UNREVIEWED |  |  | iropt.fd:2958 |  |
+| `FID_IROPT_MAX_DSPEC_CLONES` | UNREVIEWED |  |  | inc.fd:859, iropt.fd:9909 | stamp, unit, ircache |
+| `FID_IROPT_OFF` | out | iropt,rules,egraph,nat | IR optimizer passes off; in inc_build_env_names | checks.fd:201, checks.fd:5502, checks.fd:6508 (+20) | stamp, unit, ircache, irocache, mecache-rules, mecache-egraph, nat-fncache, pe-fncache |
+| `FID_IROPT_ON` | out | iropt,egraph,nat | opt-in IR optimizer passes (egskel, egplace in the e-graph); in inc_build_env_names | egraph.fd:2044, inc.fd:858, iropt.fd:1738 (+3) | stamp, unit, ircache, irocache, nat-fncache |
+| `FID_IROPT_STATS` | no |  | statistics | egraph.fd:3449, iropt.fd:4154, iropt.fd:4160 | irocache |
+| `FID_IR_FN_IDS` | UNREVIEWED |  |  | ir.fd:4147 |  |
+| `FID_IR_UNITS` | no |  | round-trips the IR through units (a check; same output) | compiler.fd:9578, compiler.fd:9679 |  |
+| `FID_ITASK_QUIET` | no |  | the interpreter's task messages (fid run) | interp.fd:12954 |  |
+| `FID_IV_DBG` | no |  | debug print | iropt.fd:3240 |  |
+| `FID_LIBFACTS` | out | iropt,nat | library facts file read by iropt and nat_ir; in inc_build_env_names | inc.fd:879, iropt.fd:12750, nat_ir.fd:37932 (+2) | stamp, unit, ircache, nat-fncache |
+| `FID_LIBFACTS_IN` | out | iropt,nat | library facts written/read; in inc_build_env_names | inc.fd:880, iropt.fd:255, iropt.fd:935 (+2) | stamp, unit, ircache, irocache, mecache-rules |
+| `FID_LIB_PATH` | out | link | adds -L<dir> for a pact's `link` library (main.fd): which library is linked | main.fd:7210 | artifact |
+| `FID_LOCKCHECK` | out | check | lock-order check; in inc_build_env_names | inc.fd:916, typechecker.fd:15505 | stamp, unit, ircache |
+| `FID_LOWER_ALL` | out | lower,nat,pe | lower everything, not only what reach finds; in inc_build_env_names | codegen_c.fd:7773, compiler.fd:7195, inc.fd:908 (+3) | stamp, unit, ircache |
 | `FID_LSP_CACHE` | no |  | `fid lsp`'s cache | lsp.fd:822 |  |
 | `FID_LSP_LINT` | no |  | `fid lsp` | lsp.fd:1404 |  |
 | `FID_LSP_LINT_MS` | no |  | `fid lsp` | lsp.fd:1413 |  |
-| `FID_MAC_ENTITLEMENTS` | out | link | entitlements embedded in the code signature (nat_obj.fd) | nat_obj.fd:2532 |  |
-| `FID_MAC_HARDENED` | out | link | the hardened-runtime flag of the code signature (nat_obj.fd) | nat_obj.fd:2524 |  |
-| `FID_MAC_IDENTIFIER` | out | link | the code signature's identifier in a Mach-O image (nat_obj.fd) | nat_obj.fd:2515 |  |
-| `FID_MECACHE` | no |  | path/switch of the mid-end cache | ir_ser.fd:2252 | mecache-rules, mecache-egraph |
-| `FID_MECACHE_STATS` | no |  | statistics | ir_ser.fd:2416 |  |
-| `FID_MEM_LIMIT` | no |  | `fid run` interpreter limit | interp.fd:11700 |  |
-| `FID_MONO_FULL` | no |  | mono on every body (same output) | mono.fd:3920 |  |
-| `FID_MONO_SHARE_OFF` | out | mono | instances not shared; in inc_build_env_names | inc.fd:573, mono.fd:3546 | stamp, unit, ircache |
-| `FID_MONO_STATS` | no |  | statistics | mono.fd:3593 |  |
-| `FID_NAT_DEBUG` | out | nat,dbg | the machine layer's debug build; in inc_build_env_names | inc.fd:543, nat_ir.fd:41097 | stamp, unit, ircache, nat-fncache |
-| `FID_NAT_DUMP` | no |  | prints a function's machine IR | nat_ir.fd:8873, nat_ir.fd:8885, nat_ir.fd:42332 | nat-fncache |
-| `FID_NAT_DWARF` | out | nat,dbg | DWARF sections; in inc_build_env_names | inc.fd:544, nat_ir.fd:39118 | stamp, unit, ircache, nat-fncache |
-| `FID_NAT_FAST` | out | nat | the fast allocator; in inc_build_env_names | inc.fd:541, nat_ir.fd:8868, nat_ir.fd:19815 | stamp, unit, ircache, nat-fncache |
-| `FID_NAT_FRAMES` | out | nat | frame records; in inc_build_env_names | inc.fd:542, nat_ir.fd:8870, nat_ir.fd:39095 | stamp, unit, ircache, nat-fncache |
-| `FID_NAT_LIBPATH` | out | link | where nat_obj finds libraries to import from; in inc_build_env_names | inc.fd:546, nat_obj.fd:359, nat_obj.fd:795 | stamp, unit, ircache |
-| `FID_NAT_LINES` | out | nat,dbg | line rows; in inc_build_env_names | inc.fd:545, nat_ir.fd:41097 | stamp, unit, ircache, nat-fncache |
-| `FID_NAT_MUTATE` | out | nat,rules,egraph | a fault put in on purpose (mutation testing); in inc_build_env_names | egraph.fd:3339, egraph.fd:3994, inc.fd:547 (+5) | stamp, unit, ircache, mecache-rules, mecache-egraph, nat-fncache |
-| `FID_NAT_OFF` | out | nat,rules,egraph | machine-layer passes off; in inc_build_env_names | egraph.fd:224, inc.fd:539, nat_dwarf.fd:677 (+7) | stamp, unit, ircache, mecache-rules, mecache-egraph, nat-fncache |
-| `FID_NAT_ON` | out | nat | opt-in machine-layer passes (greedy, pie); in inc_build_env_names | inc.fd:540, nat_ir.fd:8864, nat_ir.fd:35160 (+3) | stamp, unit, ircache, nat-fncache |
-| `FID_NAT_PAR` | no |  | parallel machine layer, same bytes | nat_ir.fd:25004 | nat-fncache |
-| `FID_NAT_REJECT` | out | check | rejects a host build the machine layer cannot make; in inc_build_env_names | inc.fd:548, main.fd:10310 | stamp, unit, ircache |
-| `FID_NO_FAST_EXIT` | no |  | exits normally after writing the image | main.fd:281 |  |
-| `FID_OWN_MOVE_OFF` | out | lower | ownership moves off; in inc_build_env_names | inc.fd:567, lower.fd:5541 | stamp, unit, ircache |
-| `FID_PAR` | no |  | parallel front end, same output (SP9 checks it) | borrowck.fd:447, escape.fd:2714 |  |
-| `FID_PARSE_AHEAD` | no |  | parse the import closure ahead (same output) | compiler.fd:5772 |  |
-| `FID_PDB` | out | dbg | write a PDB; in inc_build_env_names | inc.fd:627, pdb.fd:255 | stamp, unit, ircache |
-| `FID_PDB_OUT` | out | dbg | where the PDB goes (its name is in the image); in inc_build_env_names | inc.fd:628, pdb.fd:273 | stamp, unit, ircache |
-| `FID_PE88_LIST` | no |  | lists functions (main.fd), no output change | main.fd:8475 |  |
-| `FID_PE_ASLR_STATS` | no |  | ASLR relocation statistics (pe_ir.fd) | pe_ir.fd:1612 |  |
-| `FID_PE_CT_OFF` | out | pe,check | pe_ir's J7 constant-time check off; in inc_build_env_names | inc.fd:618, pe_ir.fd:8164, pe_ir.fd:9498 | stamp, unit, ircache, pe-fncache |
-| `FID_PE_DEBUG` | out | pe,nat,dbg | a debug build's line tables (pe_ir, nat_ir); in inc_build_env_names | inc.fd:620, main.fd:10538, nat_ir.fd:39122 | stamp, unit, ircache, nat-fncache |
-| `FID_PE_DEBUG_RA` | no |  | prints pe_ir's allocation | pe_ir.fd:8708 |  |
-| `FID_PE_FNCACHE_STATS` | no |  | function cache statistics | pe_ir.fd:10032 |  |
-| `FID_PE_INL_TRACE` | no |  | inliner trace | pe_ir.fd:8805, pe_ir.fd:8854, pe_ir.fd:8983 (+1) |  |
-| `FID_PE_NX` | out | link | the PE header's NX_COMPAT flags (FC95); in inc_build_env_names | inc.fd:624, pe_ir_enc.fd:3365 | stamp, unit, ircache |
-| `FID_PE_OFF` | out | pe | pe_ir passes off; in inc_build_env_names | inc.fd:617, pe_ir.fd:9498, pe_ir_stubs.fd:9007 | stamp, unit, ircache, pe-fncache |
-| `FID_PE_PRUNE` | out | pe,link | pe_ir pruning; in inc_build_env_names | inc.fd:621, main.fd:8248 | stamp, unit, ircache |
-| `FID_PE_RELAX_STATS` | no |  | branch relaxation statistics (pe_ir.fd) | pe_ir.fd:6610 |  |
-| `FID_PE_RULES` | out | pe | rules and e-graph on pe_ir's emit (FC114); in inc_build_env_names | inc.fd:596, main.fd:8209 | stamp, unit, ircache |
-| `FID_PE_SYMS` | out | pe,link | COFF symbols; in inc_build_env_names | inc.fd:619, pe_ir.fd:1659 | stamp, unit, ircache |
-| `FID_PE_TEST_UNPLACED` | out | pe | a test hook leaving a label unplaced; in inc_build_env_names | inc.fd:622, pe_ir.fd:1795 | stamp, unit, ircache |
-| `FID_PGO_BLOCKS` | out | lower,nat | PGO block counters; in inc_build_env_names | inc.fd:574, pgo.fd:227 | stamp, unit, ircache |
-| `FID_PP_VERIFY` | no |  | verifies the pretty printer | compiler.fd:680 |  |
-| `FID_PS_WHY` | no |  | explains a decision | lower.fd:36644 |  |
-| `FID_RANGE_WHY` | no |  | explains a decision | checks.fd:3291 |  |
-| `FID_RC_SLOTS_OFF` | out | lower | drop slots off; in inc_build_env_names | inc.fd:570, lower.fd:36474 | stamp, unit, ircache |
-| `FID_REACH_ANN_ALL` | out | lower,c,nat,pe | every annotated function a reach root (FC15); in inc_build_env_names | inc.fd:613, reach.fd:46 | stamp, unit, ircache |
-| `FID_REACH_WHY` | no |  | explains a decision | reach.fd:49 |  |
-| `FID_REGION_ARENA` | out | lower | regions freed in one step (proposal 0005); in inc_build_env_names | inc.fd:565, lower.fd:13051 | stamp, unit, ircache |
-| `FID_REGION_DEBUG` | out | lower | region debug checks in lowered code; in inc_build_env_names | inc.fd:566, lower.fd:6030 | stamp, unit, ircache |
-| `FID_RULES_OFF` | out | rules,nat | rewrite rules off; in inc_build_env_names | inc.fd:550, nat_ir.fd:41097, rules.fd:229 (+1) | stamp, unit, ircache, mecache-rules, nat-fncache |
-| `FID_RULES_ON` | out | nat | named in nat_ir's salt and the registry; nothing else reads it now (rules.fd ru_on reads FID_NAT_OFF and --no-pass); in inc_build_env_names | inc.fd:549, nat_ir.fd:41097 | stamp, unit, ircache, nat-fncache |
-| `FID_RULE_STATS` | no |  | statistics | rules.fd:777 | mecache-rules |
-| `FID_SCOPE_EXEC_OFF` | out | lower | FID_SCOPE_EXEC_OFF=1 lowers a scoped spawn to p_thread_spawn, as before (lower.fd lw_scope_exec_on) | lower.fd:10456 |  |
-| `FID_SERVE` | no |  | port of a running `fid serve` to send the build to (same output) | compiler.fd:9397 |  |
-| `FID_SERVE_IRCACHE` | no |  | `fid serve` keeps the IR cache in memory | main.fd:5157 |  |
-| `FID_SERVE_TIME` | no |  | `fid serve` timing | main.fd:5270 |  |
-| `FID_SSA_DUMP` | no |  | dump | ssa.fd:1987 |  |
-| `FID_SWITCH` | out | iropt,lower | switch lowering choice (ir.fd, iropt); in inc_build_env_names | compiler.fd:16852, inc.fd:556, ir.fd:5438 (+1) | stamp, unit, ircache, irocache |
-| `FID_TC_LOOSE` | out | check | a looser type check; in inc_build_env_names | inc.fd:577, typechecker.fd:19561 | stamp, unit, ircache |
-| `FID_THUMB_BOARD` | out | thumb | the Cortex-M board when no --board is given (nat_thumb.fd): memory map of the image | nat_thumb.fd:3045 |  |
-| `FID_THUMB_FLAT` | out | thumb | FID_THUMB_FLAT=1 writes raw flash contents instead of the image (nat_thumb.fd) | nat_thumb.fd:3150 |  |
-| `FID_TV_INJECT` | out | tv,iropt | a fault put in on purpose; in inc_build_env_names | inc.fd:561, tv.fd:3192 | stamp, unit, ircache |
-| `FID_TV_INJECT_IN` | out | tv,iropt | where the fault goes; in inc_build_env_names | inc.fd:562, tv.fd:3196 | stamp, unit, ircache |
-| `FID_TV_INJECT_KIND` | out | tv,iropt | FID_TV_INJECT_KIND=float: the injected fault is a float one (tv.fd); goes with FID_TV_INJECT | tv.fd:3200 |  |
-| `FID_TV_LOG` | no |  | a log of validation (tv.fd), no output change | tv.fd:268 |  |
-| `FID_TV_PAIRS` | out | tv | which pairs are validated; in inc_build_env_names | inc.fd:560, tv.fd:299 | stamp, unit, ircache |
-| `FID_TV_SELFTEST` | no |  | tv's self test command | tv.fd:6399 |  |
-| `FID_TV_SELFTEST_TRACE` | no |  | trace of the self test | tv.fd:6478 |  |
-| `FID_TV_TRACE` | no |  | trace of validation | tv.fd:2013 |  |
-| `FID_UNSAFE_COMPILER` | out | check | the compiler's own unsafe allowances; in inc_build_env_names | inc.fd:578, typechecker.fd:1713 | stamp, unit, ircache |
-| `FID_UPSERT_OFF` | out | lower | FID_UPSERT_OFF=1 lowers a map upsert as written, two probes (lower.fd); in inc_build_env_names | inc.fd:569, lower.fd:13961 | stamp, unit, ircache |
-| `FID_VALIDATE` | out | tv,check | translation validation (can fail a build); in inc_build_env_names | inc.fd:558, tv.fd:117 | stamp, unit, ircache, irocache |
-| `FID_VALIDATE_SMT` | out | tv,check | validation through z3; in inc_build_env_names | inc.fd:559, tv.fd:3453 | stamp, unit, ircache |
-| `FID_VERIFY` | out | check,lower,nat | IR verifier and allocation checker (stop a bad build; lowering keeps extra facts); in inc_build_env_names | compiler.fd:6684, inc.fd:554, irverify.fd:53 (+7) | stamp, unit, ircache, nat-fncache |
-| `FID_VERIFY_INJECT` | out | iropt | a fault put in on purpose for the verifier; in inc_build_env_names | inc.fd:555, iropt.fd:109 | stamp, unit, ircache |
-| `FID_VERSION_WHY` | no |  | explains a decision | iropt.fd:11113 |  |
-| `FID_VSROA_DBG` | no |  | debug print | iropt.fd:12353 |  |
-| `FID_WASM_MIR` | out | wasm | WASM through the machine IR; in inc_build_env_names | inc.fd:631, wasm.fd:7110 | stamp, unit, ircache |
-| `FID_WASM_SWITCH` | out | wasm | WASM switch lowering; in inc_build_env_names | inc.fd:632, wasm.fd:7075 | stamp, unit, ircache |
-| `HOME` | no |  | user directories (ark, `fid serve` key files) | ark.fd:1448, compiler.fd:9379 |  |
-| `INCLUDE` | out | parse,c | MSVC's header path, as FID_INCLUDE, after it | compiler.fd:11144 |  |
-| `OS` | host | parse,c | Windows_NT picks the host target @cfg and comptime target_os() read (compiler.fd ct_sync_target) | ark.fd:961, compiler.fd:3903, compiler.fd:3917 (+9) | artifact |
-| `PATH` | host | link | finds the compiler executable (inc_self_hash) and DLLs an import resolves to (nat_obj, pe_ir_enc) | compiler.fd:3965, inc.fd:313, inc.fd:346 (+2) | stamp, unit, ircache, irocache, mecache-rules, mecache-egraph, nat-fncache, pe-fncache, astcache, impcache |
-| `PE_DUMP_FN` | no |  | prints a function's pe_ir code; it also keeps the function out of the function cache (pe_ir.fd: no stale replay) | pe_ir.fd:2187, pe_ir.fd:9438 |  |
-| `PROCESSOR_ARCHITECTURE` | host |  | ark's host triple | ark.fd:7301 |  |
-| `SDKROOT` | host | link | the macOS SDK whose stubs list system exports (nat_obj nat_macho_sdk) | nat_obj.fd:1755 |  |
-| `SOURCE_DATE_EPOCH` | out | cc | kept when set, else 0 is put in front of the C compiler (main.fd repro_env_prefix): timestamps in the image | main.fd:10687 |  |
-| `SystemRoot` | host | link | System32: DLL export tables for imports (nat_obj, pe_ir_enc, cparser headers) | cparser.fd:626, nat_obj.fd:667, nat_obj.fd:806 (+1) |  |
-| `TEMP` | no |  | where caches and temporaries go (repro-check.sh varies it) | compiler.fd:1264, compiler.fd:4108, cparser.fd:4929 (+7) | stamp, unit, ircache, irocache, mecache-rules, mecache-egraph, nat-fncache, pe-fncache, astcache, impcache |
-| `TMP` | no |  | as TEMP | cparser.fd:4931, interp.fd:15662, main.fd:1340 |  |
-| `TMPDIR` | no |  | as TEMP | compiler.fd:1267, compiler.fd:4110, cparser.fd:4934 (+7) | stamp, unit, ircache, irocache, mecache-rules, mecache-egraph, nat-fncache, pe-fncache, astcache, impcache |
-| `USERPROFILE` | no |  | as HOME | ark.fd:1439, compiler.fd:9377 |  |
-| `windir` | host | link | as SystemRoot | nat_obj.fd:808 |  |
+| `FID_MAC_ENTITLEMENTS` | out | link | entitlements embedded in the code signature (nat_obj.fd) | inc.fd:986, nat_obj.fd:3174 | stamp, unit, ircache |
+| `FID_MAC_HARDENED` | out | link | the hardened-runtime flag of the code signature (nat_obj.fd) | inc.fd:985, nat_obj.fd:3166 | stamp, unit, ircache |
+| `FID_MAC_IDENTIFIER` | out | link | the code signature's identifier in a Mach-O image (nat_obj.fd) | inc.fd:984, nat_obj.fd:3157 | stamp, unit, ircache |
+| `FID_MAC_SIGN_CERT` | out | link | certificate embedded in the Mach-O CMS signature (nat_obj.fd) | inc.fd:988, nat_obj.fd:3213 | stamp, unit, ircache |
+| `FID_MAC_SIGN_KEY` | out | link | private key used for the Mach-O CMS signature (nat_obj.fd) | inc.fd:987, nat_obj.fd:3212 | stamp, unit, ircache |
+| `FID_MATCH_TAG_ONCE` | out | lower | a match reads its enum's tag once; in inc_build_env_names | inc.fd:899, lower.fd:8757 | stamp, unit, ircache |
+| `FID_MAX_MEMORY` | no |  | memory target of a build, same bytes | inc.fd:204 |  |
+| `FID_MECACHE` | no |  | path/switch of the mid-end cache | ir_ser.fd:2491 | mecache-rules, mecache-egraph |
+| `FID_MECACHE_STATS` | no |  | statistics | ir_ser.fd:2647 |  |
+| `FID_MEMORY` | no |  | low or auto: how much memory a build uses, same bytes | inc.fd:193 |  |
+| `FID_MEM_EARLY` | no |  | frees syntax trees and IR early, same bytes | inc.fd:237 |  |
+| `FID_MEM_LIMIT` | no |  | `fid run` interpreter limit | interp.fd:12115 |  |
+| `FID_MONO_FULL` | no |  | mono on every body (same output) | mono.fd:4259 |  |
+| `FID_MONO_SHARE_OFF` | out | mono | instances not shared; in inc_build_env_names | inc.fd:909, mono.fd:3850 | stamp, unit, ircache |
+| `FID_MONO_STATS` | no |  | statistics | mono.fd:3897 |  |
+| `FID_NAT_DEBUG` | out | nat,dbg | the machine layer's debug build; in inc_build_env_names | inc.fd:865, nat_ir.fd:43677 | stamp, unit, ircache, nat-fncache |
+| `FID_NAT_DUMP` | no |  | prints a function's machine IR | nat_ir.fd:9003, nat_ir.fd:9015, nat_ir.fd:9031 (+2) | nat-fncache |
+| `FID_NAT_DWARF` | out | nat,dbg | DWARF sections; in inc_build_env_names | inc.fd:866, nat_ir.fd:41490 | stamp, unit, ircache, nat-fncache |
+| `FID_NAT_FAST` | out | nat | the fast allocator; in inc_build_env_names | inc.fd:863, nat_ir.fd:8998, nat_ir.fd:20607 | stamp, unit, ircache, nat-fncache |
+| `FID_NAT_FRAMES` | out | nat | frame records; in inc_build_env_names | inc.fd:864, nat_ir.fd:9000, nat_ir.fd:41467 | stamp, unit, ircache, nat-fncache |
+| `FID_NAT_LIBPATH` | out | link | where nat_obj finds libraries to import from; in inc_build_env_names | inc.fd:868, nat_obj.fd:381, nat_obj.fd:1201 | stamp, unit, ircache |
+| `FID_NAT_LINES` | out | nat,dbg | line rows; in inc_build_env_names | inc.fd:867, nat_ir.fd:43677 | stamp, unit, ircache, nat-fncache |
+| `FID_NAT_MUTATE` | out | nat,rules,egraph | a fault put in on purpose (mutation testing); in inc_build_env_names | egraph.fd:3296, egraph.fd:3995, inc.fd:870 (+5) | stamp, unit, ircache, mecache-rules, mecache-egraph, nat-fncache |
+| `FID_NAT_OFF` | out | nat,rules,egraph | machine-layer passes off; in inc_build_env_names | egraph.fd:254, inc.fd:861, nat_dwarf.fd:842 (+7) | stamp, unit, ircache, mecache-rules, mecache-egraph, nat-fncache |
+| `FID_NAT_ON` | out | nat | opt-in machine-layer passes (greedy, pie); in inc_build_env_names | inc.fd:862, nat_ir.fd:8994, nat_ir.fd:37388 (+3) | stamp, unit, ircache, nat-fncache |
+| `FID_NAT_PAR` | no |  | parallel machine layer, same bytes | nat_ir.fd:25864 |  |
+| `FID_NAT_REJECT` | out | check | rejects a host build the machine layer cannot make; in inc_build_env_names | inc.fd:871, main.fd:11353 | stamp, unit, ircache |
+| `FID_NO_FAST_EXIT` | no |  | exits normally after writing the image | main.fd:291 |  |
+| `FID_OPENBSD_LIBC` | UNREVIEWED |  |  | inc.fd:869, nat_ir.fd:39643 | stamp, unit, ircache |
+| `FID_OWN_MOVE_OFF` | out | lower | ownership moves off; in inc_build_env_names | inc.fd:896, lower.fd:5754 | stamp, unit, ircache |
+| `FID_OWN_PAYLOAD` | out | lower | an enum owns a plain struct payload's heap copy; in inc_build_env_names | inc.fd:897, lower.fd:33658 | stamp, unit, ircache |
+| `FID_OWN_VERIFY` | UNREVIEWED |  |  | compiler.fd:7195, inc.fd:883, irverify.fd:384 | stamp, unit, ircache |
+| `FID_PAR` | no |  | parallel front end, same output (SP9 checks it) | borrowck.fd:447, escape.fd:2854, typechecker.fd:4308 |  |
+| `FID_PARSE_AHEAD` | no |  | parse the import closure ahead (same output) | compiler.fd:6226 |  |
+| `FID_PDB` | out | dbg | write a PDB; in inc_build_env_names | inc.fd:978, pdb.fd:255 | stamp, unit, ircache |
+| `FID_PDB_OUT` | out | dbg | where the PDB goes (its name is in the image); in inc_build_env_names | inc.fd:979, pdb.fd:273 | stamp, unit, ircache |
+| `FID_PE88_LIST` | no |  | lists functions (main.fd), no output change | main.fd:9378 |  |
+| `FID_PE88_SHARP` | UNREVIEWED |  |  | inc.fd:971, main.fd:9289 | stamp, unit, ircache |
+| `FID_PE_ASLR_STATS` | no |  | ASLR relocation statistics (pe_ir.fd) | pe_ir.fd:1804 |  |
+| `FID_PE_CT_OFF` | out | pe,check | pe_ir's J7 constant-time check off; in inc_build_env_names | inc.fd:965, pe_ir.fd:8702, pe_ir.fd:10216 | stamp, unit, ircache, pe-fncache |
+| `FID_PE_DEBUG` | out | pe,nat,dbg | a debug build's line tables (pe_ir, nat_ir); in inc_build_env_names | inc.fd:967, main.fd:10462, main.fd:11640 (+1) | stamp, unit, ircache, nat-fncache |
+| `FID_PE_DEBUG_RA` | no |  | prints pe_ir's allocation | pe_ir.fd:9284 |  |
+| `FID_PE_FNCACHE_STATS` | no |  | function cache statistics | pe_ir.fd:10880 |  |
+| `FID_PE_FNCACHE_VERIFY` | no |  | checks function cache hits, same bytes | pe_ir.fd:10463 |  |
+| `FID_PE_FRAME_METADATA` | UNREVIEWED |  |  | inc.fd:970, machine_meta.fd:30, machine_meta.fd:36 | stamp, unit, ircache |
+| `FID_PE_HIDE` | UNREVIEWED |  |  | inc.fd:972, pe_ir.fd:1293 | stamp, unit, ircache |
+| `FID_PE_INL_TRACE` | no |  | inliner trace | pe_ir.fd:9388, pe_ir.fd:9437, pe_ir.fd:9582 (+1) |  |
+| `FID_PE_NX` | out | link | the PE header's NX_COMPAT flags (FC95); in inc_build_env_names | inc.fd:975, pe_ir_enc.fd:3542 | stamp, unit, ircache |
+| `FID_PE_OFF` | out | pe | pe_ir passes off; in inc_build_env_names | inc.fd:964, pe_ir.fd:10216, pe_ir_stubs.fd:9227 | stamp, unit, ircache, pe-fncache |
+| `FID_PE_PAR` | no |  | parallel pe_ir code generation, same bytes | pe_ir.fd:11009 |  |
+| `FID_PE_PRUNE` | out | pe,link | pe_ir pruning; in inc_build_env_names | inc.fd:968, main.fd:9130 | stamp, unit, ircache |
+| `FID_PE_REJECT` | out | check | makes up a pe_ir failure, so the build is made again unpruned; in inc_build_env_names | inc.fd:872, main.fd:11679 | stamp, unit, ircache |
+| `FID_PE_RELAX_STATS` | no |  | branch relaxation statistics (pe_ir.fd) | pe_ir.fd:7022, pe_ir.fd:11006 |  |
+| `FID_PE_RULES` | out | pe | rules and e-graph on pe_ir's emit (FC114); in inc_build_env_names | inc.fd:940, main.fd:8970 | stamp, unit, ircache |
+| `FID_PE_SYMS` | out | pe,link | COFF symbols; in inc_build_env_names | inc.fd:966, pe_ir.fd:1851 | stamp, unit, ircache |
+| `FID_PE_TEST_UNPLACED` | out | pe | a test hook leaving a label unplaced; in inc_build_env_names | inc.fd:973, pe_ir.fd:1987 | stamp, unit, ircache |
+| `FID_PGO_BLOCKS` | out | lower,nat | PGO block counters; in inc_build_env_names | inc.fd:910, pgo.fd:252 | stamp, unit, ircache |
+| `FID_PP_VERIFY` | no |  | verifies the pretty printer | compiler.fd:684 |  |
+| `FID_PRELIB` | no |  | path of the precompiled library (--quick) | compiler.fd:10565 |  |
+| `FID_PRELIB_KEY` | no |  | the key a precompiled library is written with | pe_ir.fd:11567 |  |
+| `FID_PRELIB_MAKE` | no |  | where a build writes the precompiled library | main.fd:11542, pe_ir.fd:11567 | mecache-rules |
+| `FID_PS_WHY` | no |  | explains a decision | lower.fd:38871 |  |
+| `FID_RANGE_WHY` | no |  | explains a decision | checks.fd:3518 |  |
+| `FID_RC_SLOTS_OFF` | out | lower | drop slots off; in inc_build_env_names | inc.fd:906, lower.fd:38701 | stamp, unit, ircache |
+| `FID_REACH_ANN_ALL` | out | lower,c,nat,pe | every annotated function a reach root (FC15); in inc_build_env_names | inc.fd:957, reach.fd:87 | stamp, unit, ircache |
+| `FID_REACH_CORE` | out | lower,c,nat,pe | core functions roots only when the compiler names them (OM13); in inc_build_env_names | inc.fd:959, reach.fd:94 | stamp, unit, ircache |
+| `FID_REACH_SHARP` | UNREVIEWED |  |  | inc.fd:960, reach.fd:90 | stamp, unit, ircache |
+| `FID_REACH_WHY` | no |  | explains a decision | reach.fd:97 |  |
+| `FID_REGION_ARENA` | out | lower | regions freed in one step (proposal 0005); in inc_build_env_names | inc.fd:894, lower.fd:14493 | stamp, unit, ircache |
+| `FID_REGION_DEBUG` | out | lower | region debug checks in lowered code; in inc_build_env_names | inc.fd:895, lower.fd:6323 | stamp, unit, ircache |
+| `FID_RULES_OFF` | out | rules,nat | rewrite rules off; in inc_build_env_names | inc.fd:874, nat_ir.fd:43677, rules.fd:298 (+1) | stamp, unit, ircache, mecache-rules, nat-fncache |
+| `FID_RULES_ON` | out | nat | named in nat_ir's salt and the registry; nothing else reads it now (rules.fd ru_on reads FID_NAT_OFF and --no-pass); in inc_build_env_names | inc.fd:873, nat_ir.fd:43677 | stamp, unit, ircache, nat-fncache |
+| `FID_RULE_STATS` | no |  | statistics | rules.fd:926 | mecache-rules |
+| `FID_SCOPE_EXEC_OFF` | out | lower | FID_SCOPE_EXEC_OFF=1 lowers a scoped spawn to p_thread_spawn, as before (lower.fd lw_scope_exec_on) | inc.fd:905, lower.fd:11374 | stamp, unit, ircache |
+| `FID_SEMANTIC_CACHE` | UNREVIEWED |  |  | semantic_cache.fd:21 |  |
+| `FID_SERVE` | no |  | port of a running `fid serve` to send the build to (same output) | compiler.fd:10004 |  |
+| `FID_SERVE_IRCACHE` | no |  | `fid serve` keeps the IR cache in memory | main.fd:5539 |  |
+| `FID_SERVE_TIME` | no |  | `fid serve` timing | main.fd:5652 |  |
+| `FID_SSA_DUMP` | no |  | dump | ssa.fd:2045 |  |
+| `FID_STR_INTERN` | UNREVIEWED |  |  | sym.fd:39 | mecache-rules |
+| `FID_STR_INTERN_STATS` | UNREVIEWED |  |  | sym.fd:47, sym.fd:129 | mecache-rules |
+| `FID_SWITCH` | out | iropt,lower | switch lowering choice (ir.fd, iropt); in inc_build_env_names | compiler.fd:17664, inc.fd:884, ir.fd:6860 (+1) | stamp, unit, ircache, irocache |
+| `FID_TC_BODY_END` | UNREVIEWED |  |  | typechecker.fd:5107 |  |
+| `FID_TC_BODY_REPORT` | UNREVIEWED |  |  | typechecker.fd:5109 |  |
+| `FID_TC_BODY_SEED` | UNREVIEWED |  |  | typechecker.fd:5113 |  |
+| `FID_TC_BODY_START` | UNREVIEWED |  |  | typechecker.fd:5106 |  |
+| `FID_TC_BODY_TOTAL` | UNREVIEWED |  |  | typechecker.fd:5108 |  |
+| `FID_TC_BODY_WORKER` | UNREVIEWED |  |  | typechecker.fd:4319 |  |
+| `FID_TC_LOOSE` | out | check | a looser type check; in inc_build_env_names | inc.fd:913, typechecker.fd:21049 | stamp, unit, ircache |
+| `FID_TC_PAR_FORCE` | UNREVIEWED |  |  | typechecker.fd:4331 |  |
+| `FID_TC_PAR_TEST_CORRUPT` | UNREVIEWED |  |  | typechecker.fd:4823 |  |
+| `FID_TC_PAR_TEST_MERGE_MARK` | UNREVIEWED |  |  | typechecker.fd:5362 |  |
+| `FID_THUMB_BOARD` | out | thumb | the Cortex-M board when no --board is given (nat_thumb.fd): memory map of the image | nat_thumb.fd:3127 |  |
+| `FID_THUMB_FLAT` | out | thumb | FID_THUMB_FLAT=1 writes raw flash contents instead of the image (nat_thumb.fd) | nat_thumb.fd:3232 |  |
+| `FID_TV_INJECT` | out | tv,iropt | a fault put in on purpose; in inc_build_env_names | inc.fd:889, tv.fd:3252 | stamp, unit, ircache |
+| `FID_TV_INJECT_IN` | out | tv,iropt | where the fault goes; in inc_build_env_names | inc.fd:890, tv.fd:3256 | stamp, unit, ircache |
+| `FID_TV_INJECT_KIND` | out | tv,iropt | FID_TV_INJECT_KIND=float: the injected fault is a float one (tv.fd); goes with FID_TV_INJECT | inc.fd:891, tv.fd:3260 | stamp, unit, ircache |
+| `FID_TV_LOG` | no |  | a log of validation (tv.fd), no output change | tv.fd:271 |  |
+| `FID_TV_PAIRS` | out | tv | which pairs are validated; in inc_build_env_names | inc.fd:888, tv.fd:302 | stamp, unit, ircache |
+| `FID_TV_SELFTEST` | no |  | tv's self test command | tv.fd:6633 |  |
+| `FID_TV_SELFTEST_TRACE` | no |  | trace of the self test | tv.fd:6712 |  |
+| `FID_TV_TRACE` | no |  | trace of validation | tv.fd:2025 |  |
+| `FID_TYPE_INTERN` | UNREVIEWED |  |  | ir.fd:633, mono.fd:507 | mecache-rules |
+| `FID_UNSAFE_COMPILER` | out | check | the compiler's own unsafe allowances; in inc_build_env_names | inc.fd:914, typechecker.fd:1743 | stamp, unit, ircache |
+| `FID_UPSERT_OFF` | out | lower | FID_UPSERT_OFF=1 lowers a map upsert as written, two probes (lower.fd); in inc_build_env_names | inc.fd:901, lower.fd:15471 | stamp, unit, ircache |
+| `FID_VALIDATE` | out | tv,check | translation validation (can fail a build); in inc_build_env_names | inc.fd:886, tv.fd:117 | stamp, unit, ircache, irocache |
+| `FID_VALIDATE_SMT` | out | tv,check | validation through z3; in inc_build_env_names | inc.fd:887, tv.fd:3536 | stamp, unit, ircache |
+| `FID_VERIFY` | out | check,lower,nat | IR verifier and allocation checker (stop a bad build; lowering keeps extra facts); in inc_build_env_names | compiler.fd:7195, inc.fd:881, irverify.fd:56 (+5) | stamp, unit, ircache, nat-fncache |
+| `FID_VERIFY_INJECT` | out | iropt | a fault put in on purpose for the verifier; in inc_build_env_names | inc.fd:882, iropt.fd:408 | stamp, unit, ircache |
+| `FID_VERSION_WHY` | no |  | explains a decision | iropt.fd:13599 |  |
+| `FID_VSROA_DBG` | no |  | debug print | iropt.fd:14929 |  |
+| `FID_WASM_MIR` | out | wasm | WASM through the machine IR; in inc_build_env_names | inc.fd:989, wasm.fd:7831 | stamp, unit, ircache |
+| `FID_WASM_SWITCH` | out | wasm | WASM switch lowering; in inc_build_env_names | inc.fd:990, wasm.fd:7334 | stamp, unit, ircache |
+| `HOME` | no |  | user directories (ark, `fid serve` key files) | ark.fd:1448, compiler.fd:9986 |  |
+| `INCLUDE` | out | parse,c | MSVC's header path, as FID_INCLUDE, after it | compiler.fd:11834 |  |
+| `NUMBER_OF_PROCESSORS` | UNREVIEWED |  |  | pe_ir.fd:11029 |  |
+| `OS` | host | parse,c | Windows_NT picks the host target @cfg and comptime target_os() read (compiler.fd ct_sync_target) | ark.fd:961, compiler.fd:4304, compiler.fd:4318 (+8) | artifact |
+| `PATH` | host | link | finds the compiler executable (inc_self_hash) and DLLs an import resolves to (nat_obj, pe_ir_enc) | compiler.fd:4366, inc.fd:624, inc.fd:657 (+2) | stamp, unit, ircache, irocache, mecache-rules, mecache-egraph, nat-fncache, pe-fncache, astcache, impcache |
+| `PE_DUMP_FN` | no |  | prints a function's pe_ir code; it also keeps the function out of the function cache (pe_ir.fd: no stale replay) | pe_ir.fd:2466, pe_ir.fd:10061, pe_ir.fd:11006 |  |
+| `PROCESSOR_ARCHITECTURE` | host |  | ark's host triple | ark.fd:7467 |  |
+| `PWD` | UNREVIEWED |  |  | wasm.fd:7414 |  |
+| `SDKROOT` | host | link | the macOS SDK whose stubs list system exports (nat_obj nat_macho_sdk) | nat_obj.fd:2321 |  |
+| `SOURCE_DATE_EPOCH` | out | cc | kept when set, else 0 is put in front of the C compiler (main.fd repro_env_prefix): timestamps in the image | main.fd:7536, main.fd:11824 | artifact |
+| `SystemRoot` | host | link | System32: DLL export tables for imports (nat_obj, pe_ir_enc, cparser headers) | cparser.fd:632, nat_obj.fd:1073, nat_obj.fd:1212 (+1) |  |
+| `TEMP` | no |  | where caches and temporaries go (repro-check.sh varies it) | compiler.fd:1268, compiler.fd:4511, compiler.fd:10569 (+9) | stamp, unit, ircache, irocache, mecache-rules, mecache-egraph, nat-fncache, pe-fncache, astcache, impcache |
+| `TMP` | no |  | as TEMP | cparser.fd:4937, interp.fd:16390, main.fd:1428 (+1) |  |
+| `TMPDIR` | no |  | as TEMP | compiler.fd:1271, compiler.fd:4513, compiler.fd:10571 (+8) | stamp, unit, ircache, irocache, mecache-rules, mecache-egraph, nat-fncache, pe-fncache, astcache, impcache |
+| `USERPROFILE` | no |  | as HOME | ark.fd:1439, compiler.fd:9984 |  |
+| `windir` | host | link | as SystemRoot | nat_obj.fd:1214 |  |
 
-Readers (the base functions and the wrappers the scan found): `cp_env`, `env_or_empty`, `env_var`, `getenv`, `getenv__raw`, `imc_env_h`, `imc_env_set`, `interp_lim_env`, `nat_env_str`, `ng_env_list`, `p_getenv`, `peir_env_or_empty`, `th_env`, `wg_env`.
+Readers (the base functions and the wrappers the scan found): `cp_env`, `env_or_empty`, `env_var`, `getenv`, `getenv__raw`, `imc_env_h`, `imc_env_set`, `interp_lim_env`, `nat_env_str`, `ng_env_list`, `p_getenv`, `peir_env_or_empty`, `sym_env`, `tc_par_env`, `th_env`, `wg_env`.
 
 Names read in a loop (`reader(list.get(i))`):
 
 - compiler.fd `cc_system_include_dirs`: C_INCLUDE_PATH, FID_INCLUDE, INCLUDE
-- inc.fd `inc_build_env_key`: FIDES_BUILD_VIA_C, FIDES_CC_OPT, FIDES_CFLAGS, FIDES_COW_CHECK, FIDES_NO_REPRO, FID_CAP_TRANSITIVE, FID_CT_FALLBACK, FID_CT_FUEL, FID_C_CT_OFF, FID_C_DEF_DROP, FID_C_DYN_ALL, FID_C_INIT_ROOTS, FID_C_IROPT, FID_C_LINE_ALL, FID_C_LINE_MARKS, FID_C_LT_OFF, FID_C_OFF, FID_C_PRUNE, FID_C_PRUNE_DROP, FID_C_REACH, FID_C_REGISTER_ALL, FID_C_RT_ROOTS, FID_C_STR_ROOTS, FID_C_WO_GLOBALS, FID_DEBUG_PREFIX_MAP, FID_EGRAPH_OFF, FID_ENSURE_OFF, FID_EV6_STATIC, FID_HOST_ARCH, FID_IMAGE_ONLY, FID_INIT_PRUNE, FID_INLINE2_LIMITS, FID_IROPT_OFF, FID_IROPT_ON, FID_LIBFACTS, FID_LIBFACTS_IN, FID_LOCKCHECK, FID_LOWER_ALL, FID_MONO_SHARE_OFF, FID_NAT_DEBUG, FID_NAT_DWARF, FID_NAT_FAST, FID_NAT_FRAMES, FID_NAT_LIBPATH, FID_NAT_LINES, FID_NAT_MUTATE, FID_NAT_OFF, FID_NAT_ON, FID_NAT_REJECT, FID_OWN_MOVE_OFF, FID_PDB, FID_PDB_OUT, FID_PE_CT_OFF, FID_PE_DEBUG, FID_PE_NX, FID_PE_OFF, FID_PE_PRUNE, FID_PE_RULES, FID_PE_SYMS, FID_PE_TEST_UNPLACED, FID_PGO_BLOCKS, FID_RC_SLOTS_OFF, FID_REACH_ANN_ALL, FID_REGION_ARENA, FID_REGION_DEBUG, FID_RULES_OFF, FID_RULES_ON, FID_SWITCH, FID_TC_LOOSE, FID_TV_INJECT, FID_TV_INJECT_IN, FID_TV_PAIRS, FID_UNSAFE_COMPILER, FID_UPSERT_OFF, FID_VALIDATE, FID_VALIDATE_SMT, FID_VERIFY, FID_VERIFY_INJECT, FID_WASM_MIR, FID_WASM_SWITCH
+- inc.fd `inc_build_env_key`: FIDES_BUILD_VIA_C, FIDES_CC_OPT, FIDES_CFLAGS, FIDES_COW_CHECK, FIDES_NO_REPRO, FID_AUTOGRAD, FID_CAP_TRANSITIVE, FID_CT_FALLBACK, FID_CT_FUEL, FID_CT_MEMORY, FID_C_CT_OFF, FID_C_DEF_DROP, FID_C_DYN_ALL, FID_C_GC, FID_C_INIT_ROOTS, FID_C_IROPT, FID_C_LINE_ALL, FID_C_LINE_MARKS, FID_C_LT_OFF, FID_C_OFF, FID_C_ON, FID_C_PRUNE, FID_C_PRUNE_DROP, FID_C_REACH, FID_C_REGISTER_ALL, FID_C_RT_ROOTS, FID_C_STR_ROOTS, FID_C_WO_GLOBALS, FID_DEBUG_PREFIX_MAP, FID_DROP_EARLY, FID_EGRAPH_MAX_NODES, FID_EGRAPH_MAX_ROUNDS, FID_EGRAPH_MAX_WORK, FID_EGRAPH_OFF, FID_ENSURE_OFF, FID_EV6_STATIC, FID_GAS_METER, FID_HOST_ARCH, FID_IMAGE_ONLY, FID_INFER_TIES, FID_INIT_PRUNE, FID_INLINE2_LIMITS, FID_IROPT_MAX_DSPEC_CLONES, FID_IROPT_OFF, FID_IROPT_ON, FID_LIBFACTS, FID_LIBFACTS_IN, FID_LOCKCHECK, FID_LOWER_ALL, FID_MAC_ENTITLEMENTS, FID_MAC_HARDENED, FID_MAC_IDENTIFIER, FID_MAC_SIGN_CERT, FID_MAC_SIGN_KEY, FID_MATCH_TAG_ONCE, FID_MONO_SHARE_OFF, FID_NAT_DEBUG, FID_NAT_DWARF, FID_NAT_FAST, FID_NAT_FRAMES, FID_NAT_LIBPATH, FID_NAT_LINES, FID_NAT_MUTATE, FID_NAT_OFF, FID_NAT_ON, FID_NAT_REJECT, FID_OPENBSD_LIBC, FID_OWN_MOVE_OFF, FID_OWN_PAYLOAD, FID_OWN_VERIFY, FID_PDB, FID_PDB_OUT, FID_PE88_SHARP, FID_PE_CT_OFF, FID_PE_DEBUG, FID_PE_FRAME_METADATA, FID_PE_HIDE, FID_PE_NX, FID_PE_OFF, FID_PE_PRUNE, FID_PE_REJECT, FID_PE_RULES, FID_PE_SYMS, FID_PE_TEST_UNPLACED, FID_PGO_BLOCKS, FID_RC_SLOTS_OFF, FID_REACH_ANN_ALL, FID_REACH_CORE, FID_REACH_SHARP, FID_REGION_ARENA, FID_REGION_DEBUG, FID_RULES_OFF, FID_RULES_ON, FID_SCOPE_EXEC_OFF, FID_SWITCH, FID_TC_LOOSE, FID_TV_INJECT, FID_TV_INJECT_IN, FID_TV_INJECT_KIND, FID_TV_PAIRS, FID_UNSAFE_COMPILER, FID_UPSERT_OFF, FID_VALIDATE, FID_VALIDATE_SMT, FID_VERIFY, FID_VERIFY_INJECT, FID_WASM_MIR, FID_WASM_SWITCH
 - interp.fd `ipx_tmp`: TEMP, TMP, TMPDIR
 
 ## Every flag
 
 | flag | class | stages | reason | read at |
 |---|---|---|---|---|
-| `--` | no |  | end of options | cli.fd:289, cli.fd:327 (+4) |
-| `--alloc` | no |  | explain --alloc | main.fd:5690 |
-| `--allow-untranslated` | out | check | c2fd accepts untranslated code | main.fd:7260 |
-| `--arch` | out |  | disasm's architecture (no build) | main.fd:11388 |
-| `--bare` | out | pe,link | bare-metal image | main.fd:9567 |
-| `--base` | out | link | image base | main.fd:11393 |
-| `--boot` | out | pe,link | bootable image | main.fd:9577 |
-| `--borrowck` | out | check | borrow checker on/off/warn: accepts or rejects a program | main.fd:132, main.fd:11771 |
-| `--caps` | out | check | capability restrictions (a program can be rejected) | main.fd:9598 |
-| `--cc-opt` | out | cc | C -O level | main.fd:578, main.fd:4120 (+1) |
-| `--check` | no |  | check mode of fmt/counts | main.fd:1831, main.fd:4940 |
-| `--checked-alloc` | out | nat,pe,c | checked allocator (runtime mode, pe_ir allocation calls) | main.fd:591, main.fd:2004 (+2) |
-| `--cmd` | no |  | watch command | main.fd:11197 |
-| `--coff` | out | link | COFF object output path | main.fd:7168 |
-| `--coverage` | no |  | `fid test --coverage` through veil (no build artifact) | main.fd:3213, main.fd:3565 |
-| `--cpu` | out | nat,pe,cc | instruction selection (BMI, Zba/Zbb) and -march | main.fd:6359, main.fd:9168 (+4) |
-| `--cpu-limit` | out | c | a CPU limit compiled into the program (ccompile lim_defs) | main.fd:1949, main.fd:1988 (+1) |
-| `--crash-file` | no |  | reduce input | main.fd:2138 |
-| `--crash-report` | no |  | where a compiler crash report goes | main.fd:234 |
-| `--debug` | out | nat,pe,c,dbg | a debug build: the optimizer off (do_opt false), frames, pe_ir without unchecked ops | ir_ser.fd:3029, main.fd:576 (+9) |
-| `--dev-deps` | no |  | ark | main.fd:6462 |
-| `--dry-run` | no |  | prints, does nothing | main.fd:4940, main.fd:9040 |
-| `--dump-mir` | no |  | prints the machine IR (turns the IR caches off) | ir_ser.fd:3029 |
-| `--echo` | no |  | serve/repl echo | main.fd:12115 |
-| `--edition` | out | parse | the default edition (also in inc_build_env_key) | main.fd:122, main.fd:4956 (+1) |
-| `--elf` | out | nat,link | Linux ELF target | main.fd:7167, main.fd:9681 (+1) |
-| `--emit` | no |  | a command mode (c2fd) | main.fd:11838 |
-| `--emit-only` | no |  | a command mode (c2fd) | main.fd:11837 |
-| `--entry` | out | link | the entry handler | main.fd:9399 |
-| `--expect` | no |  | expect mode | main.fd:11424 |
-| `--explain` | no |  | explain output | ir_ser.fd:3029, main.fd:9464 (+1) |
-| `--export` | out | link | extra exports | main.fd:11643 |
-| `--fail` | no |  | test/expect mode | main.fd:3572 |
-| `--fails` | no |  | test listing | main.fd:11198 |
-| `--fast` | out | nat | as --fast-alloc | main.fd:9944, main.fd:11523 |
-| `--fast-alloc` | out | nat | the fast register allocator (RA14) | main.fd:9944, main.fd:11523 |
-| `--fid-opt` | out | iropt | optimizer level | main.fd:512 |
-| `--filter` | no |  | test filter | main.fd:3244 |
-| `--fn` | no |  | dump one function | main.fd:1791, main.fd:9977 (+2) |
-| `--format` | no |  | report format | main.fd:11758, main.fd:11808 |
-| `--fuzz` | no |  | fuzz command | main.fd:3211 |
-| `--fuzz-cov` | out | c | `__fz_hit` calls added to the AST before lowering (compiler.fd fuzz_cov_program) | main.fd:6467 |
-| `--fuzz-cov-std` | out | c | the same in the stdlib's modules | main.fd:6467, main.fd:6468 |
-| `--fuzz-std` | no |  | fuzz command | main.fd:3381 |
-| `--help` | no |  | help | main.fd:11768 |
-| `--inc` | no |  | incremental C units (left out of the unit key) | main.fd:6449 |
-| `--interval` | no |  | watch interval | main.fd:4213 |
-| `--ir-cache` | no |  | the IR cache on (same output) | main.fd:9090 |
-| `--iropt` | out | iropt,c | the IR optimizer on the C path | main.fd:518, main.fd:1697 (+1) |
-| `--json` | no |  | report format | main.fd:1608 |
-| `--leaks` | out | nat,pe,c | leak-recording allocator (runtime mode, entry stub; lowering does not read it) | main.fd:591, main.fd:2001 (+5) |
-| `--lib` | out | c,cc,link | a library | main.fd:6496, main.fd:9440 (+1) |
-| `--link` | out | link | library name | main.fd:8103 |
-| `--load` | out | link | load address | main.fd:9586 |
-| `--lto` | out | iropt | aggressive inlining | main.fd:9543 |
-| `--macho` | out | link | Mach-O object output path | main.fd:7169 |
-| `--match` | no |  | test filter | main.fd:11199 |
-| `--max-mem` | out | c | a memory limit compiled into the program (ccompile lim_defs) | main.fd:1949, main.fd:1979 (+1) |
-| `--mem` | out | nat,pe,c | memory profile at exit (runtime mode) | main.fd:591, main.fd:2007 (+4) |
-| `--mid-end` | out | iropt | the mid-end passes | main.fd:10186, main.fd:11515 |
-| `--missed` | no |  | explain | main.fd:5692 |
-| `--nat` | out | nat | Windows through the machine layer | main.fd:9454, main.fd:9844 (+1) |
-| `--native` | out | nat | native build | main.fd:9545 |
-| `--native-only` | no |  | a command mode | main.fd:11839 |
-| `--no-cache` | no |  | no cache (left out of every key on purpose) | ir_ser.fd:1450, ir_ser.fd:2265 (+7) |
-| `--no-fncache` | no |  | no function cache | main.fd:5337, main.fd:9076 (+2) |
-| `--no-irocache` | no |  | the iropt cache off | ir_ser.fd:3058 |
-| `--no-opt` | out | iropt,nat,pe | no optimizer | main.fd:9528 |
-| `--no-pass` | out | iropt,rules,egraph,nat,pe | passes off by name (checks.fd iro_cli_off, read by iro_named_off with FID_IROPT_OFF/FID_NAT_OFF) | checks.fd:8362, checks.fd:8364 |
-| `--no-pie` | out | nat,link | not position-independent | main.fd:9927 |
-| `--no-timeout` | no |  | test runner | main.fd:11188 |
-| `--obj` | out | link | an object file | main.fd:9464, main.fd:9565 |
-| `--output` | no |  | output path | main.fd:11763, main.fd:11809 |
-| `--panic` | out | c | panic detail (codegen_c.fd panic mode) | main.fd:545 |
-| `--perf` | no |  | lint --perf | main.fd:5516 |
-| `--pid` | no |  | attach | main.fd:4269 |
-| `--pie` | out | nat,link | position-independent image | main.fd:9924 |
-| `--port` | no |  | serve port | main.fd:5161 |
-| `--profile` | out | c | instrumented C build (set_c_profile) | main.fd:588, main.fd:2129 (+1) |
-| `--raw` | out | link | raw image | main.fd:11387 |
-| `--reach` | no |  | explain reachability | main.fd:5623, main.fd:5678 |
-| `--reach-all` | no |  | explain reachability | main.fd:5674 |
-| `--real-clock` | no |  | `fid run` clock | main.fd:3398 |
-| `--record` | no |  | `fid run` recording | main.fd:2152 |
-| `--reduce` | no |  | shrinks a crashing program (fid reduce) | main.fd:11339 |
-| `--release` | out | iropt,c,cc | release build (C -O level) | main.fd:577, main.fd:2042 (+1) |
-| `--relink` | no |  | serve relink request | main.fd:5165 |
-| `--remarks` | no |  | optimizer remarks (turns the iropt cache off) | main.fd:9522 |
-| `--row` | no |  | `fid test` row | main.fd:3245 |
-| `--run` | no |  | run after build | main.fd:3246, main.fd:4742 |
-| `--save-ir` | no |  | writes the IR beside the build | main.fd:10242 |
-| `--seconds` | no |  | fuzz/soak duration | main.fd:4272 |
-| `--seed-store` | no |  | a seed artifact store (left out of the unit key) | inc.fd:493, main.fd:6456 |
-| `--size` | out | iropt,nat,c,cc | size mode | checks.fd:8366, main.fd:518 (+5) |
-| `--smt` | no |  | test-rules through z3 | main.fd:368 |
-| `--stages` | no |  | explain stages | main.fd:5670, main.fd:9464 (+1) |
-| `--stats` | no |  | statistics | main.fd:1693, main.fd:6431 (+2) |
-| `--stdlib` | out | check | audit/check scope | main.fd:7884 |
-| `--steps` | no |  | debugger | main.fd:8896 |
-| `--strict` | out | check | stricter checks | main.fd:7887 |
-| `--target` | out | check,lower,nat,pe,c,cc,link | the target (@cfg, the backend, the image) | main.fd:1706, main.fd:6319 (+8) |
-| `--text` | no |  | text output of a dump | main.fd:7239 |
-| `--time` | no |  | timing | main.fd:1686, main.fd:2038 (+5) |
-| `--timeout` | no |  | test runner | main.fd:157 |
-| `--trace` | no |  | `fid run` trace | main.fd:2043, main.fd:2052 (+1) |
-| `--trace-spans` | no |  | prints a note; the program reads FIDES_TRACE at run time | main.fd:2029, main.fd:6471 (+1) |
-| `--uefi` | out | pe,link | UEFI image | main.fd:9691 |
-| `--update` | no |  | update goldens | main.fd:3212 |
-| `--validate` | out | tv,check | translation validation | ir_ser.fd:3029, tv.fd:126 |
-| `--verbose` | no |  | verbose | main.fd:2034, main.fd:6851 (+1) |
-| `--via-c` | out | c,cc | build through C | main.fd:9844 |
-| `--wat` | no |  | wasm text dump | main.fd:5750 |
-| `--write` | no |  | fmt writes | main.fd:1833 |
-| `-f` | no |  | force/file | main.fd:11758 |
-| `-g` | out | nat,pe,c,dbg | debug info and frames | main.fd:576, main.fd:6491 (+8) |
-| `-h` | no |  | help | main.fd:11768 |
-| `-n` | no |  | count | main.fd:4092, main.fd:9040 |
-| `-o` | no |  | output path (the unit key leaves it out; the stamp holds it) | inc.fd:495, ir_ser.fd:3032 (+11) |
-| `-run` | no |  | `fid test` filter | main.fd:3246 |
-| `-v` | no |  | verbose | main.fd:2034, main.fd:6851 (+1) |
-| `-w` | no |  | fmt write | main.fd:1833 |
+| `--` | no |  | end of options | cli.fd:291, cli.fd:329 (+5) |
+| `--alloc` | no |  | explain --alloc | main.fd:6162 |
+| `--allow-untranslated` | out | check | c2fd accepts untranslated code | main.fd:7917 |
+| `--arch` | out |  | disasm's architecture (no build) | main.fd:12525 |
+| `--bare` | out | pe,link | bare-metal image | main.fd:10494 |
+| `--base` | out | link | image base | main.fd:12530 |
+| `--batch` | UNREVIEWED |  |  | main.fd:8611 |
+| `--boot` | out | pe,link | bootable image | main.fd:10504 |
+| `--borrowck` | out | check | borrow checker on/off/warn: accepts or rejects a program | main.fd:139, main.fd:12928 |
+| `--caps` | out | check | capability restrictions (a program can be rejected) | main.fd:10525 |
+| `--cc-opt` | out | cc | C -O level | main.fd:650, main.fd:4483 (+1) |
+| `--check` | no |  | check mode of fmt/counts | main.fd:2070, main.fd:5313 |
+| `--checked-alloc` | out | nat,pe,c | checked allocator (runtime mode, pe_ir allocation calls) | main.fd:663, main.fd:2243 (+2) |
+| `--client` | UNREVIEWED |  |  | main.fd:2023 |
+| `--cmd` | no |  | watch command | main.fd:12334 |
+| `--coff` | out | link | COFF object output path | main.fd:7825 |
+| `--coverage` | no |  | `fid test --coverage` through veil (no build artifact) | main.fd:3576, main.fd:3928 |
+| `--cpu` | out | nat,pe,cc | instruction selection (BMI, Zba/Zbb) and -march | main.fd:6911, main.fd:10083 (+4) |
+| `--cpu-limit` | out | c | a CPU limit compiled into the program (ccompile lim_defs) | main.fd:2188, main.fd:2227 (+1) |
+| `--crash-file` | no |  | reduce input | main.fd:2407 |
+| `--crash-report` | no |  | where a compiler crash report goes | main.fd:241 |
+| `--ctx` | UNREVIEWED |  |  | main.fd:8610 |
+| `--dap` | UNREVIEWED |  |  | main.fd:13265 |
+| `--debug` | out | nat,pe,c,dbg | a debug build: the optimizer off (do_opt false), frames, pe_ir without unchecked ops | ir_ser.fd:3278, main.fd:648 (+11) |
+| `--deterministic` | UNREVIEWED |  |  | main.fd:2273 |
+| `--dev-deps` | no |  | ark | main.fd:7015 |
+| `--device` | UNREVIEWED |  |  | main.fd:8609 |
+| `--dll` | UNREVIEWED |  |  | main.fd:7049, main.fd:10355 (+2) |
+| `--dry-run` | no |  | prints, does nothing | main.fd:5313, main.fd:9954 |
+| `--dump-mir` | no |  | prints the machine IR (turns the IR caches off) | ir_ser.fd:3278 |
+| `--dylib` | UNREVIEWED |  |  | main.fd:7050, main.fd:10356 (+2) |
+| `--echo` | no |  | serve/repl echo | main.fd:13291 |
+| `--edition` | out | parse | the default edition (also in inc_build_env_key) | main.fd:129, main.fd:5329 (+1) |
+| `--elf` | out | nat,link | Linux ELF target | main.fd:7824, main.fd:10632 (+1) |
+| `--emit` | no |  | a command mode (c2fd) | main.fd:13005 |
+| `--emit-only` | no |  | a command mode (c2fd) | main.fd:13004 |
+| `--entry` | out | link | the entry handler | main.fd:10314 |
+| `--error-format` | UNREVIEWED |  |  | main.fd:5215 |
+| `--expect` | no |  | expect mode | main.fd:12561 |
+| `--explain` | no |  | explain output | ir_ser.fd:3278, main.fd:10394 (+1) |
+| `--export` | out | link | extra exports | main.fd:10919, main.fd:12799 |
+| `--fail` | no |  | test/expect mode | main.fd:3935 |
+| `--fail-under` | UNREVIEWED |  |  | main.fd:12970 |
+| `--fails` | no |  | test listing | main.fd:12335 |
+| `--fast` | out | nat | as --fast-alloc | main.fd:2277, main.fd:2298 (+2) |
+| `--fast-alloc` | out | nat | the fast register allocator (RA14) | main.fd:10937, main.fd:12657 |
+| `--fdo-profile` | UNREVIEWED |  |  | main.fd:7292 |
+| `--fid-inline-limits` | UNREVIEWED |  |  | main.fd:565 |
+| `--fid-opt` | out | iropt | optimizer level | main.fd:531 |
+| `--files` | UNREVIEWED |  |  | main.fd:12969 |
+| `--filter` | no |  | test filter | main.fd:3607 |
+| `--fixpoint` | UNREVIEWED |  |  | main.fd:1901 |
+| `--fn` | no |  | dump one function | main.fd:1898, main.fd:10969 (+2) |
+| `--format` | no |  | report format | main.fd:12915, main.fd:12965 |
+| `--fuzz` | no |  | fuzz command | main.fd:3574 |
+| `--fuzz-cov` | out | c | `__fz_hit` calls added to the AST before lowering (compiler.fd fuzz_cov_program) | main.fd:7020 |
+| `--fuzz-cov-std` | out | c | the same in the stdlib's modules | main.fd:7020, main.fd:7021 |
+| `--fuzz-std` | no |  | fuzz command | main.fd:3744 |
+| `--generics` | UNREVIEWED |  |  | main.fd:1899 |
+| `--heap` | UNREVIEWED |  |  | main.fd:2188, main.fd:2331 |
+| `--help` | no |  | help | main.fd:12925 |
+| `--icf` | UNREVIEWED |  |  | main.fd:7434 |
+| `--inc` | no |  | incremental C units (left out of the unit key) | main.fd:7002 |
+| `--interval` | no |  | watch interval | main.fd:4576 |
+| `--ir-cache` | no |  | the IR cache on (same output) | main.fd:10004 |
+| `--iropt` | out | iropt,c | the IR optimizer on the C path | main.fd:538, main.fd:1800 (+2) |
+| `--json` | no |  | report format | main.fd:1711, main.fd:8621 |
+| `--leaks` | out | nat,pe,c | leak-recording allocator (runtime mode, entry stub; lowering does not read it) | main.fd:663, main.fd:2240 (+5) |
+| `--lib` | out | c,cc,link | a library | main.fd:7049, main.fd:10355 (+1) |
+| `--link` | out | link | library name | main.fd:8859 |
+| `--load` | out | link | load address | main.fd:10513 |
+| `--lto` | out | iropt | aggressive inlining | main.fd:7327, main.fd:7367 (+3) |
+| `--macho` | out | link | Mach-O object output path | main.fd:7826 |
+| `--match` | no |  | test filter | main.fd:12336 |
+| `--max-mem` | out | c | a memory limit compiled into the program (ccompile lim_defs) | main.fd:2188, main.fd:2218 (+1) |
+| `--max-memory` | no |  | memory target (left out of every key on purpose) | inc.fd:265, inc.fd:268 (+1) |
+| `--mem` | out | nat,pe,c | memory profile at exit (runtime mode) | main.fd:663, main.fd:2246 (+4) |
+| `--memory` | no |  | low or auto (left out of every key on purpose) | inc.fd:265, main.fd:684 |
+| `--mid-end` | out | iropt | the mid-end passes | main.fd:11217, main.fd:12649 |
+| `--mine` | UNREVIEWED |  |  | main.fd:381 |
+| `--missed` | no |  | explain | main.fd:6164 |
+| `--model` | UNREVIEWED |  |  | main.fd:8599, main.fd:8628 |
+| `--nat` | out | nat | Windows through the machine layer | main.fd:10384, main.fd:10795 (+1) |
+| `--native` | out | nat | native build | main.fd:10472 |
+| `--native-only` | no |  | a command mode | main.fd:13006 |
+| `--no-cache` | no |  | no cache (left out of every key on purpose) | ir_ser.fd:1595, ir_ser.fd:2504 (+7) |
+| `--no-fncache` | no |  | no function cache | main.fd:5719, main.fd:9990 (+2) |
+| `--no-irocache` | no |  | the iropt cache off | ir_ser.fd:3307 |
+| `--no-iropt` | UNREVIEWED |  |  | main.fd:1801, main.fd:6991 |
+| `--no-opt` | out | iropt,nat,pe | no optimizer | main.fd:6065, main.fd:10451 |
+| `--no-pass` | out | iropt,rules,egraph,nat,pe | passes off by name (checks.fd iro_cli_off, read by iro_named_off with FID_IROPT_OFF/FID_NAT_OFF) | checks.fd:8983, checks.fd:8985 |
+| `--no-pie` | out | nat,link | not position-independent | main.fd:10888 |
+| `--no-timeout` | no |  | test runner | main.fd:12325 |
+| `--obj` | out | link | an object file | main.fd:10368, main.fd:10394 (+1) |
+| `--output` | no |  | output path | main.fd:12920, main.fd:12966 |
+| `--panic` | out | c | panic detail (codegen_c.fd panic mode) | main.fd:617 |
+| `--perf` | no |  | lint --perf | main.fd:5898 |
+| `--pid` | no |  | attach | main.fd:4632 |
+| `--pie` | out | nat,link | position-independent image | main.fd:10885 |
+| `--pipeline` | UNREVIEWED |  |  | main.fd:1900, main.fd:6042 (+1) |
+| `--port` | no |  | serve port | main.fd:5543 |
+| `--profile` | out | c | instrumented C build (set_c_profile) | main.fd:660, main.fd:2398 (+1) |
+| `--pyext` | UNREVIEWED |  |  | main.fd:10361 |
+| `--quick` | no |  | links the precompiled library; its own stamp and key (prelib.fd) | main.fd:11507, main.fd:11543 |
+| `--raw` | out | link | raw image | main.fd:12524 |
+| `--reach` | no |  | explain reachability | main.fd:6005, main.fd:6150 |
+| `--reach-all` | no |  | explain reachability | main.fd:6146 |
+| `--real-clock` | no |  | `fid run` clock | main.fd:3761 |
+| `--record` | no |  | `fid run` recording | main.fd:2421 |
+| `--reduce` | no |  | shrinks a crashing program (fid reduce) | main.fd:12476 |
+| `--release` | out | iropt,c,cc | release build (C -O level) | main.fd:649, main.fd:2290 (+1) |
+| `--relink` | no |  | serve relink request | main.fd:5547 |
+| `--remarks` | no |  | optimizer remarks (turns the iropt cache off) | main.fd:10445 |
+| `--row` | no |  | `fid test` row | main.fd:3608 |
+| `--run` | no |  | run after build | main.fd:3609, main.fd:5105 |
+| `--save-ir` | no |  | writes the IR beside the build | main.fd:11278 |
+| `--schema` | UNREVIEWED |  |  | main.fd:2022 |
+| `--seconds` | no |  | fuzz/soak duration | main.fd:4635 |
+| `--seed-store` | no |  | a seed artifact store (left out of the unit key) | inc.fd:814, main.fd:7009 |
+| `--server` | UNREVIEWED |  |  | main.fd:2024 |
+| `--shared` | UNREVIEWED |  |  | main.fd:10366, main.fd:10594 (+1) |
+| `--size` | out | iropt,nat,c,cc | size mode | checks.fd:8987, main.fd:538 (+5) |
+| `--smt` | no |  | test-rules through z3 | main.fd:384 |
+| `--so` | UNREVIEWED |  |  | main.fd:7050, main.fd:10356 (+2) |
+| `--stages` | no |  | explain stages | main.fd:6138, main.fd:10394 (+1) |
+| `--stats` | no |  | statistics | main.fd:1796, main.fd:6983 (+2) |
+| `--stdlib` | out | check | audit/check scope | main.fd:8640 |
+| `--steps` | no |  | debugger | main.fd:9810 |
+| `--strict` | out | check | stricter checks | main.fd:8643 |
+| `--target` | out | check,lower,nat,pe,c,cc,link | the target (@cfg, the backend, the image) | main.fd:1810, main.fd:6238 (+10) |
+| `--text` | no |  | text output of a dump | main.fd:7896 |
+| `--time` | no |  | timing | main.fd:1789, main.fd:2286 (+5) |
+| `--timeout` | no |  | test runner | main.fd:164 |
+| `--trace` | no |  | `fid run` trace | main.fd:2291, main.fd:2307 (+1) |
+| `--trace-spans` | no |  | prints a note; the program reads FIDES_TRACE at run time | main.fd:2268, main.fd:7024 (+1) |
+| `--uefi` | out | pe,link | UEFI image | main.fd:10642 |
+| `--update` | no |  | update goldens | main.fd:3575 |
+| `--validate` | out | tv,check | translation validation | ir_ser.fd:3278, tv.fd:126 |
+| `--verbose` | no |  | verbose | main.fd:2282, main.fd:7450 (+1) |
+| `--via-c` | out | c,cc | build through C | main.fd:10368, main.fd:10795 |
+| `--wat` | no |  | wasm text dump | main.fd:6234 |
+| `--watch` | UNREVIEWED |  |  | main.fd:2294 |
+| `--write` | no |  | fmt writes | main.fd:2072 |
+| `-f` | no |  | force/file | main.fd:12915 |
+| `-g` | out | nat,pe,c,dbg | debug info and frames | main.fd:648, main.fd:6236 (+10) |
+| `-h` | no |  | help | main.fd:12925 |
+| `-n` | no |  | count | main.fd:4455, main.fd:9954 |
+| `-o` | no |  | output path (the unit key leaves it out; the stamp holds it) | inc.fd:816, ir_ser.fd:3281 (+11) |
+| `-run` | no |  | `fid test` filter | main.fd:3609 |
+| `-v` | no |  | verbose | main.fd:2282, main.fd:7450 (+1) |
+| `-w` | no |  | fmt write | main.fd:2072 |
 
-Reviewed but no longer read (drop from the script): FIDES_API, FIDES_PROFILE_OUT, FIDES_ROW, FIDES_RUNQ, FIDES_SCHED_RANDOM, FIDES_TRACE, FIDES_UPDATE, FIDES_WORKERS
+Reviewed but no longer read (drop from the script): FIDES_API, FIDES_PROFILE_OUT, FIDES_ROW, FIDES_RUNQ, FIDES_SCHED_RANDOM, FIDES_TRACE, FIDES_UPDATE, FIDES_WORKERS, FID_AUTOGRAD_DUMP
 
 ## Limits of the scan
 

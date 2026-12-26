@@ -100,6 +100,54 @@ else
     fi
 fi
 
+# Two edits a hash that ignores the order of what it reads takes for no
+# change (a - b, then b - a: stale code printed 8), and one that adds a
+# function: right output, no mismatch when every hit is generated again
+# and compared, and a program that starts no thread is built once.
+w="$OUT/swap"
+mkdir -p "$w"
+sfail=0
+cat > "$w/a.fd" <<'EOS'
+fn diff(a: i64, b: i64) -> i64 {
+    var t: i64 = a - b;
+    return t;
+}
+fn main() -> i64 {
+    var v: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < 12 {
+        v.push(i);
+        i = i + 1;
+    }
+    println(diff(v.get(10), v.get(2)));
+    return 0;
+}
+EOS
+sed 's/= a - b/= b - a/' "$w/a.fd" > "$w/b.fd"
+{ echo 'fn extra(x: i64) -> i64 { return x * 3; }'; sed 's/println(diff/println(extra(1) + diff/' "$w/a.fd"; } > "$w/c.fd"
+for v in a b c; do
+    FIDES_NO_CACHE=1 FID_FNCACHE="$w/fc" FID_PE_FNCACHE_STATS=1 "$FID" emit "$w/$v.fd" -o "$w/$v.exe" > "$w/$v.log" 2>&1
+    FIDES_NO_CACHE=1 FID_FNCACHE=0 "$FID" emit "$w/$v.fd" -o "$w/$v.ref.exe" > "$w/$v.ref.log" 2>&1
+    FIDES_NO_CACHE=1 FID_FNCACHE="$w/fc" FID_PE_FNCACHE_VERIFY=1 "$FID" emit "$w/$v.fd" -o "$w/$v.v.exe" > "$w/$v.v.log" 2>&1
+    if ! cmp -s "$w/$v.exe" "$w/$v.ref.exe" || ! cmp -s "$w/$v.v.exe" "$w/$v.ref.exe"; then
+        echo "FAIL swap $v: the image differs from the uncached build"
+        sfail=1
+    fi
+    if ! grep -q "fncache verified: [1-9][0-9]* checked, 0 mismatches" "$w/$v.v.log"; then
+        echo "FAIL swap $v: $(grep -m2 'fncache.*[vV]erified\|MISMATCH' "$w/$v.v.log" | tr '\n' ' ')"
+        sfail=1
+    fi
+    if grep -q "building again" "$w/$v.ref.log"; then
+        echo "FAIL swap $v: built twice: $(grep -m1 'building again' "$w/$v.ref.log")"
+        sfail=1
+    fi
+done
+if [ "$("$w/a.exe" | tr -d '\r')$("$w/b.exe" | tr -d '\r')$("$w/c.exe" | tr -d '\r')" != "8-811" ]; then
+    echo "FAIL swap: the programs print $("$w/a.exe") $("$w/b.exe") $("$w/c.exe"), want 8 -8 11"
+    sfail=1
+fi
+[ $sfail -eq 0 ] && echo "ok swap $(grep -m1 -o 'fncache: [0-9]* hits, [0-9]* misses' "$w/b.log")"
+
 # The off switches
 o="$OUT/off"
 mkdir -p "$o"
@@ -113,5 +161,5 @@ else
     echo "ok off switches"
 fi
 
-echo "pe_fncache_check: $ok identical, $nfail failed, $skip not built by pe_ir; edit $([ $efail -eq 0 ] && echo ok || echo FAILED); off $([ $ofail -eq 0 ] && echo ok || echo FAILED) (files in $OUT)"
-[ $nfail -eq 0 ] && [ $efail -eq 0 ] && [ $ofail -eq 0 ]
+echo "pe_fncache_check: $ok identical, $nfail failed, $skip not built by pe_ir; edit $([ $efail -eq 0 ] && echo ok || echo FAILED); swap $([ $sfail -eq 0 ] && echo ok || echo FAILED); off $([ $ofail -eq 0 ] && echo ok || echo FAILED) (files in $OUT)"
+[ $nfail -eq 0 ] && [ $efail -eq 0 ] && [ $sfail -eq 0 ] && [ $ofail -eq 0 ]

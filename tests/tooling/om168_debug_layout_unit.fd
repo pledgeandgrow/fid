@@ -1,0 +1,61 @@
+// OM168: feature-dependent fields in the private C debug allocation record.
+// Set FID_OM168_C to save the generated C semantic/mode fixture.
+use core;
+use file;
+use compiler::ir;
+use compiler::codegen_c;
+
+fn expect(ok: bool, message: str, failures: &mut i64) {
+    if !ok {
+        println("FAIL " + message);
+        *failures = *failures + 1;
+    }
+}
+
+fn fixture() -> IrModule {
+    var module: IrModule = IrModule_new();
+    var f: IrFunction = IrFunction_new("main", IrType::I64);
+    var size: i64 = IrFunction_emit(&mut f, Inst::ConstInt(64, IrType::I64));
+    var alloc_args: Vec<i64> = Vec::new();
+    alloc_args.push(size);
+    var ptr: i64 = IrFunction_emit(&mut f,
+        Inst::Call("p_malloc", alloc_args, IrType::I64, EffectSet_new()));
+    var free_args: Vec<i64> = Vec::new();
+    free_args.push(ptr);
+    IrFunction_emit(&mut f, Inst::Call("p_free", free_args, IrType::Void, EffectSet_new()));
+    var result: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(result)));
+    IrModule_add_function(&mut module, f);
+    return module;
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    var generator: CCodeGen = CCodeGen_new();
+    var generated: str = CCodeGen_generate(&mut generator, fixture());
+    expect(str_contains(generated, "#ifdef P_CHECKED_ALLOC\n    void* base;\n#endif"),
+        "checked mapping base is not conditional", &mut failures);
+    expect(str_contains(generated,
+        "#if defined(P_CHECKED_ALLOC) || defined(P_LEAKS)\n    int64_t span;\n#endif"),
+        "checked mapping/leak report span is not conditional", &mut failures);
+    expect(str_contains(generated,
+        "#if defined(P_LEAKS) || defined(P_MEMPROF)\n    const char* at;\n#endif"),
+        "leak/profile source location is not conditional", &mut failures);
+    expect(str_contains(generated,
+        "typedef struct { void** data; int64_t len; int64_t cap; int64_t code; int64_t tid; } PVec;"),
+        "the public five-word Vec ABI changed", &mut failures);
+    match env_var("FID_OM168_C") {
+        Option::Some(path) => {
+            if file::file_write(path, generated) != 0 {
+                println("FAIL could not write " + path);
+                failures = failures + 1;
+            }
+        }
+        Option::None => {
+        }
+    }
+    if failures == 0 {
+        println("om168 debug allocation layout unit: PASS");
+    }
+    return failures;
+}

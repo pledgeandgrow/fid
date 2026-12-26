@@ -21,7 +21,10 @@
 #   Go             go build (-ldflags="-s -w" for the stripped one)
 #
 # Environment: FID (default release/fid.exe or release/fid), OUT (default
-# build/size/lang). Output: $OUT/lang-baseline.md, $OUT/lang-baseline.tsv.
+# build/size/lang), TARGET (default: the explicit target matching HOST and
+# architecture). Fides emit and ccompile both receive --target, so host
+# detection cannot silently select a different output format.
+# Output: $OUT/lang-baseline.md, $OUT/lang-baseline.tsv.
 set -u
 cd "$(dirname "$0")/../.." || exit 1
 ROOT=$(pwd)
@@ -35,10 +38,20 @@ OUT=$(cd "$OUT" && pwd)
 have() { command -v "$1" > /dev/null 2>&1; }
 ZCC=""; have zig && ZCC="zig cc"
 CCX="${CC:-$ZCC}"
-EMIT_FLAGS=()
-if [ "$HOST" = linux ]; then
-  case "$(uname -m)" in x86_64) EMIT_FLAGS=(--target x86_64-linux) ;; aarch64|arm64) EMIT_FLAGS=(--target aarch64-linux) ;; esac
+TARGET=${TARGET:-}
+if [ -z "$TARGET" ]; then
+  case "$HOST" in
+    windows) TARGET=x86_64-windows ;;
+    linux)
+      case "$(uname -m)" in
+        x86_64) TARGET=x86_64-linux ;;
+        aarch64|arm64) TARGET=aarch64-linux ;;
+        riscv64) TARGET=riscv64-linux ;;
+      esac ;;
+  esac
 fi
+TARGET_FLAGS=()
+[ -n "$TARGET" ] && TARGET_FLAGS=(--target "$TARGET")
 STRIP=""
 if have llvm-strip; then STRIP=llvm-strip; elif have strip; then STRIP=strip; fi
 
@@ -64,8 +77,8 @@ add "Go"
 build() {   # lane, output, stripped(0|1)
   local l=$1 o=$2 s=$3
   case $l in
-    "Fides native") [ -x "$FID" ] && "$FID" emit bench/size/fides/hello.fd "${EMIT_FLAGS[@]+"${EMIT_FLAGS[@]}"}" -o "$o" ;;
-    "Fides via C")  [ -x "$FID" ] && [ -n "$CCX" ] && CC="$CCX" "$FID" ccompile bench/size/fides/hello.fd -o "$o" ;;
+    "Fides native") [ -x "$FID" ] && "$FID" emit bench/size/fides/hello.fd "${TARGET_FLAGS[@]+"${TARGET_FLAGS[@]}"}" -o "$o" ;;
+    "Fides via C")  [ -x "$FID" ] && [ -n "$CCX" ] && CC="$CCX" "$FID" ccompile bench/size/fides/hello.fd "${TARGET_FLAGS[@]+"${TARGET_FLAGS[@]}"}" -o "$o" ;;
     "C (zig cc -O2)") have zig && zig cc -O2 -o "$o" "$OUT/hello.c" ;;
     "C (gcc -O2)")  have gcc && gcc -O2 -o "$o" "$OUT/hello.c" ;;
     "C++ (zig c++ -O2)") have zig && zig c++ -O2 -o "$o" bench/size/cpp/hello.cpp ;;
@@ -122,7 +135,7 @@ done
 {
   echo "## Executable size of hello by language, $(date +%F), $(uname -s) $(uname -m)"
   echo
-  echo "Bytes as built in each language's release mode, and stripped (strip tool: ${STRIP:-none}; Rust -C strip=symbols, Go -ldflags=\"-s -w\", Zig ReleaseSmall -fstrip). Runs: the program printed hello."
+  echo "Fides target: ${TARGET:-host default}. Bytes as built in each language's release mode, and stripped (strip tool: ${STRIP:-none}; Rust -C strip=symbols, Go -ldflags=\"-s -w\", Zig ReleaseSmall -fstrip). Runs: the program printed hello."
   echo
   echo "| Language (mode) | As built | Stripped | Runs | Toolchain |"
   echo "|---|---:|---:|---|---|"

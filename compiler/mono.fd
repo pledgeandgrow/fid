@@ -948,6 +948,13 @@ pub fn mn_box_expr_new(e: Expr) -> Box<Expr> {
     return Box::new(e);
 }
 
+// FC26: a rebuilt child still identifies its original checked expression.
+fn mn_box_expr_new_from(e: Expr, source: Box<Expr>) -> Box<Expr> {
+    val out: Box<Expr> = mn_box_expr_new(e);
+    typed_expr_box_alias(out, source);
+    return out;
+}
+
 pub fn mn_box_expr_deref(b: Box<Expr>) -> Expr {
     match b {
         Expr::IntLit(v) => {
@@ -1258,6 +1265,19 @@ fn resolve_assoc_types(ty: Type, subst: Vec<SubstEntry>, bindings: Vec<TraitAsso
 // Rewrites call sites (using renames) and type annotations (using subst)
 
 pub fn subst_expr(expr: Expr, subst: Vec<SubstEntry>, renames: Vec<RenameEntry>, method_renames: Vec<RenameEntry>,) -> Expr {
+    val checked: OptType = typed_expr_type(expr);
+    val out: Expr = subst_expr_inner(expr, subst, renames, method_renames);
+    match checked {
+        OptType::Some(ty) => {
+            typed_expr_note(out, subst_type(ty, subst));
+        }
+        OptType::None => {
+        }
+    }
+    return out;
+}
+
+fn subst_expr_inner(expr: Expr, subst: Vec<SubstEntry>, renames: Vec<RenameEntry>, method_renames: Vec<RenameEntry>,) -> Expr {
     match expr {
         Expr::Call(callee, args) => {
             var new_args: Vec<Expr> = Vec::new();
@@ -1379,7 +1399,7 @@ pub fn subst_expr(expr: Expr, subst: Vec<SubstEntry>, renames: Vec<RenameEntry>,
                 OptStmts::None => {
                 }
             }
-            return Expr::If(mn_box_expr_new(subst_expr(mn_box_expr_deref(cond), subst, renames, method_renames)), new_then, new_else);
+            return Expr::If(mn_box_expr_new_from(subst_expr(mn_box_expr_deref(cond), subst, renames, method_renames), cond), new_then, new_else);
         }
         Expr::Block(stmts) => {
             var new_stmts: Vec<Stmt> = Vec::new();
@@ -1434,13 +1454,13 @@ pub fn subst_expr(expr: Expr, subst: Vec<SubstEntry>, renames: Vec<RenameEntry>,
                             }
                         }
                     }
-                    return Expr::MethodCall(mn_box_expr_new(subst_expr(mn_box_expr_deref(receiver), subst, renames, method_renames)), method, new_args);
+                    return Expr::MethodCall(mn_box_expr_new_from(subst_expr(mn_box_expr_deref(receiver), subst, renames, method_renames), receiver), method, new_args);
                 }
             }
             return Expr::MethodCall(receiver, method, args);
         }
         Expr::Index(array, index) => {
-            return Expr::Index(mn_box_expr_new(subst_expr(mn_box_expr_deref(array), subst, renames, method_renames)), mn_box_expr_new(subst_expr(mn_box_expr_deref(index), subst, renames, method_renames)));
+            return Expr::Index(mn_box_expr_new_from(subst_expr(mn_box_expr_deref(array), subst, renames, method_renames), array), mn_box_expr_new_from(subst_expr(mn_box_expr_deref(index), subst, renames, method_renames), index));
         }
         Expr::ArrayLit(elem_type, elements) => {
             var new_elements: Vec<Expr> = Vec::new();
@@ -4655,19 +4675,32 @@ pub fn fixup_generic_calls(stmts: Vec<Stmt>, generics: GenericFuncMap, gm: Gener
     return result;
 }
 
+// FC26: capture the source type before the hinted-call fast path borrows or
+// replaces its expression, then note the final result. This also covers the
+// ordinary expression walk and replacement calls produced from a hint.
+fn fixup_generic_calls_expr_with_hint(expr: Expr, hint: OptType, generics: GenericFuncMap, gm: GenericMethodMap, current_func: Func) -> Expr {
+    val checked: OptType = typed_expr_type(expr);
+    var hinted: Vec<Expr> = fixup_hinted_call(expr, hint, generics, gm, current_func);
+    var out: Expr = expr;
+    if hinted.len() > 0 {
+        out = hinted.get(0);
+    } else {
+        out = fixup_generic_calls_expr(expr, generics, gm, current_func);
+    }
+    match checked {
+        OptType::Some(ty) => { typed_expr_note(out, ty); }
+        OptType::None => { }
+    }
+    return out;
+}
+
 pub fn fixup_generic_calls_stmt(stmt: Stmt, generics: GenericFuncMap, gm: GenericMethodMap, current_func: Func) -> Stmt {
     match stmt {
         Stmt::Expr(e, line) => {
             return Stmt::Expr(fixup_generic_calls_expr(e, generics, gm, current_func), line);
         }
         Stmt::Let(name, ty, expr, is_mut, is_persist, annotations, line) => {
-            var hinted: Vec<Expr> = fixup_hinted_call(expr, ty, generics, gm, current_func);
-            var fixed: Expr = expr;
-            if hinted.len() > 0 {
-                fixed = hinted.get(0);
-            } else {
-                fixed = fixup_generic_calls_expr(expr, generics, gm, current_func);
-            }
+            val fixed: Expr = fixup_generic_calls_expr_with_hint(expr, ty, generics, gm, current_func);
             var fixed_ty: OptType = ty;
             // The checker's inferred type can be Some(struct.Slice), not None:
             // the lifetime-bearing generic was already erased to its layout.
@@ -4692,11 +4725,8 @@ pub fn fixup_generic_calls_stmt(stmt: Stmt, generics: GenericFuncMap, gm: Generi
         Stmt::Return(opt, line) => {
             match opt {
                 OptBoxExpr::Some(e) => {
-                    var rhinted: Vec<Expr> = fixup_hinted_call(mn_box_expr_deref(e), OptType::Some(current_func.ret_ty), generics, gm, current_func);
-                    if rhinted.len() > 0 {
-                        return Stmt::Return(OptBoxExpr::Some(mn_box_expr_new(rhinted.get(0))), line);
-                    }
-                    return Stmt::Return(OptBoxExpr::Some(mn_box_expr_new(fixup_generic_calls_expr(mn_box_expr_deref(e), generics, gm, current_func))), line);
+                    val fixed: Expr = fixup_generic_calls_expr_with_hint(mn_box_expr_deref(e), OptType::Some(current_func.ret_ty), generics, gm, current_func);
+                    return Stmt::Return(OptBoxExpr::Some(mn_box_expr_new(fixed)), line);
                 }
                 OptBoxExpr::None => {
                     return Stmt::Return(OptBoxExpr::None, line);
@@ -5113,6 +5143,19 @@ fn fixup_match_arms(arms: Vec<MatchArm>, generics: GenericFuncMap, gm: GenericMe
 }
 
 pub fn fixup_generic_calls_expr(expr: Expr, generics: GenericFuncMap, gm: GenericMethodMap, current_func: Func) -> Expr {
+    val checked: OptType = typed_expr_type(expr);
+    val out: Expr = fixup_generic_calls_expr_inner(expr, generics, gm, current_func);
+    match checked {
+        OptType::Some(ty) => {
+            typed_expr_note(out, ty);
+        }
+        OptType::None => {
+        }
+    }
+    return out;
+}
+
+fn fixup_generic_calls_expr_inner(expr: Expr, generics: GenericFuncMap, gm: GenericMethodMap, current_func: Func) -> Expr {
     match expr {
         Expr::Call(callee, args) => {
             // First, recursively fix up args
@@ -5198,7 +5241,7 @@ pub fn fixup_generic_calls_expr(expr: Expr, generics: GenericFuncMap, gm: Generi
             // SP3: no generic method has this name: not one, whatever the
             // receiver's type (not inferred)
             if !mono_gm_has_name(gm, method) {
-                return Expr::MethodCall(mn_box_expr_new(new_recv), method, new_args);
+                return Expr::MethodCall(mn_box_expr_new_from(new_recv, receiver), method, new_args);
             }
             // CN95: `W::from_vec(v)`: an associated function (no `self`) of a
             // generic impl, called on the type's name: the instance is chosen
@@ -5275,13 +5318,13 @@ pub fn fixup_generic_calls_expr(expr: Expr, generics: GenericFuncMap, gm: Generi
                 OptStr::None => {
                 }
             }
-            return Expr::MethodCall(mn_box_expr_new(new_recv), method, new_args);
+            return Expr::MethodCall(mn_box_expr_new_from(new_recv, receiver), method, new_args);
         }
         Expr::FieldAccess(inner, field) => {
             return Expr::FieldAccess(mn_box_expr_new(fixup_generic_calls_expr(mn_box_expr_deref(inner), generics, gm, current_func)), field);
         }
         Expr::Index(array, index) => {
-            return Expr::Index(mn_box_expr_new(fixup_generic_calls_expr(mn_box_expr_deref(array), generics, gm, current_func)), mn_box_expr_new(fixup_generic_calls_expr(mn_box_expr_deref(index), generics, gm, current_func)));
+            return Expr::Index(mn_box_expr_new_from(fixup_generic_calls_expr(mn_box_expr_deref(array), generics, gm, current_func), array), mn_box_expr_new_from(fixup_generic_calls_expr(mn_box_expr_deref(index), generics, gm, current_func), index));
         }
         Expr::If(cond, then_block, else_block) => {
             var new_then: Vec<Stmt> = fixup_generic_calls(then_block, generics, gm, current_func);
@@ -5293,7 +5336,7 @@ pub fn fixup_generic_calls_expr(expr: Expr, generics: GenericFuncMap, gm: Generi
                 OptStmts::None => {
                 }
             }
-            return Expr::If(mn_box_expr_new(fixup_generic_calls_expr(mn_box_expr_deref(cond), generics, gm, current_func)), new_then, new_else);
+            return Expr::If(mn_box_expr_new_from(fixup_generic_calls_expr(mn_box_expr_deref(cond), generics, gm, current_func), cond), new_then, new_else);
         }
         Expr::Block(stmts) => {
             return Expr::Block(fixup_generic_calls(stmts, generics, gm, current_func));
@@ -6382,6 +6425,17 @@ pub fn infer_expr_type_with_hint(expr: Expr, func: Func, hint: OptType) -> Type 
 // struct name -> 1 + index into g_mono_gstructs
 var g_mono_gstruct_at: i64 = 0;
 var g_mono_gstructs: Vec<StructDef> = Vec::new();
+
+/// Free the functions the last monomorphization kept (compiler.fd
+/// forget_front_trees); the next one sets them again.
+pub fn mono_forget_trees() {
+    g_mono_tf_funcs = Vec::new();
+    g_mono_tf_substs = Vec::new();
+    g_mono_specs = Vec::new();
+    g_mono_mspecs = Vec::new();
+    g_mono_pack_funcs = Vec::new();
+    g_mono_sdef_fns = Vec::new();
+}
 
 fn mn_gstructs_setup(program: Program) {
     if g_mono_gstruct_at != 0 {

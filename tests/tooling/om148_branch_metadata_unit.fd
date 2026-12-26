@@ -1,0 +1,196 @@
+// OM148: validated branch/switch edge metadata, cache round-trip and C use.
+// Expected output: om148 branch metadata unit: PASS
+use core;
+use compiler::ast;
+use compiler::ir;
+use compiler::ir_ser;
+use compiler::codegen_c;
+
+fn weights2(a: i64, b: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    out.push(a);
+    out.push(b);
+    return out;
+}
+
+fn weights3(a: i64, b: i64, c: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    out.push(a);
+    out.push(b);
+    out.push(c);
+    return out;
+}
+
+fn same(a: Vec<i64>, b: Vec<i64>) -> bool {
+    if a.len() != b.len() { return false; }
+    var i: i64 = 0;
+    while i < a.len() {
+        if a.get(i) != b.get(i) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn branch_fn(name: str, a: i64, b: i64) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    var cond: i64 = IrFunction_emit(&mut f, Inst::ConstBool(true));
+    var yes: i64 = IrFunction_new_block(&mut f);
+    var no: i64 = IrFunction_new_block(&mut f);
+    IrFunction_emit(&mut f, Inst::Branch(cond, yes, no));
+    f.current_block_idx = yes;
+    var y: i64 = IrFunction_emit(&mut f, Inst::ConstInt(1, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(y)));
+    f.current_block_idx = no;
+    var n: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(n)));
+    IrFunction_set_branch_weights(&mut f, 0, weights2(a, b));
+    return f;
+}
+
+fn switch_fn() -> IrFunction {
+    var f: IrFunction = IrFunction_new("switch_facts", IrType::I64);
+    var value: i64 = IrFunction_emit(&mut f, Inst::ConstInt(4, IrType::I64));
+    var dflt: i64 = IrFunction_new_block(&mut f);
+    var first: i64 = IrFunction_new_block(&mut f);
+    var second: i64 = IrFunction_new_block(&mut f);
+    var keys: Vec<i64> = weights2(4, 9);
+    var targets: Vec<i64> = weights2(first, second);
+    IrFunction_emit(&mut f, Inst::Switch(value, keys, targets, dflt));
+    var block: i64 = dflt;
+    while block <= second {
+        f.current_block_idx = block;
+        var result: i64 = IrFunction_emit(&mut f, Inst::ConstInt(block, IrType::I64));
+        IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(result)));
+        block = block + 1;
+    }
+    IrFunction_set_branch_weights(&mut f, 0, weights3(2, 5, 7));
+    return f;
+}
+
+fn generated_branch_c() -> str {
+    var module: IrModule = IrModule_new();
+    IrModule_add_function(&mut module, branch_fn("om148_true", 8, 2));
+    IrModule_add_function(&mut module, branch_fn("om148_false", 2, 8));
+    IrModule_add_function(&mut module, branch_fn("om148_equal", 4, 4));
+    IrModule_add_function(&mut module, branch_fn("om148_zero", 0, 0));
+    var generator: CCodeGen = CCodeGen_new();
+    return CCodeGen_generate(&mut generator, module);
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    var f: IrFunction = branch_fn("facts", 7, 3);
+    if !same(IrFunction_branch_targets(&f, 0), weights2(1, 2))
+            || !same(IrFunction_get_branch_weights(&f, 0), weights2(7, 3))
+            || IrFunction_branch_likely(&f, 0) != 1
+            || IrFunction_explicit_block_weight(&f, 1) != 7
+            || IrFunction_explicit_block_weight(&f, 2) != 3
+            || IrFunction_explicit_block_weight(&f, 0) != -1 {
+        println("FAIL canonical branch targets or incoming weights");
+        failures = failures + 1;
+    }
+    if !IrFunction_set_branch_weights(&mut f, 0, weights2(1, 9))
+            || !same(IrFunction_get_branch_weights(&f, 0), weights2(1, 9))
+            || IrFunction_branch_likely(&f, 0) != 0 {
+        println("FAIL replacement or false-edge likelihood");
+        failures = failures + 1;
+    }
+    if IrFunction_set_branch_weights(&mut f, 0, weights3(1, 2, 3))
+            || IrFunction_set_branch_weights(&mut f, 0, weights2(-1, 2))
+            || !same(IrFunction_get_branch_weights(&f, 0), weights2(1, 9)) {
+        println("FAIL invalid metadata changed a valid observation");
+        failures = failures + 1;
+    }
+    if !IrFunction_merge_branch_weights(&mut f, 0, weights2(4, 1))
+            || !same(IrFunction_get_branch_weights(&f, 0), weights2(5, 10))
+            || !IrFunction_merge_branch_weights(&mut f, 0,
+                weights2(9223372036854775807, 9223372036854775807))
+            || !same(IrFunction_get_branch_weights(&f, 0),
+                weights2(9223372036854775807, 9223372036854775807)) {
+        println("FAIL merge did not add with saturation");
+        failures = failures + 1;
+    }
+    var tied: IrFunction = branch_fn("tied", 4, 4);
+    var zero: IrFunction = branch_fn("zero", 0, 0);
+    if IrFunction_branch_likely(&tied, 0) != -1 || IrFunction_branch_likely(&zero, 0) != -1 {
+        println("FAIL tied or all-zero weights acquired a likelihood");
+        failures = failures + 1;
+    }
+    var malformed: IrFunction = branch_fn("malformed", 1, 2);
+    malformed.branch_weights.set(0, IrBranchWeights_new(0, weights2(1, 2), weights2(-1, 2)));
+    if IrFunction_get_branch_weights(&malformed, 0).len() != 0
+            || IrFunction_branch_likely(&malformed, 0) != -1 {
+        println("FAIL a negative deserialized weight survived validation");
+        failures = failures + 1;
+    }
+
+    var sw: IrFunction = switch_fn();
+    if !same(IrFunction_branch_targets(&sw, 0), weights3(1, 2, 3))
+            || !same(IrFunction_get_branch_weights(&sw, 0), weights3(2, 5, 7))
+            || IrFunction_explicit_block_weight(&sw, 3) != 7 {
+        println("FAIL switch default/key target order");
+        failures = failures + 1;
+    }
+
+    var writer: AwBuf = awbuf_new();
+    iw_irfunc(&mut writer, sw);
+    var reader: ArBuf = arbuf_new(awbuf_bytes(&writer));
+    var restored: IrFunction = ir_irfunc(&mut reader);
+    if !arbuf_done(&reader) || !same(IrFunction_get_branch_weights(&restored, 0), weights3(2, 5, 7))
+            || mec_fn_hash(restored) != mec_fn_hash(sw) || IR_FILE_VERSION != 9
+            || CACHE_IR_VERSION != 6 || CACHE_IMC_VERSION != 6 || CACHE_MEC_VERSION != 1 {
+        println("FAIL branch metadata codec, semantic hash or cache schema versions");
+        failures = failures + 1;
+    }
+    restored.branch_weights.get(0).weights.set(0, 99);
+    if mec_fn_hash(restored) == mec_fn_hash(sw) {
+        println("FAIL semantic hash ignores branch metadata");
+        failures = failures + 1;
+    }
+
+    // Reversing the real terminator makes the old target witness stale. Merge
+    // then treats the new observation as a replacement, not as old-edge counts.
+    var cond: i64 = f.insts.get(0).id;
+    var br: i64 = f.insts.get(1).id;
+    IrFunction_set_inst(&mut f, br, Inst::Branch(cond, 2, 1));
+    if IrFunction_get_branch_weights(&f, 0).len() != 0 || IrFunction_branch_likely(&f, 0) != -1 {
+        println("FAIL stale branch targets remained visible");
+        failures = failures + 1;
+    }
+    if !IrFunction_merge_branch_weights(&mut f, 0, weights2(11, 13))
+            || !same(IrFunction_get_branch_weights(&f, 0), weights2(11, 13)) {
+        println("FAIL changed targets did not replace stale metadata");
+        failures = failures + 1;
+    }
+
+    var c: str = generated_branch_c();
+    if !str_contains(c, "__builtin_expect(v0, 1)")
+            || !str_contains(c, "__builtin_expect(v0, 0)") {
+        println("FAIL generated C omitted unequal explicit branch hints");
+        failures = failures + 1;
+    }
+    // Equal and all-zero functions must not inherit a hint from their neighbors.
+    var equal_at: i64 = str_find(c, " om148_equal() {");
+    var zero_at: i64 = str_find(c, " om148_zero() {");
+    if equal_at < 0 || zero_at < 0 {
+        println("FAIL generated C fixture functions are missing");
+        failures = failures + 1;
+    } else {
+        var equal_rest: str = str_slice(c, equal_at, str_len(c));
+        var zero_rest: str = str_slice(c, zero_at, str_len(c));
+        var equal_end: i64 = str_find(equal_rest, "\n}\n");
+        var zero_end: i64 = str_find(zero_rest, "\n}\n");
+        if equal_end < 0 || zero_end < 0
+                || str_contains(str_slice(equal_rest, 0, equal_end), "__builtin_expect")
+                || str_contains(str_slice(zero_rest, 0, zero_end), "__builtin_expect") {
+            println("FAIL generated C hinted equal or all-zero metadata");
+            failures = failures + 1;
+        }
+    }
+    if failures == 0 {
+        println("om148 branch metadata unit: PASS");
+        return 0;
+    }
+    println("om148 branch metadata unit: FAIL " + int_to_str(failures));
+    return 1;
+}

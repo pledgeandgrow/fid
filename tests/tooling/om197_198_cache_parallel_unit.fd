@@ -1,0 +1,117 @@
+// OM197/OM198 executable unit: adversarial cache keys and schedule permutations.
+use core;
+use compiler::opt_cache;
+use compiler::opt_parallel;
+
+fn pipeline(order: i64) -> i64 {
+    var names: Vec<str> = Vec::new();
+    names.push("fold");
+    names.push("inline");
+    names.push("dce");
+    var enabled: Vec<bool> = Vec::new();
+    enabled.push(true);
+    enabled.push(true);
+    enabled.push(true);
+    var key: OptCacheKey = opt_cache_key_begin("compiler-a", "optimized-ir");
+    if order == 0 {
+        opt_cache_key_pipeline(&mut key, &names, &enabled);
+    } else {
+        var swapped: Vec<str> = Vec::new();
+        swapped.push("inline");
+        swapped.push("fold");
+        swapped.push("dce");
+        opt_cache_key_pipeline(&mut key, &swapped, &enabled);
+    }
+    return opt_cache_key_seal(&mut key);
+}
+
+fn result(ordinal: i64, worker: i64, text: str) -> OptWorkResult {
+    return OptWorkResult {
+        ordinal: ordinal, worker: worker, payload_hash: ordinal + 17,
+        output_bytes: text, ok: true
+    };
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    if pipeline(0) == pipeline(1) {
+        println("FAIL pipeline order did not invalidate optimized IR");
+        failures = failures + 1;
+    }
+    var a: OptCacheKey = opt_cache_key_begin("compiler-a", "ir");
+    opt_cache_key_text(&mut a, "ab");
+    opt_cache_key_text(&mut a, "c");
+    var b: OptCacheKey = opt_cache_key_begin("compiler-a", "ir");
+    opt_cache_key_text(&mut b, "a");
+    opt_cache_key_text(&mut b, "bc");
+    if opt_cache_key_seal(&mut a) == opt_cache_key_seal(&mut b) {
+        println("FAIL cache-key domain separation");
+        failures = failures + 1;
+    }
+    var base: OptCacheKey = opt_cache_key_begin("compiler-a", "ir");
+    opt_cache_key_pipeline(&mut base, &Vec::new(), &Vec::new());
+    var primary: i64 = opt_cache_key_seal(&mut base);
+    var fallback_key: OptCacheKey = opt_cache_key_begin("compiler-a", "ir");
+    opt_cache_key_pipeline(&mut fallback_key, &Vec::new(), &Vec::new());
+    opt_cache_key_fallback(&mut fallback_key, "fold", "validation-failed", 99);
+    var fallback: i64 = opt_cache_key_seal(&mut fallback_key);
+    if primary == fallback {
+        println("FAIL fallback shared primary cache output");
+        failures = failures + 1;
+    }
+    var stamp: OptPassStamp = opt_pass_stamp("f", primary, 10, 20, 30, 0);
+    var expected: OptPassStamp = opt_pass_stamp("f", primary, 10, 20, 30, 0);
+    if !opt_pass_stamp_matches(&stamp, &expected, 30, false)
+            || opt_pass_stamp_matches(&stamp, &expected, 31, false)
+            || opt_pass_stamp_matches(&stamp, &expected, 30, true)
+            || opt_cache_fallback_reusable(&stamp, &expected, 30) {
+        println("FAIL artifact/fallback/verification reuse rules");
+        failures = failures + 1;
+    }
+    expected.dependency_hash = 21;
+    if opt_pass_stamp_matches(&stamp, &expected, 30, false) {
+        println("FAIL dependency change reused stale optimized IR");
+        failures = failures + 1;
+    }
+
+    var completion: Vec<OptWorkResult> = Vec::new();
+    completion.push(result(2, 1, "C"));
+    completion.push(result(0, 3, "A"));
+    completion.push(result(3, 0, "D"));
+    completion.push(result(1, 2, "B"));
+    var reverse: Vec<OptWorkResult> = Vec::new();
+    reverse.push(result(3, 2, "D"));
+    reverse.push(result(2, 3, "C"));
+    reverse.push(result(1, 0, "B"));
+    reverse.push(result(0, 1, "A"));
+    if !opt_merge_matches_sequential(&completion, "ABCD")
+            || !opt_merge_matches_sequential(&reverse, "ABCD") {
+        println("FAIL schedule changed merged output");
+        failures = failures + 1;
+    }
+    var duplicate: Vec<OptWorkResult> = Vec::new();
+    duplicate.push(result(0, 0, "A"));
+    duplicate.push(result(0, 1, "A"));
+    if opt_merge_results(&duplicate, 2).ok {
+        println("FAIL duplicate worker result accepted");
+        failures = failures + 1;
+    }
+    var missing: Vec<OptWorkResult> = Vec::new();
+    missing.push(result(0, 0, "A"));
+    if opt_merge_results(&missing, 2).ok {
+        println("FAIL missing worker result accepted");
+        failures = failures + 1;
+    }
+    var failed: Vec<OptWorkResult> = Vec::new();
+    var bad: OptWorkResult = result(0, 0, "");
+    bad.ok = false;
+    failed.push(bad);
+    if opt_merge_results(&failed, 1).ok {
+        println("FAIL failed unit merged as valid output");
+        failures = failures + 1;
+    }
+    if failures == 0 {
+        println("om197 cache inputs + om198 deterministic merge: PASS");
+    }
+    return failures;
+}

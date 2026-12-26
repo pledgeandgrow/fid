@@ -58,6 +58,7 @@ use compiler::ast;
 use compiler::ir;
 use compiler::checks;
 use compiler::iropt;
+use compiler::iropt_me;
 use compiler::inc;
 use compiler::ir_ser;
 use compiler::ssa;
@@ -1981,168 +1982,36 @@ fn eg_member_before(members: &Vec<Vec<i64>>, cfg: &IroCfg, blk: &Vec<i64>, pos: 
 
 // --- Store-to-load forwarding ---------------------------------------------
 
-/// Forward loads of locals: how many loads became moves.
-fn eg_forward(f: &mut IrFunction) -> i64 {
-    var cfg: IroCfg = iro_cfg(f);
-    var n: i64 = f.next_value;
-    var i: i64 = 0;
-    while i < f.insts.len() {
-        if f.insts.get(i).id >= n {
-            n = f.insts.get(i).id + 1;
-        }
-        i = i + 1;
-    }
-    // Candidate locals: only loaded from and stored to; their stores
-    var cand: Vec<i64> = Vec::new();
-    var nstores: Vec<i64> = Vec::new();
-    var the_store: Vec<i64> = Vec::new();
-    i = 0;
-    while i < n {
-        cand.push(0);
-        nstores.push(0);
-        the_store.push(0 - 1);
-        i = i + 1;
-    }
-    i = 0;
-    while i < f.insts.len() {
-        var ve: ValueIdInst = f.insts.get(i);
-        match ve.inst {
-            Inst::Alloca(t, _) => {
-                match t {
-                    IrType::Struct(_) => {
-                    }
-                    IrType::Array(_, _) => {
-                    }
-                    _ => {
-                        if ve.id >= 0 && ve.id < n {
-                            cand.set(ve.id, 1);
-                        }
-                    }
-                }
-            }
-            _ => {
-            }
-        }
-        i = i + 1;
-    }
-    var ops: Vec<i64> = Vec::new();
-    i = 0;
-    while i < f.insts.len() {
-        var ve2: ValueIdInst = f.insts.get(i);
-        var ok_ptr: i64 = 0 - 1;
-        match ve2.inst {
-            Inst::Load(p, _) => {
-                ok_ptr = p;
-            }
-            Inst::Store(p2, v2, _) => {
-                ok_ptr = p2;
-                if p2 >= 0 && p2 < n {
-                    nstores.set(p2, nstores.get(p2) + 1);
-                    the_store.set(p2, ve2.id);
-                }
-                if v2 >= 0 && v2 < n {
-                    cand.set(v2, 0);
-                }
-            }
-            _ => {
-            }
-        }
-        if ok_ptr < 0 {
-            ops.clear();
-            peir_inst_operands(ve2.inst, &mut ops);
-            var k: i64 = 0;
-            while k < ops.len() {
-                var u: i64 = ops.get(k);
-                if u >= 0 && u < n {
-                    cand.set(u, 0);
-                }
-                k = k + 1;
-            }
-        }
-        i = i + 1;
-    }
-    // Where each instruction is
-    var blk: Vec<i64> = Vec::new();
-    var pos: Vec<i64> = Vec::new();
-    i = 0;
-    while i < n {
-        blk.push(0 - 1);
-        pos.push(0 - 1);
-        i = i + 1;
-    }
+/// FC124 compatibility adapter: ime_forward is the one store-to-load
+/// forwarder. Count the live Loads it removes so FID_EGRAPH_STATS retains its
+/// historical meaning without keeping a second forwarding implementation.
+fn eg_live_load_count(f: &IrFunction) -> i64 {
+    var count: i64 = 0;
     var b: i64 = 0;
     while b < f.blocks.len() {
-        var block: BasicBlock = f.blocks.get(b);
-        var k2: i64 = 0;
-        while k2 < block.instructions.len() {
-            var id: i64 = block.instructions.get(k2);
-            if id >= 0 && id < n {
-                blk.set(id, b);
-                pos.set(id, k2);
-            }
-            k2 = k2 + 1;
-        }
-        b = b + 1;
-    }
-    var count: i64 = 0;
-    b = 0;
-    while b < f.blocks.len() {
-        var blk2: BasicBlock = f.blocks.get(b);
-        // the last store to each local seen so far in this block
-        var last: i64 = HashMap_new();
-        var k3: i64 = 0;
-        while k3 < blk2.instructions.len() {
-            var lid: i64 = blk2.instructions.get(k3);
-            match IrFunction_get_inst(f, lid) {
-                OptInst::Some(inst) => {
-                    match inst {
-                        Inst::Store(sp, sv, _) => {
-                            if sp >= 0 && sp < n && cand.get(sp) != 0 {
-                                HashMap_insert(last, int_to_str(sp), sv);
-                            }
-                        }
-                        Inst::Load(lp, lty) => {
-                            if lp >= 0 && lp < n && cand.get(lp) != 0 {
-                                var src: i64 = 0 - 1;
-                                if HashMap_contains(last, int_to_str(lp)) {
-                                    src = HashMap_get(last, int_to_str(lp));
-                                } else if nstores.get(lp) == 1 {
-                                    var st: i64 = the_store.get(lp);
-                                    var sb: i64 = blk.get(st);
-                                    if sb >= 0 && sb != b && iro_dominates(&cfg, sb, b) {
-                                        match IrFunction_get_inst(f, st) {
-                                            OptInst::Some(sinst) => {
-                                                match sinst {
-                                                    Inst::Store(_, v3, _) => {
-                                                        src = v3;
-                                                    }
-                                                    _ => {
-                                                    }
-                                                }
-                                            }
-                                            OptInst::None => {
-                                            }
-                                        }
-                                    }
-                                }
-                                if src >= 0 && ir_type_eq(eg_meta_ty(f, src), lty) && ir_type_eq(eg_meta_ty(f, lid), lty) {
-                                    eg_set_inst(f, lid, Inst::BitCast(src, lty, lty));
-                                    count = count + 1;
-                                }
-                            }
-                        }
-                        _ => {
-                        }
-                    }
+        var ids: Vec<i64> = f.blocks.get(b).instructions;
+        var k: i64 = 0;
+        while k < ids.len() {
+            match peir_inst_of(f, ids.get(k)) {
+                Inst::Load(_, _) => {
+                    count = count + 1;
                 }
-                OptInst::None => {
+                _ => {
                 }
             }
-            k3 = k3 + 1;
+            k = k + 1;
         }
         b = b + 1;
     }
     return count;
+}
+
+fn eg_forward(f: &mut IrFunction) -> i64 {
+    var before: i64 = eg_live_load_count(f);
+    if !ime_forward(f) {
+        return 0;
+    }
+    return before - eg_live_load_count(f);
 }
 
 // --- Placement (ME8) ------------------------------------------------------

@@ -1,0 +1,169 @@
+// FC94/B5: malformed parallel worker records and cache fixes are rejected
+// before code placement or cache admission. Run from the repository root:
+//   fid run tests/nattools/pe_par_record_unit.fd
+use core;
+use string;
+use compiler::ast_ser;
+use compiler::pe_ir_enc;
+use compiler::pe_ir_stubs;
+use compiler::pe_ir;
+
+fn generator() -> PeirGen {
+    var g: PeirGen = PeirGen_new();
+    var label: i64 = PeirEnc_alloc_label(&mut g.enc);
+    HashMap_insert(g.func_labels, "worker" as i64, label);
+    g.fc_on = true;
+    g.fc_out = Vec_new_bytes(0);
+    g_pe_fc_reemit = Vec::new();
+    return g;
+}
+
+fn plain_record(nb: i64) -> Vec<i64> {
+    var b: AwBuf = awbuf_new();
+    aw_i64(&mut b, nb);
+    var i: i64 = 0;
+    while i < nb {
+        aw_u8(&mut b, 0x90);
+        i = i + 1;
+    }
+    aw_i64(&mut b, 0);
+    return b.bytes;
+}
+
+fn fixed_record(nb: i64, pos: i64, kind: i64, tkind: i64, toff: i64) -> Vec<i64> {
+    var b: AwBuf = awbuf_new();
+    aw_i64(&mut b, nb);
+    var i: i64 = 0;
+    while i < nb {
+        aw_u8(&mut b, 0x90);
+        i = i + 1;
+    }
+    aw_i64(&mut b, 1);
+    aw_i64(&mut b, pos);
+    aw_i64(&mut b, kind);
+    aw_i64(&mut b, tkind);
+    aw_i64(&mut b, toff);
+    aw_str(&mut b, "");
+    return b.bytes;
+}
+
+/// Exercise the production commit helper: false must leave code, the next
+/// cache, verification counters, miss accounting and re-emission untouched.
+fn rejects(payload: Vec<i64>) -> bool {
+    var g: PeirGen = generator();
+    g.fc_verify = true;
+    var rec: ArBuf = arbuf_new(payload);
+    if PeirGen_par_place_record(&mut g, "worker", 77, rec) {
+        return false;
+    }
+    return g.enc.code.len() == 0 && g.enc.pending_labels.len() == 0
+        && g.enc.pending_rip_refs.len() == 0 && g.fc_out.len() == 0 && g.fc_checked == 0
+        && g.fc_misses == 0 && g_pe_fc_reemit.len() == 0;
+}
+
+fn accepts(payload: Vec<i64>, nb: i64) -> bool {
+    var g: PeirGen = generator();
+    var rec: ArBuf = arbuf_new(payload);
+    return PeirGen_par_place_record(&mut g, "worker", 77, rec) && g.enc.code.len() == nb;
+}
+
+fn header(declared: i64, payload_bytes: i64) -> ArBuf {
+    var b: AwBuf = awbuf_new();
+    aw_str(&mut b, "worker");
+    aw_i64(&mut b, 77);
+    aw_i64(&mut b, declared);
+    var i: i64 = 0;
+    while i < payload_bytes {
+        aw_u8(&mut b, 0x90);
+        i = i + 1;
+    }
+    var r: ArBuf = arbuf_new(b.bytes);
+    var _name: str = ar_str(&mut r);
+    var _key: i64 = ar_i64(&mut r);
+    var len: i64 = ar_i64(&mut r);
+    if !peir_par_record_bounds(&r, len) {
+        r.ok = false;
+    }
+    return r;
+}
+
+fn main() -> i64 {
+    var g: PeirGen = generator();
+    var valid: ArBuf = arbuf_new(plain_record(4));
+    if !PeirGen_par_place_record(&mut g, "worker", 77, valid) || g.enc.code.len() != 4
+            || g.fc_out.len() == 0 || g.fc_misses != 1 || g_pe_fc_reemit.len() != 1
+            || g_pe_fc_reemit.get(0) != "worker" {
+        println("valid worker record was not committed exactly once");
+        return 1;
+    }
+    println("ok   valid worker placement commits and accounts once");
+
+    if !rejects(fixed_record(4, 0, PEIR_RELOC_REL32, PEFC_LOCAL, -1))
+            || !rejects(fixed_record(4, 0, PEIR_RELOC_REL32, PEFC_LOCAL, 5)) {
+        println("out-of-function local target accepted");
+        return 1;
+    }
+    if !rejects(fixed_record(4, 0, -1, PEFC_ALLOC, -1))
+            || !rejects(fixed_record(4, 0, -1, PEFC_ALLOC, PEIR_ALLOC_STATE_SIZE)) {
+        println("out-of-range allocator target accepted");
+        return 1;
+    }
+    if !rejects(fixed_record(4, 0x7fffffffffffffff, PEIR_RELOC_REL32, PEFC_LOCAL, 0))
+            || !rejects(fixed_record(4, -1, PEIR_RELOC_REL32, PEFC_LOCAL, 0)) {
+        println("overflowing or negative source position accepted");
+        return 1;
+    }
+    if !rejects(fixed_record(4, 0, PEIR_RELOC_RIPREL32, PEFC_LOCAL, 0))
+            || !rejects(fixed_record(4, 0, 3, PEFC_LOCAL, 0))
+            || !rejects(fixed_record(4, 0, -2, PEFC_ALLOC, 0)) {
+        println("unsupported relocation kind accepted");
+        return 1;
+    }
+    if !rejects(fixed_record(4, 0, -1, PEFC_LOCAL, 0))
+            || !rejects(fixed_record(4, 0, PEIR_RELOC_REL32, PEFC_ALLOC, 0))
+            || !rejects(fixed_record(4, 0, PEIR_RELOC_REL32, 99, 0)) {
+        println("unsupported target/kind combination accepted");
+        return 1;
+    }
+    println("ok   rejected records leave cache and accounting untouched");
+
+    // Valid endpoint targets and both label relocation kinds remain accepted.
+    if !accepts(fixed_record(4, 0, PEIR_RELOC_REL32, PEFC_LOCAL, 4), 4)
+            || !accepts(fixed_record(8, 4, PEIR_RELOC_REL32, PEFC_LOCAL, 8), 8)
+            || !accepts(fixed_record(4, 0, PEIR_RELOC_LEALABEL, PEFC_LOCAL, 0), 4)
+            || !accepts(fixed_record(4, 0, -1, PEFC_ALLOC, PEIR_ALLOC_STATE_SIZE - 1), 4) {
+        println("valid cache fix boundary was rejected");
+        return 1;
+    }
+    println("ok   valid local, allocator and relocation boundaries replay");
+
+    var r: ArBuf = header(8, 8);
+    if !r.ok {
+        println("exact worker payload length rejected");
+        return 1;
+    }
+    if header(-1, 8).ok || header(9, 8).ok || header(0x7fffffffffffffff, 8).ok {
+        println("negative or oversized worker payload length accepted");
+        return 1;
+    }
+
+    // A length word cut short makes ar_i64 poison the reader; the bounds guard
+    // must reject it without constructing a bounded payload or advancing it.
+    var b: AwBuf = awbuf_new();
+    aw_str(&mut b, "worker");
+    aw_i64(&mut b, 77);
+    aw_u8(&mut b, 0);
+    aw_u8(&mut b, 0);
+    aw_u8(&mut b, 0);
+    aw_u8(&mut b, 0);
+    r = arbuf_new(b.bytes);
+    var _name: str = ar_str(&mut r);
+    var _key: i64 = ar_i64(&mut r);
+    var len: i64 = ar_i64(&mut r);
+    if r.ok || peir_par_record_bounds(&r, len) {
+        println("truncated worker record header accepted");
+        return 1;
+    }
+    println("ok   exact, truncated, negative and oversized record lengths");
+    return 0;
+}

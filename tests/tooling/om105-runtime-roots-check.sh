@@ -138,7 +138,7 @@ def dispatch_errors(text):
         'DynCall reachability uses the dynamic-target predicate':
             'if str_ends_with(dn, suffix) && cg_om17_dyn_target(dn, method)',
         'DynCall reachability retains every matching implementation':
-            'cg_live_push(pos, &mut work, dn);',
+            'graph.edges.push(ReachEdge_new(why_caller, dn, REACH_EDGE_DYN));',
         'DynCall emission uses its candidate predicate':
             'if cg_dyn_candidate(self, fname, method, args.len() + 1)',
     }
@@ -178,9 +178,14 @@ for name in sorted(first):
 for error in fast_body_errors(fast, ir_lists):
     print(error)
     fail = True
-if 'ir_generated_body_callees(f)' not in ir_text:
-    print('FAIL pe_ir_reachable_from does not consume ir_generated_body_callees')
+if 'ir_generated_body_callees(source)' not in ir_text or 'REACH_EDGE_GENERATED' not in ir_text:
+    print('FAIL native reach graph does not consume ir_generated_body_callees')
     fail = True
+catalog = ir_text.split('pub fn ir_generated_body_names()', 1)[-1].split('pub fn pe_ir_reach_graph', 1)[0]
+for name in ir_lists:
+    if f'out.push("{name}")' not in catalog:
+        print(f'FAIL generated-body source {name} missing from ir_generated_body_names')
+        fail = True
 if 'ir_generated_body_callees(why_caller)' not in cg_text:
     print('FAIL cg_live_graph does not consume ir_generated_body_callees')
     fail = True

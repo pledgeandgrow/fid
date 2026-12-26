@@ -76,6 +76,76 @@ Unless marked otherwise, runs were on one shared Windows 11 x64 machine
 (AMD Ryzen 7 250, 8 cores / 16 threads), often busy with other builds:
 compare the columns of one table, not tables of different days.
 
+### Dec 25, 2026 — self-compile time and memory (16 cores, other programs running)
+
+`fid emit compiler/main.fd`, compilers built through C at -O2, one or two
+runs each; memory is the peak commit. The edit swaps two operands in one
+function of `pe_ir_enc.fd`.
+
+| Build | Before | After |
+|---|---|---|
+| no cache | 213-219 s, 4,119 MB | 112-116 s, 4,590 MB |
+| no cache, one thread (`FID_PE_PAR=0`) | - | 120 s, 4,330 MB |
+| empty cache | 234-268 s, 8,233 MB | 119 s, 4,924 MB |
+| after the edit | 181 s, 10,366 MB | 77 s, 5,007 MB |
+
+After: front end 21-24 s, lowering 15-17 s, mid-end 62-66 s (31 s after the
+edit), native code 11-13 s (9 s). All builds of one source are the same
+bytes. The two cache files take 191 MB.
+
+Later the same day, with memory freed as the build goes (compiler-speed.md,
+"What a build frees before it ends"). The machine was busier, so compare the
+two columns, which ran in turn, and not the times above:
+
+| Build | Before | After |
+|---|---|---|
+| no cache | 168 s, 4,592 MB | 149-153 s, 2,738-2,772 MB |
+| no cache, one thread (`FID_PE_PAR=0`) | - | 173 s, 2,484 MB |
+| empty cache | - | 155 s, 2,762 MB |
+| after the edit | - | 91 s, 2,578 MB |
+
+With lowered functions trimmed and the memory modes (Dec 25, one run each on a
+busy machine, no cache, same bytes): the default, 8 threads, peaks at 2,426 MB
+and `--memory=low`, one thread, at 2,102 MB. Code generation takes 28 s and
+70 s; both builds took 302 s, because the stages that use one thread in either
+mode varied by more than that.
+
+### Dec 25, 2026 — reproducible stripped-hello language baseline (OM3)
+
+`scripts/size/lang-baseline.sh` now gives both Fides lanes an explicit
+`--target` (Windows `x86_64-windows`, Linux `x86_64-linux`) instead of relying
+on host detection. Every available row below printed `hello` before and after
+stripping. The full TSV, logs, binaries and generated tables are in
+`build/size/lang-windows-2026-12-25/` and
+`build/size/lang-linux-2026-12-25/`. A dash means that toolchain is not
+installed on the measurement host, not a failed size run. The Linux Fides
+lanes used the existing Windows `release/fid.exe` through the WSL/GCC adapter
+in `build/om1-60/`; no compiler was rebuilt.
+
+Windows 11 x64 (as built / stripped bytes):
+
+| Language (mode) | As built | Stripped | Toolchain |
+|---|---:|---:|---|
+| Fides native | 233,964 | 233,964 | fid 0.8.9+dev |
+| Fides via C | - | - | no Windows C compiler installed |
+| C / C++ / Rust / Zig | - | - | toolchains not installed |
+| Go | 2,493,952 | 1,657,344 | go1.27.3 windows/amd64 |
+
+Linux x86_64 (as built / stripped bytes):
+
+| Language (mode) | As built | Stripped | Toolchain |
+|---|---:|---:|---|
+| Fides native | 258,032 | 152,616 | fid 0.8.9+dev |
+| Fides via C | 117,312 | 100,744 | fid 0.8.9+dev, GCC 13.3.0 |
+| C (gcc -O2) | 15,960 | 14,472 | GCC 13.3.0 |
+| C++ (g++ -O2) | 15,960 | 14,472 | G++ 13.3.0 |
+| Rust (opt-level=3) | 13,249,280 | 375,192 | rustc 1.75.0 |
+| Go / Zig / zig C / zig C++ | - | - | toolchains not installed |
+
+The unusually large as-built Rust row includes the distribution's debug
+information; `-C strip=symbols` is the comparable stripped row. These are
+size measurements only, not performance rankings.
+
 ### Dec 5, 2026 — compiler memory, serialization and incremental-cache baseline (MM31/MM51/MM61/MM71/MM81)
 
 Source inspection plus `scripts/mm-baseline.py` (same checked-in stage-0

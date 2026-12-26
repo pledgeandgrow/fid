@@ -82,7 +82,10 @@ jobs:
           # N12: release/fid.exe names the release's version
           # (scripts/build-info.sh reads it)
           FIDES_VERSION: ${{ steps.version.outputs.version }}
-        run: ./scripts/bootstrap.sh
+        run: |
+          mkdir -p build
+          set -o pipefail
+          ./scripts/bootstrap.sh 2>&1 | tee build/bootstrap-fixpoint.log
       - name: The bootstrap's logs (when a stage fails)
         # the stage compilers' own logs: on Nov 27 the Windows job's stage 0
         # died by a signal in dump-c and nothing told how far it had got
@@ -99,6 +102,32 @@ jobs:
         run: |
           bash scripts/release-fresh.sh release/fid.exe
           ./release/fid.exe version
+      - name: Record the previous-release bootstrap link (CN101)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git fetch --tags --force
+          current="$GITHUB_REF_NAME"
+          previous=$(git tag --list 'v*' --merged "${current}^" --sort=-v:refname | head -1)
+          test -n "$previous" || { echo "no previous v-tag: cannot record a chain link"; exit 1; }
+          asset=$(bash scripts/stage0-fetch.sh --asset)
+          seed_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/stage0/$asset"
+          python3 scripts/release_chain.py record --target windows-x64 \
+            --previous-tag "$previous" --current-tag "$current" --source-commit "$(git rev-parse HEAD)" \
+            --repository "$GITHUB_REPOSITORY" --seed release/stage0/fid.exe --seed-url "$seed_url" \
+            --compiler release/fid.exe --fixpoint-log build/bootstrap-fixpoint.log --out build/release-chain
+          python3 scripts/release_chain.py verify build/release-chain/windows-x64.json \
+            --seed release/stage0/fid.exe --compiler release/fid.exe
+      - name: Keep the bootstrap-link evidence
+        if: always() && startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-chain-windows-x64
+          path: build/release-chain/
+          if-no-files-found: error
+          retention-days: 400
       - name: "Release gate (CN5): version line, placeholders, README link"
         env:
           FIDES_VERSION: ${{ steps.version.outputs.version }}
@@ -220,7 +249,10 @@ jobs:
           RELEASE: "1"
           # N12: release/fid names the release's version, as on Windows
           FIDES_VERSION: ${{ steps.version.outputs.version }}
-        run: ./scripts/bootstrap.sh
+        run: |
+          mkdir -p build
+          set -o pipefail
+          ./scripts/bootstrap.sh 2>&1 | tee build/bootstrap-fixpoint.log
       - name: The bootstrap's logs (when a stage fails)
         # the stage compilers' own logs: on Nov 27 the Windows job's stage 0
         # died by a signal in dump-c and nothing told how far it had got
@@ -237,6 +269,30 @@ jobs:
         run: |
           bash scripts/release-fresh.sh release/fid
           ./release/fid version
+      - name: Record the previous-release bootstrap link (CN101)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -eu
+          git fetch --tags --force
+          current="$GITHUB_REF_NAME"
+          previous=$(git tag --list 'v*' --merged "${current}^" --sort=-v:refname | head -1)
+          test -n "$previous" || { echo "no previous v-tag: cannot record a chain link"; exit 1; }
+          asset=$(bash scripts/stage0-fetch.sh --asset)
+          seed_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/stage0/$asset"
+          python3 scripts/release_chain.py record --target "${{ matrix.target }}" \
+            --previous-tag "$previous" --current-tag "$current" --source-commit "$(git rev-parse HEAD)" \
+            --repository "$GITHUB_REPOSITORY" --seed release/stage0/fid --seed-url "$seed_url" \
+            --compiler release/fid --fixpoint-log build/bootstrap-fixpoint.log --out build/release-chain
+          python3 scripts/release_chain.py verify "build/release-chain/${{ matrix.target }}.json" \
+            --seed release/stage0/fid --compiler release/fid
+      - name: Keep the bootstrap-link evidence
+        if: always() && startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-chain-${{ matrix.target }}
+          path: build/release-chain/
+          if-no-files-found: error
+          retention-days: 400
       - name: "Release gate (CN5): version line, placeholders, README link"
         env:
           FIDES_VERSION: ${{ steps.version.outputs.version }}
@@ -348,7 +404,10 @@ jobs:
           CC: zig cc
           RELEASE: "1"
           FIDES_VERSION: ${{ steps.version.outputs.version }}
-        run: ./scripts/bootstrap.sh
+        run: |
+          mkdir -p build
+          set -o pipefail
+          ./scripts/bootstrap.sh 2>&1 | tee build/bootstrap-fixpoint.log
       - name: The bootstrap's logs (when a stage fails)
         if: failure()
         uses: actions/upload-artifact@v4
@@ -363,6 +422,30 @@ jobs:
         run: |
           bash scripts/release-fresh.sh release/fid
           ./release/fid version
+      - name: Record the previous-release bootstrap link (CN101)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -eu
+          git fetch --tags --force
+          current="$GITHUB_REF_NAME"
+          previous=$(git tag --list 'v*' --merged "${current}^" --sort=-v:refname | head -1)
+          test -n "$previous" || { echo "no previous v-tag: cannot record a chain link"; exit 1; }
+          asset=$(bash scripts/stage0-fetch.sh --asset)
+          seed_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/stage0/$asset"
+          python3 scripts/release_chain.py record --target "${{ matrix.target }}" \
+            --previous-tag "$previous" --current-tag "$current" --source-commit "$(git rev-parse HEAD)" \
+            --repository "$GITHUB_REPOSITORY" --seed release/stage0/fid --seed-url "$seed_url" \
+            --compiler release/fid --fixpoint-log build/bootstrap-fixpoint.log --out build/release-chain
+          python3 scripts/release_chain.py verify "build/release-chain/${{ matrix.target }}.json" \
+            --seed release/stage0/fid --compiler release/fid
+      - name: Keep the bootstrap-link evidence
+        if: always() && startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-chain-${{ matrix.target }}
+          path: build/release-chain/
+          if-no-files-found: error
+          retention-days: 400
       - name: "Release gate (CN5): version line, placeholders, README link"
         env:
           FIDES_VERSION: ${{ steps.version.outputs.version }}
@@ -470,6 +553,21 @@ jobs:
         with:
           name: stdlib-docs
           path: dist
+      - name: Collect and verify every bootstrap-chain link (CN101)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-chain-*
+          path: chain
+          merge-multiple: true
+      - name: Package the public bootstrap-chain evidence
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -eu
+          for target in windows-x64 x86_64-linux aarch64-linux x86_64-macos aarch64-macos; do
+            python3 scripts/release_chain.py verify "chain/$target.json"
+          done
+          tar -czf dist/fides-bootstrap-chain.tar.gz -C chain .
       - name: "Release gate (CN5): nothing publishes with a placeholder or a stale README link"
         env:
           INPUT_VERSION: ${{ github.event.inputs.version }}

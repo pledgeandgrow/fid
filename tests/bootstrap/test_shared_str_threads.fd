@@ -1,0 +1,49 @@
+// EV6: real threads that hold one string at the same time. Its owner count
+// is atomic once a thread was started: the C backend's inline add and
+// subtract lost counts here, and the string was freed while still in use
+// ("string used after it was freed", "a str without a string header").
+var g_shared: Vec<str> = Vec::new();
+
+fn worker(n: i64) -> i64 {
+    var t: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        // SAFETY: written before the threads start, read-only after.
+        unsafe {
+            var a: str = g_shared.get(i % 8);
+            var b: str = a;
+            t = t + str_len(b);
+        }
+        i = i + 1;
+    }
+    return t;
+}
+
+fn main() -> i64 {
+    // (counted strings, not literals; eight, as one lost count in two only
+    // leaks)
+    var i: i64 = 0;
+    while i < 8 {
+        g_shared.push("shared " + int_to_str(i));
+        i = i + 1;
+    }
+    var fs: Vec<Future<i64>> = Vec::new();
+    i = 0;
+    while i < 8 {
+        fs.push(spawn worker(4000));
+        i = i + 1;
+    }
+    var t: i64 = 0;
+    i = 0;
+    while i < 8 {
+        t = t + await fs.get(i);
+        i = i + 1;
+    }
+    println(int_to_str(t));
+    i = 0;
+    while i < 8 {
+        println(g_shared.get(i));
+        i = i + 1;
+    }
+    return 0;
+}

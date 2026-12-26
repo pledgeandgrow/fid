@@ -1,0 +1,113 @@
+// OM186: environment reads are fresh owned snapshots, never cached borrowed
+// pointers. Native-only: the test mutates its own process through C FFI.
+// Expected output:
+// false
+// first
+// first
+// second
+// first
+// second
+// true
+// second
+// false
+// fallback
+// om186-first
+// om186-second
+use os;
+use sys;
+
+extern "C" include "<stdlib.h>" {
+    fn _putenv_s as om186_win_putenv(name: str, value: str) -> i32;
+    fn setenv as om186_posix_setenv(name: str, value: str, overwrite: i64) -> i32;
+    fn unsetenv as om186_posix_unsetenv(name: str) -> i32;
+}
+
+@cfg(windows)
+fn om186_set(name: str, value: str) -> i64 {
+    var rc: i32 = 0;
+    // SAFETY: both strings are NUL-terminated and remain alive for the call;
+    // _putenv_s copies them into the process environment. Calls are serial.
+    unsafe {
+        rc = om186_win_putenv(name, value);
+    }
+    return rc as i64;
+}
+
+@cfg(unix)
+fn om186_set(name: str, value: str) -> i64 {
+    var rc: i32 = 0;
+    // SAFETY: both strings are NUL-terminated and remain alive for the call;
+    // overwrite=1 is intentional. Calls are serial.
+    unsafe {
+        rc = om186_posix_setenv(name, value, 1);
+    }
+    return rc as i64;
+}
+
+@cfg(windows)
+fn om186_unset(name: str) -> i64 {
+    return om186_set(name, "");
+}
+
+@cfg(unix)
+fn om186_unset(name: str) -> i64 {
+    var rc: i32 = 0;
+    // SAFETY: name is NUL-terminated and this test serializes all environment
+    // mutation and reads.
+    unsafe {
+        rc = om186_posix_unsetenv(name);
+    }
+    return rc as i64;
+}
+
+fn om186_restore(name: str, was_set: bool, value: str) {
+    if was_set {
+        assert(om186_set(name, value) == 0);
+    } else {
+        assert(om186_unset(name) == 0);
+    }
+}
+
+fn main() -> i64 {
+    val key: str = "FIDES_OM186_ENV_CACHE_TEST";
+    val was_set: bool = os_hasenv(key);
+    val original: str = os_getenv(key);
+    assert(om186_unset(key) == 0);
+    println(os_hasenv(key));
+
+    assert(om186_set(key, "first") == 0);
+    val first: str = os_getenv(key);
+    println(first);
+    println(os_getenv_or(key, "fallback"));
+
+    assert(om186_set(key, "second") == 0);
+    println(os_getenv(key));
+    println(first);
+    val second: str = os_getenv(key);
+    println(second);
+
+    assert(om186_set(key, "") == 0);
+    // _putenv_s(name, "") removes on Windows; POSIX setenv keeps an empty
+    // value present. Both must be observed anew, never a cached prior value.
+    if os_name() == "windows" {
+        println(!os_hasenv(key) && os_getenv(key) == "" && os_getenv_or(key, "fallback") == "fallback");
+    } else {
+        println(os_hasenv(key) && os_getenv(key) == "" && os_getenv_or(key, "fallback") == "");
+    }
+
+    assert(om186_unset(key) == 0);
+    println(second);
+    println(os_hasenv(key));
+    println(os_getenv_or(key, "fallback"));
+
+    val arch_was_set: bool = os_hasenv("PLEDGE_ARCH");
+    val arch_original: str = os_getenv("PLEDGE_ARCH");
+    assert(om186_set("PLEDGE_ARCH", "om186-first") == 0);
+    println(sys_arch());
+    assert(om186_set("PLEDGE_ARCH", "om186-second") == 0);
+    println(sys_arch());
+
+    om186_restore("PLEDGE_ARCH", arch_was_set, arch_original);
+    om186_restore(key, was_set, original);
+    return 0;
+}

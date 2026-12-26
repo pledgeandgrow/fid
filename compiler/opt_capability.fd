@@ -1,0 +1,163 @@
+// OM206: conservative capability must-analysis over an explicit CFG.
+// A check is redundant only when every reachable path proves the capability.
+module compiler::opt_capability;
+use core;
+
+pub enum OptCapabilityEvent {
+    Check,
+    Acquire,
+    Revoke,
+    RevokeAll,
+    UnknownCall,
+    SandboxEnter,
+    SandboxRestore,
+    Other,
+}
+
+pub struct OptCapabilityNode {
+    pub event: OptCapabilityEvent,
+    pub capability: i64,
+    pub next: i64,
+    pub alternate: i64,
+}
+
+pub struct OptCapabilityPlan {
+    pub redundant: Vec<bool>,
+    pub entry_facts: Vec<i64>,
+    pub ok: bool,
+    pub error: str,
+}
+
+fn opt_cap_index(node: i64, capability: i64, capabilities: i64) -> i64 {
+    return node * capabilities + capability;
+}
+
+fn opt_cap_get(facts: &Vec<i64>, node: i64, capability: i64, capabilities: i64) -> i64 {
+    return facts.get(opt_cap_index(node, capability, capabilities));
+}
+
+fn opt_cap_set(facts: &mut Vec<i64>, node: i64, capability: i64, capabilities: i64, value: i64) {
+    facts.set(opt_cap_index(node, capability, capabilities), value);
+}
+
+fn opt_cap_valid_successor(at: i64, nodes: i64) -> bool {
+    return at == -1 || (at >= 0 && at < nodes);
+}
+
+/// Join is intersection. Unreachable nodes are initialized to all facts so a
+/// not-yet-visited back edge cannot erase a proven fact; entry starts empty.
+/// Unknown calls, sandbox transitions and revocation conservatively invalidate
+/// facts instead of assuming that a capability survives arbitrary code.
+pub fn opt_capability_analyze(nodes: &Vec<OptCapabilityNode>, capabilities: i64) -> OptCapabilityPlan {
+    var redundant: Vec<bool> = Vec::new();
+    var facts: Vec<i64> = Vec::new();
+    if capabilities < 0 || nodes.len() == 0 {
+        return OptCapabilityPlan { redundant: redundant, entry_facts: facts, ok: false, error: "empty CFG or negative capability count" };
+    }
+    var i: i64 = 0;
+    while i < nodes.len() {
+        var n: OptCapabilityNode = nodes.get(i);
+        if n.capability < 0 || n.capability >= capabilities
+                || !opt_cap_valid_successor(n.next, nodes.len())
+                || !opt_cap_valid_successor(n.alternate, nodes.len()) {
+            return OptCapabilityPlan { redundant: redundant, entry_facts: facts, ok: false, error: "invalid capability or successor" };
+        }
+        redundant.push(false);
+        i = i + 1;
+    }
+    var words: i64 = nodes.len() * capabilities;
+    i = 0;
+    while i < words {
+        facts.push(1);
+        i = i + 1;
+    }
+    i = 0;
+    while i < capabilities {
+        opt_cap_set(&mut facts, 0, i, capabilities, 0);
+        i = i + 1;
+    }
+    var changed: bool = true;
+    var rounds: i64 = 0;
+    while changed {
+        changed = false;
+        rounds = rounds + 1;
+        var at: i64 = 0;
+        while at < nodes.len() {
+            var n: OptCapabilityNode = nodes.get(at);
+            var c: i64 = 0;
+            while c < capabilities {
+                var value: i64 = opt_cap_get(&facts, at, c, capabilities);
+                if at != 0 {
+                    // Unreachable code retains the all-facts identity until a
+                    // predecessor supplies a real state; no check there is
+                    // removed unless the complete predecessor join proves it.
+                    value = 1;
+                    if n.next != -1 {
+                        // Successors are populated below from predecessor
+                        // transfer; this branch only documents the identity.
+                        value = 1;
+                    }
+                    var have_pred: bool = false;
+                    var p: i64 = 0;
+                    while p < nodes.len() {
+                        var pred: OptCapabilityNode = nodes.get(p);
+                        if pred.next == at || pred.alternate == at {
+                            var transferred: i64 = opt_cap_get(&facts, p, c, capabilities);
+                            match pred.event {
+                                OptCapabilityEvent::Check => {
+                                    if pred.capability == c { transferred = 1; }
+                                }
+                                OptCapabilityEvent::Acquire => {
+                                    if pred.capability == c { transferred = 1; }
+                                }
+                                OptCapabilityEvent::Revoke => {
+                                    if pred.capability == c { transferred = 0; }
+                                }
+                                OptCapabilityEvent::RevokeAll => { transferred = 0; }
+                                OptCapabilityEvent::UnknownCall => { transferred = 0; }
+                                OptCapabilityEvent::SandboxEnter => { transferred = 0; }
+                                OptCapabilityEvent::SandboxRestore => { transferred = 0; }
+                                _ => {
+                                }
+                            }
+                            if !have_pred {
+                                value = transferred;
+                                have_pred = true;
+                            } else if transferred == 0 {
+                                value = 0;
+                            }
+                        }
+                        p = p + 1;
+                    }
+                    if !have_pred { value = 0; }
+                }
+                if opt_cap_get(&facts, at, c, capabilities) != value {
+                    opt_cap_set(&mut facts, at, c, capabilities, value);
+                    changed = true;
+                }
+                c = c + 1;
+            }
+            at = at + 1;
+        }
+        if rounds > nodes.len() * (capabilities + 1) + 2 {
+            return OptCapabilityPlan { redundant: redundant, entry_facts: facts, ok: false, error: "capability fixed point did not converge" };
+        }
+    }
+    i = 0;
+    while i < nodes.len() {
+        var n: OptCapabilityNode = nodes.get(i);
+        if opt_cap_event_is_check(n.event)
+                && opt_cap_get(&facts, i, n.capability, capabilities) == 1 {
+            redundant.set(i, true);
+        }
+        i = i + 1;
+    }
+    return OptCapabilityPlan { redundant: redundant, entry_facts: facts, ok: true, error: "" };
+}
+
+fn opt_cap_event_is_check(event: OptCapabilityEvent) -> bool {
+    match event {
+        OptCapabilityEvent::Check => { return true; }
+        _ => { return false; }
+    }
+}

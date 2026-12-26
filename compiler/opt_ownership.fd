@@ -1,0 +1,582 @@
+// OM160/OM161: conservative interprocedural count cancellation and local COW
+// uniqueness caching. Unknown calls, callbacks, storage, regions, snapshots
+// and cycles are barriers; a missed optimization is always the fallback.
+module compiler::opt_ownership;
+use core;
+use compiler::ir;
+
+pub struct OptOwnSummary {
+    pub name: str,
+    pub valid: bool,
+    pub readonly: Vec<bool>,
+}
+
+fn OptOwnSummary_new(name: str, param_count: i64) -> OptOwnSummary {
+    var readonly: Vec<bool> = Vec::new();
+    var i: i64 = 0;
+    while i < param_count {
+        readonly.push(true);
+        i = i + 1;
+    }
+    return OptOwnSummary { name: name, valid: false, readonly: readonly };
+}
+
+fn own_summary_invalid(summary: &mut OptOwnSummary) {
+    summary.valid = false;
+}
+
+fn own_summary_taint(summary: &mut OptOwnSummary, roots: &Vec<i64>, value: i64) {
+    if value >= 0 && value < roots.len() {
+        var root: i64 = roots.get(value);
+        if root >= 0 && root < summary.readonly.len() {
+            summary.readonly.set(root, false);
+        }
+    }
+}
+
+fn own_summary_taint_refs(summary: &mut OptOwnSummary, roots: &Vec<i64>, inst: &Inst) {
+    var refs: Vec<i64> = inst_value_refs(inst);
+    var i: i64 = 0;
+    while i < refs.len() {
+        own_summary_taint(summary, roots, refs.get(i));
+        i = i + 1;
+    }
+}
+
+/// Runtime leaves with no ownership transfer, mutation, allocation or retain.
+/// Core functions are admitted through their computed direct-call summaries.
+fn own_read_only_leaf(name: str) -> bool {
+    return name == "p_str_len" || name == "p_vec_len" || name == "p_vec_get"
+        || name == "p_vec_capacity" || name == "p_vec_is_empty";
+}
+
+/// Direct-call DFS. A back edge rejects the whole cycle rather than assuming
+/// that a not-yet-computed summary is read-only.
+fn own_summary_visit(module: &IrModule, summaries: &mut Vec<OptOwnSummary>,
+        states: &mut Vec<i64>, at: i64) {
+    if at < 0 || at >= module.functions.len() || states.get(at) != 0 {
+        return;
+    }
+    states.set(at, 1);
+    var f: IrFunction = module.functions.get(at).func;
+    var summary: OptOwnSummary = summaries.get(at);
+    summary.valid = true;
+    var roots: Vec<i64> = Vec::new();
+    var nv: i64 = f.next_value;
+    if f.inst_at.len() > nv {
+        nv = f.inst_at.len();
+    }
+    var z: i64 = 0;
+    while z < nv {
+        roots.push(-1);
+        z = z + 1;
+    }
+    var p: i64 = 0;
+    while p < f.params.len() {
+        var param: ValueIdType = f.params.get(p);
+        if param.id >= 0 && param.id < roots.len() {
+            roots.set(param.id, p);
+        }
+        p = p + 1;
+    }
+    var ii: i64 = 0;
+    while ii < f.insts.len() {
+        var item: ValueIdInst = f.insts.get(ii);
+        var id: i64 = item.id;
+        match item.inst {
+            Inst::ConstInt(_, _) => {}
+            Inst::ConstFloat(_, _) => {}
+            Inst::ConstBool(_) => {}
+            Inst::ConstStr(_) => {}
+            Inst::ConstFnRef(_) => {}
+            Inst::ConstNull(_) => {}
+            Inst::GlobalAddr(_, _) => {}
+            Inst::Jump(_) => {}
+            Inst::Return(value) => {
+                match value {
+                    OptValueId::Some(v) => { own_summary_taint(&mut summary, &roots, v); }
+                    OptValueId::None => {}
+                }
+            }
+            Inst::Branch(_, _, _) => {
+                own_summary_taint_refs(&mut summary, &roots, &item.inst);
+            }
+            Inst::Switch(_, _, _, _) => {
+                own_summary_taint_refs(&mut summary, &roots, &item.inst);
+            }
+            Inst::BitCast(value, _, _) => {
+                if value >= 0 && value < roots.len() && id >= 0 && id < roots.len() {
+                    roots.set(id, roots.get(value));
+                }
+            }
+            Inst::BinOp(_, _, _, _) => {
+                own_summary_taint_refs(&mut summary, &roots, &item.inst);
+            }
+            Inst::UnaryOp(_, _, _) => {
+                own_summary_taint_refs(&mut summary, &roots, &item.inst);
+            }
+            Inst::IntExtend(_, _, _) => {
+                own_summary_taint_refs(&mut summary, &roots, &item.inst);
+            }
+            Inst::IntTrunc(_, _, _) => {
+                own_summary_taint_refs(&mut summary, &roots, &item.inst);
+            }
+            Inst::IntToFloat(_, _, _) => {
+                own_summary_taint_refs(&mut summary, &roots, &item.inst);
+            }
+            Inst::FloatToInt(_, _, _) => {
+                own_summary_taint_refs(&mut summary, &roots, &item.inst);
+            }
+            Inst::Call(callee, args, _, effects) => {
+                if !EffectSet_is_read_only(&effects) {
+                    own_summary_invalid(&mut summary);
+                }
+                var callee_at: i64 = IrModule_fn_pos(module, callee);
+                if callee_at >= 0 {
+                    if states.get(callee_at) == 0 {
+                        own_summary_visit(module, summaries, states, callee_at);
+                    }
+                    if states.get(callee_at) == 1 || !summaries.get(callee_at).valid {
+                        own_summary_invalid(&mut summary);
+                    }
+                    var callee_summary: OptOwnSummary = summaries.get(callee_at);
+                    if args.len() != callee_summary.readonly.len() {
+                        own_summary_invalid(&mut summary);
+                    }
+                    var a: i64 = 0;
+                    while a < args.len() {
+                        var arg: i64 = args.get(a);
+                        if arg >= 0 && arg < roots.len() && roots.get(arg) >= 0 {
+                            if a >= callee_summary.readonly.len() || !callee_summary.readonly.get(a) {
+                                own_summary_taint(&mut summary, &roots, arg);
+                            }
+                        }
+                        a = a + 1;
+                    }
+                } else if own_read_only_leaf(callee) {
+                    // A primitive read cannot retain or release any argument.
+                } else {
+                    own_summary_invalid(&mut summary);
+                    var u: i64 = 0;
+                    while u < args.len() {
+                        own_summary_taint(&mut summary, &roots, args.get(u));
+                        u = u + 1;
+                    }
+                }
+            }
+            Inst::CallPtr(_, _, _, _, _) => {
+                own_summary_invalid(&mut summary);
+                own_summary_taint_refs(&mut summary, &roots, &item.inst);
+            }
+            Inst::DynCall(_, _, _, _, _) => {
+                own_summary_invalid(&mut summary);
+                own_summary_taint_refs(&mut summary, &roots, &item.inst);
+            }
+            _ => {
+                own_summary_invalid(&mut summary);
+                own_summary_taint_refs(&mut summary, &roots, &item.inst);
+            }
+        }
+        ii = ii + 1;
+    }
+    summaries.set(at, summary);
+    states.set(at, 2);
+}
+
+fn own_summaries(module: &IrModule) -> Vec<OptOwnSummary> {
+    var summaries: Vec<OptOwnSummary> = Vec::new();
+    var states: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < module.functions.len() {
+        var f: IrFunction = module.functions.get(i).func;
+        summaries.push(OptOwnSummary_new(f.name, f.params.len()));
+        states.push(0);
+        i = i + 1;
+    }
+    i = 0;
+    while i < module.functions.len() {
+        own_summary_visit(module, &mut summaries, &mut states, i);
+        i = i + 1;
+    }
+    return summaries;
+}
+
+fn own_inst_pos(f: &IrFunction, id: i64) -> i64 {
+    if id >= 0 && id < f.inst_at.len() {
+        return f.inst_at.get(id) - 1;
+    }
+    return -1;
+}
+
+fn own_strip_bitcast(f: &IrFunction, value: i64) -> i64 {
+    var at: i64 = own_inst_pos(f, value);
+    if at >= 0 {
+        match f.insts.get(at).inst {
+            Inst::BitCast(source, _, _) => { return own_strip_bitcast(f, source); }
+            _ => {}
+        }
+    }
+    return value;
+}
+
+fn own_i64_has(values: &Vec<i64>, value: i64) -> bool {
+    var i: i64 = 0;
+    while i < values.len() {
+        if values.get(i) == value { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn own_pair_kind(name: str) -> i64 {
+    if name == "Str_dup" { return 1; }
+    if name == "Vec_share" { return 2; }
+    if name == "HashMap_share" { return 3; }
+    return 0;
+}
+
+fn own_drop_kind(name: str) -> i64 {
+    if name == "Str_drop" { return 1; }
+    if name == "Vec_drop" { return 2; }
+    if name == "HashMap_drop" { return 3; }
+    return 0;
+}
+
+fn own_same_type(f: &IrFunction, a: i64, b: i64) -> bool {
+    match IrFunction_get_meta(f, a) {
+        OptValueMeta::Some(ma) => {
+            match IrFunction_get_meta(f, b) {
+                OptValueMeta::Some(mb) => { return ir_type_eq(ma.ty, mb.ty); }
+                OptValueMeta::None => {}
+            }
+        }
+        OptValueMeta::None => {}
+    }
+    return false;
+}
+
+/// Preserve the call argument's IR type. Usually the original pre-count value
+/// has the right type; otherwise the typed input cast of the share does.
+fn own_replacement(f: &IrFunction, share_arg: i64, reader_arg: i64) -> i64 {
+    var source: i64 = own_strip_bitcast(f, share_arg);
+    if own_same_type(f, source, reader_arg) { return source; }
+    if own_same_type(f, share_arg, reader_arg) { return share_arg; }
+    if source == reader_arg || share_arg == reader_arg { return source; }
+    return -1;
+}
+
+fn own_lineage(f: &IrFunction, share_id: i64) -> Vec<i64> {
+    var lineage: Vec<i64> = Vec::new();
+    lineage.push(share_id);
+    var i: i64 = 0;
+    while i < f.insts.len() {
+        var item: ValueIdInst = f.insts.get(i);
+        match item.inst {
+            Inst::BitCast(source, _, _) => {
+                if own_i64_has(&lineage, source) && !own_i64_has(&lineage, item.id) {
+                    lineage.push(item.id);
+                }
+            }
+            _ => {}
+        }
+        i = i + 1;
+    }
+    return lineage;
+}
+
+fn own_pair_uses_closed(f: &IrFunction, lineage: &Vec<i64>, reader_id: i64, drop_id: i64) -> bool {
+    var i: i64 = 0;
+    while i < f.insts.len() {
+        var item: ValueIdInst = f.insts.get(i);
+        if item.id != reader_id && item.id != drop_id && !own_i64_has(lineage, item.id) {
+            var refs: Vec<i64> = inst_value_refs(&item.inst);
+            var r: i64 = 0;
+            while r < refs.len() {
+                if own_i64_has(lineage, refs.get(r)) { return false; }
+                r = r + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+struct OptOwnPair {
+    ok: bool,
+    source: i64,
+    reader: i64,
+    drop: i64,
+    lineage: Vec<i64>,
+}
+
+fn OptOwnPair_none() -> OptOwnPair {
+    return OptOwnPair { ok: false, source: -1, reader: -1, drop: -1, lineage: Vec::new() };
+}
+
+fn own_reader_ok(f: &IrFunction, call_id: i64, lineage: &Vec<i64>, share_arg: i64,
+        summaries: &Vec<OptOwnSummary>, module: &IrModule) -> bool {
+    var at: i64 = own_inst_pos(f, call_id);
+    if at < 0 { return false; }
+    var uses: i64 = 0;
+    match f.insts.get(at).inst {
+        Inst::Call(callee, args, _, effects) => {
+            if !EffectSet_is_read_only(&effects) { return false; }
+            var callee_at: i64 = IrModule_fn_pos(module, callee);
+            if callee_at < 0 || callee_at >= summaries.len() { return false; }
+            var summary: OptOwnSummary = summaries.get(callee_at);
+            if !summary.valid || args.len() != summary.readonly.len() { return false; }
+            var a: i64 = 0;
+            while a < args.len() {
+                if own_i64_has(lineage, args.get(a)) {
+                    if a == 0 || !summary.readonly.get(a)
+                            || own_replacement(f, share_arg, args.get(a)) < 0 {
+                        return false;
+                    }
+                    uses = uses + 1;
+                }
+                a = a + 1;
+            }
+        }
+        _ => { return false; }
+    }
+    return uses > 0;
+}
+
+fn own_try_pair(f: &IrFunction, ins: &Vec<i64>, start: i64, kind: i64,
+        share_arg: i64, summaries: &Vec<OptOwnSummary>, module: &IrModule) -> OptOwnPair {
+    var share_id: i64 = ins.get(start);
+    var lineage: Vec<i64> = own_lineage(f, share_id);
+    var reader: i64 = -1;
+    var j: i64 = start + 1;
+    while j < ins.len() {
+        var id: i64 = ins.get(j);
+        var at: i64 = own_inst_pos(f, id);
+        if at < 0 { return OptOwnPair_none(); }
+        match f.insts.get(at).inst {
+            Inst::Call(callee, args, _, _) => {
+                if args.len() == 2 && own_drop_kind(callee) == kind {
+                    var dropped: i64 = own_strip_bitcast(f, args.get(1));
+                    var matches: bool = own_i64_has(&lineage, dropped);
+                    if matches && reader >= 0
+                            && own_pair_uses_closed(f, &lineage, reader, id) {
+                        return OptOwnPair {
+                            ok: true, source: share_arg, reader: reader, drop: id,
+                            lineage: lineage
+                        };
+                    }
+                    return OptOwnPair_none();
+                }
+                if reader >= 0 || !own_reader_ok(f, id, &lineage, share_arg, summaries, module) {
+                    return OptOwnPair_none();
+                }
+                reader = id;
+            }
+            _ => {
+                if inst_is_terminator(f.insts.get(at).inst)
+                        || !EffectSet_is_pure(&inst_effects(&f.insts.get(at).inst)) {
+                    return OptOwnPair_none();
+                }
+            }
+        }
+        j = j + 1;
+    }
+    return OptOwnPair_none();
+}
+
+fn own_rewrite_reader(f: &mut IrFunction, pair: &OptOwnPair) {
+    var at: i64 = own_inst_pos(f, pair.reader);
+    if at < 0 { return; }
+    var item: ValueIdInst = f.insts.get(at);
+    match item.inst {
+        Inst::Call(callee, args, ret_ty, effects) => {
+            var rewritten: Vec<i64> = Vec::new();
+            var i: i64 = 0;
+            while i < args.len() {
+                var arg: i64 = args.get(i);
+                if own_i64_has(&pair.lineage, arg) {
+                    arg = own_replacement(f, pair.source, arg);
+                }
+                rewritten.push(arg);
+                i = i + 1;
+            }
+            item.inst = Inst::Call(callee, rewritten, ret_ty, effects);
+            f.insts.set(at, item);
+        }
+        _ => {}
+    }
+}
+
+/// OM160: remove a temporary count/share only when exactly one intervening
+/// direct callee proves every use of that handle borrowed and read-only. The
+/// original owner remains live, and all other drops retain their positions.
+pub fn opt_ownership_cancel_calls(module: &mut IrModule) {
+    var summaries: Vec<OptOwnSummary> = own_summaries(module);
+    var fi: i64 = 0;
+    while fi < module.functions.len() {
+        var f: IrFunction = module.functions.get(fi).func;
+        var dead: Vec<i64> = Vec::new();
+        var b: i64 = 0;
+        while b < f.blocks.len() {
+            var ins: Vec<i64> = f.blocks.get(b).instructions;
+            var i: i64 = 0;
+            while i < ins.len() {
+                var id: i64 = ins.get(i);
+                var at: i64 = own_inst_pos(&f, id);
+                if at >= 0 {
+                    match f.insts.get(at).inst {
+                        Inst::Call(callee, args, _, _) => {
+                            var kind: i64 = own_pair_kind(callee);
+                            if kind > 0 && args.len() == 2 {
+                                var pair: OptOwnPair = own_try_pair(&f, &ins, i, kind,
+                                    args.get(1), &summaries, module);
+                                if pair.ok {
+                                    own_rewrite_reader(&mut f, &pair);
+                                    dead.push(id);
+                                    dead.push(pair.drop);
+                                    var l: i64 = 0;
+                                    while l < pair.lineage.len() {
+                                        var cast_id: i64 = pair.lineage.get(l);
+                                        if cast_id != id { dead.push(cast_id); }
+                                        l = l + 1;
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                i = i + 1;
+            }
+            b = b + 1;
+        }
+        if dead.len() > 0 {
+            var rb: i64 = 0;
+            while rb < f.blocks.len() {
+                var block: BasicBlock = f.blocks.get(rb);
+                var kept: Vec<i64> = Vec::new();
+                var k: i64 = 0;
+                while k < block.instructions.len() {
+                    var id: i64 = block.instructions.get(k);
+                    if !own_i64_has(&dead, id) { kept.push(id); }
+                    k = k + 1;
+                }
+                block.instructions = kept;
+                f.blocks.set(rb, block);
+                rb = rb + 1;
+            }
+            module.functions.set(fi, IrFunctionEntry_new(f.name, f));
+        }
+        fi = fi + 1;
+    }
+}
+
+fn own_cow_read_only(name: str) -> bool {
+    return name == "Vec_len" || name == "Vec_get" || name == "Vec_is_empty"
+        || name == "Vec_contains" || name == "Vec_first" || name == "Vec_last"
+        || name == "Vec_capacity" || name == "p_vec_len" || name == "p_vec_get"
+        || name == "p_vec_capacity" || name == "p_vec_is_empty";
+}
+
+fn own_cow_mutator(name: str) -> bool {
+    return name == "Vec_push" || name == "Vec_set";
+}
+
+fn own_cow_keeps_all(inst: &Inst) -> bool {
+    match inst {
+        Inst::ConstInt(_, _) => { return true; }
+        Inst::ConstFloat(_, _) => { return true; }
+        Inst::ConstBool(_) => { return true; }
+        Inst::ConstStr(_) => { return true; }
+        Inst::ConstFnRef(_) => { return true; }
+        Inst::ConstNull(_) => { return true; }
+        Inst::BinOp(_, _, _, _) => { return true; }
+        Inst::UnaryOp(_, _, _) => { return true; }
+        Inst::BitCast(_, _, _) => { return true; }
+        Inst::IntExtend(_, _, _) => { return true; }
+        Inst::IntTrunc(_, _, _) => { return true; }
+        Inst::IntToFloat(_, _, _) => { return true; }
+        Inst::FloatToInt(_, _, _) => { return true; }
+        Inst::Load(_, _) => { return true; }
+        Inst::GetFieldPtr(_, _, _) => { return true; }
+        Inst::GetElemPtr(_, _, _) => { return true; }
+        _ => {}
+    }
+    return false;
+}
+
+/// OM161: cache uniqueness only for an exact SSA Vec handle in one block.
+/// Vec_push/Vec_set preserve an existing fact, but their internal checks are
+/// deliberately not specialized away. Every other write/call is a barrier.
+pub fn opt_cow_cache_uniqueness(module: &mut IrModule) {
+    var fi: i64 = 0;
+    while fi < module.functions.len() {
+        var f: IrFunction = module.functions.get(fi).func;
+        var changed: bool = false;
+        var b: i64 = 0;
+        while b < f.blocks.len() {
+            var block: BasicBlock = f.blocks.get(b);
+            var kept: Vec<i64> = Vec::new();
+            var facts: Vec<i64> = Vec::new();
+            var k: i64 = 0;
+            while k < block.instructions.len() {
+                var id: i64 = block.instructions.get(k);
+                var at: i64 = own_inst_pos(&f, id);
+                var remove: bool = false;
+                if at < 0 {
+                    facts.clear();
+                } else {
+                    match f.insts.get(at).inst {
+                        Inst::Call(callee, args, _, _) => {
+                            if callee == "vec_own" && args.len() == 2 {
+                                var handle: i64 = args.get(1);
+                                if own_i64_has(&facts, handle) {
+                                    remove = true;
+                                } else {
+                                    facts.push(handle);
+                                }
+                            } else if own_cow_mutator(callee) && args.len() >= 2 {
+                                // The same handle stays unique after its COW write.
+                                // Other handles are conservatively forgotten: element
+                                // destruction can run while a mutator updates a slot.
+                                var handle: i64 = args.get(1);
+                                var keep: bool = own_i64_has(&facts, handle);
+                                facts.clear();
+                                if keep { facts.push(handle); }
+                            } else if callee == "Vec_share" && args.len() == 2 {
+                                // A cast can hide the source of the new alias.
+                                facts.clear();
+                            } else if !own_cow_read_only(callee) {
+                                facts.clear();
+                            }
+                        }
+                        _ => {
+                            if !own_cow_keeps_all(&f.insts.get(at).inst) {
+                                facts.clear();
+                            }
+                        }
+                    }
+                }
+                if remove {
+                    changed = true;
+                } else {
+                    kept.push(id);
+                }
+                k = k + 1;
+            }
+            if kept.len() != block.instructions.len() {
+                block.instructions = kept;
+                f.blocks.set(b, block);
+            }
+            b = b + 1;
+        }
+        if changed {
+            module.functions.set(fi, IrFunctionEntry_new(f.name, f));
+        }
+        fi = fi + 1;
+    }
+}
+
+pub fn opt_ownership_apply(module: &mut IrModule) {
+    opt_ownership_cancel_calls(module);
+    opt_cow_cache_uniqueness(module);
+}

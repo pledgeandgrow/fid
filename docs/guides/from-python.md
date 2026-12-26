@@ -447,43 +447,148 @@ What changed, and why:
   I/O, and the compiler holds the body (and everything it calls) to it
   (book chapter 5).
 
-## Train in PyTorch, serve in Fides (ten minutes)
+## Call Fides from Python: an abi3 extension
 
-If your Python code is `torch`, the split is: train and export in Python,
-serve in Fid. The standard library reads the two formats PyTorch exports —
-ONNX for graphs, safetensors/GGUF for LLMs — and ships an
-OpenAI-compatible HTTP server.
+For a hot scalar function, `tools/fides_pyext.py` turns exported Fides
+functions into a CPython stable-ABI extension. It needs the selected Python's
+development headers, a C compiler, and (on Windows) CPython's `python3.lib`
+stable-ABI import library.
 
-**1. Export in Python** (one line): `torch.onnx.export(model, dummy,
-"model.onnx")` for a small graph, or save the LLM's weights as
-safetensors (or convert to GGUF). No Fid-side conversion is needed:
+```fides
+// mathdemo.fd
+@export
+fn add(a: i64, b: i64) -> i64 {
+    return a + b;
+}
+
+@export
+fn greet(name: str) -> str {
+    return "hello, " + name;
+}
+```
+
+With a compiler built from the current source, build a wheel without `-o` so
+the tool chooses the canonical name:
+
+```bash
+fid build mathdemo.fd --pyext --name mathdemo --wheel
+# For an installed fid that predates the --pyext CLI route, call the same
+# builder directly:
+python tools/fides_pyext.py mathdemo.fd --fid release/fid.exe \
+    --name mathdemo --wheel
+```
+
+The Windows x64 output is
+`dist/mathdemo-0.0.0-cp38-abi3-win_amd64.whl`; other hosts get their own
+platform tag. Install the filename printed by the builder:
+
+```bash
+python -m pip install dist/mathdemo-0.0.0-cp38-abi3-win_amd64.whl
+python -c 'import mathdemo; print(mathdemo.add(20, 22)); print(mathdemo.greet("Python"))'
+```
+
+If `-o` is supplied with `--wheel`, it must be the exact canonical
+`<distribution>-0.0.0-cp38-abi3-<platform>.whl` filename; pip rejects arbitrary
+names such as `demo.whl`. Wheels include RECORD hashes and use CPython's
+limited API 3.8 (`cp38-abi3`), not a version-specific CPython ABI.
+
+Supported signatures are `i64`, `u64`, `i32`, `u32`, `f64`, `f32`, `bool`,
+`str`, and `void` results. The bridge releases the GIL around the Fides call.
+A failed `fides_call`, including a Fides panic, raises Python `RuntimeError`;
+returned Fides strings are copied to Python strings and released with
+`fides_str_free`. Arrays are deliberately rejected with “arrays require the
+buffer/DLPack bridge”: no silent copy is made. NumPy buffer/DLPack ownership
+and zero-copy arrays are [AI52](../roadmap/aiml-roadmap.md), not part of this
+scalar extension route.
+
+The dependency-free regression suite is
+`python -m unittest tests/tooling/test_fides_pyext.py -v`.
+`tests/tooling/pyext-wheel-check.py` performs a real offline
+`pip install --target`, imports the wheel, and checks integers, floats, bools,
+strings, and panic translation. On Dec 25 those checks passed on Windows x64.
+Linux x64/ARM64 and macOS x64/ARM64 wheels and CI builds remain unverified, as
+does the source-only `fid build --pyext` dispatcher in the installed release.
+
+## Train in PyTorch, run and serve in Fides
+
+There are two implemented routes, for different model kinds:
+
+- **An ONNX graph** can be parsed by `onnx.fd` and executed by `onnx_run.fd`
+  in a Fides program. `python/fides-export` can additionally generate Fides
+  source and safetensors for a supported exported graph.
+- **A supported safetensors or GGUF LLM** can be loaded by `llm.fd` and put
+  behind the OpenAI-compatible HTTP server. That server does not execute an
+  arbitrary ONNX graph.
+
+**1. Export a small graph in Python.** Keep training in PyTorch, evaluate the
+model, and export an input shape your Fides caller will supply:
 
 ```python
 import torch
-torch.onnx.export(model, dummy_input, "model.onnx",
+
+model.eval()
+dummy_input = torch.randn(1, 3)
+torch.onnx.export(model, dummy_input, "model.onnx", opset_version=17,
                   input_names=["input"], output_names=["logits"])
 ```
 
-**2. Run it in Fid** (`use onnx;` reads the file, `onnx_load` parses it;
-LLM weights load with `llm_load(dir)` from `use llm;`, which reads
-safetensors or GGUF plus the tokenizer beside them):
+The executor supports the operation set recorded in AI29, not every ONNX
+operator or opset. Its oracle comparison is
+`tests/ml/test_onnx_run.fd`; unsupported operations return an error naming
+the node.
+
+**2. Execute the graph in Fides.** `RTen` is a row-major shape plus f64 data.
+This complete caller supplies one input and finds the named output in the
+result environment:
 
 ```fides
 use onnx;
+use onnx_run;
 
 fn main() -> i64 {
-    val m: OnnxModel = onnx_load("model.onnx");
-    println(f"nodes {m.nodes.len()} opset {onnx_opset(&m, "")}");
+    var shape: Vec<i64> = Vec::new();
+    shape.push(1); shape.push(3);
+    var data: Vec<f64> = Vec::new();
+    data.push(0.1); data.push(0.2); data.push(0.3);
+    var names: Vec<str> = Vec::new();
+    names.push("input");
+    var inputs: Vec<RTen> = Vec::new();
+    inputs.push(RTen { shape: shape, data: data });
+
+    val model: OnnxModel = onnx_load("model.onnx");
+    if !model.ok { println("could not parse model.onnx"); return 1; }
+    val result: RunResult = onnx_run(&model, &names, &inputs);
+    if !result.ok { println(result.err); return 1; }
+    var i: i64 = 0;
+    while i < result.env_names.len() {
+        if result.env_names.get(i) == "logits" {
+            val output: RTen = result.env_vals.get(i);
+            println(f"logits {output.data}");
+        }
+        i = i + 1;
+    }
     return 0;
 }
 ```
 
-Training itself also runs in Fid: `use train; use idx;` (the MNIST IDX
+For generated Fides source instead of the graph interpreter, the in-tree
+package exposes `fides.export(model, (dummy_input,), "model/")`; it writes
+`model.fd`, `model.safetensors`, the intermediate ONNX and `config.json`.
+`python/fides-export/tests/integration_mlp.py` is the complete runnable
+example. That integration matched one MLP on 20 inputs with maximum error
+4.12e-8; CNN, ResNet-18, transformer and GPT-2-block acceptance is not
+complete, and the package is not yet published as `fides-export` on PyPI.
+
+Training itself also runs in Fides: `use train; use idx;` (the MNIST IDX
 reader) trains an MLP or a small CNN on MNIST and logs the metrics as
 JSONL lines — see `tests/ml/test_train.fd` for the loops, and the measured
 bars on MNIST are in [docs/perf/ml-training-mnist.md](../perf/ml-training-mnist.md).
+This is CPU training with the limits recorded in the roadmap, not a claim of
+PyTorch-scale device or distributed coverage.
 
-**3. Serve it** — `stdlib/openai_server.fd` is an OpenAI-compatible server
+**3. Serve a supported LLM** — save or convert its weights to a model
+directory `llm_load` accepts (safetensors or GGUF, with tokenizer data).
+`stdlib/openai_server.fd` is an OpenAI-compatible server
 (`POST /v1/chat/completions`, `/v1/completions`, `/v1/embeddings`,
 `/v1/models`, `/metrics`, streaming via SSE, with limits, timeouts and a
 draining shutdown). Load the model once, then serve:

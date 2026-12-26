@@ -29,6 +29,7 @@ use compiler::ast;
 use compiler::sym;
 use compiler::opt_policy;
 use compiler::opt_barriers;
+use compiler::reach_graph;
 
 // Type equality (structural) on AST types. Used by the typechecker and the
 // lowerer; lives here so both can import it without a circular dependency
@@ -2050,41 +2051,134 @@ pub fn effect_eq(a: Effect, b: Effect) -> bool {
 
 // --- EffectSet -----------------------------------------------------------
 
+/// The effects in the order they were added: 4 bits each (EffectSet_code),
+/// the first in the low bits, 0 past the last. One word and no block of its
+/// own: every value's metadata and every call holds a set, most of them
+/// empty, and a Vec here was a heap block per value and per copy of one.
 pub struct EffectSet {
-    pub effects: Vec<Effect>,
+    pub bits: i64,
 }
 
 pub fn EffectSet_new() -> EffectSet {
     return EffectSet {
-        effects: Vec::new()
+        bits: 0
     };
 }
 
 pub fn EffectSet_none() -> EffectSet {
     return EffectSet {
-        effects: Vec::new()
+        bits: 0
     };
+}
+
+/// An effect's 4 bits in a set: 1 and up.
+fn EffectSet_code(e: Effect) -> i64 {
+    match e {
+        Effect::Alloc => {
+            return 1;
+        }
+        Effect::IO => {
+            return 2;
+        }
+        Effect::Net => {
+            return 3;
+        }
+        Effect::Spawn => {
+            return 4;
+        }
+        Effect::Diverge => {
+            return 5;
+        }
+        Effect::Read => {
+            return 6;
+        }
+        Effect::Write => {
+            return 7;
+        }
+        Effect::Diff => {
+            return 8;
+        }
+        Effect::Noise => {
+            return 9;
+        }
+        Effect::Comm => {
+            return 10;
+        }
+    }
+    return 7;
+}
+
+/// How many effects the set holds.
+pub fn EffectSet_len(self: &EffectSet) -> i64 {
+    var n: i64 = 0;
+    while n < 15 && ((self.bits >> (4 * n)) & 15) != 0 {
+        n = n + 1;
+    }
+    return n;
+}
+
+/// The effect at position `i` (0 <= i < EffectSet_len).
+pub fn EffectSet_at(self: &EffectSet, i: i64) -> Effect {
+    val c: i64 = (self.bits >> (4 * i)) & 15;
+    if c == 1 {
+        return Effect::Alloc;
+    }
+    if c == 2 {
+        return Effect::IO;
+    }
+    if c == 3 {
+        return Effect::Net;
+    }
+    if c == 4 {
+        return Effect::Spawn;
+    }
+    if c == 5 {
+        return Effect::Diverge;
+    }
+    if c == 6 {
+        return Effect::Read;
+    }
+    if c == 7 {
+        return Effect::Write;
+    }
+    if c == 8 {
+        return Effect::Diff;
+    }
+    if c == 9 {
+        return Effect::Noise;
+    }
+    if c == 10 {
+        return Effect::Comm;
+    }
+    panic("EffectSet_at: no effect at this position");
+    return Effect::Write;
 }
 
 pub fn EffectSet_add(self: &mut EffectSet, effect: Effect) {
     if !EffectSet_contains(self, effect) {
-        self.effects.push(effect);
+        self.bits = self.bits | (EffectSet_code(effect) << (4 * EffectSet_len(self)));
     }
 }
 
 pub fn EffectSet_add_all(self: &mut EffectSet, other: &EffectSet) {
     var i: i64 = 0;
-    while i < other.effects.len() {
-        EffectSet_add(self, other.effects.get(i));
+    val n: i64 = EffectSet_len(other);
+    while i < n {
+        EffectSet_add(self, EffectSet_at(other, i));
         i = i + 1;
     }
 }
 
 pub fn EffectSet_contains(self: &EffectSet, effect: Effect) -> bool {
+    val c: i64 = EffectSet_code(effect);
     var i: i64 = 0;
-    while i < self.effects.len() {
-        if effect_eq(self.effects.get(i), effect) {
+    while i < 15 {
+        val x: i64 = (self.bits >> (4 * i)) & 15;
+        if x == c {
             return true;
+        }
+        if x == 0 {
+            return false;
         }
         i = i + 1;
     }
@@ -2092,37 +2186,15 @@ pub fn EffectSet_contains(self: &EffectSet, effect: Effect) -> bool {
 }
 
 pub fn EffectSet_is_pure(self: &EffectSet) -> bool {
-    return self.effects.len() == 0;
+    return self.bits == 0;
 }
 
 pub fn EffectSet_is_read_only(self: &EffectSet) -> bool {
-    var i: i64 = 0;
-    while i < self.effects.len() {
-        match self.effects.get(i) {
-            Effect::Read => {
-            }
-            _ => {
-                return false;
-            }
-        }
-        i = i + 1;
-    }
-    return true;
+    return self.bits == 0 || self.bits == EffectSet_code(Effect::Read);
 }
 
 pub fn EffectSet_has_side_effects(self: &EffectSet) -> bool {
-    var i: i64 = 0;
-    while i < self.effects.len() {
-        match self.effects.get(i) {
-            Effect::Read => {
-            }
-            _ => {
-                return true;
-            }
-        }
-        i = i + 1;
-    }
-    return false;
+    return !EffectSet_is_read_only(self);
 }
 
 pub fn EffectSet_parse_effect(s: str) -> OptU64 {
@@ -2152,16 +2224,16 @@ pub fn EffectSet_parse_effect(s: str) -> OptU64 {
 }
 
 pub fn EffectSet_to_str(self: &EffectSet) -> str {
-    if self.effects.len() == 0 {
+    if self.bits == 0 {
         return "pure";
     }
     var result: str = "!";
     var i: i64 = 0;
-    while i < self.effects.len() {
+    while i < EffectSet_len(self) {
         if i > 0 {
             result = result + ",";
         }
-        result = result + effect_to_str(self.effects.get(i));
+        result = result + effect_to_str(EffectSet_at(self, i));
         i = i + 1;
     }
     return result;
@@ -2967,6 +3039,18 @@ pub fn IrIndependentLoop_new(proof_version: i64, source_line: i64, condition_blo
     };
 }
 
+pub struct IrBranchWeights {
+    pub block: i64,
+    // Branch: [then, else]. Switch: [default, key targets in key order].
+    pub targets: Vec<i64>,
+    // Nonnegative relative edge counts; absence, not zero, means unknown.
+    pub weights: Vec<i64>,
+}
+
+pub fn IrBranchWeights_new(block: i64, targets: Vec<i64>, weights: Vec<i64>) -> IrBranchWeights {
+    return IrBranchWeights { block: block, targets: targets, weights: weights };
+}
+
 pub struct IrFunction {
     pub name: str,
     pub params: Vec<ValueIdType>,
@@ -3018,6 +3102,8 @@ pub struct IrFunction {
     pub generic_args: str,
     // EV30: verified source loops, tied to their lowering-time CFG witnesses.
     pub independent_loops: Vec<IrIndependentLoop>,
+    // OM148: optional validated branch/switch edge weights (ver 9 cache).
+    pub branch_weights: Vec<IrBranchWeights>,
     // EV18: preserve this redundant channel through iropt's per-function passes.
     // Earlier module-level passes and the selected backend still run.
     pub skip_function_passes: bool,
@@ -3056,13 +3142,188 @@ pub fn IrFunction_new(name: str, ret_ty: IrType) -> IrFunction {
         is_medical: false, is_kernel: false, internal_conv: false, workgroup_size: Vec::new(),
         is_simd: false, zeroize_locals: Vec::new(), is_constant_time: false, has_secret: false,
         secret_values: Vec::new(), generic_origin: "", generic_args: "",
-        independent_loops: Vec::new(), skip_function_passes: false,
+        independent_loops: Vec::new(), branch_weights: Vec::new(), skip_function_passes: false,
     };
     func.workgroup_size.push(1);
     func.workgroup_size.push(1);
     func.workgroup_size.push(1);
     IrFunction_new_block(&mut func);
     return func;
+}
+
+/// OM148: current terminator targets in the metadata's canonical order.
+pub fn IrFunction_branch_targets(self: &IrFunction, block: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var b: i64 = 0;
+    while b < self.blocks.len() {
+        if self.blocks.get(b).id == block {
+            var ids: Vec<i64> = self.blocks.get(b).instructions;
+            if ids.len() == 0 {
+                return out;
+            }
+            match IrFunction_get_inst(self, ids.get(ids.len() - 1)) {
+                OptInst::Some(inst) => {
+                    match inst {
+                        Inst::Branch(_, yes, no) => {
+                            out.push(yes);
+                            out.push(no);
+                        }
+                        Inst::Switch(_, _, targets, dflt) => {
+                            out.push(dflt);
+                            var i: i64 = 0;
+                            while i < targets.len() {
+                                out.push(targets.get(i));
+                                i = i + 1;
+                            }
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptInst::None => {
+                }
+            }
+            return out;
+        }
+        b = b + 1;
+    }
+    return out;
+}
+
+fn ir_same_ids(a: &Vec<i64>, b: &Vec<i64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if a.get(i) != b.get(i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+/// Replace one terminator's optional weights. Invalid arity, a negative
+/// weight, or a non-branch block leaves the old facts unchanged.
+pub fn IrFunction_set_branch_weights(self: &mut IrFunction, block: i64, weights: Vec<i64>) -> bool {
+    var targets: Vec<i64> = IrFunction_branch_targets(self, block);
+    if targets.len() == 0 || targets.len() != weights.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < weights.len() {
+        if weights.get(i) < 0 {
+            return false;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < self.branch_weights.len() {
+        if self.branch_weights.get(i).block == block {
+            self.branch_weights.set(i, IrBranchWeights_new(block, targets, weights));
+            return true;
+        }
+        i = i + 1;
+    }
+    self.branch_weights.push(IrBranchWeights_new(block, targets, weights));
+    return true;
+}
+
+/// Validated weights, or an empty vector for absent/stale metadata. A CFG
+/// rewrite that changes targets therefore cannot silently reuse old facts.
+pub fn IrFunction_get_branch_weights(self: &IrFunction, block: i64) -> Vec<i64> {
+    var empty: Vec<i64> = Vec::new();
+    var targets: Vec<i64> = IrFunction_branch_targets(self, block);
+    var i: i64 = 0;
+    while i < self.branch_weights.len() {
+        var fact: IrBranchWeights = self.branch_weights.get(i);
+        if fact.block == block {
+            if ir_same_ids(&targets, &fact.targets) && fact.targets.len() == fact.weights.len() {
+                var w: i64 = 0;
+                while w < fact.weights.len() {
+                    if fact.weights.get(w) < 0 {
+                        return empty;
+                    }
+                    w = w + 1;
+                }
+                return fact.weights;
+            }
+            return empty;
+        }
+        i = i + 1;
+    }
+    return empty;
+}
+
+/// Merge another observation of the same terminator. Matching targets add
+/// counts with saturation; changed targets replace the old observation.
+pub fn IrFunction_merge_branch_weights(self: &mut IrFunction, block: i64, weights: Vec<i64>) -> bool {
+    var targets: Vec<i64> = IrFunction_branch_targets(self, block);
+    if targets.len() == 0 || targets.len() != weights.len() {
+        return false;
+    }
+    var old: Vec<i64> = IrFunction_get_branch_weights(self, block);
+    if old.len() == weights.len() {
+        var sums: Vec<i64> = Vec::new();
+        var i: i64 = 0;
+        while i < weights.len() {
+            if weights.get(i) < 0 {
+                return false;
+            }
+            var sum: i64 = 9223372036854775807;
+            if old.get(i) <= 9223372036854775807 - weights.get(i) {
+                sum = old.get(i) + weights.get(i);
+            }
+            sums.push(sum);
+            i = i + 1;
+        }
+        return IrFunction_set_branch_weights(self, block, sums);
+    }
+    return IrFunction_set_branch_weights(self, block, weights);
+}
+
+/// 1 when the true edge is likely, 0 for the false edge, -1 when unknown.
+pub fn IrFunction_branch_likely(self: &IrFunction, block: i64) -> i64 {
+    var w: Vec<i64> = IrFunction_get_branch_weights(self, block);
+    if w.len() != 2 || w.get(0) == w.get(1) || (w.get(0) == 0 && w.get(1) == 0) {
+        return -1;
+    }
+    if w.get(0) > w.get(1) {
+        return 1;
+    }
+    return 0;
+}
+
+/// Sum valid incoming explicit edge weights for a block; -1 means no facts.
+pub fn IrFunction_explicit_block_weight(self: &IrFunction, block: i64) -> i64 {
+    var total: i64 = 0;
+    var found: bool = false;
+    var i: i64 = 0;
+    while i < self.branch_weights.len() {
+        var source: i64 = self.branch_weights.get(i).block;
+        var targets: Vec<i64> = IrFunction_branch_targets(self, source);
+        var weights: Vec<i64> = IrFunction_get_branch_weights(self, source);
+        if weights.len() == targets.len() && targets.len() > 0 {
+            var e: i64 = 0;
+            while e < targets.len() {
+                if targets.get(e) == block {
+                    found = true;
+                    if total <= 9223372036854775807 - weights.get(e) {
+                        total = total + weights.get(e);
+                    } else {
+                        total = 9223372036854775807;
+                    }
+                }
+                e = e + 1;
+            }
+        }
+        i = i + 1;
+    }
+    if found {
+        return total;
+    }
+    return -1;
 }
 
 pub fn IrFunction_new_value(self: &mut IrFunction, meta: ValueMeta) -> i64 {
@@ -3590,6 +3851,53 @@ pub fn IrModule_get_struct(self: &IrModule, name: str) -> OptStructLayout {
     return OptStructLayout::None;
 }
 
+/// OM141: the byte offset of a typed field, or None when the owner layout is
+/// not known. All backends use this same query for enum tags and payloads as
+/// well as ordinary structs. Loads and stores then use the field's IrType and
+/// the target's native endianness; the layout supplies the alignment contract
+/// (packed/unaligned accesses keep their backend-specific safe path).
+pub fn ir_layout_field_offset(layouts: &Vec<StructLayoutEntry>, ptr_ty: IrType, field_index: i64) -> OptI64 {
+    if field_index < 0 {
+        return OptI64::None;
+    }
+    var owner: str = "";
+    match ptr_ty {
+        IrType::Ptr(inner) => {
+            match box_ir_type_unbox(inner) {
+                IrType::Struct(name) => {
+                    owner = name;
+                }
+                _ => {
+                }
+            }
+        }
+        IrType::Struct(name2) => {
+            owner = name2;
+        }
+        _ => {
+        }
+    }
+    if owner == "" {
+        return OptI64::None;
+    }
+    var i: i64 = 0;
+    while i < layouts.len() {
+        if layouts.get(i).name == owner {
+            var layout: StructLayout = layouts.get(i).layout;
+            if field_index < layout.fields.len() {
+                return OptI64::Some(layout.fields.get(field_index).offset);
+            }
+            return OptI64::None;
+        }
+        i = i + 1;
+    }
+    return OptI64::None;
+}
+
+pub fn IrModule_field_offset(self: &IrModule, ptr_ty: IrType, field_index: i64) -> OptI64 {
+    return ir_layout_field_offset(&self.struct_layouts, ptr_ty, field_index);
+}
+
 pub fn IrModule_intern_string(self: &mut IrModule, s: str) -> str {
     var at: i64 = HashMap_get(self.str_index, s);
     if at != 0 {
@@ -3741,6 +4049,44 @@ pub fn IrModule_get_function(self: &IrModule, name: str) -> OptIrFunction {
         return OptIrFunction::None;
     }
     return OptIrFunction::Some(self.functions.get(at).func);
+}
+
+/// `f` without its body: what its callers' code depends on.
+pub fn IrFunction_light(f: IrFunction) -> IrFunction {
+    var g: IrFunction = f;
+    g.blocks = Vec::new();
+    g.value_metas = Vec::new();
+    g.insts = Vec::new();
+    g.inst_at = Vec::new();
+    g.branch_weights = Vec::new();
+    g.locals = Vec::new();
+    g.dbg_locals = Vec::new();
+    return g;
+}
+
+/// Give back the room the lists of the module's function at `pos` have past
+/// their elements (core Vec_trim): they grow by doubling, and a function is
+/// kept much longer than it is built.
+pub fn IrModule_trim_fn(self: &mut IrModule, pos: i64) {
+    Vec_trim(self.functions.get(pos).func.insts);
+    Vec_trim(self.functions.get(pos).func.value_metas);
+    Vec_trim(self.functions.get(pos).func.inst_at);
+    Vec_trim(self.functions.get(pos).func.blocks);
+    Vec_trim(self.functions.get(pos).func.dbg_locals);
+    var b: i64 = 0;
+    while b < self.functions.get(pos).func.blocks.len() {
+        Vec_trim(self.functions.get(pos).func.blocks.get(b).instructions);
+        b = b + 1;
+    }
+}
+
+/// IrModule_trim_fn on every function.
+pub fn IrModule_trim(self: &mut IrModule) {
+    var i: i64 = 0;
+    while i < self.functions.len() {
+        IrModule_trim_fn(self, i);
+        i = i + 1;
+    }
 }
 
 /// SP10 (own-backend roadmap): the position of function `name` in
@@ -4471,137 +4817,165 @@ pub fn ir_generated_body_callees(name: str) -> Vec<str> {
     return out;
 }
 
-/// Functions reachable from `roots`: through calls, function references
-/// (closures, thread entries) and `dyn` method dispatch — the exact set of
-/// names the native backends may emit a call for.
-pub fn pe_ir_reachable_from(module: &IrModule, roots: Vec<str>) -> Vec<str> {
-    var seen: Vec<str> = Vec::new();
-    // WP15 (Nov 17): membership through a table, and each dyn method's
-    // candidates looked up once (a list scan per name made this, and so
-    // deadf and every caller, quadratic in the module's functions)
-    var seen_set: i64 = HashMap_new();
-    var dyn_done: i64 = HashMap_new();
-    var work: Vec<str> = roots;
+/// Source names with backend-generated replacement bodies. Reachability uses
+/// this catalog even when the source itself is only an unknown extern leaf.
+pub fn ir_generated_body_names() -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    out.push("Vec_push");
+    out.push("Vec_set");
+    out.push("Vec_pop");
+    out.push("Vec_filled_typed");
+    return out;
+}
+
+/// The native IR graph: calls, function references, strings, `dyn` dispatch,
+/// generated bodies, machine stubs, formatters and autograd. Edge kinds let
+/// pe88 retain its extra conservative spellings without another graph walk.
+pub fn pe_ir_reach_graph(module: &IrModule) -> ReachGraph {
+    var graph: ReachGraph = ReachGraph_new();
     var deps: Vec<PeirStrPair> = pe_stub_deps();
     var prints: Vec<str> = pe_print_builtins();
-    while work.len() > 0 {
-        var f: str = work.pop();
-        if !HashMap_contains(seen_set, f) {
-            HashMap_insert(seen_set, f, 1);
-            seen.push(f);
-            // The C backend writes these bodies itself. Their calls are
-            // semantic edges before its own live graph runs: DFE must leave
-            // the targets in the module for that graph to retain.
-            var generated: Vec<str> = ir_generated_body_callees(f);
-            var gi: i64 = 0;
-            while gi < generated.len() {
-                work.push(generated.get(gi));
-                gi = gi + 1;
-            }
-            // A stub that hands over to the Fides runtime needs that function
-            var di: i64 = 0;
-            while di < deps.len() {
-                var dep: PeirStrPair = deps.get(di);
-                if f == dep.a {
-                    work.push(dep.b);
-                }
-                di = di + 1;
-            }
-            match IrModule_get_function(module, f) {
-                OptIrFunction::Some(func) => {
-                    var ii: i64 = 0;
-                    while ii < func.insts.len() {
-                        var inst: Inst = func.insts.get(ii).inst;
-                        match inst {
-                            Inst::Call(callee, args, _, _) => {
-                                work.push(pe_ir_resolve_callee(module, callee));
-                                // print / p_to_str dispatch on the argument type
-                                // (see gen_inst): the Fides runtime may replace
-                                // any of them
-                                if callee == "print" || callee == "p_to_str" {
-                                    var bi: i64 = 0;
-                                    while bi < prints.len() {
-                                        work.push(pe_ir_resolve_callee(module, prints.get(bi)));
-                                        bi = bi + 1;
-                                    }
-                                }
-                                // print(tensor) formats it with p_tensor_to_str
-                                var tensor_arg: bool = false;
-                                if args.len() > 0 {
-                                    var a0: i64 = args.get(0);
-                                    match IrFunction_get_meta(&func, a0) {
-                                        OptValueMeta::Some(m) => {
-                                            tensor_arg = pe_ir_is_opaque_named(m.ty, "Tensor");
-                                        }
-                                        OptValueMeta::None => {
-                                        }
-                                    }
-                                }
-                                if callee == "print" && tensor_arg {
-                                    work.push(pe_ir_resolve_callee(module, "p_tensor_to_str"));
-                                }
+    var generated_sources: Vec<str> = ir_generated_body_names();
+    var gsi: i64 = 0;
+    while gsi < generated_sources.len() {
+        val source: str = generated_sources.get(gsi);
+        var generated: Vec<str> = ir_generated_body_callees(source);
+        var gi: i64 = 0;
+        while gi < generated.len() {
+            graph.edges.push(ReachEdge_new(source, generated.get(gi), REACH_EDGE_GENERATED));
+            gi = gi + 1;
+        }
+        gsi = gsi + 1;
+    }
+    // These machine/stub edges apply to unknown extern leaves too, exactly as
+    // the former name-driven worklist did before looking up a module body.
+    graph.edges.push(ReachEdge_new("pe_co_new_block", "pert_task_chain", REACH_EDGE_MACHINE));
+    graph.edges.push(ReachEdge_new("pe_co_new", "pert_task_chain", REACH_EDGE_MACHINE));
+    graph.edges.push(ReachEdge_new("pert_thread_spawn_v", "pert_task_chain", REACH_EDGE_MACHINE));
+    var di: i64 = 0;
+    while di < deps.len() {
+        var dep: PeirStrPair = deps.get(di);
+        graph.edges.push(ReachEdge_new(dep.a, dep.b, REACH_EDGE_STUB));
+        di = di + 1;
+    }
+    var fi: i64 = 0;
+    while fi < module.functions.len() {
+        val f: str = module.functions.get(fi).name;
+        var func: IrFunction = module.functions.get(fi).func;
+        var ii: i64 = 0;
+        while ii < func.insts.len() {
+            var inst: Inst = func.insts.get(ii).inst;
+            match inst {
+                Inst::Call(callee, args, _, _) => {
+                    graph.edges.push(ReachEdge_new(f, callee, REACH_EDGE_ALIAS));
+                    graph.edges.push(ReachEdge_new(f, pe_ir_resolve_callee(module, callee),
+                        REACH_EDGE_CALL));
+                    // print / p_to_str dispatch on the argument type: the
+                    // Fides runtime may replace any formatter.
+                    if callee == "print" || callee == "p_to_str" {
+                        var bi: i64 = 0;
+                        while bi < prints.len() {
+                            graph.edges.push(ReachEdge_new(f,
+                                pe_ir_resolve_callee(module, prints.get(bi)),
+                                REACH_EDGE_FORMATTER));
+                            bi = bi + 1;
+                        }
+                        graph.edges.push(ReachEdge_new(f,
+                            pe_ir_resolve_callee(module, "p_tensor_to_str"),
+                            REACH_EDGE_MACHINE));
+                    }
+                    var tensor_arg: bool = false;
+                    if args.len() > 0 {
+                        match IrFunction_get_meta(&func, args.get(0)) {
+                            OptValueMeta::Some(m) => {
+                                tensor_arg = pe_ir_is_opaque_named(m.ty, "Tensor");
                             }
-                            Inst::GradBegin(_) => {
-                                work.push(pe_ir_resolve_callee(module,
-                                    pe_ir_autograd_builtin(inst)));
-                            }
-                            Inst::GradEnd => {
-                                work.push(pe_ir_resolve_callee(module,
-                                    pe_ir_autograd_builtin(inst)));
-                            }
-                            Inst::Backward(_) => {
-                                work.push(pe_ir_resolve_callee(module,
-                                    pe_ir_autograd_builtin(inst)));
-                            }
-                            // A function named in a string: a thread or task
-                            // entry point
-                            Inst::ConstStr(value) => {
-                                if pe_module_has_fn(module, value) {
-                                    work.push(value);
-                                }
-                            }
-                            Inst::ConstFnRef(n) => {
-                                work.push(c_fn_target(n));
-                            }
-                            Inst::Print(_, ty) => {
-                                var pf: str = pe_ir_print_formatter(ty);
-                                if pf != "" {
-                                    work.push(pf);
-                                }
-                                var bi2: i64 = 0;
-                                while bi2 < prints.len() {
-                                    work.push(pe_ir_resolve_callee(module, prints.get(bi2)));
-                                    bi2 = bi2 + 1;
-                                }
-                            }
-                            Inst::DynCall(_, method, _, _, _) => {
-                                if !HashMap_contains(dyn_done, method) {
-                                    HashMap_insert(dyn_done, method, 1);
-                                    var suffix: str = "_" + method;
-                                    var fi: i64 = 0;
-                                    while fi < module.functions.len() {
-                                        var fn_name: str = module.functions.get(fi).name;
-                                        if str_ends_with(fn_name, suffix) {
-                                            work.push(fn_name);
-                                        }
-                                        fi = fi + 1;
-                                    }
-                                }
-                            }
-                            _ => {
+                            OptValueMeta::None => {
                             }
                         }
-                        ii = ii + 1;
+                    }
+                    if callee == "print" && tensor_arg {
+                        graph.edges.push(ReachEdge_new(f,
+                            pe_ir_resolve_callee(module, "p_tensor_to_str"),
+                            REACH_EDGE_FORMATTER));
                     }
                 }
-                OptIrFunction::None => {
+                Inst::GradBegin(_) => {
+                    graph.edges.push(ReachEdge_new(f,
+                        pe_ir_resolve_callee(module, pe_ir_autograd_builtin(inst)),
+                        REACH_EDGE_AUTOGRAD));
+                }
+                Inst::GradEnd => {
+                    graph.edges.push(ReachEdge_new(f,
+                        pe_ir_resolve_callee(module, pe_ir_autograd_builtin(inst)),
+                        REACH_EDGE_AUTOGRAD));
+                }
+                Inst::Backward(_) => {
+                    graph.edges.push(ReachEdge_new(f,
+                        pe_ir_resolve_callee(module, pe_ir_autograd_builtin(inst)),
+                        REACH_EDGE_AUTOGRAD));
+                }
+                Inst::ConstStr(value) => {
+                    if pe_module_has_fn(module, value) {
+                        graph.edges.push(ReachEdge_new(f, value, REACH_EDGE_STRING));
+                    }
+                }
+                Inst::ConstFnRef(n) => {
+                    graph.edges.push(ReachEdge_new(f, n, REACH_EDGE_ALIAS));
+                    graph.edges.push(ReachEdge_new(f, c_fn_target(n),
+                        REACH_EDGE_FUNCTION_REF));
+                }
+                Inst::Print(_, ty) => {
+                    var pf: str = pe_ir_print_formatter(ty);
+                    if pf != "" {
+                        graph.edges.push(ReachEdge_new(f, pf, REACH_EDGE_FORMATTER));
+                    }
+                    var bi2: i64 = 0;
+                    while bi2 < prints.len() {
+                        graph.edges.push(ReachEdge_new(f,
+                            pe_ir_resolve_callee(module, prints.get(bi2)),
+                            REACH_EDGE_FORMATTER));
+                        bi2 = bi2 + 1;
+                    }
+                }
+                Inst::DynCall(_, method, _, _, _) => {
+                    var suffix: str = "_" + method;
+                    var target: i64 = 0;
+                    while target < module.functions.len() {
+                        var fn_name: str = module.functions.get(target).name;
+                        if str_ends_with(fn_name, suffix) {
+                            graph.edges.push(ReachEdge_new(f, fn_name, REACH_EDGE_DYN));
+                        }
+                        target = target + 1;
+                    }
+                }
+                _ => {
                 }
             }
+            ii = ii + 1;
         }
+        fi = fi + 1;
     }
-    HashMap_drop(seen_set);
-    HashMap_drop(dyn_done);
-    return pe_sort_strs(seen);
+    return graph;
+}
+
+/// Typed roots and a stage mask over the one shared reachability walk.
+pub fn pe_ir_reachable_typed(module: &IrModule, roots: Vec<ReachRoot>,
+        config: i64) -> Vec<str> {
+    var graph: ReachGraph = pe_ir_reach_graph(module);
+    graph.roots = roots;
+    return pe_sort_strs(reach_compute(&graph, config));
+}
+
+/// Functions reachable from `roots` under the native stage configuration.
+pub fn pe_ir_reachable_from(module: &IrModule, roots: Vec<str>) -> Vec<str> {
+    var typed: Vec<ReachRoot> = Vec::new();
+    var i: i64 = 0;
+    while i < roots.len() {
+        typed.push(ReachRoot_new(roots.get(i), REACH_ROOT_EXPLICIT));
+        i = i + 1;
+    }
+    return pe_ir_reachable_typed(module, typed, REACH_CONFIG_NATIVE);
 }
 
 /// The Fides runtime functions an executable needs: those reachable from
@@ -4966,24 +5340,26 @@ pub fn IrModule_dead_function_elimination(self: &mut IrModule) -> i64 {
     // runtime), functions handed to C as callbacks, extern functions, and
     // (WP15) every function machine code calls by name, not through an IR
     // call: see ir_dfe_root.
-    var roots: Vec<str> = Vec::new();
+    var roots: Vec<ReachRoot> = Vec::new();
     var i: i64 = 0;
     while i < self.functions.len() {
         var name: str = self.functions.get(i).name;
         var rf: IrFunction = self.functions.get(i).func;
-        if ir_dfe_root(name) || rf.is_interrupt || rf.is_kernel {
-            roots.push(name);
+        if name == "main" || name == "main_entry" || rf.is_interrupt || rf.is_kernel {
+            roots.push(ReachRoot_new(name, REACH_ROOT_ENTRY));
+        } else if ir_dfe_root(name) {
+            roots.push(ReachRoot_new(name, REACH_ROOT_RUNTIME));
         }
         i = i + 1;
     }
     i = 0;
     while i < self.c_callbacks.len() {
-        roots.push(self.c_callbacks.get(i));
+        roots.push(ReachRoot_new(self.c_callbacks.get(i), REACH_ROOT_CALLBACK));
         i = i + 1;
     }
     i = 0;
     while i < self.extern_functions.len() {
-        roots.push(self.extern_functions.get(i).name);
+        roots.push(ReachRoot_new(self.extern_functions.get(i).name, REACH_ROOT_EXTERN));
         i = i + 1;
     }
     // WP15 (Nov 17): a function the module's data names (a string constant
@@ -4991,11 +5367,11 @@ pub fn IrModule_dead_function_elimination(self: &mut IrModule) -> i64 {
     var named: Vec<str> = ir_data_named_fns(self);
     i = 0;
     while i < named.len() {
-        roots.push(named.get(i));
+        roots.push(ReachRoot_new(named.get(i), REACH_ROOT_DATA));
         i = i + 1;
     }
 
-    var reachable: Vec<str> = pe_ir_reachable_from(self, roots);
+    var reachable: Vec<str> = pe_ir_reachable_typed(self, roots, REACH_CONFIG_NATIVE);
     // MM32-MM34: a module-local numeric function id is its current position.
     // Convert the transient reachable names once, then scan with a dense word
     // vector instead of retaining another table of string keys. Ids are
@@ -5128,12 +5504,16 @@ pub fn IrFunction_set_inst(self: &mut IrFunction, id: i64, inst: Inst) {
         return;
     }
     var at: i64 = self.inst_at.get(id) - 1;
-    var entry: ValueIdInst = self.insts.get(at);
-    entry.inst = inst;
-    self.insts.set(at, entry);
+    // (a new entry: reading the old one would copy the instruction it drops)
+    self.insts.set(at, ValueIdInst_new(id, inst));
 }
 
 pub fn IrFunction_set_meta(self: &mut IrFunction, id: i64, meta: ValueMeta) {
+    // a value's entry is at its own number, almost always
+    if id >= 0 && id < self.value_metas.len() && self.value_metas.get(id).id == id {
+        self.value_metas.set(id, ValueIdMeta_new(id, meta));
+        return;
+    }
     var i: i64 = 0;
     while i < self.value_metas.len() {
         if self.value_metas.get(i).id == id {
@@ -6058,6 +6438,14 @@ var g_ir_lib_files: i64 = 0;  // a library function's name -> path
 var g_ir_lib_pairs: Vec<str> = Vec::new();  // name, path, ... as recorded
 var g_ir_val_files: i64 = 0;  // "<function>@<id>" -> path of inlined code
 var g_ir_val_fns: i64 = 0;  // function -> 1 when it has g_ir_val_files entries
+// The records of g_ir_val_files in the order they were made, each with the
+// one before it of the same function: what a pass added for a function is
+// what comes after its mark (ir_value_files_since; the optimizer memo keeps
+// it with the function, ir_ser.fd imc_note).
+var g_ir_vfl_head: i64 = 0;  // function -> its last record's position + 1
+var g_ir_vfl_id: Vec<i64> = Vec::new();
+var g_ir_vfl_path: Vec<str> = Vec::new();
+var g_ir_vfl_prev: Vec<i64> = Vec::new();
 var g_ir_fn_alias: i64 = 0;  // a clone's name -> the function it was cloned from
 
 pub fn ir_note_fn_file(name: str, path: str) {
@@ -6071,19 +6459,23 @@ pub fn ir_note_fn_file(name: str, path: str) {
 /// first, then the library's (a function the program defines again is the
 /// program's, as in the merge).
 pub fn ir_fn_file(name: str) -> str {
-    if g_ir_fn_files != 0 {
-        if HashMap_contains(g_ir_fn_files, name) {
-            var p: str = HashMap_get(g_ir_fn_files, name);
-            return p;
+    // SAFETY: code generation's worker threads read this only: the thread that
+    // starts them wrote it before (peir_analysis_prime, pe_par_threads).
+    unsafe {
+        if g_ir_fn_files != 0 {
+            if HashMap_contains(g_ir_fn_files, name) {
+                var p: str = HashMap_get(g_ir_fn_files, name);
+                return p;
+            }
         }
-    }
-    if g_ir_lib_files != 0 {
-        if HashMap_contains(g_ir_lib_files, name) {
-            var lp: str = HashMap_get(g_ir_lib_files, name);
-            return lp;
+        if g_ir_lib_files != 0 {
+            if HashMap_contains(g_ir_lib_files, name) {
+                var lp: str = HashMap_get(g_ir_lib_files, name);
+                return lp;
+            }
         }
+        return "";
     }
-    return "";
 }
 
 /// Record every function and method of `prog` as defined in `path`.
@@ -6249,14 +6641,18 @@ pub fn ir_note_fn_clone(orig: str, copy_name: str) {
 /// The function `name` was cloned from, or "". (pub: FC66's persist slots
 /// of the native backends belong to the function cloned, pe_persist_key)
 pub fn ir_fn_alias_of(name: str) -> str {
-    if g_ir_fn_alias == 0 {
-        return "";
+    // SAFETY: code generation's worker threads read this only: the thread that
+    // starts them wrote it before (peir_analysis_prime, pe_par_threads).
+    unsafe {
+        if g_ir_fn_alias == 0 {
+            return "";
+        }
+        if !HashMap_contains(g_ir_fn_alias, name) {
+            return "";
+        }
+        var o: str = HashMap_get(g_ir_fn_alias, name);
+        return o;
     }
-    if !HashMap_contains(g_ir_fn_alias, name) {
-        return "";
-    }
-    var o: str = HashMap_get(g_ir_fn_alias, name);
-    return o;
 }
 
 /// The file of function `name` for its line rows: ir_fn_file; for a clone
@@ -6304,47 +6700,55 @@ pub fn ir_fn_src_file(name: str) -> str {
 /// ir_copy_value_file (or for the same instruction of the function `fname`
 /// was cloned from), or "": the function's own file.
 pub fn ir_value_file_rec(fname: str, id: i64) -> str {
-    if g_ir_val_files == 0 {
-        return "";
-    }
-    var cur: str = fname;
-    var depth: i64 = 0;
-    while depth < 8 {
-        var key: str = cur + "@" + int_to_str(id);
-        if HashMap_contains(g_ir_val_files, key) {
-            var p: str = HashMap_get(g_ir_val_files, key);
-            return p;
-        }
-        var orig: str = ir_fn_alias_of(cur);
-        if str_len(orig) == 0 {
+    // SAFETY: code generation's worker threads read this only: the thread that
+    // starts them wrote it before (peir_analysis_prime, pe_par_threads).
+    unsafe {
+        if g_ir_val_files == 0 {
             return "";
         }
-        cur = orig;
-        depth = depth + 1;
+        var cur: str = fname;
+        var depth: i64 = 0;
+        while depth < 8 {
+            var key: str = cur + "@" + int_to_str(id);
+            if HashMap_contains(g_ir_val_files, key) {
+                var p: str = HashMap_get(g_ir_val_files, key);
+                return p;
+            }
+            var orig: str = ir_fn_alias_of(cur);
+            if str_len(orig) == 0 {
+                return "";
+            }
+            cur = orig;
+            depth = depth + 1;
+        }
+        return "";
     }
-    return "";
 }
 
 /// Whether any instruction of `fname` (or of the function it was cloned
 /// from) has a file of its own (nat_ir.fd asks once per instruction).
 pub fn ir_fn_has_value_files(fname: str) -> bool {
-    if g_ir_val_fns == 0 {
-        return false;
-    }
-    var cur: str = fname;
-    var depth: i64 = 0;
-    while depth < 8 {
-        if HashMap_contains(g_ir_val_fns, cur) {
-            return true;
-        }
-        var orig: str = ir_fn_alias_of(cur);
-        if str_len(orig) == 0 {
+    // SAFETY: code generation's worker threads read this only: the thread that
+    // starts them wrote it before (peir_analysis_prime, pe_par_threads).
+    unsafe {
+        if g_ir_val_fns == 0 {
             return false;
         }
-        cur = orig;
-        depth = depth + 1;
+        var cur: str = fname;
+        var depth: i64 = 0;
+        while depth < 8 {
+            if HashMap_contains(g_ir_val_fns, cur) {
+                return true;
+            }
+            var orig: str = ir_fn_alias_of(cur);
+            if str_len(orig) == 0 {
+                return false;
+            }
+            cur = orig;
+            depth = depth + 1;
+        }
+        return false;
     }
-    return false;
 }
 
 /// The source file of instruction `id` of function `fname`: the file of
@@ -6371,19 +6775,52 @@ pub fn ir_copy_value_file(src: str, from: i64, dst: str, to: i64) {
         // dst's own file: forget an older record of the same id
         if g_ir_val_files != 0 {
             if HashMap_contains(g_ir_val_files, key) {
-                HashMap_insert(g_ir_val_files, key, "");
+                ir_value_file_put(dst, to, "");
             }
         }
         return;
     }
+    ir_value_file_put(dst, to, path);
+}
+
+/// Record `path` ("": its own file) as the file of instruction `id` of
+/// function `fname`.
+pub fn ir_value_file_put(fname: str, id: i64, path: str) {
     if g_ir_val_files == 0 {
         g_ir_val_files = HashMap_new();
     }
     if g_ir_val_fns == 0 {
         g_ir_val_fns = HashMap_new();
     }
-    HashMap_insert(g_ir_val_files, key, path);
-    HashMap_insert(g_ir_val_fns, dst, 1);
+    if g_ir_vfl_head == 0 {
+        g_ir_vfl_head = HashMap_new();
+    }
+    HashMap_insert(g_ir_val_files, fname + "@" + int_to_str(id), path);
+    HashMap_insert(g_ir_val_fns, fname, 1);
+    g_ir_vfl_id.push(id);
+    g_ir_vfl_path.push(path);
+    g_ir_vfl_prev.push(ir_value_files_mark(fname));
+    HashMap_insert(g_ir_vfl_head, fname, g_ir_vfl_id.len());
+}
+
+/// Where the records of `fname` end now (0: it has none).
+pub fn ir_value_files_mark(fname: str) -> i64 {
+    if g_ir_vfl_head == 0 || !HashMap_contains(g_ir_vfl_head, fname) {
+        return 0;
+    }
+    return HashMap_get(g_ir_vfl_head, fname);
+}
+
+/// The records of `fname` made since `mark` (0: all of them), oldest first.
+pub fn ir_value_files_since(fname: str, mark: i64) -> Vec<ValueIdString> {
+    var out: Vec<ValueIdString> = Vec::new();
+    var at: i64 = ir_value_files_mark(fname);
+    while at != 0 && at != mark {
+        out.push(ValueIdString_new(g_ir_vfl_id.get(at - 1), g_ir_vfl_path.get(at - 1)));
+        at = g_ir_vfl_prev.get(at - 1);
+    }
+    out.reverse();
+    return out;
 }
 
 /// Forget the records of inlined code and clones (a new module is about to
@@ -6392,6 +6829,10 @@ pub fn ir_copy_value_file(src: str, from: i64, dst: str, to: i64) {
 pub fn ir_value_files_reset() {
     g_ir_val_files = 0;
     g_ir_val_fns = 0;
+    g_ir_vfl_head = 0;
+    g_ir_vfl_id = Vec::new();
+    g_ir_vfl_path = Vec::new();
+    g_ir_vfl_prev = Vec::new();
     g_ir_fn_alias = 0;
 }
 

@@ -22,12 +22,33 @@ fn main() -> i64 {
         println("FAIL C pass classification/fallback");
         failures = failures + 1;
     }
+    if !opt_c_midend_enabled(false, false, "")
+            || opt_c_midend_enabled(true, false, "")
+            || opt_c_midend_enabled(false, false, "0")
+            || !opt_c_midend_enabled(false, false, "1")
+            || !opt_c_midend_enabled(false, true, "0")
+            || opt_c_midend_enabled(true, true, "1") {
+        println("FAIL C mid-end default/flag/environment precedence");
+        failures = failures + 1;
+    }
     var m: IrModule = IrModule_new();
     var f: IrFunction = IrFunction_new("main", IrType::I64);
     var zero: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
     var _r: i64 = IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(zero)));
     IrModule_add_function(&mut m, f);
     var rows: Vec<str> = iropt_pipeline_passes(&m, "c");
+    var ri: i64 = 0;
+    while ri < rows.len() {
+        if opt_c_pass_class(rows.get(ri)) == "unknown" {
+            println("FAIL C pipeline emitted unclassified pass " + rows.get(ri));
+            failures = failures + 1;
+        }
+        ri = ri + 1;
+    }
+    if opt_c_pass_class("licmcall") != "unknown" || opt_c_pass_allowed("licmcall") {
+        println("FAIL unclassified C call-motion pass was not denied");
+        failures = failures + 1;
+    }
     if !contains(&rows, "simplify") || !contains(&rows, "branchfold") || contains(&rows, "envtrim")
             || contains(&rows, "tailcall") || contains(&rows, "licmcall") {
         println("FAIL C pipeline does not enforce its safe semantic subset: simplify="

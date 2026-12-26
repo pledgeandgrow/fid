@@ -1,0 +1,47 @@
+// OM64: exercise cast insertion directly on hand-built IR. Run in separate
+// processes with FID_C_ON unset and FID_C_ON=castsame; FID_C_OUT names the C
+// file to write. The Python gate checks both forms and the retained casts.
+use core;
+use file;
+use compiler::ast;
+use compiler::ir;
+use compiler::codegen_c;
+
+fn cast_probe() -> IrFunction {
+    var f: IrFunction = IrFunction_new("om64_cast_probe", IrType::I64);
+    var x: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::I64));
+    f.params.push(ValueIdType_new(x, IrType::I64));
+    var extended: i64 = IrFunction_emit(&mut f,
+        Inst::IntExtend(x, IrType::I64, IrType::I64));
+    var truncated: i64 = IrFunction_emit(&mut f,
+        Inst::IntTrunc(x, IrType::I64, IrType::I64));
+    var bitcast: i64 = IrFunction_emit(&mut f,
+        Inst::BitCast(x, IrType::I64, IrType::I64));
+    var narrow: i64 = IrFunction_emit(&mut f,
+        Inst::IntTrunc(x, IrType::I64, IrType::I8));
+    var result: i64 = IrFunction_emit(&mut f,
+        Inst::IntExtend(narrow, IrType::I8, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(result)));
+    return f;
+}
+
+fn main() -> i64 {
+    var m: IrModule = IrModule_new();
+    IrModule_add_function(&mut m, cast_probe());
+    var g: CCodeGen = CCodeGen_new();
+    var c: str = CCodeGen_generate(&mut g, m);
+    match env_var("FID_C_OUT") {
+        Option::Some(out) => {
+            if file::file_write(out, c) != 0 {
+                println("FAIL could not write " + out);
+                return 1;
+            }
+        }
+        Option::None => {
+            println("FAIL FID_C_OUT is required");
+            return 1;
+        }
+    }
+    println("om64 cast codegen C written");
+    return 0;
+}

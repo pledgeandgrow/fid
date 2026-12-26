@@ -59,6 +59,27 @@ jobs:
           RELEASE=1 CC="zig cc" ./scripts/bootstrap.sh
           test -x release/fid
 
+      # XT11: stage 2 and stage 3 are Mach-O compilers made by fid emit, not
+      # the C bootstrap above. The script compares them and makes stage 3 run
+      # and compile hello before this job can pass.
+      - name: Native Mach-O self-host fixpoint (XT11)
+        run: |
+          mkdir -p build/native-fixpoint-macos
+          set -o pipefail
+          FID=release/fid BACKEND=macos OUT=build/native-fixpoint-macos \
+            bash scripts/native-fixpoint.sh | tee build/native-fixpoint-macos/run.log
+
+      - name: Keep the native fixpoint evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-native-fixpoint-${{ steps.tgt.outputs.target }}
+          path: |
+            build/native-fixpoint-macos/run.log
+            build/native-fixpoint-macos/stage*.log
+            build/native-fixpoint-macos/drift.txt
+          if-no-files-found: ignore
+
       - name: Emit and run the native macOS programs
         env:
           TARGET: ${{ steps.tgt.outputs.target }}
@@ -134,6 +155,19 @@ jobs:
             fi
           done
           exit $fail
+
+      # CN14: build the native service with this Mach-O compiler, answer every
+      # benchmark request type and require a numeric measured result. A build
+      # failure, no answer, WRONG reply or load error cannot pass silently.
+      - name: Native service benchmark smoke (CN14)
+        run: |
+          set -o pipefail
+          FID=release/fid SERVERS=fides TESTS='plaintext json db queries' \
+            DURATION=1 WARMUP=0 CONNECTIONS=4 THREADS=1 LOADGEN=py \
+            bash bench/service/run.sh | tee build/macos/service.txt
+          for t in plaintext json db queries; do
+            grep -E "^\| $t \| [0-9]+ \|$" build/macos/service.txt
+          done
 
       # F7 runtime services and DB9 (FID_PROF) on this Mac: both macOS
       # targets pass macho-check.py and bind the libSystem imports, the

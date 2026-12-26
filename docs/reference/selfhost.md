@@ -13,6 +13,8 @@ Elsewhere:
   `scripts/counts.py`; do not copy counts into other pages)
 - history of the self-host effort and of each release: [changelog.md](changelog.md)
   and `git log`
+- the hash-checked release-to-release seed and fixpoint record, and its
+  one-link replay command: [bootstrap-chain.md](../verification/bootstrap-chain.md)
 - module-by-module description of the pipeline:
   [architecture.md](architecture.md), section "Self-hosted pipeline"; the
   one-line map of every module is in INDEX.md
@@ -74,7 +76,7 @@ C (compared with line endings normalized).
 
 | Setting | Effect |
 |---------|--------|
-| `RELEASE=1` | needs 3 stages; installs stage 3 as `release/fid(.exe)`, stamps the commit and date into `compiler/build_info.fd` for the build (put back on exit), and checks that the installed compiler, copied outside the repository, runs `hello.fd` with the same output as stage 0 (`RELEASE OK`). The installer ships this binary as `fid.exe` |
+| `RELEASE=1` | needs 3 stages; installs the last stage (see below) as `release/fid(.exe)`, stamps the commit and date into `compiler/build_info.fd` for the build (put back on exit), and checks that the installed compiler, copied outside the repository, runs `hello.fd` with the same output as stage 0 (`RELEASE OK`). The installer ships this binary as `fid.exe` |
 | `PIN=1` | needs 3 stages; after the fixpoint, copies the last stage to `release/stage0/` and writes its hash, commit and date to this host's pin file. The binary stays out of git (`release/` is ignored) |
 | `NATIVE=1` | each stage runs `emit compiler/main.fd` (Windows x64, no C compiler); the fixpoint holds when the stage 2 and stage 3 executables are byte-identical |
 | `STAGE0=<exe>` | the stage-0 compiler (see above) |
@@ -90,8 +92,49 @@ fails, the stage is built as one unit at -O0. In bootstrap.sh the first
 level of every unit is always -O2 (`SPLIT_OPT` is not read there); a unit
 that fails still goes down the ladder below.
 
+The last stage's C is compared with the stage before it as soon as it is
+written. When they are the same the fixpoint holds, and the executable built
+from that C already exists, so it is not compiled a second time (that took
+41-48 minutes in the Dec 24 release): `RELEASE=1` and `PIN=1` take the
+stage 2 executable. Different C fails there. `LAST_CC=1` compiles the last
+stage's C as well.
+
 Output lines to look for: `FIXPOINT OK: stage 2 and stage 3 emit identical
 C`, then `RELEASE OK: release/fid.exe (<n> bytes)` or `PINNED: ...`.
+
+### Memory-maturity stage-10 evidence
+
+`tests/tooling/mm-selfhost-check.sh` is the post-bootstrap gate for MM10, MM20,
+… MM100. Record a source manifest immediately before a controlled three-stage
+bootstrap, then check the artifacts and run the full track gates on the
+fixpoint compiler:
+
+```bash
+bash tests/tooling/mm-selfhost-check.sh manifest build/mm-stage10/source.json
+CC="zig cc" ./scripts/bootstrap.sh build/mm-stage10/bootstrap 3
+bash tests/tooling/mm-selfhost-check.sh check \
+  build/mm-stage10/bootstrap build/mm-stage10/source.json
+```
+
+Append one or more track names (`symbol`, `type`, `arena`, `ir-id`, `inplace`,
+`cache-schema`, `incremental`, `coalesce`, `generated-c`, `reachability`) to the
+`check` command for a subset. A pass supplies self-host evidence for only those
+tracks; full-track scope must also be complete before marking a goal `[x]`. The
+gate requires identical stage-2/stage-3 C after the same CR normalization as
+`bootstrap.sh`, an unchanged source/test/script manifest before and after the
+track gates, and zero failures in every selected full track gate. It chooses
+`fides-c3` when `LAST_CC=1` built it, otherwise the stage-2 executable whose
+stage-3 C was already checked.
+
+On Windows invoke the manifest, bootstrap and check with explicit Git Bash
+(`"C:\Program Files\Git\bin\bash.exe"`); a bare `bash` can select WSL and mix
+Windows-targeted C with a Linux linker.
+
+A one-stage `build-selfhost.sh` product and its retained C are not a fixpoint,
+and focused unit/dump parity is not stage-10 evidence. The manifest covers
+`.fd`, `.sh` and `.py` inputs under `compiler/`, `stdlib/`, `scripts/` and
+`tests/`; it excludes `compiler/build_info.fd` because release builds stamp and
+restore that file intentionally.
 
 ## One stage (`scripts/build-selfhost.sh`)
 
@@ -103,17 +146,20 @@ compiler/main.fd`, the 1 GB stack wrapper, the C compile. It publishes
 ```bash
 ./scripts/build-selfhost.sh
 SPLIT_OPT=-O1 JOBS=1 ./scripts/build-selfhost.sh        # a memory-tight machine
-STAGE0=./build/bootstrap/fides-c3 ./scripts/build-selfhost.sh
+STAGE0=./build/bootstrap/fides-c2 ./scripts/build-selfhost.sh
+DUMP_TARGET=x86_64-windows ./scripts/build-selfhost.sh  # explicit @cfg target under Git Bash/launchers
 SPLIT=1 CC=tcc ./scripts/build-selfhost.sh              # fastest way to *a* fid (one -O0 unit)
 ```
 
 | Setting | Effect |
 |---------|--------|
 | `STAGE0` | as for bootstrap.sh: pinned `release/stage0/fid`, else fetched, else `fidesc` |
+| `DUMP_TARGET` | pass `--target <triple>` to every `dump-c` in build-selfhost.sh or bootstrap.sh. Use this when a launcher/MSYS environment makes stage 0's ambient host detection differ from the output platform |
 | `OUT` | the workspace (default `build/selfhost`) |
 | `CC` | as for bootstrap.sh |
 | `SPLIT` (16), `JOBS` (2) | units and units at once. JOBS defaults to 2 because 4 at once can kill a memory-tight runner before the retry ladder helps |
 | `SPLIT_OPT` (-O2) | the level of the first build of every unit; -O1 or -O0 where the machine cannot commit what the largest units take at -O2. The generated C is the same at every level |
+| `FID_BUILD_REQUIRE_O2=1` | CN41 strict mode: require `SPLIT_OPT=-O2`, fail rather than retry a unit at -O1/-O0, and fail rather than fall back to one -O0 unit when the split build is unavailable |
 | `KEEP_BUILD_OUTPUTS=1` | keep the generated C, logs and the temporary binary |
 | `STAGE0_CHECK=0`, `FID_STAGE0_FETCH=0` | as for bootstrap.sh |
 
@@ -121,11 +167,26 @@ A development build names its commit in `fid version` (`<base>+dev`, then
 `commit:` and `built:`), stamped by `scripts/build-info.sh` and put back on
 exit.
 
-The last line says what was built: `(16 units at -O2)`, or `(16 units: 10
-at -O2, 6 below it: unit 1-O0 ...)`. Read it before timing a build: a
-binary with units at -O0 is slower. A unit that builds at no level stops
-the script with exit 1; with no `split-c` in stage 0, with `tcc` or with
-`SPLIT=1`, the build is one unit at -O0.
+The last line of a split build says what was built: `(16 units at -O2)`, or
+`(16 units: 10 at -O2, 6 below it: unit 1-O0 ...)`. Read it before timing a
+build: a binary with units at -O0 is slower. A unit that builds at no level
+stops the script with exit 1; with no `split-c` in stage 0, with `tcc` or with
+`SPLIT=1`, the default build is one unit at -O0. Strict mode rejects that
+fallback instead.
+
+The main workflow's Linux x64 (zig and gcc), Linux arm64 and macOS arm64/x64
+one-stage steps use strict mode and a 20-minute step timeout (CN41). Thus a
+green step cannot hide a lower-optimization retry or fallback. This is an
+acceptance gate, not a performance claim: on Dec 25 the public GitHub API's
+latest push run (51324573424, Dec 23) showed Linux x64 at 1,843 s, macOS x64
+at 3,319 s and macOS arm64 at 4,898 s. Those older steps succeeded but were
+over budget; the strict gate and three consecutive qualifying pushes still
+need a hosted run after the build itself is made faster.
+
+`bash tests/tooling/build-selfhost-split-fail-check.sh` tests transient and
+persistent unit failures, the default optimization ladder and monolithic
+fallback, and strict mode's rejection of both. On Dec 25 all seven fake-stage0/
+fake-compiler cases passed without a real compiler or a self-hosted build.
 
 The -O2 split build is worth it when the new `fid` itself does heavy
 compiling (it compiles several times faster than a -O0 build).

@@ -1,0 +1,632 @@
+// The precompiled library (docs/proposals/0026-precompiled-library.md).
+//
+// `fid emit --quick` takes the machine code of core's and the native
+// runtime's functions from a file made once per compiler and library, and
+// compiles only the program's own functions and generic instances. This
+// module holds the file: what it keeps of each function, how it is read, and
+// which of its functions a program may use.
+//
+// One entry per function: its name, the functions its body called before the
+// optimizer ran (to know what was inlined into it), a light IrFunction (its
+// signature, and the instructions that name other functions and strings, for
+// the backend's reachability), and its code with the references to patch
+// (pe_ir.fd PeirGen_fc_record). Entries refer to everything by name. The one
+// number that is baked into code, an own type's index (lower.fd
+// Lowerer_rc_tid), is kept true by starting every quick lowering with the
+// library's own types in their order.
+use core;
+use vec;
+use string;
+use compiler::ast;
+use compiler::ir;
+use compiler::ast_ser;
+use compiler::ir_ser;
+use compiler::inc;
+
+const PL_MAGIC: i64 = 0x424C5046444946;
+const PL_VERSION: i64 = 1;
+
+/// This build takes library functions from the file.
+var g_pl_known: i64 = 0;  // the program's functions before pl_link dropped any
+pub var g_pl_want: bool = false;  // --quick: the front end loads the file itself
+pub var g_pl_on: bool = false;
+/// This build writes the file.
+pub var g_pl_make: bool = false;
+/// Why a quick build has to be a full one after all ("": it does not).
+pub var g_pl_why: str = "";
+/// The module passes that read or change a function's callers, or that need
+/// every function of the program: off for the library and for a quick build,
+/// where the two are compiled apart.
+pub const PL_PASSES_OFF: str = ",envtrim,paramrange,ipcp,spec,vsafecall,quietcall,callfacts,licmcall,lendref,gconst,icf,deadf,midreach,hofspec,dynspec,fielddevirt,irocache";
+/// Writing: functions that stay out because every program lowers them (the
+/// methods of trait impls), noted as lowering makes them.
+pub var g_pl_skip: i64 = 0;
+/// Closure and continuation numbers of the library start here, apart from
+/// any program's.
+pub const PL_NAME_BASE: i64 = 1000000;
+
+var g_pl_buf: Vec<i64> = Vec::new();
+var g_pl_names: Vec<str> = Vec::new();
+// per entry: where its dependencies, its light function and its code start,
+// and where it ends; -1 in the first when this program may not use it
+var g_pl_at: Vec<i64> = Vec::new();
+var g_pl_ix: i64 = 0;
+var g_pl_types: Vec<Type> = Vec::new();
+var g_pl_lights: Vec<IrFunctionEntry> = Vec::new();
+// what the user's program or its imports replaced in the library
+var g_pl_shadow_fns: Vec<str> = Vec::new();
+// writing: each function's callees before the optimizer
+var g_pl_dep_ix: i64 = 0;
+var g_pl_deps: Vec<Vec<str>> = Vec::new();
+/// Writing: the lowering's own types, in order.
+pub var g_pl_make_types: Vec<Type> = Vec::new();
+var g_pl_held: Vec<IrFunctionEntry> = Vec::new();
+
+// --- What stays out of the file ----------------------------------------------
+
+/// Core functions whose body lowering writes from the program's own types
+/// (lower.fd Lowerer_rc_gen_types): each program makes them.
+pub fn pl_program_made(name: str) -> bool {
+    return name == "__p_elem_drop" || name == "__p_elem_dup" || name == "__p_mem_drop" || name == "__p_mem_dup"
+        || name == "__p_key_strs" || name == "__p_clos_drop" || name == "__p_elem_send" || name == "__p_mem_send";
+}
+
+/// Whether a function may be in the file: not one each program makes, and
+/// not one that holds a number of this lowering other than own types (a
+/// closure env's shape, a thread-local's slot).
+pub fn pl_can_keep(f: &IrFunction) -> bool {
+    if f.name == "main" || f.name == "main_entry" || pl_program_made(f.name) || g_pl_skip != 0 && HashMap_contains(g_pl_skip, f.name)
+        || str_ends_with(f.name, "___dyndrop") || str_ends_with(f.name, "___dyndup") {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < f.insts.len() {
+        match f.insts.get(i).inst {
+            Inst::Call(cn, _, _, _) => {
+                if cn == "Clos_alloc" || cn == "p_tl_get" || cn == "p_tl_set" {
+                    return false;
+                }
+            }
+            Inst::GlobalAddr(gn, _) => {
+                if gn == "__gensym_rt_n" {
+                    return false;
+                }
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    return f.name != "Clos_alloc";
+}
+
+// --- Writing -----------------------------------------------------------------
+
+fn pl_call_names(f: &IrFunction) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < f.insts.len() {
+        match f.insts.get(i).inst {
+            Inst::Call(cn, _, _, _) => {
+                out.push(cn);
+            }
+            Inst::ConstFnRef(cn) => {
+                out.push(cn);
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Before the optimizer: note what each function calls, and take the
+/// functions each program makes out of the module, so that none is inlined.
+pub fn pl_make_before(module: &mut IrModule) {
+    g_pl_dep_ix = HashMap_new();
+    g_pl_deps = Vec::new();
+    g_pl_held = Vec::new();
+    var kept: Vec<IrFunctionEntry> = Vec::new();
+    var i: i64 = 0;
+    while i < module.functions.len() {
+        var e: IrFunctionEntry = module.functions.get(i);
+        g_pl_deps.push(pl_call_names(&e.func));
+        HashMap_insert(g_pl_dep_ix, e.name, g_pl_deps.len());
+        if pl_program_made(e.name) {
+            g_pl_held.push(e);
+        } else {
+            kept.push(e);
+        }
+        i = i + 1;
+    }
+    module.functions = kept;
+    HashMap_clear(module.fn_index);
+}
+
+/// After the optimizer: those functions again, for their signatures.
+pub fn pl_make_after(module: &mut IrModule) {
+    var i: i64 = 0;
+    while i < g_pl_held.len() {
+        module.functions.push(g_pl_held.get(i));
+        i = i + 1;
+    }
+    g_pl_held = Vec::new();
+}
+
+fn pl_add_inst(f: &mut IrFunction, x: Inst) {
+    f.insts.push(ValueIdInst_new(f.insts.len(), x));
+}
+
+/// `f` without its body, but for the instructions that name something the
+/// backend has to bring in: those of the body, and `refs`/`strs`, what its
+/// code refers to.
+fn pl_light(f: IrFunction, refs: Vec<str>, strs: Vec<str>) -> IrFunction {
+    var g: IrFunction = IrFunction_light(f);
+    var i: i64 = 0;
+    while i < f.insts.len() {
+        val x: Inst = f.insts.get(i).inst;
+        var none: Vec<i64> = Vec::new();
+        match x {
+            Inst::Call(cn, _, ty, _) => {
+                pl_add_inst(&mut g, Inst::Call(cn, none, ty, EffectSet_new()));
+            }
+            Inst::ConstFnRef(_) => {
+                pl_add_inst(&mut g, x);
+            }
+            Inst::ConstStr(_) => {
+                pl_add_inst(&mut g, x);
+            }
+            Inst::Print(_, _) => {
+                pl_add_inst(&mut g, x);
+            }
+            Inst::GradBegin(_) => {
+                pl_add_inst(&mut g, x);
+            }
+            Inst::GradEnd => {
+                pl_add_inst(&mut g, x);
+            }
+            Inst::Backward(_) => {
+                pl_add_inst(&mut g, x);
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < refs.len() {
+        var none2: Vec<i64> = Vec::new();
+        pl_add_inst(&mut g, Inst::Call(refs.get(i), none2, IrType::Void, EffectSet_new()));
+        i = i + 1;
+    }
+    i = 0;
+    while i < strs.len() {
+        pl_add_inst(&mut g, Inst::ConstStr(strs.get(i)));
+        i = i + 1;
+    }
+    g.drop_locals = Vec::new();
+    g.secret_values = Vec::new();
+    return g;
+}
+
+fn pl_hash(v: Vec<i64>, to: i64) -> i64 {
+    var h: i64 = mec_mix(PL_VERSION, to);
+    var i: i64 = 0;
+    while i + 8 <= to {
+        h = mec_mix(h, Vec_word_at(v, i));
+        i = i + 8;
+    }
+    while i < to {
+        h = mec_mix(h, v.get(i));
+        i = i + 1;
+    }
+    return h;
+}
+
+/// One function for the file: `code` is its record at [off, off + len) of a
+/// byte buffer; `refs`, `strs`, `globals` the names in it.
+pub fn pl_write_fn(b: &mut AwBuf, f: IrFunction, refs: Vec<str>, strs: Vec<str>, globals: Vec<str>, code: Vec<i64>, off: i64, len: i64) {
+    var eb: AwBuf = awbuf_new();
+    val dx: i64 = HashMap_get(g_pl_dep_ix, f.name);
+    if dx > 0 {
+        aw_strs(&mut eb, g_pl_deps.get(dx - 1));
+    } else {
+        aw_strs(&mut eb, Vec::new());
+    }
+    aw_strs(&mut eb, globals);
+    val at_light: i64 = eb.bytes.len();
+    iw_irfunc(&mut eb, pl_light(f, refs, strs));
+    val at_code: i64 = eb.bytes.len();
+    aw_str(b, f.name);
+    aw_i64(b, at_light);
+    aw_i64(b, at_code);
+    aw_i64(b, at_code + len);
+    pl_append(b, eb.bytes, 0, eb.bytes.len());
+    pl_append(b, code, off, len);
+}
+
+fn pl_append(b: &mut AwBuf, v: Vec<i64>, off: i64, len: i64) {
+    var i: i64 = 0;
+    while i + 8 <= len {
+        Vec_append_word(b.bytes, Vec_word_at(v, off + i));
+        i = i + 8;
+    }
+    while i < len {
+        b.bytes.push(v.get(off + i));
+        i = i + 1;
+    }
+}
+
+/// The whole file, written under another name first. `n` entries in `body`.
+pub fn pl_write(path: str, key: i64, types: Vec<Type>, n: i64, body: AwBuf) -> bool {
+    var b: AwBuf = awbuf_new();
+    aw_cache_header(&mut b, PL_MAGIC, PL_VERSION, key);
+    aw_i64(&mut b, types.len());
+    var i: i64 = 0;
+    while i < types.len() {
+        aw_type(&mut b, types.get(i));
+        i = i + 1;
+    }
+    aw_i64(&mut b, n);
+    pl_append(&mut b, body.bytes, 0, body.bytes.len());
+    aw_i64(&mut b, pl_hash(b.bytes, b.bytes.len()));
+    val tmp: str = cache_tmp_begin(path);
+    if p_file_write_vec(tmp, b.bytes) < 0 {
+        return false;
+    }
+    cache_tmp_commit(tmp, path);
+    return p_file_exists(path) != 0;
+}
+
+// --- Reading -----------------------------------------------------------------
+
+pub fn pl_reset() {
+    g_pl_on = false;
+    g_pl_why = "";
+    g_pl_buf = Vec::new();
+    g_pl_names = Vec::new();
+    g_pl_at = Vec::new();
+    g_pl_types = Vec::new();
+    g_pl_lights = Vec::new();
+    if g_pl_ix != 0 {
+        HashMap_drop(g_pl_ix);
+    }
+    g_pl_ix = 0;
+    if g_pl_known != 0 {
+        HashMap_drop(g_pl_known);
+    }
+    g_pl_known = 0;
+}
+
+/// Whether the lowering knew `name` as a Fides function, so that its calls
+/// pass `__env` first. The linking may have dropped it since: the backend
+/// calls `pert_X` for a builtin `p_X`.
+pub fn pl_known(name: str) -> bool {
+    var known: bool = false;
+    // SAFETY: code generation threads only read these; pl_load and pl_link
+    // wrote them before the backend started, and pl_reset runs after it.
+    unsafe {
+        known = g_pl_on && (HashMap_get(g_pl_ix, name) > 0 || g_pl_known != 0 && HashMap_contains(g_pl_known, name));
+    }
+    return known;
+}
+
+/// Read the file. false when there is none, or it is not this compiler's and
+/// library's, or it is damaged.
+pub fn pl_load(path: str, key: i64) -> bool {
+    pl_reset();
+    if p_file_exists(path) == 0 {
+        return false;
+    }
+    val v: Vec<i64> = p_file_read_bytes(path);
+    if v.len() < 48 {
+        return false;
+    }
+    var r: ArBuf = arbuf_new(v);
+    if !ar_cache_header(&mut r, PL_MAGIC, PL_VERSION, key) {
+        return false;
+    }
+    r.end = v.len() - 8;
+    if pl_hash(v, r.end) != Vec_word_at(v, r.end) {
+        return false;
+    }
+    val nt: i64 = ar_i64(&mut r);
+    var i: i64 = 0;
+    while i < nt && r.ok {
+        g_pl_types.push(ar_type(&mut r));
+        i = i + 1;
+    }
+    val n: i64 = ar_i64(&mut r);
+    g_pl_ix = HashMap_new();
+    i = 0;
+    while i < n && r.ok {
+        val name: str = ar_str(&mut r);
+        val at_light: i64 = ar_i64(&mut r);
+        val at_code: i64 = ar_i64(&mut r);
+        val len: i64 = ar_i64(&mut r);
+        if !r.ok || at_light < 0 || at_code < at_light || len < at_code || len > r.end - r.pos {
+            pl_reset();
+            return false;
+        }
+        g_pl_names.push(name);
+        g_pl_at.push(r.pos);
+        g_pl_at.push(r.pos + at_light);
+        g_pl_at.push(r.pos + at_code);
+        g_pl_at.push(r.pos + len);
+        HashMap_insert(g_pl_ix, name, g_pl_names.len());
+        r.pos = r.pos + len;
+        i = i + 1;
+    }
+    if !arbuf_done(&r) {
+        pl_reset();
+        return false;
+    }
+    g_pl_buf = v;
+    g_pl_on = true;
+    return true;
+}
+
+/// Whether this build takes function `name` from the file.
+pub fn pl_has(name: str) -> bool {
+    return g_pl_on && HashMap_get(g_pl_ix, name) > 0;
+}
+
+pub fn pl_own_types() -> Vec<Type> {
+    return g_pl_types;
+}
+
+pub fn pl_count() -> i64 {
+    return g_pl_names.len();
+}
+
+/// `p` without the bodies of the functions this build takes from the file:
+/// those of the runtime alone (`runtime`; no check of the program reads
+/// them), or every one, once the checks are done.
+pub fn pl_strip(p: Program, runtime: bool) -> Program {
+    var out: Program = p;
+    var fs: Vec<Func> = Vec::new();
+    var i: i64 = 0;
+    while i < p.funcs.len() {
+        var f: Func = p.funcs.get(i);
+        if pl_has(f.name) && f.type_params.len() == 0 && (!runtime || is_pe_runtime_fn(f.name)) {
+            f.body = Vec::new();
+        }
+        fs.push(f);
+        i = i + 1;
+    }
+    out.funcs = fs;
+    return out;
+}
+
+/// The code record of `name` (pe_ir.fd PeirGen_fc_place).
+pub fn pl_code(name: str) -> ArBuf {
+    val e: i64 = HashMap_get(g_pl_ix, name) - 1;
+    if e < 0 {
+        return arbuf_bounded(g_pl_buf, 0, 0 - 1);
+    }
+    val at: i64 = g_pl_at.get(4 * e + 2);
+    return arbuf_bounded(g_pl_buf, at, g_pl_at.get(4 * e + 3) - at);
+}
+
+fn pl_read_light(e: i64) -> IrFunction {
+    val at: i64 = g_pl_at.get(4 * e + 1);
+    var r: ArBuf = arbuf_bounded(g_pl_buf, at, g_pl_at.get(4 * e + 2) - at);
+    val f: IrFunction = ir_irfunc(&mut r);
+    if !arbuf_done(&r) {
+        g_pl_why = "the library file does not decode at " + g_pl_names.get(e);
+    }
+    return f;
+}
+
+/// What the library function `name` names: for reach.fd, which follows them
+/// in place of its body.
+pub fn pl_refs(name: str) -> Vec<str> {
+    val e: i64 = HashMap_get(g_pl_ix, name) - 1;
+    if e < 0 {
+        return Vec::new();
+    }
+    val f: IrFunction = pl_read_light(e);
+    return pl_call_names(&f);
+}
+
+/// A name of the library the program or an import defines itself: the
+/// function, and every one it may have been inlined into, is compiled from
+/// source.
+pub fn pl_shadow_reset() {
+    g_pl_shadow_fns = Vec::new();
+    g_pl_why = "";
+}
+
+pub fn pl_shadow_fn(name: str) {
+    g_pl_shadow_fns.push(name);
+}
+
+pub fn pl_shadow_other(what: str) {
+    if str_len(g_pl_why) == 0 {
+        g_pl_why = "the program replaces the library's " + what;
+    }
+}
+
+/// Drop from this build what pl_shadow_fn named, and what depends on it.
+pub fn pl_apply_shadows() -> i64 {
+    if !g_pl_on || g_pl_shadow_fns.len() == 0 {
+        return 0;
+    }
+    var out: i64 = HashMap_new();
+    var i: i64 = 0;
+    while i < g_pl_shadow_fns.len() {
+        HashMap_insert(out, g_pl_shadow_fns.get(i), 1);
+        i = i + 1;
+    }
+    var deps: Vec<Vec<str>> = Vec::new();
+    i = 0;
+    while i < g_pl_names.len() {
+        var r: ArBuf = arbuf_bounded(g_pl_buf, g_pl_at.get(4 * i), g_pl_at.get(4 * i + 1) - g_pl_at.get(4 * i));
+        deps.push(ar_strs(&mut r));
+        i = i + 1;
+    }
+    var more: bool = true;
+    while more {
+        more = false;
+        i = 0;
+        while i < g_pl_names.len() {
+            if !HashMap_contains(out, g_pl_names.get(i)) {
+                val ds: Vec<str> = deps.get(i);
+                var j: i64 = 0;
+                while j < ds.len() {
+                    if HashMap_contains(out, ds.get(j)) {
+                        HashMap_insert(out, g_pl_names.get(i), 1);
+                        more = true;
+                        j = ds.len();
+                    }
+                    j = j + 1;
+                }
+            }
+            i = i + 1;
+        }
+    }
+    var n: i64 = 0;
+    i = 0;
+    while i < g_pl_names.len() {
+        if HashMap_contains(out, g_pl_names.get(i)) {
+            HashMap_remove(g_pl_ix, g_pl_names.get(i));
+            n = n + 1;
+        }
+        i = i + 1;
+    }
+    HashMap_drop(out);
+    return n;
+}
+
+/// Take the empty signatures of library functions, which lowering registers
+/// so that calls find them, out of the module.
+pub fn pl_drop_signatures(module: &mut IrModule) {
+    var kept: Vec<IrFunctionEntry> = Vec::new();
+    var i: i64 = 0;
+    while i < module.functions.len() {
+        val e: IrFunctionEntry = module.functions.get(i);
+        if !(pl_has(e.name) && e.func.insts.len() == 0) {
+            kept.push(e);
+        }
+        i = i + 1;
+    }
+    module.functions = kept;
+    HashMap_clear(module.fn_index);
+}
+
+/// Whether `name` is one lowering makes up (type glue, closures, tasks):
+/// only a call reaches it, whatever its leading underscores say.
+pub fn pl_glue_name(name: str) -> bool {
+    return str_starts_with(name, "__own_") || str_starts_with(name, "__send_") || str_starts_with(name, "__closure_") || str_starts_with(name, "__cont_") || str_starts_with(name, "__spawn_") || str_starts_with(name, "__par_");
+}
+
+/// The file's functions this build may use.
+pub fn pl_names() -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < g_pl_names.len() {
+        if pl_has(g_pl_names.get(i)) {
+            out.push(g_pl_names.get(i));
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Add the library's functions the program reaches to `module`, each without
+/// a body, and drop the program's own functions nothing reaches. With
+/// `lights` false only the second (before the optimizer, which must take a
+/// library function for an unknown one).
+pub fn pl_link(module: &mut IrModule, roots: Vec<str>, lights: bool) {
+    val own: i64 = module.functions.len();
+    var i: i64 = 0;
+    if g_pl_known == 0 {
+        g_pl_known = HashMap_new();
+        while i < own {
+            HashMap_insert(g_pl_known, module.functions.get(i).name, 1);
+            i = i + 1;
+        }
+        i = 0;
+    }
+    if g_pl_lights.len() == 0 {
+        while i < g_pl_names.len() {
+            if pl_has(g_pl_names.get(i)) {
+                g_pl_lights.push(IrFunctionEntry_new(g_pl_names.get(i), pl_read_light(i)));
+            }
+            i = i + 1;
+        }
+        i = 0;
+    }
+    while i < g_pl_lights.len() {
+        module.functions.push(g_pl_lights.get(i));
+        i = i + 1;
+    }
+    HashMap_clear(module.fn_index);
+    var reached: Vec<str> = pe_ir_reachable_from(module, roots);
+    // CA9/CN74 (main.fd pe88_mark): only machine code (pe_ir's p_panic stub)
+    // calls pert_task_chain, in a program that starts tasks or threads
+    i = 0;
+    while i < reached.len() {
+        if reached.get(i) == "pe_co_new_block" || reached.get(i) == "pe_co_new" || reached.get(i) == "pert_thread_spawn_v" {
+            var chain: Vec<str> = Vec::new();
+            chain.push("pert_task_chain");
+            reached.extend(pe_ir_reachable_from(module, chain));
+            i = reached.len();
+        }
+        i = i + 1;
+    }
+    var set: i64 = HashMap_new();
+    i = 0;
+    while i < reached.len() {
+        HashMap_insert(set, reached.get(i), 1);
+        i = i + 1;
+    }
+    var kept: Vec<IrFunctionEntry> = Vec::new();
+    i = 0;
+    while i < module.functions.len() {
+        val e: IrFunctionEntry = module.functions.get(i);
+        if HashMap_contains(set, e.name) && (i < own || lights) {
+            kept.push(e);
+        }
+        i = i + 1;
+    }
+    HashMap_drop(set);
+    module.functions = kept;
+    HashMap_clear(module.fn_index);
+    if !lights {
+        return;
+    }
+    // the static closure environments library code refers to, and its strings
+    i = 0;
+    while i < module.functions.len() {
+        val nm: str = module.functions.get(i).name;
+        if pl_has(nm) {
+            val e2: i64 = HashMap_get(g_pl_ix, nm) - 1;
+            var r: ArBuf = arbuf_bounded(g_pl_buf, g_pl_at.get(4 * e2), g_pl_at.get(4 * e2 + 1) - g_pl_at.get(4 * e2));
+            val _d: Vec<str> = ar_strs(&mut r);
+            pl_need_globals(module, ar_strs(&mut r));
+        }
+        i = i + 1;
+    }
+}
+
+fn pl_need_globals(module: &mut IrModule, names: Vec<str>) {
+    var i: i64 = 0;
+    while i < names.len() {
+        val g: str = names.get(i);
+        if IrModule_global_pos(module, g) < 0 {
+            if str_starts_with(g, "__fnenv_") {
+                var zeros: Vec<Expr> = Vec::new();
+                zeros.push(Expr::IntLit(0));
+                zeros.push(Expr::IntLit(0));
+                zeros.push(Expr::IntLit(0));
+                zeros.push(Expr::IntLit(0));
+                module.globals.push(GlobalEntry_new(g, IrType::Array(Box::new(IrType::I64), 4), Expr::ArrayLit(Box::new(Type::I64), zeros)));
+            } else {
+                g_pl_why = "library code needs the global " + g;
+            }
+        }
+        i = i + 1;
+    }
+}

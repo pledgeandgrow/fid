@@ -6,19 +6,17 @@ test counts are in [counts.md](counts.md); the full history is `git log`.
 `scripts/release-notes.py` prints the first section below as the release
 notes of the newest release.
 
-## v0.8.9-unstable, cross-platform repairs, compiler maturity and release packaging (Dec 10–22, 2026)
+## v0.8.9-unstable.1, cross-platform repairs, compiler maturity and faster, smaller builds (Dec 10–25, 2026)
 
 This is a prerelease. It packages the self-hosted compiler after the December
 cross-platform correctness, CI and compiler-maturity work; it is not the stable
-1.0 release.
+1.0 release. The tag v0.8.9-unstable (Dec 22) was never released; this one
+replaces it.
 
-- **Packages:** the release workflow builds a Windows x64 NSIS installer,
-  Linux x64 and ARM64 archives, macOS x64 and ARM64 archives, and generated
-  standard-library documentation. Every package is built from the tagged
-  source through the three-stage, fixpoint-checked bootstrap, checked from an
-  unpacked or installed layout, covered by `SHA256SUMS`, and given build
-  provenance. The Windows installer remains unsigned. Windows ARM64 is still
-  a C-backend target, not a native-installer platform.
+- **Packages:** the Windows x64 installer only, built by hand from the tagged
+  source through the three-stage, fixpoint-checked bootstrap and covered by
+  `SHA256SUMS`. It is not signed and has no build provenance attestation. On
+  Linux and macOS, build from source.
 - **Compiler maturity (Dec 18–22):** added focused implementations and gates
   for interned strings and structural types, scoped compiler-allocation
   windows, transient numeric IR function ids, update-in-place optimizer folds,
@@ -33,6 +31,15 @@ cross-platform correctness, CI and compiler-maturity work; it is not the stable
   concurrent workers/processes, cache corruption fallback and determinism,
   translation validation, and enabled/disabled retention; compiler-scale peak
   memory remains a separate open measurement.
+- **The secret check runs again (Dec 26):** a change of Dec 23 returned from
+  the `@secret`/`@sensitive` flow check before it looked at anything and
+  counted every function as a declared release, so programs that leak a secret
+  compiled. Both are undone; every must-fail secrecy test is refused again.
+- **Fixes (Dec 26):** a `match` used as a value whose arms give a float their
+  pattern binds (`match o { Some(x) => x, None => 0.0 }`) gave the float's bits
+  as an integer; `*p += 1` through a `&mut i128` crashed; on macOS the profiler
+  and panic traces lost the names of functions whose unwind entries the linker
+  had merged.
 - **Views and borrowed strings (Dec 23):** `Slice<T>` keeps the address of its
   first element, and the new `StrRef` reads part of a string without copying
   it (proposal 0018, part 2). A reference to a temporary value is now an
@@ -49,6 +56,63 @@ cross-platform correctness, CI and compiler-maturity work; it is not the stable
   it again and `task_panicked` reads it (proposal 0012). A panic's `task
   chain:` line was missing from pe_ir executables, because the dead-function
   pass dropped the function that prints it. Tests: `test_task_panic_*`.
+- **Faster builds in less memory (Dec 25):** pe_ir generates the functions
+  of a large module on several threads (`FID_PE_PAR`), with the same bytes.
+  The function and mid-end caches stay in memory as their file's bytes and
+  decode an entry when it is used; an edit that only swaps operands, or adds
+  a function, is now seen as what it is (stale code could be reused). The
+  data section, `promote`, `dse` and the inliner lost loops that were
+  quadratic, and the hot passes read instructions in place. Times:
+  [benchmarks.md](../benchmarks.md). `bootstrap.sh`
+  no longer compiles the last stage's C when it is the C of the stage before
+  (`LAST_CC=1` does). `FID_PROF` no longer crashes a C-built program whose
+  stack it cannot walk. Checks: `pe_par_check.sh`, `pe_fncache_check.sh`.
+- **Self-compiling in 2.7 GB (Dec 25):** `fid emit` drops the syntax trees
+  once the program is lowered and a function's IR once its code exists, gives
+  back unused room in the lists of functions that wait (core `Vec_trim`),
+  holds code and image at one byte a byte, and writes cache records out as
+  they are made. Commit peaks at 2.7 GB instead of 4.6; the bytes are the
+  same. Fewer threads start when commit is short. `FID_MEM_EARLY=0` keeps
+  everything. `Vec_new_bytes` leaked its first buffer, and a program with a
+  `Vec<f32>` was built twice. Checks: `mem-early-check.sh`,
+  `pe88-irocache-retry-check.sh` (`FID_PE_REJECT=1` makes up the failure),
+  `tests/leaks/{vec_new_bytes,vec_trim}`.
+- **`fid emit --memory=low|auto` and `--max-memory=<size>` (Dec 25):** one
+  code generation thread, or as many as fit in the free memory or the limit;
+  the same bytes ([compiler-speed.md](compiler-speed.md)). `fid run
+  --max-memory` stays the program's own limit. Lowered functions give back
+  unused room at once. Programs with a `Vec` of secrets, a thread-local or
+  some async calls were built twice. Check: `mem-modes-check.sh`.
+- **Faster programs from `fid emit` on Windows (Dec 26):** on the benchmark
+  set the geometric mean of processor time fell from 2.07 to 1.62 times
+  Rust's. pe_ir reaches frame values and list elements in one instruction,
+  keeps up to ten floats in registers across calls, and tests a list's header
+  once per loop instead of once per element. `Vec::filled` and
+  `str_bytes_u8` copy in bulk. Bounds checks stay. Each part has an off
+  switch ([kill-switches.md](../verification/kill-switches.md)).
+- **`fid emit --quick` (Dec 26):** links a precompiled standard library, for
+  a quicker build of a slower program
+  ([compiler-speed.md](compiler-speed.md)). Check: `quick-check.sh`.
+- **`fid run` near its memory limit (Dec 26):** a large free block split in
+  the interpreter's heap could overlap the next one, and a program then read
+  wrong values. Test: `bg2g49_split_free_unit.fd`.
+- **Numbers compiled as strings (Dec 26):** the checked types handed to
+  lowering were looked up by the address of a stack copy for literals and
+  names, so a float could be taken for a `str`; a compiler built by itself
+  crashed. Such expressions keep no record now. Test:
+  `tests/selfhost/test_fc26_typed_expr.fd`.
+- **Known issue:** the standard library's `power_flow` module does not
+  compile.
+- **Threads that hold one string (Dec 25):** the C backend counted a
+  string's owners with plain adds, so real threads that copied one string
+  lost counts and it was freed while in use. The count is atomic once a
+  program starts a thread. `Box` counts are atomic too, on every backend.
+  Test: `test_shared_str_threads.fd`.
+- **Panic files after a cached build (Dec 25):** the mid-end cache did not
+  keep which file a copied instruction came from, so a rebuild could name
+  the wrong file in a panic. Its entries hold that now, and are packed (a
+  third of the size), so every function of the compiler fits. Check:
+  `irocache-check.sh` step 5b.
 - **Cross-platform correctness:** repaired typed and raw channel value
   lowering, task stack growth, Windows recursion exit behavior, Ark lock
   recovery after expected-denied capability operations, macOS runtime

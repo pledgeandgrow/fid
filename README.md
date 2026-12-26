@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://fid-lang.org/playground"><img alt="Try it in your browser" src="https://img.shields.io/badge/try%20it-in%20your%20browser-C2255C?style=for-the-badge"></a>
-  <a href="https://fid-lang.org/docs/install"><img alt="Install" src="https://img.shields.io/badge/install-v0.8.9--unstable-262626?style=for-the-badge"></a>
+  <a href="https://fid-lang.org/docs/install"><img alt="Install" src="https://img.shields.io/badge/install-v0.8.9--unstable.1-262626?style=for-the-badge"></a>
   <a href="https://fid-lang.org/docs"><img alt="Documentation" src="https://img.shields.io/badge/read-the%20docs-262626?style=for-the-badge"></a>
 </p>
 
@@ -146,9 +146,23 @@ Every message is explained on the [Compiler Errors](https://fid-lang.org/docs/er
 
 ## Install
 
-**Windows x64.** Download [`Fid-Setup-0.8.9-unstable.exe`](https://github.com/pledgeandgrow/fid/releases/tag/v0.8.9-unstable) (older versions on the [releases page](https://github.com/pledgeandgrow/fid/releases)). It puts `fid.exe`, `ark`, `scribe`, `veil` and the frozen Rust compiler `fidesc` on your PATH with the standard library beside them. The installer is not code-signed yet, so Windows will ask you to confirm. `fid ccompile` needs a C compiler on PATH (`zig cc`, gcc, clang or tcc); `fid run` and `fid emit` need none.
+**One line.** Linux and macOS:
 
-**Linux and macOS.** Download the archive for your machine from [v0.8.9-unstable](https://github.com/pledgeandgrow/fid/releases/tag/v0.8.9-unstable): `fid-x86_64-linux.tar.gz`, `fid-aarch64-linux.tar.gz`, `fid-x86_64-macos.tar.gz` or `fid-aarch64-macos.tar.gz`. Unpack it anywhere and put its `bin/` directory on `PATH`. Each archive contains `bin/fid`, `stdlib/`, `runtime/`, the compiler-error reference and the licence. Verify downloads with the release's `SHA256SUMS`.
+```bash
+curl -fsSL https://fid-lang.org/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://fid-lang.org/install.ps1 | iex
+```
+
+Both download the latest release, verify it against `SHA256SUMS` and put `fid` on your PATH (`FID_VERSION` and `FID_INSTALL_DIR` override the defaults). Packages for winget, scoop, Homebrew, the AUR and Chocolatey are in progress — manifests live in [`packaging/`](packaging/README.md).
+
+**Windows x64.** Download [`Fid-Setup-0.8.9-unstable.1.exe`](https://github.com/pledgeandgrow/fid/releases/tag/v0.8.9-unstable.1) (older versions on the [releases page](https://github.com/pledgeandgrow/fid/releases)). It puts `fid.exe`, `ark`, `scribe`, `veil` and the frozen Rust compiler `fidesc` on your PATH with the standard library beside them. The installer is not code-signed yet, so Windows will ask you to confirm. `fid ccompile` needs a C compiler on PATH (`zig cc`, gcc, clang or tcc); `fid run` and `fid emit` need none.
+
+**Linux and macOS.** v0.8.9-unstable.1 ships the Windows installer only: build from source as below.
 
 **From source anywhere.** You need Git and a C compiler (`zig cc` 0.16 is the tested one); use Git Bash on Windows. Rust is needed only for the Rust test harness or the experimental cold bootstrap, not for the normal pinned-stage-0 build:
 
@@ -158,7 +172,7 @@ RELEASE=1 CC="zig cc" ./scripts/bootstrap.sh   # fetches stage 0, builds 3 stage
 ./release/fid run tests/bootstrap/hello.fd
 ```
 
-Stage 0 is a pinned self-hosted `fid`: `bootstrap.sh` downloads it from the [`stage0` release](https://github.com/pledgeandgrow/fid/releases/tag/stage0) and checks its hash (`scripts/stage0-fetch.sh`). Bootstrap binaries are published there for Windows x64 and ARM64, Linux x64 and ARM64, and macOS x64 and ARM64. They are development-stage bootstrap inputs, not the versioned 0.8.9 release packages; use the release archives above for installation. On a host with no pinned binary, set `STAGE0` to a self-hosted `fid` built elsewhere; the release-to-release trust chain is the one [CN101](docs/roadmap/end-roadmap.md) documents. A cold start from the frozen Rust compiler is again possible on Windows x64 through `scripts/cold-bootstrap.sh`, but it is an experimental proof path, not the normal build: the first working run took about 14 minutes to emit stage 2 and peaked near 4.5 GiB of memory. `bootstrap.sh` still does not fall back to `fidesc` automatically.
+Stage 0 is a pinned self-hosted `fid`: `bootstrap.sh` downloads it from the [`stage0` release](https://github.com/pledgeandgrow/fid/releases/tag/stage0) and checks its hash (`scripts/stage0-fetch.sh`). Bootstrap binaries are published there for Windows x64 and ARM64, Linux x64 and ARM64, and macOS x64 and ARM64. They are development-stage bootstrap inputs, not the versioned 0.8.9 release packages; use the release above for installation. On a host with no pinned binary, set `STAGE0` to a self-hosted `fid` built elsewhere; the release-to-release trust chain is the one [CN101](docs/roadmap/end-roadmap.md) documents. A cold start from the frozen Rust compiler is again possible on Windows x64 through `scripts/cold-bootstrap.sh`, but it is an experimental proof path, not the normal build: the first working run took about 14 minutes to emit stage 2 and peaked near 4.5 GiB of memory. `bootstrap.sh` still does not fall back to `fidesc` automatically.
 
 **Nothing to install.** The [playground](https://fid-lang.org/playground) runs in your browser.
 
@@ -263,6 +277,7 @@ Current release, platform, test and CI results: [status](docs/reference/status.m
 | [University course](docs/course/README.md) | 13 weeks of lecture notes: memory safety, effect systems, capability security, systems programming; a [lab per week](docs/course/labs/README.md) that opens in the playground |
 | [Coming from Rust](docs/guides/from-rust.md) · [Go](docs/guides/from-go.md) · [Zig](docs/guides/from-zig.md) · [C](docs/guides/from-c.md) · [Python](docs/guides/from-python.md) | What you already know, mapped onto Fid |
 | [Language reference](docs/reference/reference.md) | Every rule, with the compiler function that enforces it |
+| [For AI agents](docs/guides/for-ai-agents.md) | Cheat-sheet for generating correct Fid: idioms, errors, verification loop |
 | [Cookbook](docs/guides/cookbook.md) | Files, JSON, HTTP, tasks |
 | [Examples](examples/) | A JSON parser, an HTTP server, a mini compiler, a neural network, a game loop |
 | [INDEX.md](INDEX.md) | A map of every document and compiler module |

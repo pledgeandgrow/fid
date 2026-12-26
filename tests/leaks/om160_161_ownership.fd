@@ -1,0 +1,38 @@
+// OM160/OM161 focused ownership runtime: destruction order, direct read-only
+// calls and COW aliases. No output on success; leak-check requires all freed.
+
+var ORDER: i64 = 0;
+
+struct Guard { id: i64 }
+
+impl Guard {
+    fn drop(self) {
+        ORDER = ORDER * 10 + self.id;
+    }
+}
+
+fn scoped_guards() {
+    val first: Guard = Guard { id: 1 };
+    val second: Guard = Guard { id: 2 };
+}
+
+fn read_len(v: Vec<i64>, s: str) -> i64 {
+    return v.len() + s.len();
+}
+
+fn main() -> i64 {
+    scoped_guards();
+    if ORDER != 21 { return 1; }
+    var a: Vec<i64> = Vec::new();
+    a.push(1);
+    a.push(2);
+    var b: Vec<i64> = a;
+    b.set(0, 9);
+    b.push(3);
+    if a.len() != 2 || a.get(0) != 1 || b.len() != 3 || b.get(0) != 9 { return 2; }
+    if read_len(a, "abcd") != 6 { return 3; }
+    var s: str = "owner";
+    var t: str = s;
+    if read_len(b, t) != 8 || s != "owner" || t != "owner" { return 4; }
+    return 0;
+}

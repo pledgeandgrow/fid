@@ -1,0 +1,93 @@
+// OM218: explicit speculative fast/fallback plans and saturating cost accounting.
+module compiler::opt_speculation;
+use core;
+
+pub enum OptSpeculationKind {
+    Devirtualize,
+    TypeSpecialize,
+    ValueSpecialize,
+}
+
+pub struct OptSpeculationPlan {
+    pub kind: OptSpeculationKind,
+    pub guard_block: i64,
+    pub fast_block: i64,
+    pub fallback_block: i64,
+    pub merge_block: i64,
+    pub samples: i64,
+    pub hits: i64,
+    pub enabled: bool,
+}
+
+pub fn opt_speculation_plan(kind: OptSpeculationKind, guard_block: i64,
+        fast_block: i64, fallback_block: i64, merge_block: i64,
+        samples: i64, hits: i64, minimum_samples: i64,
+        threshold_num: i64, threshold_den: i64) -> OptSpeculationPlan {
+    var valid: bool = guard_block >= 0 && fast_block >= 0 && fallback_block >= 0 && merge_block >= 0
+        && guard_block != fast_block && guard_block != fallback_block
+        && fast_block != fallback_block && samples >= 0 && hits >= 0 && hits <= samples
+        && minimum_samples >= 0 && threshold_num >= 0 && threshold_den > 0
+        && threshold_num <= threshold_den;
+    var enough: bool = samples >= minimum_samples && samples > 0;
+    if enough {
+        // ceil(samples * num / den) without samples*num overflow.
+        var whole: i64 = samples / threshold_den;
+        var rest: i64 = samples % threshold_den;
+        var product: i64 = opt_spec_sat_mul(rest, threshold_num);
+        var quotient: i64 = product / threshold_den;
+        if product % threshold_den != 0 { quotient = quotient + 1; }
+        var required: i64 = opt_spec_sat_add(opt_spec_sat_mul(whole, threshold_num), quotient);
+        enough = hits >= required;
+    }
+    return OptSpeculationPlan { kind: kind, guard_block: guard_block, fast_block: fast_block,
+        fallback_block: fallback_block, merge_block: merge_block, samples: samples,
+        hits: hits, enabled: valid && enough };
+}
+
+pub const OPT_SPEC_I64_MAX: i64 = 9223372036854775807;
+
+pub fn opt_spec_sat_add(a: i64, b: i64) -> i64 {
+    if a < 0 || b < 0 { return OPT_SPEC_I64_MAX; }
+    if a > OPT_SPEC_I64_MAX - b { return OPT_SPEC_I64_MAX; }
+    return a + b;
+}
+
+pub fn opt_spec_sat_mul(a: i64, b: i64) -> i64 {
+    if a < 0 || b < 0 { return OPT_SPEC_I64_MAX; }
+    if a == 0 || b == 0 { return 0; }
+    if a > OPT_SPEC_I64_MAX / b { return OPT_SPEC_I64_MAX; }
+    return a * b;
+}
+
+pub fn opt_speculation_cost_acceptable(plan: &OptSpeculationPlan, guard_cost: i64,
+        fast_cost: i64, fallback_cost: i64, generic_cost: i64) -> bool {
+    if !plan.enabled || guard_cost < 0 || fast_cost < 0 || fallback_cost < 0 || generic_cost < 0 {
+        return false;
+    }
+    var fast_path: i64 = opt_spec_sat_add(guard_cost, fast_cost);
+    var wrong_path: i64 = opt_spec_sat_add(guard_cost, fallback_cost);
+    var expected: i64 = opt_spec_sat_add(opt_spec_sat_mul(plan.hits, fast_path),
+        opt_spec_sat_mul(plan.samples - plan.hits, wrong_path));
+    var baseline: i64 = opt_spec_sat_mul(plan.samples, generic_cost);
+    return expected < baseline;
+}
+
+pub struct OptSpeculationExecution {
+    pub value: i64,
+    pub used_fallback: bool,
+    pub guards: i64,
+    pub wrong_speculations: i64,
+}
+
+/// The fallback is mandatory on a false guard. The predicted value is never
+/// exposed on that path, including for wrong type/value/devirtualization guesses.
+pub fn opt_speculation_execute(plan: &OptSpeculationPlan, guard_holds: bool,
+        predicted_value: i64, fallback_value: i64) -> OptSpeculationExecution {
+    if !plan.enabled {
+        return OptSpeculationExecution { value: fallback_value, used_fallback: true, guards: 0, wrong_speculations: 0 };
+    }
+    if guard_holds {
+        return OptSpeculationExecution { value: predicted_value, used_fallback: false, guards: 1, wrong_speculations: 0 };
+    }
+    return OptSpeculationExecution { value: fallback_value, used_fallback: true, guards: 1, wrong_speculations: 1 };
+}

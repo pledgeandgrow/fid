@@ -582,7 +582,13 @@ fn bc_infer_ties_asked() -> bool {
 /// summary key (a free function's name, `Struct_method`,
 /// `TraitImplType_method`).
 pub fn bc_sig_ties_keyed(key: str, f: Func) -> Vec<i64> {
-    if g_bc_infer_ties && esc_ties_has(key) {
+    var infer_ties: bool;
+    // SAFETY: bc_collect_lifetime_ties sets this before publishing worker units;
+    // the next compilation resets it only after every prior worker was awaited.
+    unsafe {
+        infer_ties = g_bc_infer_ties;
+    }
+    if infer_ties && esc_ties_has(key) {
         return esc_ties_get(key);
     }
     if func_has_lifetimes(f) {
@@ -625,10 +631,18 @@ fn bc_is_ref_type(t: Type) -> bool {
             return true;
         }
         Type::Named(n) => {
-            return g_bc_lt_structs != 0 && HashMap_get(g_bc_lt_structs, n) != 0;
+            // SAFETY: the struct table is rebuilt before worker publication and
+            // remains read-only until the next sequential compilation.
+            unsafe {
+                return g_bc_lt_structs != 0 && HashMap_get(g_bc_lt_structs, n) != 0;
+            }
         }
         Type::Generic(gn, _) => {
-            return g_bc_lt_structs != 0 && HashMap_get(g_bc_lt_structs, gn) != 0;
+            // SAFETY: the struct table is rebuilt before worker publication and
+            // remains read-only until the next sequential compilation.
+            unsafe {
+                return g_bc_lt_structs != 0 && HashMap_get(g_bc_lt_structs, gn) != 0;
+            }
         }
         _ => {
             return false;
@@ -655,8 +669,12 @@ fn bc_meth_kind_add(name: str, params: Vec<Param>) {
         _ => {
         }
     }
-    if HashMap_get(g_bc_meth_kind, name) < kind {
-        HashMap_insert(g_bc_meth_kind, name, kind);
+    // SAFETY: only bc_collect_lifetime_ties calls this builder, before any
+    // worker units are published, so this read/modify/write cannot overlap a worker.
+    unsafe {
+        if HashMap_get(g_bc_meth_kind, name) < kind {
+            HashMap_insert(g_bc_meth_kind, name, kind);
+        }
     }
 }
 
@@ -725,16 +743,31 @@ fn bc_lt_add(key: str, ties: Vec<i64>, self_mut: bool) {
         return;
     }
     if ties.len() > 1 {
-        g_bc_lt_multi = true;
+        // SAFETY: this builder runs before worker publication; no reader is active.
+        unsafe {
+            g_bc_lt_multi = true;
+        }
     }
-    var slot: i64 = HashMap_get(g_bc_lt_index, key);
+    var slot: i64;
+    // SAFETY: this builder runs before worker publication and has exclusive table access.
+    unsafe {
+        slot = HashMap_get(g_bc_lt_index, key);
+    }
     if slot == 0 {
-        g_bc_lt_ties.push(ties);
-        g_bc_lt_self_mut.push(self_mut);
-        HashMap_insert(g_bc_lt_index, key, g_bc_lt_ties.len());
+        // SAFETY: the new entry is appended before worker publication; the index
+        // and both parallel vectors are updated together on this sequential builder.
+        unsafe {
+            g_bc_lt_ties.push(ties);
+            g_bc_lt_self_mut.push(self_mut);
+            HashMap_insert(g_bc_lt_index, key, g_bc_lt_ties.len());
+        }
         return;
     }
-    var old: Vec<i64> = g_bc_lt_ties.get(slot - 1);
+    var old: Vec<i64>;
+    // SAFETY: this builder runs before worker publication and has exclusive table access.
+    unsafe {
+        old = g_bc_lt_ties.get(slot - 1);
+    }
     var merged: Vec<i64> = Vec::new();
     var k: i64 = 0;
     while k < old.len() {
@@ -758,33 +791,44 @@ fn bc_lt_add(key: str, ties: Vec<i64>, self_mut: bool) {
         i = i + 1;
     }
     if merged.len() > 1 {
-        g_bc_lt_multi = true;
+        // SAFETY: this builder runs before worker publication; no reader is active.
+        unsafe {
+            g_bc_lt_multi = true;
+        }
     }
-    g_bc_lt_ties.set(slot - 1, merged);
-    if self_mut {
-        g_bc_lt_self_mut.set(slot - 1, true);
+    // SAFETY: replacing this entry and its receiver flag completes before workers spawn.
+    unsafe {
+        g_bc_lt_ties.set(slot - 1, merged);
+        if self_mut {
+            g_bc_lt_self_mut.set(slot - 1, true);
+        }
     }
 }
 
 fn bc_collect_lifetime_ties(program: Program) {
-    g_bc_infer_ties = bc_infer_ties_asked();
-    if g_bc_lt_index == 0 {
-        g_bc_lt_index = HashMap_new();
-    } else {
-        HashMap_clear(g_bc_lt_index);
-    }
-    g_bc_lt_ties = Vec::new();
-    g_bc_lt_self_mut = Vec::new();
-    g_bc_lt_multi = false;
-    if g_bc_meth_kind == 0 {
-        g_bc_meth_kind = HashMap_new();
-    } else {
-        HashMap_clear(g_bc_meth_kind);
-    }
-    if g_bc_lt_structs == 0 {
-        g_bc_lt_structs = HashMap_new();
-    } else {
-        HashMap_clear(g_bc_lt_structs);
+    // SAFETY: check() calls this before publishing g_bc_units. Any previous
+    // parallel check awaited all workers before returning, and fid serve starts
+    // compilations sequentially, so resetting these reused tables cannot overlap readers.
+    unsafe {
+        g_bc_infer_ties = bc_infer_ties_asked();
+        if g_bc_lt_index == 0 {
+            g_bc_lt_index = HashMap_new();
+        } else {
+            HashMap_clear(g_bc_lt_index);
+        }
+        g_bc_lt_ties = Vec::new();
+        g_bc_lt_self_mut = Vec::new();
+        g_bc_lt_multi = false;
+        if g_bc_meth_kind == 0 {
+            g_bc_meth_kind = HashMap_new();
+        } else {
+            HashMap_clear(g_bc_meth_kind);
+        }
+        if g_bc_lt_structs == 0 {
+            g_bc_lt_structs = HashMap_new();
+        } else {
+            HashMap_clear(g_bc_lt_structs);
+        }
     }
     // Structs with lifetime parameters first: bc_sig_ties counts their
     // values as holding references
@@ -792,9 +836,13 @@ fn bc_collect_lifetime_ties(program: Program) {
     while si < program.structs.len() {
         var sd: StructDef = program.structs.get(si);
         if ann_lifetimes(sd.annotations).len() > 0 {
-            HashMap_insert(g_bc_lt_structs, sd.name, 1);
-            // a literal holding several references: `v`, `v#1`, ...
-            g_bc_lt_multi = true;
+            // SAFETY: struct collection is part of table construction before
+            // worker publication; no concurrent reader can observe this insertion.
+            unsafe {
+                HashMap_insert(g_bc_lt_structs, sd.name, 1);
+                // a literal holding several references: `v`, `v#1`, ...
+                g_bc_lt_multi = true;
+            }
         }
         si = si + 1;
     }
@@ -809,12 +857,21 @@ fn bc_collect_lifetime_ties(program: Program) {
         var sj: i64 = 0;
         while sj < program.structs.len() {
             var sd2: StructDef = program.structs.get(sj);
-            if HashMap_get(g_bc_lt_structs, sd2.name) == 0 {
+            var have_struct: bool;
+            // SAFETY: the fixpoint is still in the exclusive pre-publication builder.
+            unsafe {
+                have_struct = HashMap_get(g_bc_lt_structs, sd2.name) != 0;
+            }
+            if !have_struct {
                 var fi: i64 = 0;
                 while fi < sd2.fields.len() && !bc_changed {
                     if esc_contains_ref(sd2.fields.get(fi).ty) {
-                        HashMap_insert(g_bc_lt_structs, sd2.name, 1);
-                        g_bc_lt_multi = true;
+                        // SAFETY: this insertion and flag update complete before
+                        // worker publication and cannot overlap a table reader.
+                        unsafe {
+                            HashMap_insert(g_bc_lt_structs, sd2.name, 1);
+                            g_bc_lt_multi = true;
+                        }
                         bc_changed = true;
                     }
                     fi = fi + 1;
@@ -826,7 +883,12 @@ fn bc_collect_lifetime_ties(program: Program) {
     var i: i64 = 0;
     while i < program.funcs.len() {
         var f: Func = program.funcs.get(i);
-        if HashMap_get(g_bc_lt_index, f.name) == 0 {
+        var have_function: bool;
+        // SAFETY: this lookup belongs to the exclusive pre-publication table builder.
+        unsafe {
+            have_function = HashMap_get(g_bc_lt_index, f.name) != 0;
+        }
+        if !have_function {
             bc_lt_add(f.name, bc_sig_ties(f), bc_param0_mut(f));
         }
         i = i + 1;
@@ -843,7 +905,12 @@ fn bc_collect_lifetime_ties(program: Program) {
             var smut: bool = bc_param0_mut(m);
             bc_meth_kind_add(m.name, m.params);
             bc_lt_add("." + m.name, ties, smut);
-            if HashMap_get(g_bc_lt_index, imp.struct_name + "_" + m.name) == 0 {
+            var have_method: bool;
+            // SAFETY: this lookup belongs to the exclusive pre-publication table builder.
+            unsafe {
+                have_method = HashMap_get(g_bc_lt_index, imp.struct_name + "_" + m.name) != 0;
+            }
+            if !have_method {
                 bc_lt_add(imp.struct_name + "_" + m.name, ties, smut);
             }
             mi = mi + 1;
@@ -1248,7 +1315,11 @@ pub fn check(self: &mut BorrowChecker, program: Program) -> void {
             BorrowckMode::On => {
                 var bounds: Vec<i64> = par_chunk_bounds(ukeys, nw);
                 var nch: i64 = bounds.len() / 2;
-                g_bc_units = units;
+                // SAFETY: no worker exists yet. Publishing the units here gives all
+                // subsequently spawned workers the same immutable vector until await completes.
+                unsafe {
+                    g_bc_units = units;
+                }
                 var futs: Vec<Future<Vec<str>> > = Vec::new();
                 var wi: i64 = 0;
                 while wi < nch {
@@ -1268,7 +1339,11 @@ pub fn check(self: &mut BorrowChecker, program: Program) -> void {
                     wi = wi + 1;
                 }
                 var no_units: Vec<Func> = Vec::new();
-                g_bc_units = no_units;
+                // SAFETY: every future above was awaited before this point, so no
+                // worker can still read g_bc_units; sequential serve cannot reset it concurrently.
+                unsafe {
+                    g_bc_units = no_units;
+                }
                 return;
             }
             _ => {

@@ -47,6 +47,84 @@ in [incremental.md](incremental.md).
   (`FID_CT_FULL=1`: all); mono skips bodies it cannot change
   (`FID_MONO_FULL=1`: all).
 
+## Native code on several threads
+
+nat_ir runs MIR passes and allocation on 4 workers by default;
+`FID_NAT_PAR=<n>` chooses the count and 0 restores serial preparation. Cache
+misses use the workers while cache replay and capture stay serial; without
+the cache, emission uses ordered worker buffers too. The image is the serial
+one byte for byte ([architecture.md](architecture.md#parallel-code-generation-on-the-machine-layer),
+tests/nattools/fc8_par_alloc_check.sh).
+
+pe_ir generates the functions of a large module (60,000 IR instructions) on
+half the processors, at most 8; `FID_PE_PAR=<n>` sets the number and 0 turns
+it off. The image is the serial one byte for byte
+([machine-layer.md](machine-layer.md), tests/nattools/pe_par_check.sh). The
+threads read one shared module, so they add little memory; a system short of
+memory gets fewer.
+
+## Choosing how much memory a build takes
+
+`fid emit` and `fid build` take two flags. The output is the same whatever
+they say, so neither makes an earlier output or a cache out of date
+(`tests/tooling/mem-modes-check.sh`).
+
+- `--memory=low|auto` (`FID_MEMORY`). `auto`, the default, starts as many
+  code generation threads as fit in the memory that is free. `low` starts one.
+- `--max-memory=<size>` (`FID_MAX_MEMORY`), as `2G` or `800M`: `auto` counts
+  what is left of it instead when that is less. It is a target: a big program
+  takes what it needs, and one thread is the least there is.
+
+Measurements are in [benchmarks.md](../benchmarks.md). Packing the functions
+that wait was tried and dropped: the optimizer needs nearly all of them open
+at once, and the build got slower and bigger.
+
+## A precompiled library (`--quick`)
+
+`fid emit --quick` compiles the standard library once, keeps its machine code
+in a file and links that into each program (`compiler/prelib.fd`, proposal
+[0026](../proposals/0026-precompiled-library.md)). The program itself is
+compiled as always, but library functions are not inlined into it, so it can
+run slower: use it while trying things out, not for a release. Only pe_ir's
+Windows executables have it.
+
+The file is made at the first use, in the temporary directory (`FID_PRELIB`
+names another place), and again when the compiler, the library or the options
+change, or when it is damaged. A build it does not fit is a full one, and
+says so. Check: `tests/tooling/quick-check.sh`.
+
+## What a build frees before it ends
+
+`fid emit` builds once, so it drops the syntax trees once the program is
+lowered (`forget_front_trees`) and each function's IR once its code exists.
+Should pe_ir have to start again from every function, the front end runs
+again. A function the mid-end is done with gives back the unused room of its
+lists (`IrModule_trim_fn`). Machine code, data and the image are byte Vecs
+(`Vec_new_bytes`): at a word a byte the image alone took 770 MB at the end.
+New cache records go to a temporary file as they are made and take
+the cache's place at the end (`cache_tmp_begin`, `cache_tmp_commit`).
+`FID_MEM_EARLY=0` keeps the trees and the IR. The compiler builds itself in
+2.7 GB of commit this way, 4.6 GB before. `fid serve` keeps what its
+next request uses.
+
+## Reading an instruction without copying it
+
+`peir_inst_of(f, id)` returns a copy: its type and operand lists are shared
+and released again. In a hot loop take the position and match in place:
+
+```
+val at: i64 = peir_inst_pos(f, id);
+if at >= 0 {
+    match f.insts.get(at).inst {
+        ...
+    }
+}
+```
+
+An arm that changes the function must copy what it still needs first.
+`iro_promote` finds every replacement first and rewrites the function once:
+once per local made it quadratic.
+
 ## Generic instances built once (WP19)
 
 - **At monomorphization** (mono.fd `mono_share_type`, mirroring lower.fd

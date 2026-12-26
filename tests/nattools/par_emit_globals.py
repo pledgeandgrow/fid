@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""SP5 (docs/roadmap/llvm-roadmap.md): the parallel emission's worker
-threads must not write shared state.
+"""SP5/FC8 (docs/roadmap/llvm-roadmap.md): the parallel emission and MIR
+preparation worker threads must not write shared state.
 
-compiler/nat_ir.fd spawns ng_par_thread (FID_NAT_PAR=<n>); every function
+compiler/nat_ir.fd spawns ng_par_thread and ng_prep_thread (FID_NAT_PAR=<n>); every function
 it reaches runs on several threads at once. Owner counts and module
 globals are not atomic, so none of them may
 
@@ -31,8 +31,39 @@ import os
 import re
 import sys
 
-ROOTS = ['ng_par_thread']
+ROOTS = ['ng_par_thread', 'ng_prep_thread', 'pe_par_worker']
 SKIP_FILES = {'runtime.fd'}
+# pe_ir.fd's workers (pe_par_worker) reach code that writes module variables
+# only when it does not run on them: worked out before the threads start
+# (peir_analysis_prime, pe_par_threads), written on a change only, or for
+# functions and builds that stay on one thread (asm!, @constant_time, debug
+# rows, a profile, frame metadata, kept ranges, FID_PE_OFF=blklabels).
+# function -> the variables it may write
+SERIAL_ONLY = {
+    'iro_cfg': r'g_iro_cfg_\w+', 'iro_loops': r'g_iro_loops_\w+',
+    'iro_cache_on': r'g_iro_cfg_mode', 'iro_off_cli_cached': r'g_iro_off_cli\w*',
+    'peir_range_switches': r'g_peir_rsw\w*', 'peir_range_ops': r'g_peir_kept_\w+',
+    'peir_on': r'g_peir_off',
+    'pe_ir_c_override': r'g_pco_\w+',  # under g_pco_lock
+    'PeirGen_gen_function': r'g_peir_cp|g_peir_blk_\w+|g_pe_(ct_errors|dbg_\w+|inl_\w+)',
+    # PeirGen_gen_par calls it first: a worker finds nothing to change
+    'peir_note_switches': r'g_peir_cp|g_peir_blk_\w+',
+    'PeirGen_gen_inst': r'g_pe_asm_errors', 'PeirGen_dbg_vars_note': r'g_pe_dbg_vars',
+    'IrModule_fn_pos': r'fn_index',
+    # FC8: ng_prep_wave resolves these switches before spawning.  The split
+    # unit globals and g_ng_arg_blind disable preparation; workers defer
+    # split-debug records to their serial commit.  ng_mir_alloc bypasses
+    # fn_arena_* whenever g.par_w, so its process-global marks are not used.
+    'ng_arghint_on': r'g_ng_arghint', 'ng_fcs_on': r'g_ng_fcs_sw',
+    'ng_mir_alloc_split': r'g_ng_split_(last|why)',
+    'ng_dbg_split_note': r'g_ng_dbg_split',
+    'ng_clo_count': r'g_ng_clo_n_\w+',
+}
+SERIAL_FNS = re.compile(r'(peir_inl_|machine_frame_|pgo_load_use$|inc_|fn_arena_|fna_)')
+
+
+def serial_only(fn, var):
+    return bool(SERIAL_FNS.match(fn)) or bool(re.fullmatch(SERIAL_ONLY.get(fn, r'(?!)'), var))
 # maps of the generator the emission may write: each job's own
 OWN_MAPS = {'pl_keys'}
 
@@ -108,7 +139,7 @@ def scan(root, plant=None):
         for k, line in enumerate(body):
             s = re.sub(r'//.*', '', line)
             m = re.search(r'(?<![\.\w])(\w+)\s*(=(?!=)|\.(?:push|set|pop|clear|truncate|insert|remove)\()', s)
-            if m and m.group(1) in globs and not re.search(r'\bvar\s+' + re.escape(m.group(1)) + r'\b', s):
+            if m and m.group(1) in globs and not serial_only(n, m.group(1)) and not re.search(r'\bvar\s+' + re.escape(m.group(1)) + r'\b', s):
                 out.append('%s:%d: %s writes the module variable %s: %s' % (
                     os.path.relpath(f, root), first + k, n, m.group(1), s.strip()[:100]))
             for mm in re.finditer(r'HashMap_(?:insert|remove|clear|set)\w*\(\s*(\w+)\.(\w+)\s*[,)]', s):
@@ -116,6 +147,8 @@ def scan(root, plant=None):
                     out.append('%s:%d: %s changes the shared map %s.%s: %s' % (
                         os.path.relpath(f, root), first + k, n, mm.group(1), mm.group(2), s.strip()[:100]))
             for mm in re.finditer(r'HashMap_(?:insert|remove|clear|set)\w*\(\s*(g_\w+)\s*[,)]', s):
+                if serial_only(n, mm.group(1)):
+                    continue
                 out.append('%s:%d: %s changes the module map %s: %s' % (
                     os.path.relpath(f, root), first + k, n, mm.group(1), s.strip()[:100]))
     return len(seen), out
@@ -132,7 +165,7 @@ def main():
         print('FAIL ' + o)
     if '--self-test' in sys.argv:
         def plant(src):
-            key = 'fn ng_mir_emit_w(g: & mut NatGen, rec: & NatFnRec, al: & NatAlloc) {\n'
+            key = 'fn ng_mir_emit_w(g: &mut NatGen, rec: &NatFnRec, al: &NatAlloc) {\n'
             if key not in src:
                 return src
             return src.replace(key, key + '    g_nat_ldfwd_n = 0;\n    HashMap_insert(g.fn_labels, "x", 1);\n', 1)

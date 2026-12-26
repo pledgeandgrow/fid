@@ -1,0 +1,259 @@
+// OM163: exact-size, destructor-free region allocation groups share the
+// first arena extent. This changes reservation only: every p_malloc keeps its
+// own arena header, ownership and release semantics. Regions with a source
+// budget, dynamic sizes, calls other than raw allocation, nested regions or
+// non-local control flow retain the existing growth policy.
+module compiler::region_batch;
+use core;
+use vec;
+use compiler::ir;
+
+const RB_MAX_GROUP_BYTES: i64 = 4194304;
+
+fn rb_const(f: &IrFunction, id: i64) -> i64 {
+    match IrFunction_get_inst(f, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::ConstInt(v, _) => {
+                    return v;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return -1;
+}
+
+fn rb_region_op(f: &IrFunction, id: i64, op: i64) -> bool {
+    match IrFunction_get_inst(f, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::Call(name, args, _, _) => {
+                    return name == "p_region_word" && args.len() == 2
+                        && rb_const(f, args.get(0)) == op;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return false;
+}
+
+fn rb_open_without_budget(f: &IrFunction, id: i64) -> bool {
+    match IrFunction_get_inst(f, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::Call(name, args, _, _) => {
+                    return name == "p_region_word" && args.len() == 2
+                        && rb_const(f, args.get(0)) == 7 && rb_const(f, args.get(1)) == 0;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return false;
+}
+
+/// The arena bytes of one raw constant allocation, including its existing
+/// eight-byte header and alignment. -1 disqualifies the group.
+fn rb_alloc_bytes(f: &IrFunction, id: i64) -> i64 {
+    match IrFunction_get_inst(f, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::Call(name, args, _, _) => {
+                    if (name != "p_malloc" && name != "p_malloc_uninit") || args.len() != 1 {
+                        return -1;
+                    }
+                    val size: i64 = rb_const(f, args.get(0));
+                    if size < 0 || size > RB_MAX_GROUP_BYTES {
+                        return -1;
+                    }
+                    return (size + 15) & (0 - 8);
+                }
+                Inst::CallPtr(_, _, _, _, _) => {
+                    return -1;
+                }
+                Inst::DynCall(_, _, _, _, _) => {
+                    return -1;
+                }
+                Inst::RegionBegin(_, _, _, _) => {
+                    return -1;
+                }
+                // The source region's own RegionEnd remains inside its raw
+                // arena close. It emits no call or destruction; a nested
+                // region still has a RegionBegin above and is rejected.
+                Inst::RegionEnd(_, _, _) => {
+                }
+                Inst::Print(_, _) => {
+                    return -1;
+                }
+                Inst::Panic(_) => {
+                    return -1;
+                }
+                Inst::Asm(_, _, _, _) => {
+                    return -1;
+                }
+                Inst::PersistLoad(_, _, _) => {
+                    return -1;
+                }
+                Inst::PersistSave(_, _) => {
+                    return -1;
+                }
+                Inst::TxnBegin => {
+                    return -1;
+                }
+                Inst::TxnEnd => {
+                    return -1;
+                }
+                Inst::GradBegin(_) => {
+                    return -1;
+                }
+                Inst::GradEnd => {
+                    return -1;
+                }
+                Inst::Backward(_) => {
+                    return -1;
+                }
+                Inst::MakeDyn(_, _, _) => {
+                    return -1;
+                }
+                Inst::GlobalAddr(_, _) => {
+                    return -1;
+                }
+                Inst::Jump(_) => {
+                    return -1;
+                }
+                Inst::Branch(_, _, _) => {
+                    return -1;
+                }
+                Inst::Switch(_, _, _, _) => {
+                    return -1;
+                }
+                Inst::Return(_) => {
+                    return -1;
+                }
+                Inst::Unreachable => {
+                    return -1;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+            return -1;
+        }
+    }
+    // A non-call instruction that is not an allocation is harmless to the
+    // reservation. Calls (apart from p_malloc above) were rejected.
+    return 0;
+}
+
+fn rb_emit_detached_const(f: &mut IrFunction, block: i64, at: i64, value: i64) -> i64 {
+    var id: i64 = IrFunction_new_value(f, ValueMeta_new(IrType::I64));
+    while f.inst_at.len() <= id {
+        f.inst_at.push(0);
+    }
+    f.inst_at.set(id, f.insts.len() + 1);
+    f.insts.push(ValueIdInst_new(id, Inst::ConstInt(value, IrType::I64)));
+    var b: BasicBlock = f.blocks.get(block);
+    b.instructions.insert(at, id);
+    f.blocks.set(block, b);
+    return id;
+}
+
+/// Reserve the first extent for one straight-line region whose only calls
+/// are two or more exact-size raw allocations. Returns the payload-plus-
+/// header bytes reserved, or 0 when the group is not eligible.
+fn rb_plan_group(f: &mut IrFunction, block: i64, at: i64) -> i64 {
+    val open_id: i64 = f.blocks.get(block).instructions.get(at);
+    if !rb_open_without_budget(f, open_id) {
+        return 0;
+    }
+    var total: i64 = 0;
+    var count: i64 = 0;
+    var k: i64 = at + 1;
+    var close_id: i64 = -1;
+    var ids: Vec<i64> = f.blocks.get(block).instructions;
+    while k < ids.len() {
+        val id: i64 = ids.get(k);
+        if rb_region_op(f, id, 8) {
+            close_id = id;
+            break;
+        }
+        val bytes: i64 = rb_alloc_bytes(f, id);
+        if bytes < 0 {
+            return 0;
+        }
+        if bytes > 0 {
+            count = count + 1;
+            if total > RB_MAX_GROUP_BYTES - bytes {
+                return 0;
+            }
+            total = total + bytes;
+        }
+        k = k + 1;
+    }
+    if close_id < 0 || count < 2 {
+        return 0;
+    }
+    match IrFunction_get_inst(f, open_id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::Call(name, args, ret_ty, effects) => {
+                    var new_args: Vec<i64> = args;
+                    var size_id: i64 = rb_emit_detached_const(f, block, at, total);
+                    new_args.set(1, size_id);
+                    IrFunction_set_inst(f, open_id, Inst::Call(name, new_args, ret_ty, effects));
+                    return total;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return 0;
+}
+
+pub fn region_batch_function(f: &mut IrFunction) -> i64 {
+    var groups: i64 = 0;
+    var b: i64 = 0;
+    while b < f.blocks.len() {
+        var k: i64 = 0;
+        while k < f.blocks.get(b).instructions.len() {
+            val id: i64 = f.blocks.get(b).instructions.get(k);
+            if rb_region_op(f, id, 7) && rb_plan_group(f, b, k) > 0 {
+                groups = groups + 1;
+                // The inserted size constant now precedes the open call.
+                k = k + 1;
+            }
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    return groups;
+}
+
+pub fn region_batch_module(module: &mut IrModule) -> i64 {
+    var groups: i64 = 0;
+    var i: i64 = 0;
+    while i < module.functions.len() {
+        var entry: IrFunctionEntry = module.functions.get(i);
+        var f: IrFunction = entry.func;
+        groups = groups + region_batch_function(&mut f);
+        entry.func = f;
+        module.functions.set(i, entry);
+        i = i + 1;
+    }
+    return groups;
+}

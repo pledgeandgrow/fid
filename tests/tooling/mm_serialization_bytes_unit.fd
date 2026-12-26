@@ -1,0 +1,219 @@
+// MM52-MM56: compact byte storage preserves the exact serialization format.
+// Expected output:
+// words: compact and plain storage agree at every alignment
+// strings: binary data and every word tail round trip
+// slices: compact and plain sources preserve exact bytes
+// truncation: no partial string is accepted
+use core;
+use compiler::ast_ser;
+
+fn same_bytes(a: Vec<i64>, b: Vec<i64>) -> bool {
+    if a.len() != b.len() {
+        println("same_bytes length difference: " + int_to_str(a.len()) + "/" + int_to_str(b.len()));
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if a.get(i) != b.get(i) {
+            println("same_bytes byte difference: " + int_to_str(i) + " " + int_to_str(a.get(i))
+                + "/" + int_to_str(b.get(i)));
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+@wrapping
+fn legacy_word(out: &mut Vec<i64>, x: i64) {
+    var v: i64 = x;
+    var i: i64 = 0;
+    while i < 8 {
+        out.push(v & 255);
+        v = v >> 8;
+        i = i + 1;
+    }
+}
+
+fn test_word(x: i64) -> bool {
+    var prefix: i64 = 0;
+    while prefix < 8 {
+        var b: AwBuf = awbuf_new();
+        var direct: AwBuf = AwBuf {
+            bytes: Vec::new(), include_locations: true
+        };
+        var old: Vec<i64> = Vec::new();
+        var i: i64 = 0;
+        while i < prefix {
+            b.bytes.push(201 + i);
+            direct.bytes.push(201 + i);
+            old.push(201 + i);
+            i = i + 1;
+        }
+        aw_i64(&mut b, x);
+        aw_i64(&mut direct, x);
+        legacy_word(&mut old, x);
+        var same: bool = same_bytes(b.bytes, old);
+        var got_compact: i64 = Vec_word_at(b.bytes, prefix);
+        var got_plain: i64 = Vec_word_at(old, prefix);
+        if vec_code(b.bytes) != 1 || !same || !same_bytes(direct.bytes, old) || got_compact != x
+                || got_plain != x || Vec_word_at(direct.bytes, prefix) != x {
+            println("word mismatch: x " + int_to_str(x) + ", prefix " + int_to_str(prefix)
+                + ", code " + int_to_str(vec_code(b.bytes)) + ", lengths "
+                + int_to_str(b.bytes.len()) + "/" + int_to_str(old.len()) + ", reads "
+                + int_to_str(got_compact) + "/" + int_to_str(got_plain));
+            var j: i64 = 0;
+            while j < b.bytes.len() && j < old.len() {
+                if b.bytes.get(j) != old.get(j) {
+                    println("first byte difference: " + int_to_str(j) + " "
+                        + int_to_str(b.bytes.get(j)) + "/" + int_to_str(old.get(j)));
+                    return false;
+                }
+                j = j + 1;
+            }
+            return false;
+        }
+        prefix = prefix + 1;
+    }
+    return true;
+}
+
+fn source_bytes(compact: bool) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    if compact {
+        v = Vec_new_bytes(45);
+    }
+    var i: i64 = 0;
+    while i < 45 {
+        v.push((i * 73 + 19) & 255);
+        i = i + 1;
+    }
+    return v;
+}
+
+fn main() -> i64 {
+    if !test_word(0) || !test_word(1) || !test_word(-1) || !test_word(0x0102030405060708)
+            || !test_word(0x7fffffffffffffff) || !test_word(-4294967296) {
+        println("word encoding changed or depended on storage/alignment");
+        return 1;
+    }
+    println("words: compact and plain storage agree at every alignment");
+
+    var n: i64 = 0;
+    while n <= 33 {
+        var raw: i64 = p_str_buf(n);
+        var i: i64 = 0;
+        while i < n {
+            var p: *mut u8 = (raw + i) as *mut u8;
+            // SAFETY: raw owns n writable bytes and i is below n.
+            unsafe {
+                *p = ((i * 29 + 7) & 255) as u8;
+            }
+            i = i + 1;
+        }
+        var text: str = "";
+        // SAFETY: raw is a counted string buffer filled for its full length.
+        unsafe {
+            text = raw as str;
+        }
+        var b: AwBuf = awbuf_new();
+        var direct: AwBuf = AwBuf {
+            bytes: Vec::new(), include_locations: true
+        };
+        aw_u8(&mut b, 90);
+        aw_str(&mut b, text);
+        aw_u8(&mut direct, 90);
+        aw_str(&mut direct, text);
+        var old: Vec<i64> = Vec::new();
+        old.push(90);
+        legacy_word(&mut old, n);
+        i = 0;
+        while i < n {
+            old.push(str_byte_at(text, i));
+            i = i + 1;
+        }
+        if !same_bytes(b.bytes, old) || !same_bytes(direct.bytes, old) {
+            println("string wire bytes changed at length " + int_to_str(n));
+            return 1;
+        }
+        var r: ArBuf = arbuf_new(b.bytes);
+        var back: str = "";
+        if ar_u8(&mut r) != 90 {
+            println("string prefix changed");
+            return 1;
+        }
+        back = ar_str(&mut r);
+        if !r.ok || !arbuf_done(&r) || str_len(back) != n {
+            println("string did not round trip at length " + int_to_str(n));
+            return 1;
+        }
+        i = 0;
+        while i < n {
+            if str_byte_at(back, i) != str_byte_at(text, i) {
+                println("string byte changed at length " + int_to_str(n));
+                return 1;
+            }
+            i = i + 1;
+        }
+        n = n + 1;
+    }
+    println("strings: binary data and every word tail round trip");
+
+    var compact: Vec<i64> = source_bytes(true);
+    var plain: Vec<i64> = source_bytes(false);
+    var off: i64 = 0;
+    while off < 8 {
+        var a: AwBuf = awbuf_new();
+        var b: AwBuf = awbuf_new();
+        var c: AwBuf = AwBuf {
+            bytes: Vec::new(), include_locations: true
+        };
+        var d: AwBuf = AwBuf {
+            bytes: Vec::new(), include_locations: true
+        };
+        aw_u8(&mut a, 77);
+        aw_u8(&mut b, 77);
+        aw_u8(&mut c, 77);
+        aw_u8(&mut d, 77);
+        aw_bytes(&mut a, compact, off, compact.len() - off);
+        aw_bytes(&mut b, plain, off, plain.len() - off);
+        aw_bytes(&mut c, compact, off, compact.len() - off);
+        aw_bytes(&mut d, plain, off, plain.len() - off);
+        if !same_bytes(a.bytes, b.bytes) || !same_bytes(a.bytes, c.bytes)
+                || !same_bytes(a.bytes, d.bytes) {
+            println("slice bytes depended on source storage");
+            return 1;
+        }
+        var i: i64 = 0;
+        while i < compact.len() - off {
+            if a.bytes.get(1 + i) != compact.get(off + i) {
+                println("slice copied the wrong byte");
+                return 1;
+            }
+            i = i + 1;
+        }
+        off = off + 1;
+    }
+    println("slices: compact and plain sources preserve exact bytes");
+
+    var full: AwBuf = awbuf_new();
+    aw_str(&mut full, "truncation-check-0123456789");
+    var cut: i64 = 0;
+    while cut < full.bytes.len() {
+        var short: Vec<i64> = Vec::new();
+        var i: i64 = 0;
+        while i < cut {
+            short.push(full.bytes.get(i));
+            i = i + 1;
+        }
+        var r: ArBuf = arbuf_new(short);
+        var _s: str = ar_str(&mut r);
+        if r.ok || arbuf_done(&r) {
+            println("truncated string accepted at " + int_to_str(cut));
+            return 1;
+        }
+        cut = cut + 1;
+    }
+    println("truncation: no partial string is accepted");
+    return 0;
+}

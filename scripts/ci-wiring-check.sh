@@ -45,6 +45,8 @@
 #   CN9   clean-clone.yml: RELEASE=1 bootstrap.sh from a fresh checkout on
 #         ubuntu, windows and macos, then release-fresh.sh
 #   CN11  suite-all.yml conformance: expect.py on run,ccompile,emit,nat
+#   CN87  pages.yml and main.yml build self-hosted fid.wasm, run the offline
+#         worker check, then compare browser hello with fid run before upload
 set -u
 cd "$(dirname "$0")/.." || exit 1
 bad=0
@@ -254,6 +256,30 @@ need CN9 $W/clean-clone.yml "run: RELEASE=1 ./scripts/bootstrap.sh"
 need CN9 $W/clean-clone.yml "run: bash scripts/release-fresh.sh"
 need CN9 $W/clean-clone.yml "- os: macos-latest"
 need CN11 $W/main.yml "--backends run,ccompile,emit,nat"
+for workflow in $W/pages.yml $W/main.yml; do
+  need CN87 "$workflow" "scripts/playground-build.py --fid release/fid-dev"
+  need CN87 "$workflow" "scripts/playground-embed-check.mjs --assets _site/playground"
+  need CN87 "$workflow" "scripts/playground-browser-check.mjs --assets _site/playground"
+  need CN87 "$workflow" "@bjorn3/browser_wasi_shim@0.4.2"
+done
+# End-gate automation (Dec 26): source-generated evidence and hard budgets.
+need OM93 $W/main.yml "python3 scripts/end_om93_matrix.py --check"
+need OM93 scripts/end_om93_matrix.py "EVIDENCE[layer]"
+need OM95 $W/verify-weekly.yml "bash tests/tooling/om10-c-modes-bench.sh"
+need OM95 tests/tooling/om10-c-modes-bench.sh "scripts/end_om95_budget.py"
+need OM95 scripts/end_om95_budget.py "retry_opts=(-O1 -O0)"
+need OM195 scripts/compile-gate.sh 'FIDES_NO_CACHE=1 "$FID" emit'
+need OM195 $W/main.yml "bash tests/tooling/om195-compile-gate-check.sh"
+need OM196 $W/verify-weekly.yml "scripts/end_om196_memory.py --fid release/fid-dev --program compiler/main.fd"
+need OM196 scripts/end_om196_memory.py '"fides-om196-memory/1"'
+need CN100 $W/verify-weekly.yml "bash scripts/cons-check.sh --fid release/fid-dev"
+need CN100 $W/verify-weekly.yml "name: cons-check"
+need CN100 $W/pages.yml "build/pages/cons-check/report.md"
+need CN101 $W/release.yml "scripts/release_chain.py record"
+need CN101 $W/release.yml "dist/fides-bootstrap-chain.tar.gz"
+need CN101 $W/verify-weekly.yml "scripts/release_chain.py replay"
+need CN101 $W/verify-weekly.yml "fetch-depth: 0"
+need CN101 scripts/release_chain.py "version_matches_tag"
 # FC87, FC96, XT87 (Dec 4); OM105 runtime/generated-call roots (Dec 16)
 need FC87 $W/main.yml "run: python3 scripts/builtin-coverage.py"
 need FC31 $W/main.yml "run: python3 tests/tooling/fc31-runtime-builtins-check.py"
@@ -274,6 +300,12 @@ need OM84 $W/main.yml "run: python3 tests/tooling/om84-linkage-check.py --fid ./
 need CO2 $W/main.yml "run: FID=./release/fid-dev bash scripts/verify/co2_trace.sh"
 need OM105 $W/main.yml "run: bash tests/tooling/om105-runtime-roots-check.sh"
 need OM105 $W/main.yml "run: SELFTEST=1 bash tests/tooling/om105-runtime-roots-check.sh"
+# OM118: both tier-one x64 hosts consume the same exact live-set/behavior data.
+need OM118 $W/main.yml "run: python3 tests/tooling/om118-corpus-check.py --self-test"
+need OM118 $W/main.yml "--fid release/fid-dev --target x86_64-linux"
+need OM118 $W/main.yml "--fid release/fid-dev.exe --target x86_64-windows"
+need OM118 tests/tooling/om118-corpus-check.py "def compare_live_functions"
+need OM118 tests/tooling/om118/corpus.json '"schema": "fides-om118-corpus/1"'
 need OM214 $W/main.yml "run: python3 tests/tooling/om214-perf-lint-check.py --fid ./release/fid-dev"
 need OM122 $W/main.yml "run: python3 tests/tooling/om122-contract-check.py --fid ./release/fid-dev"
 need OM128 $W/main.yml "run: python3 tests/tooling/om128-generic-provenance-check.py --fid ./release/fid-dev"

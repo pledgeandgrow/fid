@@ -1,0 +1,103 @@
+// OM157: an ownership-consuming call in return position adopts a final local
+// argument; duplicate arguments and functions containing defer stay plain.
+// Expected output: om157 return ownership unit: PASS
+use core;
+use compiler::ast;
+use compiler::compiler;
+use compiler::ir;
+use compiler::lower;
+
+fn has_call(module: &IrModule, function: str, callee: str) -> bool {
+    var fi: i64 = 0;
+    while fi < module.functions.len() {
+        var f: IrFunction = module.functions.get(fi).func;
+        if f.name == function {
+            var ii: i64 = 0;
+            while ii < f.insts.len() {
+                match f.insts.get(ii).inst {
+                    Inst::Call(name, _, _, _) => {
+                        if name == callee { return true; }
+                    }
+                    _ => {}
+                }
+                ii = ii + 1;
+            }
+            return false;
+        }
+        fi = fi + 1;
+    }
+    return false;
+}
+
+fn has_function(module: &IrModule, name: str) -> bool {
+    var i: i64 = 0;
+    while i < module.functions.len() {
+        if module.functions.get(i).name == name { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn main() -> i64 {
+    val source: str = "fn grow(v: Vec<i64>, x: i64) -> Vec<i64> {\n"
+        + "    var w = v; w.push(x); return w;\n"
+        + "}\n"
+        + "fn pair(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {\n"
+        + "    var out = a; out.push(b.len()); return out;\n"
+        + "}\n"
+        + "fn local(x: i64) -> Vec<i64> {\n"
+        + "    var v: Vec<i64> = Vec::new(); return grow(v, x);\n"
+        + "}\n"
+        + "fn borrowed(v: Vec<i64>, x: i64) -> Vec<i64> {\n"
+        + "    return grow(v, x);\n"
+        + "}\n"
+        + "fn assigned(v: Vec<i64>, x: i64) -> Vec<i64> {\n"
+        + "    var w = v; w = grow(w, x); return w;\n"
+        + "}\n"
+        + "fn second(x: i64, v: Vec<i64>) -> Vec<i64> {\n"
+        + "    return pair(Vec::new(), v);\n"
+        + "}\n"
+        + "fn alias(v: Vec<i64>) -> Vec<i64> { return pair(v, v); }\n"
+        + "fn deferred(v: Vec<i64>, x: i64) -> Vec<i64> {\n"
+        + "    defer { } return grow(v, x);\n"
+        + "}\n"
+        + "fn main() -> i64 { return 0; }\n";
+    var program: Program = program_new();
+    match build_program_no_std(source, OptStr::None) {
+        ResultProgram::Ok(built) => { program = built; }
+        ResultProgram::Err(errors) => {
+            var i: i64 = 0;
+            while i < errors.len() { println(errors.get(i)); i = i + 1; }
+            p_panic("OM157 source did not build");
+        }
+    }
+    var module: IrModule = lower(program);
+    var failures: i64 = 0;
+    if !has_function(&module, "grow__own0") || !has_function(&module, "pair__own1") {
+        println("FAIL return-owned variants were not generated");
+        failures = failures + 1;
+    }
+    if !has_call(&module, "local", "grow__own0")
+            || !has_call(&module, "borrowed", "grow__own0")
+            || !has_call(&module, "assigned", "grow__own0")
+            || !has_call(&module, "second", "pair__own1") {
+        println("FAIL final return arguments or original assignment used owned variants");
+        failures = failures + 1;
+    }
+    if has_call(&module, "alias", "pair__own0")
+            || has_call(&module, "alias", "pair__own1")
+            || !has_call(&module, "alias", "pair") {
+        println("FAIL duplicate return argument was adopted");
+        failures = failures + 1;
+    }
+    if has_call(&module, "deferred", "grow__own0")
+            || !has_call(&module, "deferred", "grow") {
+        println("FAIL defer-containing return was rewritten");
+        failures = failures + 1;
+    }
+    if failures == 0 {
+        println("om157 return ownership unit: PASS");
+        return 0;
+    }
+    return failures;
+}

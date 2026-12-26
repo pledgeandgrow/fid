@@ -20,6 +20,7 @@ checks = {
     'PDB DBI machine from image': 'pdb_u16(&mut dbi, machine);' in pdb,
     'PDB ARM64 register translation': 'pub fn pdb_cv_reg_arch(machine: i64, r: i64)' in pdb,
     'CI emits and executes native ARM64': 'hello-arm64.exe' in ci and 'ARM64 PE writer and runtime smoke' in ci,
+    'CI target-built fid runs run/check/emit': 'Native ARM64 fid acceptance (XT26)' in ci and './build/xt26/fid-arm64.exe check tests/bootstrap/hello.fd' in ci and './build/xt26/fid-arm64.exe emit tests/bootstrap/hello.fd --target aarch64-windows' in ci,
     'ARM64 installer variant': '!ifdef ARM64' in nsi and 'Fid-Setup-ARM64-${VERSION}.exe' in nsi,
 }
 for name, ok in checks.items():

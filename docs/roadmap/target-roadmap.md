@@ -28,19 +28,33 @@
 
 ## A. macOS native to tier 1 (XT1-XT13)
 
-- [ ] XT1. Run the whole bootstrap suite natively on macOS ARM64 (M).
+- [~] XT1. Run the whole bootstrap suite natively on macOS ARM64 (M).
       `NATIVE=1 bash scripts/cross-test.sh aarch64-macos` on the
       macos-15 runner (macos-native.yml); record the pass count and every
       failure with its cause.
       Dec 24 audit: no native ARM64 Mac suite run was added. The focused Darwin
       emit/signature checks below do not satisfy this goal; it still requires a
       macOS ARM64 runner and a recorded whole-suite result.
+      Dec 25: unchanged and externally blocked. This host has no macOS ARM64
+      runner and no new hosted result was observable, so there is still no
+      whole-suite pass count to record.
+      Dec 26: partial build-route evidence only. release/fid-dev.exe emitted
+      test_tasks for aarch64-macos with FID_VERIFY=1 and macho-check.py accepted
+      the image. The complete macos-15 suite route remains in macos-native.yml,
+      but no ARM64 Mac execution or hosted result was observed; the required
+      whole-suite count and failure analysis remain blocked on that runner.
 
-- [ ] XT2. The same on macOS x64 (M). The macos-15-intel runner;
+- [~] XT2. The same on macOS x64 (M). The macos-15-intel runner;
       `x86_64-macos`.
       Dec 24 audit: no native x86-64 Mac suite run was added. Cross-emitted
       x86_64-macos images are structural evidence only; the macos-15-intel
       whole-suite run remains required.
+      Dec 25: unchanged and externally blocked on an Intel macOS runner. No
+      native suite execution or pass count was obtained.
+      Dec 26: partial build-route evidence only. release/fid-dev.exe emitted
+      test_tasks for x86_64-macos with FID_VERIFY=1 and macho-check.py accepted
+      the image. No Intel Mac executed it and no macos-15-intel whole-suite
+      result was observed, so the acceptance run remains externally blocked.
 
 - [~] XT3. Fix the darwin runtime gaps the suite finds (L).
       stdlib/linux_runtime/darwin.fd: files, directories, processes,
@@ -179,13 +193,23 @@
       test_pe_dbg_vars.fd emits 409 functions and 7,716 line rows on each.
       Breakpoints and locals in Mac lldb remain unverified.
 
-- [ ] XT11. Native self-host on macOS (M): `fid emit compiler/main.fd`
+- [~] XT11. Native self-host on macOS (M): `fid emit compiler/main.fd`
       on a Mac builds a `fid` that rebuilds itself byte for byte, as the
       Windows native fixpoint of Nov 24.
       Related, not merged (Dec 4 2026 review of overlaps): CN14 (cons-roadmap.md), macOS confirmed.
       Dec 24 audit: no native self-host or fixpoint was attempted. This still
       needs a compiler built from the relevant tree and the byte-for-byte rebuild
       on a Mac; the old Windows release/fid.exe cannot supply that evidence.
+      Dec 25: no self-host build was attempted, as required for this focused
+      pass. The goal remains open until both stages run on macOS and their
+      outputs are byte-identical.
+      Dec 26: native-fixpoint.sh now has BACKEND=macos, selects the host's
+      x86_64-macos/aarch64-macos target on Darwin and raises the stage stack to
+      macOS's 64 MiB limit. native-fixpoint-check.sh adds a stand-in target-route
+      case, and macos-native.yml now runs the two emit-built stages, compares
+      them, checks stage 3 and uploads the logs. Shell syntax and workflow YAML
+      parsing pass locally; the new full stand-in check was not run under this
+      pass's no-snapshot constraint. No Mac stage ran, so no fixpoint is claimed.
 
 - [~] XT12. CI blocks on the macOS native suite (S): macos-native.yml
       required on every PR; platforms.md moves macOS native to tier 1.
@@ -312,12 +336,23 @@
       checks cover these cases. Left: calls through an actual C ABI on
       Windows ARM64.
 
-- [ ] XT26. The native `fid` for Windows ARM64 (M): `fid` built with
+- [~] XT26. The native `fid` for Windows ARM64 (M): `fid` built with
       `--target aarch64-windows` runs `run`, `check`, `emit`.
       Dec 24: the target no longer refuses emission and the hosted job builds
       a native ARM64 fid before running check and native hello. A fid emitted
       specifically with `--target aarch64-windows` has not been observed
       running run/check/emit on ARM64, so this remains open.
+      Dec 25: no Windows ARM64 host is available and this pass deliberately
+      did not self-compile the compiler. The required target-built fid's
+      run/check/emit execution therefore remains the sole acceptance path.
+      Dec 26: main.yml now has an XT26 acceptance step that emits fid itself
+      with --target aarch64-windows, then uses that ARM64 executable for run,
+      check and emit, compares interpreted/emitted hello output and uploads the
+      binaries/results. xt15_windows_arm64_check.sh passed 27 writer checks and
+      xt24_windows_arm64_check.sh passed 19 callback/PDB checks plus its
+      independent PDB reader, including the new workflow wiring assertion.
+      These are local source/unit results only. No Windows ARM64 host or hosted
+      job ran the new step, so the goal remains partial, not complete.
 
 - [~] XT27. Tier 1 (S): the suite blocking in CI; platforms.md and the
       installer list Windows ARM64.
@@ -330,52 +365,71 @@
       added. This remains dependent on XT14-XT26 and a green, blocking Windows
       ARM64 suite.
 
-- [x] XT29. Green tasks that interleave on WASM (L): compiler/wasm.fd's
-      asyncify-style stack unwinding and rewinding lets green tasks
-      suspend and resume, so channels between tasks work.
-      Its test is test_tasks (from XT28, Dec 4), run through `fid wasm`
-      and compared with the interpreter.
-      Dec 24, completed with the old release/fid.exe under Node:
-      test_wasm_task_switch passes 3/3 and test_tasks now passes through
-      scripts/wasm-test.sh instead of timing out. A manual timeout-controlled
-      probe of test_chan_one_worker matched fid run's five output lines and status
-      0; after removing its obsolete WASM exclusion, the formal driver reports 1
-      passed, 0 failed, 0 skipped. test_task_interleave's part 7 still requires
-      shared-memory OS threads, which is XT37, not green-task stack switching.
-
-- [ ] XT33. WASI preview 2 / the component model (L): a `--target
+- [~] XT33. WASI preview 2 / the component model (L): a `--target
       wasm32-wasip2` that emits a component with WIT imports for files,
       sockets and HTTP.
       Dec 24 audit: no wasip2 component target, WIT generation or component
       runtime validation was added. Current WASI preview 1 Node results do not
       implement the component model.
+      Dec 25: compiler/wasm_component.fd now has independently parsed component
+      preamble/type/import/core-embedding primitives, and
+      stdlib/wasi_preview2_worlds.wit names filesystem, TCP/UDP/DNS and HTTP
+      interfaces. tests/nattools/xt33_wasm_check.sh passed its component encoder
+      unit (10 checks) and independent parser in 27.517 seconds for the whole
+      XT33-XT37 script. This is grammar/scaffolding evidence only: wasm_set_target
+      still rejects wasm32-wasip2, and core instantiation, Canonical ABI lifting/
+      lowering, component exports and a WASI 0.2 runtime run remain required.
 
-- [ ] XT34. Sockets and HTTP on WASI 0.2 (L): stdlib/net.fd and http.fd
+- [~] XT34. Sockets and HTTP on WASI 0.2 (L): stdlib/net.fd and http.fd
       over `wasi:sockets` and `wasi:http`.
       Dec 24 audit: no wasi:sockets or wasi:http implementation was added.
       Socket-using tests remain skipped under preview 1; this depends on XT33 and
       a WASI 0.2 runtime.
+      Dec 25: the WIT world now references wasi:sockets TCP, UDP and DNS plus
+      HTTP incoming/outgoing interfaces, and the focused fixture validates those
+      references. No stdlib/net.fd or http.fd calls cross those interfaces yet,
+      and no component runtime executed them; implementation remains blocked by
+      XT33's Canonical ABI adapter.
 
-- [ ] XT35. A browser target (L): `--target wasm32-browser` with a JS
+- [~] XT35. A browser target (L): `--target wasm32-browser` with a JS
       loader written by `fid` (no bundler): console output, the DOM through
       `extern "js"` imports.
       Dec 24 audit: no wasm32-browser target or fid-written DOM loader was added.
       The headless-browser test runner for WASI modules is not a browser target
       and no browser is installed here for a new run.
+      Dec 25: current compiler source accepts wasm32-browser and
+      wasm32-browser-threads, emits the sibling loader from
+      stdlib/wasm_browser_loader.mjs, and supplies console/DOM host functions.
+      The focused source unit and independent Node loader fixture passed in the
+      27.517-second XT33-XT37 run. The Dec 24 release compiler was not rebuilt,
+      so no new-driver Fides browser module was emitted and no browser executed
+      the DOM path; those remain acceptance blockers.
 
-- [ ] XT36. Calling JS from Fides and Fides from JS (M): exported
+- [~] XT36. Calling JS from Fides and Fides from JS (M): exported
       functions with typed arguments (numbers, strings through memory),
       imports declared in Fides.
       Dec 24 audit: no typed JavaScript import/export bridge was added. WASI host
       functions and Node execution do not verify extern js, JavaScript-to-Fides
       calls or string memory marshalling.
+      Dec 25: wasm.fd now has extern "js" import handling and typed @export
+      adapters; the source unit covers signed/unsigned i32, f32/f64, i64 and void
+      calls. The independent loader fixture passed Number, BigInt, JavaScript
+      import, UTF-8 and memory checks. A compiler containing this source still
+      needs to emit a real Fides module and run both call directions in a
+      browser, including Fides-owned string marshalling.
 
-- [ ] XT37. Threads on WASM (L): shared memory and atomics (wasm
+- [~] XT37. Threads on WASM (L): shared memory and atomics (wasm
       threads), `spawn` on Web Workers / wasi-threads.
       Dec 24 audit: shared-memory threads and atomics remain absent.
       test_task_interleave is still skipped because part 7 spawns an OS thread
       that must wait concurrently; WASI preview 1 cannot provide that behavior.
       Green-task XT29 passing does not close this item.
+      Dec 25: wasm.fd's threads targets emit shared memory with a maximum and
+      atomic load/store/add/CAS instructions; stdlib/wasm_worker_host.mjs supplies
+      a minimal numeric-entry Web Worker/Node Worker host. The independent
+      fixture ran eight real Node Workers and eight atomic adds successfully.
+      This is not Fides scheduler integration: spawn, waiting concurrently,
+      wasi-threads and test_task_interleave part 7 remain unrun and incomplete.
 
 - [~] XT39. Size (S-M): dead code removed (reach.fd), a hello world
       under 20 KB, measured in CI.
@@ -490,8 +544,24 @@
       reproduce with this compiler. No browser or wasmtime is installed here, and
       no new three-lane CI green run was observed; the goal stays partial.
 
-- [ ] XT42. Tier 1 (S): platforms.md moves `fid wasm` to tier 1; the C
+- [~] XT42. Tier 1 (S): platforms.md moves `fid wasm` to tier 1; the C
       route for wasm32-wasi becomes optional.
+      Dec 25: the C route is documented as optional, but platforms.md no longer
+      presents native WASI as an already-green tier-1 platform. Promotion remains
+      blocked by the complete green Node/wasmtime/browser suite, blocking CI and
+      the unresolved size goal; the Dec 25 component/browser fixtures do not
+      change that gate.
+      Dec 26: a selected-case regression exposed test_tasks running out of
+      linear memory before task_run. WASI now defaults to 128 KiB of usable task
+      stack and omits its nonfunctional guard mapping (mprotect cannot protect
+      linear-memory pages); p_co_stack still overrides the size, and native
+      targets retain PE_GUARD. The clean sequential run passed 10 selected Node
+      cases with 0 failures and one documented test_ev6_chan_typed skip, and 7
+      selected browser cases with 0 failures. Both sets include test_tasks and
+      test_wasm_task_switch. FID_VERIFY=1 Linux and macOS task emits also passed.
+      This is not the whole tier-one suite: wasmtime is unavailable on this host,
+      no complete three-runtime run or newly green blocking CI was observed, and
+      platforms.md correctly remains unpromoted. XT39's size goal is separate.
 
 ## D. FreeBSD native (XT43-XT52)
       Dec 24 audit: platforms.md was not moved to tier 1 and the C route was not
@@ -565,7 +635,7 @@
       remains short of tier 1 until the complete VM suite is green and required,
       notwithstanding the existing tier-2 documentation.
 
-- [ ] XT53. Dynamic libc on OpenBSD (L): OpenBSD only accepts system
+- [~] XT53. Dynamic libc on OpenBSD (L): OpenBSD only accepts system
       calls from libc (pinsyscalls), so the runtime calls libc functions
       through a dynamically linked `libc.so`: an ELF with PT_INTERP,
       DT_NEEDED and the relocations (the CI2 dynamic-link path).
@@ -578,24 +648,46 @@
       in 2 seconds: 12 dynamic ELF checks and the actual OpenBSD runtime's
       parse/merge/type/borrow/effect/lowering pipeline. No OpenBSD kernel or
       process was run, so this is integration evidence only.
+      Dec 25: the reusable xt53_openbsd_check.sh passed in 115.054 seconds.
+      The current-source writer unit passed 12 checks and the independent reader
+      accepted both plain and sectioned OpenBSD ELFs: /usr/libexec/ld.so,
+      libc.so.104.0, GLOB_DAT relocations and no TEXTREL. The script also rejects
+      raw nat_syscall use in openbsd.fd. A real OpenBSD loader/libc execution and
+      the target release's soname validation remain required.
 
-- [ ] XT55. An OpenBSD runtime file over libc (M): files, processes,
+- [~] XT55. An OpenBSD runtime file over libc (M): files, processes,
       time, environment.
       Dec 24 audit: no OpenBSD runtime-over-libc implementation was added.
       NetBSD's direct syscalls are not reusable as the required libc boundary;
       XT53 remains the prerequisite.
+      Dec 25: stdlib/linux_runtime/openbsd.fd now routes file/directory,
+      process/wait, clock/sleep, environment-adjacent and memory services through
+      libc imports. xt53_openbsd_check.sh passed its writer/source checks and the
+      Dec 24 native semantic unit covered the real merge/check/lower pipeline.
+      No file, process, clock or environment operation ran on OpenBSD, so the
+      goal stays partial.
 
-- [ ] XT56. Threads and waits on OpenBSD (M): `__tfork` / pthread from
+- [~] XT56. Threads and waits on OpenBSD (M): `__tfork` / pthread from
       libc, `futex`.
       Dec 24 audit: no OpenBSD __tfork/pthread or futex implementation was added.
       NetBSD LWP parking and Darwin pthread evidence are OS-specific and leave
       this item untouched.
+      Dec 25: openbsd.fd imports and uses pthread creation/attributes/TLS plus
+      libc futex, with nat_ob_thread_tramp supplied by the machine layer. The
+      focused source gate verifies these paths are present and forbids a raw
+      syscall shortcut. Multi-thread creation, join/wake and TLS behavior still
+      require execution on both OpenBSD architectures.
 
 - [>] XT57. `pledge` and `unveil` from capabilities (M): the program's → merged into EV17 (evolution-roadmap.md), Dec 4 2026; its text is kept there.
-- [ ] XT58. Sockets and kqueue on OpenBSD (M).
+- [~] XT58. Sockets and kqueue on OpenBSD (M).
       Dec 24 audit: no OpenBSD socket or kqueue implementation was added. NetBSD's
       checked __kevent50 constants and runtime draft do not provide OpenBSD
       libc-backed sockets or execution evidence.
+      Dec 25: openbsd.fd now imports libc socket/bind/connect/listen/accept4,
+      send/receive, options, shutdown, socketpair, kqueue and kevent, and the
+      focused source gate passed. ABI layout and asynchronous behavior have not
+      been exercised by an OpenBSD process; socket and kqueue tests on both
+      architectures remain the blocker.
 
 - [~] XT59. A NetBSD runtime file (M): NetBSD system calls (direct calls
       are allowed), its ELF note.
@@ -666,10 +758,17 @@
       emitted or run. aarch64-openbsd remains blocked by XT53/XT55, so the
       combined ARM64 goal is partial, not complete.
 
-- [ ] XT63. CI VMs for both, then tier 2 (M): the suite in qemu images;
+- [~] XT63. CI VMs for both, then tier 2 (M): the suite in qemu images;
       tier 2 in platforms.md (tier 1 needs blocking CI).
       Nov 28, stopped by request before verification:
       .github/workflows/freebsd-vm.yml exists; not run on CI.
+      Dec 25: scripts/cross-test.sh now recognizes x86_64/aarch64 OpenBSD and
+      NetBSD native build-only lanes, runs their run-all.sh on the matching BSD
+      host, and supports COMPARE_ONLY afterward. The new
+      tests/tooling/xt63-bsd-route-check.sh passed all four build/run/compare
+      handoffs with stand-in binaries in 13.046 seconds; it explicitly runs no
+      BSD VM. Actual OpenBSD/NetBSD VM jobs, suite results and any tier-2 move
+      remain open.
 
 ## F. Android (XT64-XT76)
       Dec 24 audit: no NetBSD or OpenBSD VM suite was run and no tier-2 promotion
@@ -706,13 +805,19 @@
       /tmp/fid-xt-elf-notes output also means its OUT variable is currently
       ignored.
 
-- [ ] XT65. Dynamic linking against bionic (L): DT_NEEDED libc.so,
+- [~] XT65. Dynamic linking against bionic (L): DT_NEEDED libc.so,
       libm.so, libdl.so, liblog.so; the Android linker's requirements
       (no text relocations, `DT_FLAGS_1` PIE, packed relocations optional).
       Dec 24 audit: no complete bionic dynamic-link implementation or dlopen run
       was added. Shared-library unit images with libc.so/libm.so imports are
       useful XT69 writer evidence but do not establish Android executables using
       bionic, all required libraries or Android linker behavior.
+      Dec 25: the current writer/runtime source routes Android C imports through
+      bionic and selects /system/bin/linker64. xt53_openbsd_check.sh passed in
+      115.054 seconds; its independent reader accepted plain and sectioned
+      AArch64 Android ET_DYN fixtures with all four required DT_NEEDED entries,
+      four GLOB_DAT relocations, DF_1_PIE and no TEXTREL. No Android linker,
+      bionic function or dlopen ran, so native execution remains the blocker.
 
 - [~] XT66. An Android runtime file (M).
       Dec 1 audit: the first full ALL=1 sweep through tests/android/adb-test.sh
@@ -828,13 +933,20 @@
       two-parameter E079 diagnostic and Fix line, so the old claim that check-time
       diagnosis is missing is obsolete. A real JVM/ART invocation is still absent.
 
-- [ ] XT71. NativeActivity apps (L): `android_main` through
+- [~] XT71. NativeActivity apps (L): `android_main` through
       stdlib/android_ndk.fd, input and a surface, no Java written by the
       user.
       Dec 24 audit: the Android NDK interpreter test passes at the fake
       callback/surface seam, but no real android_main NativeActivity shared object
       or launched app was produced. Device input and surface behavior remain
       unverified, so this is not a completed app target.
+      Dec 25: android_ndk.fd now exports ANativeActivity_onCreate, installs the
+      callback table, resolves NDK functions through bionic dlsym and runs an
+      event/window/looper state machine; examples/android_native_activity.fd uses
+      it. xt71_native_activity_check.sh passed 29 callback-wiring checks in 0.797
+      seconds. This remains a fake-host unit: building the real shared object,
+      APK installation, launch, device input and surface rendering are still
+      required.
 
 - [~] XT72. APK packaging without the SDK build tools (L): `fid apk`
       writes the manifest (binary XML), the zip, aligns it and signs it
@@ -999,12 +1111,19 @@
       skipped. No simctl install, device launch, signature or App Store validation
       was added.
 
-- [ ] XT83. Calling UIKit (L): stdlib/objc.fd's message sending for an
+- [~] XT83. Calling UIKit (L): stdlib/objc.fd's message sending for an
       app delegate and a window, with a minimal example app.
       Dec 24: test_std_objc.fd matched its Expected output exactly and ends with
       `msgs 41`. This is the fake Objective-C message seam, not a UIKit app
       delegate/window or a minimal app running on iOS; no UIKit implementation or
       device evidence was added.
+      Dec 25: stdlib/uikit.fd now builds an Objective-C delegate, window/root view
+      controller and UIApplicationMain call over public runtime/UIKit imports;
+      examples/ios_uikit_app.fd is the minimal app.
+      xt83_uikit_check.sh passed 15 delegate/callback/call-shape checks in 0.798
+      seconds against the independent fake Objective-C host. No UIKit simulator or
+      device launched the app, so real class registration, window visibility and
+      event-loop behavior remain unverified.
 
 - [~] XT84. Static libraries and frameworks for Xcode projects (M): a
       `.a` or `.xcframework` exporting C functions, so Swift apps call
@@ -1480,7 +1599,7 @@ tier 1) is the one worth having before 1.0.
       unchanged completion condition: full cross-test.sh lanes green in CI on a
       release commit and all three counts recorded here and in status.md.
 
-- [ ] CN14. macOS confirmed (M).
+- [~] CN14. macOS confirmed (M).
       Today: PL7 and F7: no Mach-O binary built by `fid` has ever run on a
       Mac; `macos-native.yml` has no completed green run; status.md:
       "nothing is confirmed on a Mac".
@@ -1491,6 +1610,15 @@ tier 1) is the one worth having before 1.0.
       Dec 24 audit: no Mac is available and no native Mac run was added.
       Cross-emitted Mach-O, signatures and DWARF do not satisfy hello/service
       execution, CN4's run/C/native lanes or the associated closure numbers.
+      Dec 25: unchanged. The new browser/BSD/mobile checks do not execute Mach-O
+      code, and this host cannot supply the required macOS runner evidence.
+      Dec 26: macos-native.yml now also builds the native Fides service on each
+      Mac architecture, drives plaintext/json/db/queries with the Python load
+      client and requires a numeric result for each, so build failures, no
+      answer, wrong replies and load errors block the job. Hello/native runtime
+      gates and the new XT11 route are adjacent in the same workflow. This is
+      build-route progress only: no macOS runner executed the service or hello,
+      CN4's run/C/native lanes have no new counts, and PL7/F7/MI16 cannot close.
 
 - [ ] CN15. Real hardware (M).
       Today: end-roadmap "Real hardware testing": a real ARM64 board, a
@@ -1510,3 +1638,10 @@ tier 1) is the one worth having before 1.0.
       available. Focused qemu-user Linux runs and bare ELF structure checks do not
       produce the required serial log/photo or name a physical board; this remains
       untouched and externally blocked.
+      Dec 25: unchanged. No physical board or real firmware was accessed, so no
+      serial log, photograph or board name can be added.
+      Dec 26: still open and externally blocked. No physical ARM64/RISC-V board
+      or real firmware is attached; qemu-system-x86_64, qemu-system-aarch64 and
+      qemu-system-riscv64 are also unavailable here, so this pass could not even
+      refresh the OVMF alternative. The required physical-board run and serial
+      log/photo remain absent, with no transition or execution claim.

@@ -815,6 +815,47 @@ fn Memory_lim_take(self: &mut Memory, addr: i64, size: i64) {
     I64Table_set(&mut self.lim_sizes, addr, Value::Int(bytes));
 }
 
+/// 2g.49: a zeroed block of `csize` bytes (class `cls`) cut from the front
+/// of a larger free block, 0 when there is none. What is left goes back on
+/// the free lists in pieces that are exactly a class's size: a list hands
+/// out its class's size, so a block shorter than that would reach into the
+/// next one. The pieces are free blocks (Value::Void), not live ones.
+fn Memory_split_free(self: &mut Memory, cls: i64, csize: i64) -> i64 {
+    var scan: i64 = cls + 1;
+    while scan < self.free_heads.len() {
+        val head: i64 = self.free_heads.get(scan);
+        if head != 0 {
+            Memory_set_head(self, scan, Memory_load_i64(self, head));
+            var at: i64 = head + csize;
+            var rem: i64 = interp_mem_class_bytes(scan) - csize;
+            while rem > 0 {
+                var piece: i64 = rem;
+                if rem > 4096 {
+                    piece = 4096;
+                    while piece * 2 <= rem {
+                        piece = piece * 2;
+                    }
+                }
+                val pc: i64 = interp_mem_class(piece);
+                Memory_store_i64(self, at, self.free_heads.get(pc));
+                Memory_set_head(self, pc, at);
+                Memory_set_block(self, at, Value::Void);
+                at = at + piece;
+                rem = rem - piece;
+            }
+            Memory_set_block(self, head, Value::Int(csize));
+            var zi: i64 = 0;
+            while zi < csize {
+                self.data.set(head + zi, 0);
+                zi = zi + 1;
+            }
+            return head;
+        }
+        scan = scan + 1;
+    }
+    return 0;
+}
+
 fn Memory_alloc_in(self: &mut Memory, size: i64, counted: bool) -> i64 {
     if size <= 0 {
         return self.next_alloc;
@@ -876,6 +917,17 @@ fn Memory_alloc_in(self: &mut Memory, size: i64, counted: bool) -> i64 {
         addr = 0x500000;
     }
     if addr + csize > self.heap_max {
+        // 2g.49: the heap is used up, but a larger free block may be split.
+        // Not inside a txn: the split is not in its rollback notes.
+        if self.tx_serial == 0 {
+            var got: i64 = Memory_split_free(self, cls, csize);
+            if got != 0 {
+                if counted && self.lim_max > 0 {
+                    Memory_lim_take(self, got, size);
+                }
+                return got;
+            }
+        }
         self.oom_hit = 1;
         return 0;
     }
@@ -11896,6 +11948,13 @@ fn interp_cpu_ms() -> i64 {
         }
     }
     return ms;
+}
+
+/// WASI exposes clocks rather than a process-CPU-time syscall. Use the
+/// runtime's monotonic clock for the interpreter's optional CPU budget.
+@cfg(wasi)
+fn interp_cpu_ms() -> i64 {
+    return p_clock_now_ms();
 }
 
 /// macOS: clock_gettime(CLOCK_PROCESS_CPUTIME_ID = 12), as on Linux.

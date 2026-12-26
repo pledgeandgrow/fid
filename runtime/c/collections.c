@@ -28,10 +28,12 @@ void p_vec_set(PVec* v, int64_t idx, void* val) {
 int64_t p_vec_len(PVec* v) { return v ? v->len : 0; }
 bool p_vec_is_empty(PVec* v) { return v ? v->len == 0 : true; }
 void p_vec_clear(PVec* v) { if (v) v->len = 0; }
+#ifndef P_C_OMIT_VEC_POP
 int64_t p_vec_pop(PVec* v) {
     if (!v || v->len == 0) return 0;
     return Vec_pop(0, (int64_t)(intptr_t)v);
 }
+#endif
 
 PMap* p_map_new(void) {
     PMap* m = (PMap*)p_malloc(sizeof(PMap));

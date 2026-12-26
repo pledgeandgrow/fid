@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # MM52-MM56: exact cache schemas, poisoned readers and deterministic replay.
 # Usage: bash tests/tooling/mm-cache-schema-check.sh [fid]
-set -u
+set -eu
 cd "$(dirname "$0")/../.." || exit 1
 FID="${1:-release/fid.exe}"
 OUT="${MM_OUT:-build/mm-goals}/serialization"
@@ -39,6 +39,16 @@ check_ser_index() {
         bad "$1: $(tr '\n' ' ' < "$OUT/$1.out" 2>/dev/null) $(tail -c 300 "$OUT/$1.err" 2>/dev/null)"
     fi
 }
+check_bytes() {
+    if [ -f "$OUT/$1.out" ] && grep -q '^words: compact and plain storage agree at every alignment$' "$OUT/$1.out" \
+        && grep -q '^strings: binary data and every word tail round trip$' "$OUT/$1.out" \
+        && grep -q '^slices: compact and plain sources preserve exact bytes$' "$OUT/$1.out" \
+        && grep -q '^truncation: no partial string is accepted$' "$OUT/$1.out"; then
+        ok "$1: compact storage preserves exact wire bytes and rejection"
+    else
+        bad "$1: $(tr '\n' ' ' < "$OUT/$1.out" 2>/dev/null) $(tail -c 300 "$OUT/$1.err" 2>/dev/null)"
+    fi
+}
 
 if "$FID" ccompile tests/tooling/mm_cache_schema_unit.fd -o "$OUT/unit$EXT" --no-cache > "$OUT/unit-build.log" 2>&1 \
     && [ -s "$OUT/unit$EXT" ]; then
@@ -52,8 +62,41 @@ check_unit unit-run
 "$FID" run tests/tooling/mm_ser_index_unit.fd > "$OUT/ser-index-run.out" 2> "$OUT/ser-index-run.err"
 check_ser_index ser-index-run
 
+# Compact byte vectors must be representation-only: compare every alignment
+# and string tail against the original bytewise wire format.
+if "$FID" ccompile tests/tooling/mm_serialization_bytes_unit.fd -o "$OUT/bytes$EXT" --no-cache > "$OUT/bytes-build.log" 2>&1 \
+    && [ -s "$OUT/bytes$EXT" ]; then
+    "$OUT/bytes$EXT" > "$OUT/bytes-c.out" 2> "$OUT/bytes-c.err"
+    check_bytes bytes-c
+else
+    bad "compact-byte unit C build: $(tail -c 500 "$OUT/bytes-build.log")"
+fi
+"$FID" run tests/tooling/mm_serialization_bytes_unit.fd > "$OUT/bytes-run.out" 2> "$OUT/bytes-run.err"
+check_bytes bytes-run
+
 EARGS=()
 if [ -z "$EXT" ]; then EARGS=(--target x86_64-linux); fi
+extra=("${EARGS[@]}")
+if "$FID" emit tests/tooling/mm_serialization_bytes_unit.fd "${extra[@]}" -o "$OUT/bytes-native$EXT" --no-cache > "$OUT/bytes-native-build.log" 2>&1 \
+    && [ -s "$OUT/bytes-native$EXT" ]; then
+    "$OUT/bytes-native$EXT" > "$OUT/bytes-native.out" 2> "$OUT/bytes-native.err"
+    check_bytes bytes-native
+else
+    bad "compact-byte unit native build: $(tail -c 500 "$OUT/bytes-native-build.log")"
+fi
+if "$FID" ccompile tests/tooling/mm_serialization_bytes_unit.fd -o "$OUT/bytes-leaks$EXT" --no-cache --leaks > "$OUT/bytes-leaks-build.log" 2>&1 \
+    && "$OUT/bytes-leaks$EXT" > "$OUT/bytes-leaks.out" 2> "$OUT/bytes-leaks.err"; then
+    check_bytes bytes-leaks
+    if grep -q 'fid --leaks: .* block(s), .* bytes' "$OUT/bytes-leaks.err" \
+        && ! grep -q 'Invalid free\|Invalid memory access' "$OUT/bytes-leaks.err"; then
+        ok "compact-byte leak unit: no invalid free or access"
+    else
+        bad "compact-byte leak summary or memory safety: $(tail -c 300 "$OUT/bytes-leaks.err")"
+    fi
+else
+    bad "compact-byte leak unit: $(tail -c 500 "$OUT/bytes-leaks-build.log")"
+fi
+
 for backend in native nat; do
     if [ "$backend" = nat ] && [ -z "$EXT" ]; then continue; fi
     extra=("${EARGS[@]}")
@@ -83,6 +126,10 @@ fi
 # Exercise the stdlib and import artifacts through their actual cache paths.
 WARM="$OUT/warm"
 mkdir -p "$WARM/import" "$WARM/import-good"
+# Do not mix cache keys or deliberately truncated artifacts from an earlier
+# compiler/run with this cold/warm cycle.
+rm -f "$WARM"/import/*.bin "$WARM"/import-good/*.bin \
+    "$WARM/stdlib.bin" "$WARM/stdlib.good"
 SRC=tests/projects/cb1_impcache/main.fd
 if FID_ASTCACHE="$WARM/stdlib.bin" FID_IMPCACHE_DIR="$WARM/import" "$FID" dump-c "$SRC" > "$WARM/cold.c" 2> "$WARM/cold.err" \
     && FID_ASTCACHE="$WARM/stdlib.bin" FID_IMPCACHE_DIR="$WARM/import" "$FID" dump-c "$SRC" > "$WARM/warm.c" 2> "$WARM/warm.err" \

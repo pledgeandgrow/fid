@@ -172,10 +172,12 @@ MM62 separates a cache entry's identity from its payload ownership. Newly
 lowered entries own their byte vectors. Entries read from disk instead retain
 `(off, len)` into one `g_irc_buf` owner, leaving their per-entry vector empty.
 The reader validates ranges and entry check words before exposing the slice.
-A hit copies only the requested payload for deserialization; rewriting used
-entries streams backed and owned payloads directly into the new artifact.
-Consequently loading and rewriting no longer allocate one duplicate vector
-per old function. The serialized schema and cache keys are unchanged.
+A hit deserializes through a bounded reader over the requested payload rather
+than copying it; `FID_IRCACHE_BORROW=0` selects the former copying reader for
+representation-only A/B checks. Rewriting used entries streams backed and
+owned payloads directly into the new artifact. Consequently loading, replay
+and rewriting no longer allocate one duplicate vector per old function. The
+serialized schema and cache keys are unchanged.
 
 `tests/tooling/mm_incremental_unit.fd` checks both representations and slice
 validation. `tests/tooling/mm-incremental-check.sh` checks all native execution
@@ -183,6 +185,22 @@ modes, leak instrumentation, cold/warm/repeat/off byte parity, deterministic
 cache rewrites, unrelated hits after a one-body edit, and malformed artifact
 fallback. Whole-artifact output buffers and full IR deserialization remain;
 this is not yet lazy or memory-mapped compilation.
+
+### Optimizer memo lifetime
+
+The IMC memo uses compact byte buffers and streaming writes. One-shot `emit`
+calls `imc_forget` from `imc_finish` before code generation, including the
+no-new-entries and small/large-write paths; this clears both generations, the
+backing buffer, used set and index. `fid serve` instead retains the memo for
+later requests, and a subsequent process loads the artifact on `imc_begin`.
+
+`tests/tooling/mm_imc_lifecycle_unit.fd` checks retained and one-shot state,
+current IMC magic/version 3, an exact file-backed hit through
+`imc_lookup`/`imc_take`, the no-new-entries finish branch and artifact cleanup.
+On Dec 25 its retained mode passed on the interpreter and one-shot mode passed
+with explicit Windows native emission. The `>= 32,000,000`-byte streaming
+branch was not exercised, and no C or leak-instrumented lifecycle leg was
+available locally.
 
 ## `fid serve`: a long-lived compiler
 

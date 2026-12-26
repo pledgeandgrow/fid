@@ -1,0 +1,96 @@
+// OM209: one explicit reordering policy for concurrency-aware optimization.
+// Unknown events and effects are barriers; relaxed atomics are not universal
+// fences, but acquire/release/sequentially-consistent operations retain their
+// required ordering with surrounding memory events.
+module compiler::opt_concurrency;
+use core;
+
+pub enum OptMemoryOrder {
+    Plain,
+    Relaxed,
+    Acquire,
+    Release,
+    AcqRel,
+    SeqCst,
+}
+
+pub enum OptConcurrentEventKind {
+    Load,
+    Store,
+    AtomicLoad,
+    AtomicStore,
+    Spawn,
+    Join,
+    SharedOwnershipEscape,
+    Effect,
+}
+
+pub struct OptConcurrentEvent {
+    pub kind: OptConcurrentEventKind,
+    pub order: OptMemoryOrder,
+    pub location: i64,
+    pub writes: bool,
+    pub effects: u64,
+}
+
+pub fn opt_concurrent_event(kind: OptConcurrentEventKind, order: OptMemoryOrder,
+        location: i64, writes: bool, effects: u64) -> OptConcurrentEvent {
+    return OptConcurrentEvent { kind: kind, order: order, location: location, writes: writes, effects: effects };
+}
+
+fn opt_concurrency_task_barrier(kind: OptConcurrentEventKind) -> bool {
+    match kind {
+        OptConcurrentEventKind::Spawn => { return true; }
+        OptConcurrentEventKind::Join => { return true; }
+        OptConcurrentEventKind::SharedOwnershipEscape => { return true; }
+        _ => { return false; }
+    }
+}
+
+fn opt_concurrency_memory(kind: OptConcurrentEventKind) -> bool {
+    match kind {
+        OptConcurrentEventKind::Load => { return true; }
+        OptConcurrentEventKind::Store => { return true; }
+        OptConcurrentEventKind::AtomicLoad => { return true; }
+        OptConcurrentEventKind::AtomicStore => { return true; }
+        OptConcurrentEventKind::Effect => { return true; }
+        _ => { return false; }
+    }
+}
+
+fn opt_concurrency_strong(order: OptMemoryOrder) -> bool {
+    match order {
+        OptMemoryOrder::Acquire => { return true; }
+        OptMemoryOrder::Release => { return true; }
+        OptMemoryOrder::AcqRel => { return true; }
+        OptMemoryOrder::SeqCst => { return true; }
+        _ => { return false; }
+    }
+}
+
+/// True means the adjacent events may exchange program order. This is only a
+/// legality decision: it does not itself schedule or delete an operation.
+pub fn opt_concurrency_can_reorder(earlier: &OptConcurrentEvent, later: &OptConcurrentEvent) -> bool {
+    if opt_concurrency_task_barrier(earlier.kind) || opt_concurrency_task_barrier(later.kind) {
+        return false;
+    }
+    if earlier.effects != 0 || later.effects != 0 {
+        // Pure (zero-effect) operations may commute; overlapping or unknown
+        // effects may not. Distinct nonzero effects still conservatively block
+        // because their external ordering can itself be observable.
+        return false;
+    }
+    if opt_concurrency_strong(earlier.order) || opt_concurrency_strong(later.order) {
+        return false;
+    }
+    if earlier.location == later.location && earlier.location >= 0 && (earlier.writes || later.writes) {
+        return false;
+    }
+    return opt_concurrency_memory(earlier.kind) && opt_concurrency_memory(later.kind);
+}
+
+/// Spawn creates happens-before edges to the child; join consumes the child's
+/// completion edge. Neither may be reordered with user memory operations.
+pub fn opt_concurrency_spawn_join_barrier(event: &OptConcurrentEvent) -> bool {
+    return opt_concurrency_task_barrier(event.kind);
+}

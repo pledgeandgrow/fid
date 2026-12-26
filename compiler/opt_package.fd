@@ -1,0 +1,190 @@
+// OM219: versioned, typed cross-module optimization package metadata.
+// Length-prefixed fields are deterministic and unambiguous; no source text is
+// required, while an inline-eligible symbol carries its typed IR explicitly.
+module compiler::opt_package;
+use core;
+
+pub const OPT_PACKAGE_FORMAT_VERSION: i64 = 1;
+pub const OPT_PACKAGE_HEADER: str = "FOPKG1";
+
+pub struct OptPackageSymbol {
+    pub name: str,
+    pub type_hash: i64,
+    pub effects: i64,
+    pub typed_ir: str,
+    pub direct_target: str,
+    pub allow_inline: bool,
+    pub allow_devirtualize: bool,
+    pub externally_visible: bool,
+}
+
+pub struct OptPackage {
+    pub format_version: i64,
+    pub compiler_abi: str,
+    pub ir_version: i64,
+    pub module_name: str,
+    pub source_hash: i64,
+    pub symbols: Vec<OptPackageSymbol>,
+}
+
+fn opt_pkg_put(out: &mut StringBuilder, value: str) {
+    out.append_str(int_to_str(value.len()));
+    out.append_str(":");
+    out.append_str(value);
+}
+
+fn opt_pkg_word(out: &mut StringBuilder, value: i64) {
+    opt_pkg_put(out, int_to_str(value));
+}
+
+fn opt_pkg_bool(out: &mut StringBuilder, value: bool) {
+    if value { opt_pkg_word(out, 1); } else { opt_pkg_word(out, 0); }
+}
+
+pub fn opt_package_encode(package: &OptPackage) -> str {
+    var out: StringBuilder = StringBuilder::new();
+    opt_pkg_put(&mut out, OPT_PACKAGE_HEADER);
+    opt_pkg_word(&mut out, package.format_version);
+    opt_pkg_put(&mut out, package.compiler_abi);
+    opt_pkg_word(&mut out, package.ir_version);
+    opt_pkg_put(&mut out, package.module_name);
+    opt_pkg_word(&mut out, package.source_hash);
+    opt_pkg_word(&mut out, package.symbols.len());
+    var i: i64 = 0;
+    while i < package.symbols.len() {
+        var s: OptPackageSymbol = package.symbols.get(i);
+        opt_pkg_put(&mut out, s.name);
+        opt_pkg_word(&mut out, s.type_hash);
+        opt_pkg_word(&mut out, s.effects);
+        opt_pkg_put(&mut out, s.typed_ir);
+        opt_pkg_put(&mut out, s.direct_target);
+        opt_pkg_bool(&mut out, s.allow_inline);
+        opt_pkg_bool(&mut out, s.allow_devirtualize);
+        opt_pkg_bool(&mut out, s.externally_visible);
+        i = i + 1;
+    }
+    return out.to_str();
+}
+
+struct OptPkgReader {
+    text: str,
+    at: i64,
+    ok: bool,
+}
+
+fn opt_pkg_field(reader: &mut OptPkgReader) -> str {
+    if !reader.ok { return ""; }
+    var start: i64 = reader.at;
+    var length: i64 = 0;
+    var digits: i64 = 0;
+    while reader.at < reader.text.len() {
+        var b: i64 = str_byte_at(reader.text, reader.at);
+        if b == 58 {
+            if digits == 0 { reader.ok = false; return ""; }
+            reader.at = reader.at + 1;
+            if length > reader.text.len() - reader.at {
+                reader.ok = false;
+                return "";
+            }
+            var result: str = str_slice(reader.text, reader.at, reader.at + length);
+            reader.at = reader.at + length;
+            return result;
+        }
+        if b < 48 || b > 57 || length > 922337203685477580
+                || (length == 922337203685477580 && b - 48 > 7) {
+            reader.ok = false;
+            return "";
+        }
+        length = length * 10 + b - 48;
+        digits = digits + 1;
+        reader.at = reader.at + 1;
+    }
+    reader.at = start;
+    reader.ok = false;
+    return "";
+}
+
+fn opt_pkg_integer(reader: &mut OptPkgReader) -> i64 {
+    var field: str = opt_pkg_field(reader);
+    if !reader.ok || field.len() == 0 { reader.ok = false; return 0; }
+    var value: i64 = str_parse_int(field);
+    // This also rejects signs without digits, leading zeroes, trailing bytes
+    // and overflowing decimal strings rather than accepting a lossy parse.
+    if int_to_str(value) != field { reader.ok = false; return 0; }
+    return value;
+}
+
+fn opt_pkg_boolean(reader: &mut OptPkgReader) -> bool {
+    var value: i64 = opt_pkg_integer(reader);
+    if value != 0 && value != 1 { reader.ok = false; }
+    return value == 1;
+}
+
+pub struct OptPackageDecode {
+    pub package: OptPackage,
+    pub ok: bool,
+    pub error: str,
+}
+
+pub fn opt_package_decode(text: str) -> OptPackageDecode {
+    var empty: OptPackage = OptPackage { format_version: 0, compiler_abi: "", ir_version: 0,
+        module_name: "", source_hash: 0, symbols: Vec::new() };
+    var reader: OptPkgReader = OptPkgReader { text: text, at: 0, ok: true };
+    if opt_pkg_field(&mut reader) != OPT_PACKAGE_HEADER || !reader.ok {
+        return OptPackageDecode { package: empty, ok: false, error: "bad package header" };
+    }
+    var package: OptPackage = OptPackage {
+        format_version: opt_pkg_integer(&mut reader),
+        compiler_abi: opt_pkg_field(&mut reader),
+        ir_version: opt_pkg_integer(&mut reader),
+        module_name: opt_pkg_field(&mut reader),
+        source_hash: opt_pkg_integer(&mut reader),
+        symbols: Vec::new()
+    };
+    var count: i64 = opt_pkg_integer(&mut reader);
+    if !reader.ok || count < 0 || count > 1000000 {
+        return OptPackageDecode { package: empty, ok: false, error: "invalid package symbol count" };
+    }
+    var i: i64 = 0;
+    while i < count && reader.ok {
+        var s: OptPackageSymbol = OptPackageSymbol {
+            name: opt_pkg_field(&mut reader),
+            type_hash: opt_pkg_integer(&mut reader),
+            effects: opt_pkg_integer(&mut reader),
+            typed_ir: opt_pkg_field(&mut reader),
+            direct_target: opt_pkg_field(&mut reader),
+            allow_inline: opt_pkg_boolean(&mut reader),
+            allow_devirtualize: opt_pkg_boolean(&mut reader),
+            externally_visible: opt_pkg_boolean(&mut reader)
+        };
+        package.symbols.push(s);
+        i = i + 1;
+    }
+    if !reader.ok || reader.at != text.len() {
+        return OptPackageDecode { package: empty, ok: false, error: "truncated, malformed or trailing package data" };
+    }
+    return OptPackageDecode { package: package, ok: true, error: "" };
+}
+
+pub fn opt_package_compatible(package: &OptPackage, compiler_abi: str, ir_version: i64) -> bool {
+    return package.format_version == OPT_PACKAGE_FORMAT_VERSION
+        && package.compiler_abi == compiler_abi && package.ir_version == ir_version;
+}
+
+pub fn opt_package_inline_legal(package: &OptPackage, symbol: &OptPackageSymbol,
+        compiler_abi: str, ir_version: i64, caller_type_hash: i64) -> bool {
+    return opt_package_compatible(package, compiler_abi, ir_version)
+        && symbol.allow_inline && symbol.typed_ir.len() > 0
+        && symbol.type_hash != 0 && symbol.type_hash == caller_type_hash
+        && symbol.effects >= 0;
+}
+
+pub fn opt_package_devirtualize_legal(package: &OptPackage, symbol: &OptPackageSymbol,
+        compiler_abi: str, ir_version: i64) -> bool {
+    return opt_package_compatible(package, compiler_abi, ir_version)
+        && symbol.allow_devirtualize && symbol.direct_target.len() > 0;
+}
+
+pub fn opt_package_prune_legal(symbol: &OptPackageSymbol, referenced: bool) -> bool {
+    return !symbol.externally_visible && !referenced;
+}

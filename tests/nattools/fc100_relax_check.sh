@@ -73,13 +73,15 @@ for f in "${TESTS[@]}"; do
   fi
   timeout 300 "$on" > "$OUT/$b.on.out" 2> "$OUT/$b.on.err"; ec_on=$?
   timeout 300 "$off" > "$OUT/$b.off.out" 2> "$OUT/$b.off.err"; ec_off=$?
+  expect=0
+  case "$b" in fc100_relax_prog|test_panic_overflow_fail) expect=1 ;; esac
   ts_on=$(text_size "$on"); ts_off=$(text_size "$off")
   tot_on=$((tot_on + ts_on)); tot_off=$((tot_off + ts_off))
   # the bytes relaxation took out (its [relax] lines: "name: before -> after bytes")
   saved=$(grep '^\[relax\]' "$OUT/$b.on.build" | awk '{s += $3 - $5} END {print s + 0}')
   tot_saved=$((tot_saved + saved))
   [ "$saved" -gt 0 ] && smaller=$((smaller+1))
-  if [ "$ec_on" = "$ec_off" ] && cmp -s "$OUT/$b.on.out" "$OUT/$b.off.out" && cmp -s "$OUT/$b.on.err" "$OUT/$b.off.err" && [ "$ts_on" -le "$ts_off" ]; then
+  if [ "$ec_on" = "$expect" ] && [ "$ec_on" = "$ec_off" ] && cmp -s "$OUT/$b.on.out" "$OUT/$b.off.out" && cmp -s "$OUT/$b.on.err" "$OUT/$b.off.err" && [ "$ts_on" -le "$ts_off" ]; then
     echo "SAME     $b  exit $ec_on  .text $ts_off -> $ts_on bytes (raw), $saved bytes of jumps taken out"
     same=$((same+1))
   else

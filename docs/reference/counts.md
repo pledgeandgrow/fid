@@ -7,46 +7,46 @@ it changes only when the counted files change. Live GitHub release and workflow 
 
 | Component | Files | Lines |
 |-----------|-------|-------|
-| Self-hosted compiler (`compiler/*.fd`) | 93 | 439,284 |
+| Self-hosted compiler (`compiler/*.fd`) | 106 | 449,750 |
 | Rust bootstrap compiler (`src/*.rs`, frozen) | 57 | 116,580 |
-| Standard library (`stdlib/*.fd`, top level) | 483 | 363,095 |
-| Native PE runtime (`stdlib/pe_runtime/*.fd`) | 4 | 14,615 |
-| Native Linux runtime (`stdlib/linux_runtime/*.fd`) | 12 | 27,137 |
-| Tools (`tools/*.fd`) | 49 | 47,628 |
+| Standard library (`stdlib/*.fd`, top level) | 487 | 364,558 |
+| Native PE runtime (`stdlib/pe_runtime/*.fd`) | 4 | 14,635 |
+| Native Linux runtime (`stdlib/linux_runtime/*.fd`) | 12 | 27,187 |
+| Tools (`tools/*.fd`) | 49 | 52,879 |
 
 | Test/document area | Count |
 |--------------------|-------|
-| All `.fd` files under `tests/` | 5691 |
-| Bootstrap tests (`tests/bootstrap/*.fd`) | 2708 |
-| Self-host tests (`tests/selfhost/*.fd`) | 49 |
-| Conformance programs (`tests/conformance/**/*.fd`) | 1955 |
+| All `.fd` files under `tests/` | 5792 |
+| Bootstrap tests (`tests/bootstrap/*.fd`) | 2725 |
+| Self-host tests (`tests/selfhost/*.fd`) | 51 |
+| Conformance programs (`tests/conformance/**/*.fd`) | 1958 |
 | Conformance helper modules (`tests/conformance/_modules/*.fd`) | 6 |
-| Leak-gate programs (`tests/leaks/*.fd`) | 50 |
-| Native-tool `.fd` files (`tests/nattools/*.fd`) | 138 |
-| Native-tool shell checks (`tests/nattools/*.sh`) | 134 |
+| Leak-gate programs (`tests/leaks/*.fd`) | 53 |
+| Native-tool `.fd` files (`tests/nattools/*.fd`) | 143 |
+| Native-tool shell checks (`tests/nattools/*.sh`) | 138 |
 | Project tests (`tests/projects/**/*.fd`) | 52 |
 | Verification tests (`tests/verify/**/*.fd`) | 60 |
-| Tooling `.fd` files (`tests/tooling/*.fd`) | 114 |
-| Tooling scripts (`tests/tooling/*.sh` + `*.py`) | 314 |
+| Tooling `.fd` files (`tests/tooling/*.fd`) | 165 |
+| Tooling scripts (`tests/tooling/*.sh` + `*.py`) | 365 |
 | Examples (`examples/*.fd`) | 16 |
 | CI workflows (`.github/workflows/*.yml` + `.yaml`) | 17 |
 | Installer directory entries (`installer/*`) | 5 |
 
 | Roadmap file | Done | Partial | Open |
 |--------------|------|---------|------|
-| `aiml-roadmap.md` | 43 | 44 | 13 |
+| `aiml-roadmap.md` | 43 | 57 | 0 |
 | `bugs-roadmap.md` | 504 | 0 | 0 |
 | `competitive-roadmap.md` | 117 | 0 | 0 |
-| `compiler-roadmap.md` | 120 | 59 | 9 |
+| `compiler-roadmap.md` | 124 | 64 | 0 |
 | `complaint-roadmap.md` | 92 | 0 | 0 |
 | `cons-roadmap.md` | 41 | 0 | 0 |
-| `end-roadmap.md` | 4 | 43 | 26 |
-| `evolution-roadmap.md` | 10 | 24 | 1 |
+| `end-roadmap.md` | 6 | 52 | 15 |
+| `evolution-roadmap.md` | 11 | 24 | 0 |
 | `inc-roadmap.md` | 29 | 0 | 0 |
-| `llvm-roadmap.md` | 172 | 36 | 1 |
-| `mature-roadmap.md` | 10 | 80 | 10 |
-| `optimisation-roadmap.md` | 71 | 71 | 80 |
+| `llvm-roadmap.md` | 172 | 37 | 0 |
+| `mature-roadmap.md` | 10 | 90 | 0 |
+| `optimisation-roadmap.md` | 95 | 126 | 1 |
 | `optional-roadmap.md` | 0 | 0 | 0 |
 | `release-roadmap.md` | 138 | 0 | 0 |
 | `roadmap.md` | 607 | 2 | 0 |
-| `target-roadmap.md` | 28 | 59 | 20 |
+| `target-roadmap.md` | 28 | 78 | 1 |

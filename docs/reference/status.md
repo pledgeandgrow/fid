@@ -4,16 +4,22 @@ The one page for where the project stands. Counts of files, lines and tests
 are generated in [counts.md](counts.md); benchmark results are in
 [benchmarks.md](../benchmarks.md); history is in [changelog.md](changelog.md);
 open goals are in the [roadmap index](../roadmap/roadmap.md). Other pages link
-here instead of repeating it. Updated Dec 10, 2026.
+here instead of repeating it. Updated Dec 25, 2026.
 
 ## Release
 
-- **Latest release: v0.8.9-unstable** (December 2026; `fid version` prints
-  `fid 0.8.9-unstable`). The tag's release workflow builds the Windows x64
-  installer and the Linux x64/ARM64 and macOS x64/ARM64 archives through the
-  three-stage, fixpoint-checked bootstrap, checks each installed layout, and
-  publishes checksums and provenance. The Windows installer is not
-  code-signed. Publication is complete only when that workflow succeeds.
+- **Latest release: v0.8.9-unstable.1** (December 2026; `fid version` prints
+  `fid 0.8.9-unstable.1`): the Windows x64 installer, built and published by
+  hand. The earlier tag v0.8.9-unstable was never released: its workflow
+  ([50932851263](https://github.com/pledgeandgrow/fid/actions/runs/50932851263))
+  failed its macOS x64 archive job; macOS ARM64 was cancelled and the
+  checksums/provenance/release job was skipped. Windows and both Linux package
+  jobs succeeded. The release
+  workflow builds the Windows x64 installer and the Linux x64/ARM64 and macOS
+  x64/ARM64 archives through the three-stage, fixpoint-checked bootstrap,
+  checks each installed layout, and publishes checksums and provenance only
+  when every required package job succeeds. The Windows installer is not
+  code-signed.
 - **Next release: 0.9.0**, scoped to the hardening needed for a credible 1.0:
   green release evidence, soak and external-project testing, compiler and
   generated-code performance, platform validation, documentation, signing,
@@ -73,11 +79,16 @@ For the Dec 1 Windows suites above, most of the remaining failures fall into thr
 
 RISC-V was not run on v0.8.8.
 
-**CI.** Checked Dec 6 on the Dec 5 HEAD (`5fa1581f`): Pages succeeded,
-Android and FreeBSD failed, and the main CI run remained in progress (its
-last update was Dec 5 at 22:26 UTC). The results above were run by hand on a
-Windows machine. Nothing is confirmed on a Mac: the macOS lanes reached the
-suite but have never gone green.
+**CI.** Checked Dec 25: the latest public push CI run
+([51324573424](https://github.com/pledgeandgrow/fid/actions/runs/51324573424),
+Dec 23, `14cb274f`) and nightly Verify run
+([51761466922](https://github.com/pledgeandgrow/fid/actions/runs/51761466922),
+Dec 25, `14cb274f`) both completed with failure. The local integration tree
+has additional uncommitted changes and has not had a hosted run. The historical
+local results above are not a claim that the current tree passes a full suite.
+Nothing is confirmed on a Mac: the v0.8.9 release's macOS x64 package job
+failed, its macOS ARM64 job was cancelled, and the macOS lanes have never gone
+green.
 
 ## Bugs
 

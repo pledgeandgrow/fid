@@ -4,7 +4,14 @@
 library whose dynamic symbols are the program's exported functions — for
 Linux and Android targets only (the machine layer). `--target universal` is
 not yet a shared library. `fid ccompile f.fd --lib` is the C route: it works
-for any target and is what the embed example uses.
+for supported C host/cross targets and is what the embed example uses.
+
+Compiler source also provides `fid emit`/`build`/`ccompile --dll`, `--so`
+and `--dylib`. These are format-checked aliases for the C library route, not
+native PE/Mach-O/ELF writers: `--dll` requires a Windows target, `--dylib` a
+macOS target, and `--so` Linux or Android. Choose only one alias. The
+installed `release/fid.exe` used for the Dec 25 checks predates these aliases;
+the verified commands below therefore use `ccompile --lib`.
 
 ## Build
 
@@ -15,7 +22,18 @@ fid build mathlib.fd --shared --target x86_64-linux -o libmathlib.so
 # any target, through C (zig cc):
 fid ccompile mathlib.fd --lib -o libmathlib.so    # Linux/macOS
 fid ccompile mathlib.fd --lib -o mathlib.dll      # Windows
+
+# equivalent source-tree aliases (a rebuilt fid is required):
+fid emit mathlib.fd --dll   --target x86_64-windows -o mathlib.dll
+fid emit mathlib.fd --so    --target x86_64-linux   -o libmathlib.so
+fid emit mathlib.fd --dylib --target aarch64-macos  -o libmathlib.dylib
 ```
+
+On Windows the C route writes the DLL, its generated header, and a
+`mathlib.lib` import library beside the DLL. Link C or Fides native callers
+against that import library and keep the DLL beside the caller or on the
+loader's search path. Windows links use Winsock but no separate `libm`;
+POSIX builds retain `-lm -lpthread`.
 
 A library needs at least one exported function: mark one with `@export`, or
 name functions with `--export a,b`, or mark one `@jni("pkg.Class")`.
@@ -123,3 +141,30 @@ The complete, tested example is `tests/projects/embed/`:
 
 That project is the source of truth for the ABI; keep this page in step
 with it.
+
+## Three-consumer regression check
+
+`tests/tooling/shared-library-check.py` builds that library and loads it from
+Python `ctypes`, the C host, and a separate Fides program using
+`extern "C" link "mathlib"`. With a C toolchain configured, run:
+
+```bash
+python tests/tooling/shared-library-check.py --fid release/fid.exe
+```
+
+On Dec 25 this passed on Windows x64: direct `add`, `greet` plus
+`fides_str_free`, `fides_call`, the C host's complete `expected.txt`, and the
+Fides caller's `add(40, 2) == 42`. Because that installed release still emits
+obsolete Windows C flags, the exact local run used the tracked adapter and a
+Visual Studio/LLVM environment initializer:
+
+```bash
+CC='python C:/Users/pledg/png/fid/p-lang/tests/tooling/cc_clang_windows.py' \
+MSYS2_ARG_CONV_EXCL='*' \
+cmd.exe /d /c 'build\aiml-open\with-clang.cmd python tests\tooling\shared-library-check.py --fid release\fid.exe'
+```
+
+The initializer under `build/` is local scaffolding, not a project deliverable;
+a current compiler and normally configured `CC` do not need the adapter. The
+new format aliases and Linux/macOS legs were not run, so this is not yet
+cross-platform acceptance evidence.

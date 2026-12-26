@@ -1,0 +1,66 @@
+// OM164: the existing LF13 small-Vec representation, kept separate from any
+// experimental SSO or inline-header representation. There is no ABI change:
+// a stack-backed Vec has the same five-word header as a heap-backed Vec.
+module compiler::smallvec;
+use core;
+
+pub const SMALLVEC_HEADER_WORDS: i64 = 5;
+pub const SMALLVEC_STACK_MAX: i64 = 4096;
+
+pub struct SmallVecLayout {
+    pub header_words: i64,
+    pub data_word: i64,
+    pub len_word: i64,
+    pub cap_word: i64,
+    pub code_word: i64,
+    pub tid_word: i64,
+    pub max_stack_buffer: i64,
+}
+
+/// Existing LF13 layout: {data, len, cap, code, tid}, eight bytes per word.
+/// `cap` remains an ordinary positive element capacity. Stack provenance is
+/// carried by the lowering and its Vec_drop_stackbuf entry point, not by flag
+/// bits in cap. Sharing, escaping and unbounded growth are ineligible.
+pub fn smallvec_existing_layout() -> SmallVecLayout {
+    return SmallVecLayout {
+        header_words: SMALLVEC_HEADER_WORDS, data_word: 0, len_word: 1, cap_word: 2, code_word: 3,
+        tid_word: 4, max_stack_buffer: SMALLVEC_STACK_MAX
+    };
+}
+
+/// Size of a plain element code accepted by LF13, or -1 for an inline struct,
+/// an owned element requiring a type id, or an unknown code.
+pub fn smallvec_element_size(code: i64) -> i64 {
+    if code == 0 {
+        return 8;
+    }
+    if code < 0 && code >= 0 - 8 {
+        return 0 - code;
+    }
+    if code > 0 && code <= 8 {
+        return code;
+    }
+    return -1;
+}
+
+/// Exact payload bytes for a stack buffer, or 0 when the shape is ineligible.
+/// Checking count before multiplication also rules out integer overflow.
+pub fn smallvec_stack_bytes(code: i64, count: i64) -> i64 {
+    if count <= 0 || count > SMALLVEC_STACK_MAX {
+        return 0;
+    }
+    val element: i64 = smallvec_element_size(code);
+    if element <= 0 || count > SMALLVEC_STACK_MAX / element {
+        return 0;
+    }
+    return count * element;
+}
+
+/// The stack allocation is an array of whole i64 words, as before.
+pub fn smallvec_stack_words(code: i64, count: i64) -> i64 {
+    val bytes: i64 = smallvec_stack_bytes(code, count);
+    if bytes == 0 {
+        return 0;
+    }
+    return (bytes + 7) / 8;
+}

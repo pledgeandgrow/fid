@@ -36,10 +36,15 @@ with nothing ordering them. Safe Fides is meant to have none. `fid` checks:
   all `@send`, and `Vec`/`HashMap`/`Option`/`Result`/`Box`/`Future`/
   `Mutex`/`Channel` of such types. References and raw pointers are not
   (`test_spawn_send_fail.fd`, `test_race_ptr_fail.fd`).
-- **A function value is not `@send`:** its type does not say whether it
-  captures anything. A spawned function is named in the `spawn`; stdlib
-  `parallel`'s higher-order helpers (`par_map`, `par_reduce`, ...) run on the
-  calling thread for that reason.
+- **Function values and closures:** an arbitrary function value is not
+  `@send`, because its type does not say whether it captures anything. A
+  closure literal, or a local bound directly to one, is the narrow exception:
+  `spawn k()` is accepted only when every capture is `@send` and has no owner
+  count that the two threads would share (`s10_1_spawn_closure_value_rejected.fd`,
+  despite its historical name, and `s10_1_spawn_closure_nonsend.fd`). A
+  function-typed local or global whose closure expression is not known is
+  rejected. Stdlib `parallel`'s higher-order helpers (`par_map`, `par_reduce`,
+  ...) therefore run on the calling thread.
 - Shared memory between threads is `p_shared_alloc` blocks used through
   atomics, or data behind a mutex.
 
@@ -62,19 +67,21 @@ and a typed channel carries a heap copy that `recv` moves into the
 receiver's value. A copy gets copies of its own of every `str`, `Vec` and
 `HashMap` in it (`__send_dup_<i>`, generated per type; core's
 `__p_elem_send`/`__p_mem_send` for struct elements of a Vec or a map). A
-`Box` or an `Rc` inside is rejected (shared by its copies, with a count that
-is not atomic). Raw channels and raw `p_thread_spawn` carry untyped words:
+`Box` or an `Rc` inside is rejected (its copies share what it holds, and an
+`Rc`'s count is not atomic). Raw channels and raw `p_thread_spawn` carry untyped words:
 primitive words, synchronization handles and `str`/`Vec`/`HashMap` may be
 sent; structs, enums, tuples, arrays, `Option`/`Result` and `Box` are
 rejected (`Chan<T>` is the typed way).
 
-The owner counts of counted `str` headers and of the `Vec`/`HashMap` share
-boxes are **atomic** (the same operations as `Arc`, with a compare-and-swap
-for the first share), so two threads that reach one value through a route
-isolation does not close (a global in `unsafe`, shared memory, a raw-word
-cast) cannot corrupt its ownership, and exactly the last owner frees. `Rc`
-and `Box` counts are not atomic by design: the type checker rejects them on
-every thread-crossing path, and `Arc` is the counted type meant to be shared.
+The owner counts of counted `str` headers, of `Box` and of the
+`Vec`/`HashMap` share boxes are **atomic** (the same operations as `Arc`,
+with a compare-and-swap for the first share), so two threads that reach one
+value through a route isolation does not close (a global in `unsafe`, shared memory, a raw-word
+cast) cannot corrupt its ownership, and exactly the last owner frees. (The
+C backend counts strings with plain adds until the program starts its first
+thread.) `Rc` counts are not atomic by design. The type checker rejects `Rc`
+and `Box` on every thread-crossing path, and `Arc` is the counted type meant
+to be shared.
 Exact counts do not order the *contents*: changing a value in one thread
 while another reads it through such a route is still a data race on
 contents, though not memory corruption. `unsafe` code that shares raw memory

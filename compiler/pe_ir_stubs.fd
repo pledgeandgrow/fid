@@ -197,6 +197,7 @@ pub struct PeirGen {
     /// whether its target is a module function by scanning module_fns, a
     /// cost per call that grew with the program (CS: 614 s of the
     /// compiler's own emit went to code generation)
+    pub fc_missing: str,  // what a code record named that is not there
     pub module_fn_set: i64,
     /// `extern "C"` functions called through the import table
     pub c_thunks: Vec<CThunk>,
@@ -254,10 +255,21 @@ pub struct PeirGen {
     pub fc_path: str,
     pub fc_salt: i64,
     pub fc_key: i64,
-    pub fc_old: Vec<PeFcEntry>,
+    /// The file as read (a byte Vec); fc_ix: name -> 1 + the index of its
+    /// [key, offset, length] in fc_rec. A record is decoded on a hit only.
+    pub fc_buf: Vec<i64>,
+    pub fc_rec: Vec<i64>,
     pub fc_ix: i64,
-    pub fc_new: Vec<PeFcEntry>,
+    /// The file this build writes: the records it used or made (a byte Vec)
+    pub fc_out: Vec<i64>,
     pub fc_rev: Vec<str>,
+    /// Name -> the hash of what a function that names it reads of it
+    /// (PeirGen_fc_fact)
+    pub fc_facts: i64,
+    /// FID_PE_FNCACHE_VERIFY: hits generated again, and those that differed
+    pub fc_verify: bool,
+    pub fc_checked: i64,
+    pub fc_bad: i64,
     pub fc_rip: i64,
     pub fc_rip_kind: Vec<i64>,
     pub fc_rip_k: Vec<i64>,
@@ -266,6 +278,25 @@ pub struct PeirGen {
     pub fc_misses: i64,
     /// Calls to functions nobody defines, counted (a cached function made none)
     pub unres_adds: i64,
+    /// Threads generating code (PeirGen_gen_par); 0 or 1: this one alone
+    pub par_n: i64,
+    /// CN73, the function being generated: whether it gets line rows, where
+    /// it starts, the line and file (an index into rt_files) of the
+    /// instruction being generated
+    pub rt_on: bool,
+    pub fn_start: i64,
+    pub rt_line: i64,
+    pub rt_fx: i64,
+    /// its rows: [offset from its start, line, file]
+    pub rt_rows: Vec<i64>,
+    /// its files, its own first
+    pub rt_files: Vec<str>,
+    /// some of its code came from other files
+    pub rt_vf: bool,
+    /// "which:line:file" -> cold label (0: no map yet), and
+    /// [which, line, file, label]
+    pub cold_keys: i64,
+    pub cold_list: Vec<i64>,
     /// MI20: the nat_* primitives (prim_interface_names) whose label is
     /// pe_ir's own (no program function has the name), and those the
     /// program reaches (HashMap handles, name -> 1)
@@ -281,6 +312,11 @@ pub struct PeirGen {
     /// MI20 (FID_VERIFY=1): the primitives of the interface pe_ir did not
     /// place ("" when none)
     pub nat_missing: str,
+    /// The types MakeDyn makes dyn values of, in the whole module (gathered
+    /// before the functions are generated and their IR is freed)
+    pub dyn_made: Vec<str>,
+    /// What main reaches (pe_ir_reachable_functions, before the same)
+    pub reach: Vec<str>,
 }
 
 /// B5: a relocation of a cached function. pos: offset of the 4 bytes in
@@ -316,7 +352,7 @@ pub const PEFC_CRASH: i64 = 7;
 
 pub fn PeirGen_new() -> PeirGen {
     return PeirGen {
-        enc: PeirEnc_new(), func_labels: HashMap_new(), string_rdata_offsets: HashMap_new(), global_rdata_offsets: HashMap_new(), iat_rdata_offsets: Vec::new(), block_labels: Vec::new(), entry_offset: 0, bare_mode: false, cur_func: "", cur_wrapping: false, unchecked: Vec::new(), cur_unchecked: false, arith_panics: Vec::new(), crash_filter: 0, crash_ret: 0, saved_regs: Vec::new(), dyn_type_ids: Vec::new(), unresolved: Vec::new(), module_fns: Vec::new(), module_fn_set: HashMap_new(), c_thunks: Vec::new(), c_adapters: Vec::new(), alloc_rdata_off: 0, stub_externs: Vec::new(), c_overrides: Vec::new(), named_fns: Vec::new(), pending_cmp_cc: -1, pending_cmp_vid: -1, flags_only: false, use_count: Vec::new(), next_block: -1, calls_reserved: false, tail_next: false, tail_done: false, tail_ok: false, wipe_frame: false, has_asm: false, cold_fns: HashMap_new(), line_fns: HashMap_new(), lines_cur_fn: false, cur_line: 0, lrows: Vec::new(), dbg_names: Vec::new(), dbg_starts: Vec::new(), dbg_ends: Vec::new(), fc_on: false, fc_path: "", fc_salt: 0, fc_key: 0, fc_old: Vec::new(), fc_ix: HashMap_new(), fc_new: Vec::new(), fc_rev: Vec::new(), fc_rip: HashMap_new(), fc_rip_kind: Vec::new(), fc_rip_k: Vec::new(), fc_rip_s: Vec::new(), fc_hits: 0, fc_misses: 0, unres_adds: 0, nat_own: HashMap_new(), nat_wanted: HashMap_new(), nat_names_tab: 0 - 1, nat_fntab_tab: 0 - 1, nat_abs_fix: Vec::new(), nat_missing: "",
+        enc: PeirEnc_new(), func_labels: HashMap_new(), string_rdata_offsets: HashMap_new(), global_rdata_offsets: HashMap_new(), iat_rdata_offsets: Vec::new(), block_labels: Vec::new(), entry_offset: 0, bare_mode: false, cur_func: "", cur_wrapping: false, unchecked: Vec::new(), cur_unchecked: false, arith_panics: Vec::new(), crash_filter: 0, crash_ret: 0, saved_regs: Vec::new(), dyn_type_ids: Vec::new(), unresolved: Vec::new(), module_fns: Vec::new(), fc_missing: "", module_fn_set: HashMap_new(), c_thunks: Vec::new(), c_adapters: Vec::new(), alloc_rdata_off: 0, stub_externs: Vec::new(), c_overrides: Vec::new(), named_fns: Vec::new(), pending_cmp_cc: -1, pending_cmp_vid: -1, flags_only: false, use_count: Vec::new(), next_block: -1, calls_reserved: false, tail_next: false, tail_done: false, tail_ok: false, wipe_frame: false, has_asm: false, cold_fns: HashMap_new(), line_fns: HashMap_new(), lines_cur_fn: false, cur_line: 0, lrows: Vec::new(), dbg_names: Vec::new(), dbg_starts: Vec::new(), dbg_ends: Vec::new(), fc_on: false, fc_path: "", fc_salt: 0, fc_key: 0, fc_buf: Vec::new(), fc_rec: Vec::new(), fc_ix: HashMap_new(), fc_out: Vec::new(), fc_rev: Vec::new(), fc_facts: HashMap_new(), fc_verify: false, fc_checked: 0, fc_bad: 0, fc_rip: HashMap_new(), fc_rip_kind: Vec::new(), fc_rip_k: Vec::new(), fc_rip_s: Vec::new(), fc_hits: 0, fc_misses: 0, unres_adds: 0, par_n: 0, rt_on: true, fn_start: 0, rt_line: 0, rt_fx: 0, rt_rows: Vec::new(), rt_files: Vec::new(), rt_vf: false, cold_keys: 0, cold_list: Vec::new(), nat_own: HashMap_new(), nat_wanted: HashMap_new(), nat_names_tab: 0 - 1, nat_fntab_tab: 0 - 1, nat_abs_fix: Vec::new(), nat_missing: "", dyn_made: Vec::new(), reach: Vec::new(),
     };
 }
 
@@ -1000,6 +1036,19 @@ pub fn PeirGen_call_runtime(self: &mut PeirGen, name: str) -> void {
     PeirEnc_ud2(&mut self.enc);
 }
 
+/// Does code generated so far refer to function `name`?
+fn PeirGen_label_used(self: &PeirGen, name: str) -> bool {
+    var l: i64 = HashMap_get(self.func_labels, name);
+    var i: i64 = 0;
+    while i < self.enc.pending_labels.len() {
+        if self.enc.pending_labels.get(i).target_label == l {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
 /// Place the label of function `name` (16-byte aligned).
 /// FC94: primitive `name` (when it has a label not yet placed) at the code
 /// of label `at`, already placed: another entry to the same function.
@@ -1107,7 +1156,11 @@ pub var g_pe_bare_exit: i64 = -1;
 /// The boot image is being built (a bare build, not --uefi; FC104: pe_ir's
 /// ELF path is gone, `--elf` is nat_ir's)
 pub fn pe_bare_boot_on() -> bool {
-    return PEIR_BARE_BOOT && !g_pe_uefi;
+    // SAFETY: code generation's worker threads read this only: the thread that
+    // starts them wrote it before (peir_analysis_prime, pe_par_threads).
+    unsafe {
+        return PEIR_BARE_BOOT && !g_pe_uefi;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -5675,6 +5728,25 @@ pub fn PeirGen_gen_memset(self: &mut PeirGen) -> void {
     PeirEnc_test_rr(&mut self.enc, PEIR_R8, PEIR_R8);
     PeirEnc_jcc_label(&mut self.enc, 0x4, loop_end);
     // jz -> end
+    // 64 bytes and more: rep stosb (FID_PE_OFF=stosb: the loop); rax and rdi
+    // are kept, rcx ends past the area and r8 at 0, as after the loop
+    if peir_on("stosb") {
+        PeirEnc_cmp_r_imm(&mut self.enc, PEIR_R8, 64);
+        PeirEnc_jcc_label(&mut self.enc, 0xC, loop_start);
+        // jl
+        PeirEnc_push(&mut self.enc, PEIR_RDI);
+        PeirEnc_push(&mut self.enc, PEIR_RAX);
+        PeirEnc_mov_rr(&mut self.enc, PEIR_RDI, PEIR_RCX);
+        PeirEnc_mov_rr(&mut self.enc, PEIR_RAX, PEIR_RDX);
+        PeirEnc_mov_rr(&mut self.enc, PEIR_RCX, PEIR_R8);
+        pe_emit2(&mut self.enc, 0xF3, 0xAA);
+        // rep stosb
+        PeirEnc_mov_rr(&mut self.enc, PEIR_RCX, PEIR_RDI);
+        PeirEnc_xor_self(&mut self.enc, PEIR_R8);
+        PeirEnc_pop(&mut self.enc, PEIR_RAX);
+        PeirEnc_pop(&mut self.enc, PEIR_RDI);
+        PeirEnc_ret(&mut self.enc);
+    }
     PeirEnc_place_label(&mut self.enc, loop_start);
     // Store byte: mov byte [rcx], dl
     pe_emit2(&mut self.enc, 0x88, 0x11);
@@ -8594,7 +8666,12 @@ pub fn PeirGen_gen_pe_primitives(self: &mut PeirGen) -> void {
     // The thread start routine (C convention: rcx = the argument) runs
     // pert_thread_main(arg); Windows expects the callee-saved registers
     // back. pe_thread_entry_addr() gives its address for CreateThread.
-    if HashMap_contains(self.func_labels, "pe_thread_entry_addr") {
+    // Without pert_thread_main (reach.fd and PE88 leave it out of a program
+    // that starts no thread) nothing names the primitive either: it traps.
+    if HashMap_contains(self.func_labels, "pe_thread_entry_addr") && !HashMap_contains(self.func_labels, "pert_thread_main") && !PeirGen_label_used(self, "pe_thread_entry_addr") {
+        PeirGen_place_fn(self, "pe_thread_entry_addr");
+        PeirEnc_ud2(&mut self.enc);
+    } else if HashMap_contains(self.func_labels, "pe_thread_entry_addr") {
         var entry: i64 = PeirEnc_alloc_label(&mut self.enc);
         PeirEnc_align_to(&mut self.enc, 16);
         PeirEnc_place_label(&mut self.enc, entry);
@@ -9143,10 +9220,14 @@ pub fn peir_env_or_empty(name: str) -> str {
 pub var g_peir_off: str = "?";
 
 pub fn peir_on(pass: str) -> bool {
-    if g_peir_off == "?" {
-        g_peir_off = "," + peir_env_or_empty("FID_PE_OFF") + ",";
+    // SAFETY: code generation's worker threads read this only: the thread that
+    // starts them wrote it before (peir_analysis_prime, pe_par_threads).
+    unsafe {
+        if g_peir_off == "?" {
+            g_peir_off = "," + peir_env_or_empty("FID_PE_OFF") + ",";
+        }
+        return !str_contains(g_peir_off, "," + pass + ",");
     }
-    return !str_contains(g_peir_off, "," + pass + ",");
 }
 
 /// J7: @constant_time violations found by pe_ir.fd's peir_ct_check while

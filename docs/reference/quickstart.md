@@ -30,9 +30,10 @@ such an install first.
 
 ### Linux and macOS
 
-Download `fid-<target>.tar.gz` from the
-[current release](https://github.com/pledgeandgrow/fid/releases/tag/v0.8.9-unstable):
-`x86_64-linux`, `aarch64-linux`, `x86_64-macos` or `aarch64-macos`. Unpack the
+The current release,
+[v0.8.9-unstable.1](https://github.com/pledgeandgrow/fid/releases/tag/v0.8.9-unstable.1),
+ships the Windows installer only: build from source (below). A release that
+has archives names them `fid-<target>.tar.gz`, for `x86_64-linux`, `aarch64-linux`, `x86_64-macos` or `aarch64-macos`. Unpack the
 archive, put its `bin/` directory on `PATH`, and run `fid version`. Keep the
 `stdlib/`, `runtime/` and `docs/` directories beside `bin/`: the installed
 compiler uses them. The release's `SHA256SUMS` covers every archive.

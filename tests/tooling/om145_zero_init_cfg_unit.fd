@@ -1,0 +1,240 @@
+// OM145: definite-overwrite elimination of entry zero initialization.
+// The positive cases cross CFG edges; every negative case has a load, exit,
+// cycle or backend-owned slot that can still observe the original zero.
+use core;
+use compiler::ast;
+use compiler::ir;
+use compiler::iropt;
+
+fn zero_stores(f: &IrFunction) -> i64 {
+    var count: i64 = 0;
+    var b: i64 = 0;
+    while b < f.blocks.len() {
+        var ids: Vec<i64> = f.blocks.get(b).instructions;
+        var k: i64 = 0;
+        while k < ids.len() {
+            match peir_inst_of(f, ids.get(k)) {
+                Inst::Store(_, v, _) => {
+                    match peir_inst_of(f, v) {
+                        Inst::ConstInt(n, _) => {
+                            if n == 0 { count = count + 1; }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    return count;
+}
+
+fn diamond(name: str, store_left: bool, load_left: bool) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    var cond: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::Bool));
+    f.params.push(ValueIdType_new(cond, IrType::Bool));
+    var slot: i64 = IrFunction_emit(&mut f, Inst::Alloca(IrType::I64, Region::Stack));
+    var zero: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    var _initial: i64 = IrFunction_emit(&mut f, Inst::Store(slot, zero, OptIrType::None));
+    var left: i64 = IrFunction_new_block(&mut f);
+    var right: i64 = IrFunction_new_block(&mut f);
+    var join: i64 = IrFunction_new_block(&mut f);
+    var _branch: i64 = IrFunction_emit(&mut f, Inst::Branch(cond, left, right));
+    f.current_block_idx = left;
+    if load_left {
+        var _early: i64 = IrFunction_emit(&mut f, Inst::Load(slot, IrType::I64));
+    }
+    if store_left {
+        var one: i64 = IrFunction_emit(&mut f, Inst::ConstInt(1, IrType::I64));
+        var _sl: i64 = IrFunction_emit(&mut f, Inst::Store(slot, one, OptIrType::None));
+    }
+    var _jl: i64 = IrFunction_emit(&mut f, Inst::Jump(join));
+    f.current_block_idx = right;
+    var two: i64 = IrFunction_emit(&mut f, Inst::ConstInt(2, IrType::I64));
+    var _sr: i64 = IrFunction_emit(&mut f, Inst::Store(slot, two, OptIrType::None));
+    var _jr: i64 = IrFunction_emit(&mut f, Inst::Jump(join));
+    f.current_block_idx = join;
+    var result: i64 = IrFunction_emit(&mut f, Inst::Load(slot, IrType::I64));
+    var _ret: i64 = IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(result)));
+    return f;
+}
+
+fn loop_fixture(name: str, store_before_backedge: bool) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    var cond: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::Bool));
+    f.params.push(ValueIdType_new(cond, IrType::Bool));
+    var slot: i64 = IrFunction_emit(&mut f, Inst::Alloca(IrType::I64, Region::Stack));
+    var zero: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    var _initial: i64 = IrFunction_emit(&mut f, Inst::Store(slot, zero, OptIrType::None));
+    var head: i64 = IrFunction_new_block(&mut f);
+    var body: i64 = IrFunction_new_block(&mut f);
+    var exit: i64 = IrFunction_new_block(&mut f);
+    if store_before_backedge {
+        var _enter: i64 = IrFunction_emit(&mut f, Inst::Jump(body));
+        f.current_block_idx = body;
+        var one: i64 = IrFunction_emit(&mut f, Inst::ConstInt(1, IrType::I64));
+        var _store: i64 = IrFunction_emit(&mut f, Inst::Store(slot, one, OptIrType::None));
+        var _branch: i64 = IrFunction_emit(&mut f, Inst::Branch(cond, body, exit));
+    } else {
+        var _enter: i64 = IrFunction_emit(&mut f, Inst::Jump(head));
+        f.current_block_idx = head;
+        var _branch: i64 = IrFunction_emit(&mut f, Inst::Branch(cond, body, exit));
+        f.current_block_idx = body;
+        var one: i64 = IrFunction_emit(&mut f, Inst::ConstInt(1, IrType::I64));
+        var _store: i64 = IrFunction_emit(&mut f, Inst::Store(slot, one, OptIrType::None));
+        var _back: i64 = IrFunction_emit(&mut f, Inst::Jump(head));
+    }
+    f.current_block_idx = exit;
+    var result: i64 = IrFunction_emit(&mut f, Inst::Load(slot, IrType::I64));
+    var _ret: i64 = IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(result)));
+    return f;
+}
+
+fn many_slots(count: i64) -> IrFunction {
+    var f: IrFunction = IrFunction_new("many_slots", IrType::I64);
+    var cond: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::Bool));
+    f.params.push(ValueIdType_new(cond, IrType::Bool));
+    var slots: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < count {
+        var slot: i64 = IrFunction_emit(&mut f, Inst::Alloca(IrType::I64, Region::Stack));
+        var zero: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+        var _initial: i64 = IrFunction_emit(&mut f, Inst::Store(slot, zero, OptIrType::None));
+        slots.push(slot);
+        i = i + 1;
+    }
+    var left: i64 = IrFunction_new_block(&mut f);
+    var right: i64 = IrFunction_new_block(&mut f);
+    var join: i64 = IrFunction_new_block(&mut f);
+    var _branch: i64 = IrFunction_emit(&mut f, Inst::Branch(cond, left, right));
+    f.current_block_idx = left;
+    i = 0;
+    while i < slots.len() {
+        var one_l: i64 = IrFunction_emit(&mut f, Inst::ConstInt(1, IrType::I64));
+        var _sl: i64 = IrFunction_emit(&mut f, Inst::Store(slots.get(i), one_l, OptIrType::None));
+        i = i + 1;
+    }
+    var _jl: i64 = IrFunction_emit(&mut f, Inst::Jump(join));
+    f.current_block_idx = right;
+    i = 0;
+    while i < slots.len() {
+        var two_r: i64 = IrFunction_emit(&mut f, Inst::ConstInt(2, IrType::I64));
+        var _sr: i64 = IrFunction_emit(&mut f, Inst::Store(slots.get(i), two_r, OptIrType::None));
+        i = i + 1;
+    }
+    var _jr: i64 = IrFunction_emit(&mut f, Inst::Jump(join));
+    f.current_block_idx = join;
+    var result: i64 = IrFunction_emit(&mut f, Inst::Load(slots.get(0), IrType::I64));
+    i = 1;
+    while i < slots.len() {
+        var next: i64 = IrFunction_emit(&mut f, Inst::Load(slots.get(i), IrType::I64));
+        result = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Add, result, next, IrType::I64));
+        i = i + 1;
+    }
+    var _ret: i64 = IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(result)));
+    return f;
+}
+
+fn panic_path() -> IrFunction {
+    var f: IrFunction = IrFunction_new("panic_path", IrType::I64);
+    var cond: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::Bool));
+    f.params.push(ValueIdType_new(cond, IrType::Bool));
+    var slot: i64 = IrFunction_emit(&mut f, Inst::Alloca(IrType::I64, Region::Stack));
+    var zero: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    var _initial: i64 = IrFunction_emit(&mut f, Inst::Store(slot, zero, OptIrType::None));
+    var panics: i64 = IrFunction_new_block(&mut f);
+    var normal: i64 = IrFunction_new_block(&mut f);
+    var join: i64 = IrFunction_new_block(&mut f);
+    var _branch: i64 = IrFunction_emit(&mut f, Inst::Branch(cond, panics, normal));
+    f.current_block_idx = panics;
+    var _panic: i64 = IrFunction_emit(&mut f, Inst::Panic("stop"));
+    f.current_block_idx = normal;
+    var one: i64 = IrFunction_emit(&mut f, Inst::ConstInt(1, IrType::I64));
+    var _store: i64 = IrFunction_emit(&mut f, Inst::Store(slot, one, OptIrType::None));
+    var _jump: i64 = IrFunction_emit(&mut f, Inst::Jump(join));
+    f.current_block_idx = join;
+    var result: i64 = IrFunction_emit(&mut f, Inst::Load(slot, IrType::I64));
+    var _ret: i64 = IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(result)));
+    return f;
+}
+
+fn infinite_loop() -> IrFunction {
+    var f: IrFunction = IrFunction_new("infinite_loop", IrType::I64);
+    var slot: i64 = IrFunction_emit(&mut f, Inst::Alloca(IrType::I64, Region::Stack));
+    var zero: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    var _initial: i64 = IrFunction_emit(&mut f, Inst::Store(slot, zero, OptIrType::None));
+    var body: i64 = IrFunction_new_block(&mut f);
+    var _enter: i64 = IrFunction_emit(&mut f, Inst::Jump(body));
+    f.current_block_idx = body;
+    var _back: i64 = IrFunction_emit(&mut f, Inst::Jump(body));
+    return f;
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    var both: IrFunction = diamond("both_arms", true, false);
+    if !iro_zero_init_cfg(&mut both) || zero_stores(&both) != 0 {
+        println("FAIL overwritten zero survived a branch diamond");
+        failures = failures + 1;
+    }
+    var missing: IrFunction = diamond("missing_arm", false, false);
+    var _m: bool = iro_zero_init_cfg(&mut missing);
+    if zero_stores(&missing) != 1 {
+        println("FAIL zero with an uninitialized arm was removed");
+        failures = failures + 1;
+    }
+    var early: IrFunction = diamond("early_load", true, true);
+    var _e: bool = iro_zero_init_cfg(&mut early);
+    if zero_stores(&early) != 1 {
+        println("FAIL zero read before an overwrite was removed");
+        failures = failures + 1;
+    }
+    var do_loop: IrFunction = loop_fixture("loop_overwrite", true);
+    if !iro_zero_init_cfg(&mut do_loop) || zero_stores(&do_loop) != 0 {
+        println("FAIL zero overwritten before every loop exit survived");
+        failures = failures + 1;
+    }
+    var while_loop: IrFunction = loop_fixture("loop_exit", false);
+    var _w: bool = iro_zero_init_cfg(&mut while_loop);
+    if zero_stores(&while_loop) != 1 {
+        println("FAIL zero reaching a zero-trip loop exit was removed");
+        failures = failures + 1;
+    }
+    var infinite: IrFunction = infinite_loop();
+    var _i: bool = iro_zero_init_cfg(&mut infinite);
+    if zero_stores(&infinite) != 1 {
+        println("FAIL unresolved cycle was treated as an overwrite");
+        failures = failures + 1;
+    }
+    var panics: IrFunction = panic_path();
+    var _p: bool = iro_zero_init_cfg(&mut panics);
+    if zero_stores(&panics) != 1 {
+        println("FAIL panic path without an overwrite was ignored");
+        failures = failures + 1;
+    }
+    var many: IrFunction = many_slots(24);
+    if !iro_zero_init_cfg(&mut many) || zero_stores(&many) != 0 {
+        println("FAIL persistent CFG workspace mishandled multiple candidates");
+        failures = failures + 1;
+    }
+    var zeroized: IrFunction = diamond("explicit_zeroize", true, false);
+    zeroized.zeroize_locals.push(ValueIdU64_new(1, 8));
+    var _z: bool = iro_zero_init_cfg(&mut zeroized);
+    if zero_stores(&zeroized) != 1 {
+        println("FAIL explicit @zeroize slot was changed");
+        failures = failures + 1;
+    }
+    var dropped: IrFunction = diamond("scope_drop", true, false);
+    dropped.drop_locals.push(ValueIdString_new(1, "Owner"));
+    var _d: bool = iro_zero_init_cfg(&mut dropped);
+    if zero_stores(&dropped) != 1 {
+        println("FAIL scope-drop-owned slot was changed");
+        failures = failures + 1;
+    }
+    if failures == 0 {
+        println("om145 zero-init CFG unit: PASS");
+    }
+    return failures;
+}

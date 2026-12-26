@@ -58,12 +58,10 @@ RL3, RL11 and OM92 own those runs and their findings.
 | midend | `gvn` | IR verification and pass contracts; translation-validation story | `FID_VERIFY=each fid emit <test>; tests/tooling/om122-contract-check.py and tv-check.sh` |
 | midend | `hofspec` | IR verification and pass contracts; translation-validation story | `FID_VERIFY=each fid emit <test>; tests/tooling/om122-contract-check.py and tv-check.sh` |
 | midend | `icf` | IR verification and pass contracts; translation-validation story | `FID_VERIFY=each fid emit <test>; tests/tooling/om122-contract-check.py and tv-check.sh` |
-| midend | `inline` | IR verification and pass contracts; translation-validation story | `FID_VERIFY=each fid emit <test>; tests/tooling/om122-contract-check.py and tv-check.sh` |
 | midend | `inline2` | IR verification and pass contracts; translation-validation story | `FID_VERIFY=each fid emit <test>; tests/tooling/om122-contract-check.py and tv-check.sh` |
 | midend | `inlineclo` | IR verification and pass contracts; translation-validation story | `FID_VERIFY=each fid emit <test>; tests/tooling/om122-contract-check.py and tv-check.sh` |
 | midend | `ipcp` | IR verification and pass contracts; translation-validation story | `FID_VERIFY=each fid emit <test>; tests/tooling/om122-contract-check.py and tv-check.sh` |
 | midend | `iv` | IR verification and pass contracts; translation-validation story | `FID_VERIFY=each fid emit <test>; tests/tooling/om122-contract-check.py and tv-check.sh` |
-| midend | `ivsr` | IR verification and pass contracts; translation-validation story | `FID_VERIFY=each fid emit <test>; tests/tooling/om122-contract-check.py and tv-check.sh` |
 | midend | `joinfwd` | IR verification and pass contracts; translation-validation story | `FID_VERIFY=each fid emit <test>; tests/tooling/om122-contract-check.py and tv-check.sh` |
 | midend | `jumpthread` | IR verification and pass contracts; translation-validation story | `FID_VERIFY=each fid emit <test>; tests/tooling/om122-contract-check.py and tv-check.sh` |
 | midend | `lendref` | IR verification and pass contracts; translation-validation story | `FID_VERIFY=each fid emit <test>; tests/tooling/om122-contract-check.py and tv-check.sh` |
@@ -91,6 +89,7 @@ RL3, RL11 and OM92 own those runs and their findings.
 | midend | `tailcall` | IR verification and pass contracts; translation-validation story | `FID_VERIFY=each fid emit <test>; tests/tooling/om122-contract-check.py and tv-check.sh` |
 | midend | `unroll` | IR verification and pass contracts; translation-validation story | `FID_VERIFY=each fid emit <test>; tests/tooling/om122-contract-check.py and tv-check.sh` |
 | midend | `vecdata` | IR verification and pass contracts; translation-validation story | `FID_VERIFY=each fid emit <test>; tests/tooling/om122-contract-check.py and tv-check.sh` |
+| midend | `vecguard` | IR verification and pass contracts; translation-validation story | `FID_VERIFY=each fid emit <test>; tests/tooling/om122-contract-check.py and tv-check.sh` |
 | midend | `vecloop` | IR verification and pass contracts; translation-validation story | `FID_VERIFY=each fid emit <test>; tests/tooling/om122-contract-check.py and tv-check.sh` |
 | midend | `vecsroa` | IR verification and pass contracts; translation-validation story | `FID_VERIFY=each fid emit <test>; tests/tooling/om122-contract-check.py and tv-check.sh` |
 | midend | `version` | IR verification and pass contracts; translation-validation story | `FID_VERIFY=each fid emit <test>; tests/tooling/om122-contract-check.py and tv-check.sh` |
@@ -231,9 +230,14 @@ RL3, RL11 and OM92 own those runs and their findings.
 | pe | `r89` | documented before/after reasoning, backend gates, and rebuilt-variant semantic comparison | `docs/verification/kill-switches.md; scripts/verify/variants.py toggle; tests/nattools/` |
 | pe | `ra` | documented before/after reasoning, backend gates, and rebuilt-variant semantic comparison | `docs/verification/kill-switches.md; scripts/verify/variants.py toggle; tests/nattools/` |
 | pe | `relax` | documented before/after reasoning, backend gates, and rebuilt-variant semantic comparison | `docs/verification/kill-switches.md; scripts/verify/variants.py toggle; tests/nattools/` |
+| pe | `slotdirect` | documented before/after reasoning, backend gates, and rebuilt-variant semantic comparison | `docs/verification/kill-switches.md; scripts/verify/variants.py toggle; tests/nattools/` |
 | pe | `sqrt` | documented before/after reasoning, backend gates, and rebuilt-variant semantic comparison | `docs/verification/kill-switches.md; scripts/verify/variants.py toggle; tests/nattools/` |
+| pe | `stosb` | documented before/after reasoning, backend gates, and rebuilt-variant semantic comparison | `docs/verification/kill-switches.md; scripts/verify/variants.py toggle; tests/nattools/` |
 | pe | `tail` | documented before/after reasoning, backend gates, and rebuilt-variant semantic comparison | `docs/verification/kill-switches.md; scripts/verify/variants.py toggle; tests/nattools/` |
+| pe | `vecindex` | documented before/after reasoning, backend gates, and rebuilt-variant semantic comparison | `docs/verification/kill-switches.md; scripts/verify/variants.py toggle; tests/nattools/` |
+| pe | `vecxmm` | documented before/after reasoning, backend gates, and rebuilt-variant semantic comparison | `docs/verification/kill-switches.md; scripts/verify/variants.py toggle; tests/nattools/` |
 | pe | `wipe` | documented before/after reasoning, backend gates, and rebuilt-variant semantic comparison | `docs/verification/kill-switches.md; scripts/verify/variants.py toggle; tests/nattools/` |
+| pe | `xmmhigh` | documented before/after reasoning, backend gates, and rebuilt-variant semantic comparison | `docs/verification/kill-switches.md; scripts/verify/variants.py toggle; tests/nattools/` |
 | rules | `0:x + 0 = x` | rewrite-rule proof and per-rule semantic toggle matrix | `bash scripts/rules-smt.sh <fid>; tests/tooling/rl3-rules-off-check.sh` |
 | rules | `10:0 & x = 0` | rewrite-rule proof and per-rule semantic toggle matrix | `bash scripts/rules-smt.sh <fid>; tests/tooling/rl3-rules-off-check.sh` |
 | rules | `11:x & -1 = x` | rewrite-rule proof and per-rule semantic toggle matrix | `bash scripts/rules-smt.sh <fid>; tests/tooling/rl3-rules-off-check.sh` |
@@ -295,5 +299,5 @@ RL3, RL11 and OM92 own those runs and their findings.
 - **C output:** whole versus optimized C behavior is compared on the fixed
   corpus and by the differential fuzzer, including pass-mode attribution.
 
-Inventory rows: **261**. Regenerate with
+Inventory rows: **265**. Regenerate with
 `python scripts/end_om93_matrix.py --write`; CI uses `--check`.

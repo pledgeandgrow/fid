@@ -50,6 +50,50 @@ var g_pgo_probe_at: i64 = 0;
 var g_pgo_probe_fns: Vec<str> = Vec::new();
 var g_pgo_probe_first: Vec<i64> = Vec::new();
 var g_pgo_probe_ids: Vec<i64> = Vec::new();
+/// Compare a block's entries with its function's calls without multiplying
+/// untrusted profile numbers. This is exactly `entries * ratio < calls` for
+/// nonnegative inputs, including near-i64-max corrupt profiles.
+pub fn pgo_cold_at_ratio(entries: i64, calls: i64, ratio: i64) -> bool {
+    if entries < 0 || calls <= 0 || ratio <= 0 {
+        return false;
+    }
+    var threshold: i64 = calls / ratio;
+    if calls % ratio != 0 {
+        threshold = threshold + 1;
+    }
+    return entries < threshold;
+}
+
+/// OM202: profile counts only choose optimization intensity. Saturate their
+/// derived weights instead of allowing malformed/oversized counts to panic
+/// the compiler or change program semantics.
+pub fn pgo_weight_at_ratio(entries: i64, calls: i64) -> i64 {
+    if entries < 0 || calls <= 0 {
+        return 0 - 1;
+    }
+    if pgo_cold_at_ratio(entries, calls, PGO_COLD_RATIO) {
+        return 0;
+    }
+    var w: i64 = 0;
+    if entries > (1 << 40) {
+        var per_call: i64 = entries / calls;
+        if per_call > (1 << 20) / PGO_WEIGHT_ONE {
+            w = 1 << 20;
+        } else {
+            w = per_call * PGO_WEIGHT_ONE;
+        }
+    } else {
+        w = (entries * PGO_WEIGHT_ONE) / calls;
+    }
+    if w < 1 {
+        w = 1;
+    }
+    if w > (1 << 20) {
+        w = 1 << 20;
+    }
+    return w;
+}
+
 /// OP30: a block entered less than once per PGO_COLD_RATIO calls of its
 /// function is cold (as nat_ir's NG_PGO_COLD_RATIO).
 const PGO_COLD_RATIO: i64 = 1000;
@@ -106,13 +150,17 @@ pub fn pgo_note_call(name: str) {
 
 /// How many times the profiled run called `name` (0: never, or no profile).
 pub fn pgo_count(name: str) -> i64 {
-    if !g_pgo_loaded {
-        pgo_load_use();
+    // SAFETY: never on code generation's worker threads (pe_ir.fd
+    // pe_par_threads leaves such builds and functions on one thread).
+    unsafe {
+        if !g_pgo_loaded {
+            pgo_load_use();
+        }
+        if g_pgo_counts == 0 {
+            return 0;
+        }
+        return HashMap_get(g_pgo_counts, name);
     }
-    if g_pgo_counts == 0 {
-        return 0;
-    }
-    return HashMap_get(g_pgo_counts, name);
 }
 
 /// CS6: is a profile in use (loaded for `--profile-use`, or being
@@ -128,10 +176,14 @@ pub fn pgo_active() -> bool {
 /// OP30: does the profile `--profile-use` names count blocks (a run made
 /// with the block probes, version 2)?
 pub fn pgo_has_blocks() -> bool {
-    if !g_pgo_loaded {
-        pgo_load_use();
+    // SAFETY: never on code generation's worker threads (pe_ir.fd
+    // pe_par_threads leaves such builds and functions on one thread).
+    unsafe {
+        if !g_pgo_loaded {
+            pgo_load_use();
+        }
+        return g_pgo_has_blocks;
     }
-    return g_pgo_has_blocks;
 }
 
 /// OP30: how many times the profiled run entered block `block_id` (the
@@ -139,14 +191,18 @@ pub fn pgo_has_blocks() -> bool {
 /// profile does not say (no block counts, a function the run never called
 /// or of one block, a block an optimization made).
 pub fn pgo_block_entries(fname: str, block_id: i64) -> i64 {
-    if !pgo_has_blocks() || g_pgo_counts == 0 {
-        return 0 - 1;
+    // SAFETY: never on code generation's worker threads (pe_ir.fd
+    // pe_par_threads leaves such builds and functions on one thread).
+    unsafe {
+        if !pgo_has_blocks() || g_pgo_counts == 0 {
+            return 0 - 1;
+        }
+        var c: i64 = HashMap_get(g_pgo_counts, fname + "@" + int_to_str(block_id));
+        if c < 1 {
+            return 0 - 1;
+        }
+        return c - 1;
     }
-    var c: i64 = HashMap_get(g_pgo_counts, fname + "@" + int_to_str(block_id));
-    if c < 1 {
-        return 0 - 1;
-    }
-    return c - 1;
 }
 
 /// OP30: did the profiled run enter this block less than once per
@@ -154,14 +210,7 @@ pub fn pgo_block_entries(fname: str, block_id: i64) -> i64 {
 /// the profile does not know the block.
 pub fn pgo_block_cold(fname: str, block_id: i64) -> bool {
     var e: i64 = pgo_block_entries(fname, block_id);
-    if e < 0 {
-        return false;
-    }
-    var calls: i64 = pgo_count(fname);
-    if calls <= 0 {
-        return false;
-    }
-    return e * PGO_COLD_RATIO < calls;
+    return pgo_cold_at_ratio(e, pgo_count(fname), PGO_COLD_RATIO);
 }
 
 /// OP30: how often the block runs per call of its function, PGO_WEIGHT_ONE
@@ -169,32 +218,8 @@ pub fn pgo_block_cold(fname: str, block_id: i64) -> bool {
 /// at most 1 << 20; 0 for a cold block (pgo_block_cold); -1 when the
 /// profile does not know the block (a weight from loop depth then).
 pub fn pgo_block_weight(fname: str, block_id: i64) -> i64 {
-    var e: i64 = pgo_block_entries(fname, block_id);
-    if e < 0 {
-        return 0 - 1;
-    }
-    var calls: i64 = pgo_count(fname);
-    if calls <= 0 {
-        return 0 - 1;
-    }
-    if e * PGO_COLD_RATIO < calls {
-        return 0;
-    }
-    // e / calls entries per call, in PGO_WEIGHT_ONE units, without
-    // overflowing for long runs
-    var w: i64 = 0;
-    if e > (1 << 40) {
-        w = (e / calls) * PGO_WEIGHT_ONE;
-    } else {
-        w = (e * PGO_WEIGHT_ONE) / calls;
-    }
-    if w < 1 {
-        w = 1;
-    }
-    if w > (1 << 20) {
-        w = 1 << 20;
-    }
-    return w;
+    return pgo_weight_at_ratio(
+        pgo_block_entries(fname, block_id), pgo_count(fname));
 }
 
 /// OP30: the count an inliner weighs the call to `callee` in block
@@ -381,48 +406,52 @@ pub fn pgo_write(path: str) -> bool {
 
 /// Read the profile `--profile-use` names, once.
 fn pgo_load_use() {
-    g_pgo_loaded = true;
-    if g_pgo_use_path == "" {
-        return;
-    }
-    // BG51: the profile is an input of the build (its stamp, inc.fd): a
-    // changed profile builds again (before, the build was "up to date"
-    // with the old profile's layout)
-    if p_file_exists(g_pgo_use_path) != 0 {
-        inc_record_file(g_pgo_use_path);
-    } else {
-        inc_record_absent(g_pgo_use_path);
-    }
-    match read_file(g_pgo_use_path) {
-        Option::Some(text) => {
-            var lines: Vec<str> = str_split(text, "\n");
-            // version 1: calls only; 2 (OP30): also "<function>@<block>"
-            var head: str = "";
-            if lines.len() > 0 {
-                head = str_trim(lines.get(0));
-            }
-            if head != "fides-profile 1" && head != "fides-profile 2" {
-                p_eprint_str("warning: " + g_pgo_use_path + " is not a fides profile (fid run --profile): ignored\n");
-                return;
-            }
-            g_pgo_counts = HashMap_new();
-            var i: i64 = 1;
-            while i < lines.len() {
-                var ln: str = str_trim(lines.get(i));
-                var sp: i64 = str_find(ln, " ");
-                if sp > 0 {
-                    var name: str = str_slice(ln, sp + 1, str_len(ln));
-                    HashMap_insert(g_pgo_counts, name, str_parse_int(str_slice(ln, 0, sp)));
-                    g_pgo_names.push(name);
-                    if str_find(name, "@") > 0 {
-                        g_pgo_has_blocks = true;
-                    }
-                }
-                i = i + 1;
-            }
+    // SAFETY: never on code generation's worker threads (pe_ir.fd
+    // pe_par_threads leaves such builds and functions on one thread).
+    unsafe {
+        g_pgo_loaded = true;
+        if g_pgo_use_path == "" {
+            return;
         }
-        Option::None => {
-            p_eprint_str("warning: cannot read profile " + g_pgo_use_path + ": ignored\n");
+        // BG51: the profile is an input of the build (its stamp, inc.fd): a
+        // changed profile builds again (before, the build was "up to date"
+        // with the old profile's layout)
+        if p_file_exists(g_pgo_use_path) != 0 {
+            inc_record_file(g_pgo_use_path);
+        } else {
+            inc_record_absent(g_pgo_use_path);
+        }
+        match read_file(g_pgo_use_path) {
+            Option::Some(text) => {
+                var lines: Vec<str> = str_split(text, "\n");
+                // version 1: calls only; 2 (OP30): also "<function>@<block>"
+                var head: str = "";
+                if lines.len() > 0 {
+                    head = str_trim(lines.get(0));
+                }
+                if head != "fides-profile 1" && head != "fides-profile 2" {
+                    p_eprint_str("warning: " + g_pgo_use_path + " is not a fides profile (fid run --profile): ignored\n");
+                    return;
+                }
+                g_pgo_counts = HashMap_new();
+                var i: i64 = 1;
+                while i < lines.len() {
+                    var ln: str = str_trim(lines.get(i));
+                    var sp: i64 = str_find(ln, " ");
+                    if sp > 0 {
+                        var name: str = str_slice(ln, sp + 1, str_len(ln));
+                        HashMap_insert(g_pgo_counts, name, str_parse_int(str_slice(ln, 0, sp)));
+                        g_pgo_names.push(name);
+                        if str_find(name, "@") > 0 {
+                            g_pgo_has_blocks = true;
+                        }
+                    }
+                    i = i + 1;
+                }
+            }
+            Option::None => {
+                p_eprint_str("warning: cannot read profile " + g_pgo_use_path + ": ignored\n");
+            }
         }
     }
 }

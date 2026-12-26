@@ -21,8 +21,8 @@
 #   //! check: rejected   `fid check` must fail
 #   //! error: <text>     ...with <text> in its message (case-insensitive)
 #   //! playground: yes   the solution runs in the browser playground (whose
-#                         compiler is the WASI build of fidesc) and prints
-#                         expected.txt there too; `no` says it does not
+#                         compiler is the WASI build of self-hosted fid) and
+#                         prints expected.txt there too; `no` says it does not
 #   //! run: ccompile     run the solution through C (`fid ccompile`, CC or
 #                         "zig cc"), not the interpreter (needed for FFI)
 #   //! env: NAME=VALUE   environment of the solution's run
@@ -45,7 +45,7 @@
 # output equals expected.txt.
 # --playground also runs each solution marked `playground: yes` through the
 # playground's own compiler (tests/course/playground_run.mjs, Node and the
-# website checkout's fidesc.wasm) and requires expected.txt there too.
+# self-hosted bundle's fid.wasm) and requires expected.txt there too.
 #
 # Usage:  python3 tests/course/check_labs.py --fid <fid> [--playground] [-v]
 #                                            [--structure-only] [--links]

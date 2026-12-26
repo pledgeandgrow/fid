@@ -1,0 +1,47 @@
+// OM164: LF13's existing five-word header and bounded stack-buffer shapes.
+// Expected output: om164 existing small-Vec layout unit: PASS
+use core;
+use compiler::smallvec;
+
+fn expect(ok: bool, message: str, failures: &mut i64) {
+    if !ok {
+        println("FAIL " + message);
+        *failures = *failures + 1;
+    }
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    val layout: SmallVecLayout = smallvec_existing_layout();
+    expect(layout.header_words == 5, "header is not five words", &mut failures);
+    expect(layout.data_word == 0 && layout.len_word == 1 && layout.cap_word == 2,
+        "data/len/cap offsets changed", &mut failures);
+    expect(layout.code_word == 3 && layout.tid_word == 4, "code/tid offsets changed",
+        &mut failures);
+    expect(layout.max_stack_buffer == 4096, "stack threshold changed", &mut failures);
+
+    expect(smallvec_element_size(0) == 8, "word element size", &mut failures);
+    expect(smallvec_element_size(1) == 1 && smallvec_element_size(-8) == 8, "narrow element sizes",
+        &mut failures);
+    expect(smallvec_element_size(16) == -1 && smallvec_element_size(9) == -1,
+        "inline struct or unknown code accepted", &mut failures);
+
+    expect(smallvec_stack_bytes(0, 512) == 4096, "512 words should fill the existing stack budget",
+        &mut failures);
+    expect(smallvec_stack_words(0, 512) == 512, "word buffer rounding", &mut failures);
+    expect(smallvec_stack_bytes(0, 513) == 0, "word overflow accepted", &mut failures);
+    expect(smallvec_stack_bytes(1, 4096) == 4096,
+        "4096 bytes should fill the existing stack budget", &mut failures);
+    expect(smallvec_stack_words(1, 9) == 2, "byte buffer rounding", &mut failures);
+    expect(smallvec_stack_bytes(1, 4097) == 0, "byte overflow accepted", &mut failures);
+    expect(smallvec_stack_bytes(4, 1024) == 4096, "four-byte element budget", &mut failures);
+    expect(smallvec_stack_bytes(4, 1025) == 0, "four-byte overflow accepted", &mut failures);
+    expect(smallvec_stack_bytes(16, 1) == 0, "inline struct accepted", &mut failures);
+    expect(smallvec_stack_bytes(0, 0) == 0 && smallvec_stack_bytes(0, -1) == 0,
+        "empty or negative stack buffer accepted", &mut failures);
+
+    if failures == 0 {
+        println("om164 existing small-Vec layout unit: PASS");
+    }
+    return failures;
+}

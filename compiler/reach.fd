@@ -23,6 +23,23 @@ use core;
 use vec;
 use string;
 use compiler::ast;
+use compiler::prelib;
+use compiler::reach_graph;
+
+/// Internal AST graph namespaces keep arbitrary source strings separate from
+/// the externally visible `fn:` and `impl:` keep-set keys.
+fn rc_ast_fn_node(name: str) -> str {
+    return "@reach:fn:" + name;
+}
+
+fn rc_ast_impl_node(struct_name: str, method: str) -> str {
+    return "@reach:impl:" + struct_name + ":" + method;
+}
+
+fn rc_ast_name_node(name: str) -> str {
+    return "@reach:name:" + name;
+}
+
 /// A HashMap of keys "fn:<name>" and "impl:<type>:<method>" to keep, or 0
 /// (keep everything) when FID_LOWER_ALL is set.
 pub fn reach_keep_set(program: &Program, core_names: Vec<str>) -> i64 {
@@ -55,6 +72,14 @@ pub fn reach_keep_set(program: &Program, core_names: Vec<str>) -> i64 {
     // is looked up once in the indexes below
     g_rc_new = Vec::new();
     g_rc_track = true;
+    if g_rc_lib_seen != 0 {
+        HashMap_drop(g_rc_lib_seen);
+    }
+    g_rc_lib_seen = HashMap_new();
+    if g_rc_lib_done != 0 {
+        HashMap_drop(g_rc_lib_done);
+    }
+    g_rc_lib_done = HashMap_new();
     g_rc_feature_conc = false;
     g_rc_feature_wide = false;
     g_rc_prescan = false;
@@ -84,6 +109,8 @@ pub fn reach_keep_set(program: &Program, core_names: Vec<str>) -> i64 {
     // is a jump into nothing. Runtime bodies are skipped: their own internal
     // references would fire for every program. Fires only in sharp mode.
     if g_rc_sharp {
+        // Feature detection is not graph construction: none of these names is
+        // a root, and a dead body's callee must not enter the tracked stream.
         g_rc_prescan = true;
         var pnames: i64 = HashMap_new();
         var pfi: i64 = 0;
@@ -113,9 +140,11 @@ pub fn reach_keep_set(program: &Program, core_names: Vec<str>) -> i64 {
             pti = pti + 1;
         }
         g_rc_prescan = false;
+        g_rc_new = Vec::new();
     }
-    // Bodies still to scan: (kind 0 fn / 1 impl, index, method index)
-    var todo: Vec<i64> = Vec::new();
+    // Root rows feed the shared OM110 graph while the original root predicates
+    // are applied below.
+    var graph: ReachGraph = ReachGraph_new();
     var fi: i64 = 0;
     while fi < program.funcs.len() {
         var f: Func = program.funcs.get(fi);
@@ -124,10 +153,18 @@ pub fn reach_keep_set(program: &Program, core_names: Vec<str>) -> i64 {
                 p_eprint_str("[reach] root " + f.name + "
 ");
             }
-            HashMap_insert(keep, "fn:" + f.name, 1);
-            todo.push(0);
-            todo.push(fi);
-            todo.push(0);
+            if pl_has(f.name) {
+                // a precompiled function: what it names, not its body
+                if rc_sharp_runtime_root(f.name) && !pl_glue_name(f.name) {
+                    rc_lib_name(f.name);
+                }
+            } else {
+                var root_kind: i64 = REACH_ROOT_RUNTIME;
+                if f.name == "main" || f.name == "main_entry" {
+                    root_kind = REACH_ROOT_ENTRY;
+                }
+                graph.roots.push(ReachRoot_new(rc_ast_fn_node(f.name), root_kind));
+            }
         }
         fi = fi + 1;
     }
@@ -140,10 +177,12 @@ pub fn reach_keep_set(program: &Program, core_names: Vec<str>) -> i64 {
             // `drop` is called by the compiler at scope exit, never by name
             // in the program (test_drop; known-bugs 2g.23)
             if m.name == "drop" || rc_root(m, (HashMap_contains(core, imp.struct_name + "_" + m.name) || HashMap_contains(core, m.name)) && (rc_core_root(imp.struct_name + "_" + m.name) || rc_core_root(m.name))) {
-                HashMap_insert(keep, "impl:" + imp.struct_name + ":" + m.name, 1);
-                todo.push(1);
-                todo.push(ii);
-                todo.push(mi);
+                if !pl_has(imp.struct_name + "_" + m.name) {
+                    graph.roots.push(ReachRoot_new(rc_ast_impl_node(imp.struct_name, m.name),
+                        REACH_ROOT_RUNTIME));
+                } else if m.name == "drop" {
+                    rc_lib_name(imp.struct_name + "_drop");
+                }
             }
             mi = mi + 1;
         }
@@ -200,6 +239,18 @@ pub fn reach_keep_set(program: &Program, core_names: Vec<str>) -> i64 {
         // (ir.fd pe_ir_print_formatter): the type dispatch names it nowhere.
         rc_seed_builtin(names, "p_tensor_to_str");
         rc_seed_builtin(names, "pert_tensor_to_str");
+        // lower.fd puts these around every element of a Vec<f32> (TG21), so
+        // no body names them; the prune drops them from the other programs.
+        // (Without them such a program was built twice.)
+        rc_seed_builtin(names, "p_f32_to_bits");
+        rc_seed_builtin(names, "p_f32_from_bits");
+        // likewise: a Vec of secrets (@zeroize, @secret), a thread-local
+        // variable, an async function that ran to its end at the call
+        rc_seed_builtin(names, "p_sensitive_mark");
+        rc_seed_builtin(names, "p_vec_zeroize");
+        rc_seed_builtin(names, "p_tl_get");
+        rc_seed_builtin(names, "p_tl_set");
+        rc_seed_builtin(names, "p_future_ready");
     }
     // FC14: the definitions each name keeps, indexed once (chains in source
     // order, -1 ends one): a function by its name, and by its trait-method
@@ -209,12 +260,9 @@ pub fn reach_keep_set(program: &Program, core_names: Vec<str>) -> i64 {
     var nf: i64 = program.funcs.len();
     var fn_head: i64 = HashMap_new();
     var fn_next: Vec<i64> = Vec::new();
-    var dyn_head: i64 = HashMap_new();
-    var dyn_next: Vec<i64> = Vec::new();
     fi = 0;
     while fi < nf {
         fn_next.push(-1);
-        dyn_next.push(-1);
         fi = fi + 1;
     }
     fi = nf - 1;
@@ -222,11 +270,6 @@ pub fn reach_keep_set(program: &Program, core_names: Vec<str>) -> i64 {
         val fname: str = program.funcs.get(fi).name;
         fn_next.set(fi, HashMap_get_or(fn_head, fname, -1));
         HashMap_insert(fn_head, fname, fi);
-        val seg: str = rc_dyn_segment(fname);
-        if str_len(seg) > 0 {
-            dyn_next.set(fi, HashMap_get_or(dyn_head, seg, -1));
-            HashMap_insert(dyn_head, seg, fi);
-        }
         fi = fi - 1;
     }
     // methods by a flat id: impl index m_ii, method index m_mi
@@ -263,50 +306,111 @@ pub fn reach_keep_set(program: &Program, core_names: Vec<str>) -> i64 {
         HashMap_insert(sname_head, sname, mid);
         mid = mid - 1;
     }
-    // To a fixpoint: scan kept bodies; each name they add keeps what is
-    // indexed under it (the same set the rescan kept, the same bodies scanned)
-    var nq: i64 = 0;
-    var more: bool = true;
-    while more {
-        while todo.len() > 0 {
-            var mth: i64 = todo.get(todo.len() - 1);
-            todo.pop();
-            var idx: i64 = todo.get(todo.len() - 1);
-            todo.pop();
-            var kind: i64 = todo.get(todo.len() - 1);
-            todo.pop();
-            if kind == 0 {
-                rc_collect_func(program.funcs.get(idx), names);
-            } else {
-                rc_collect_func(program.impls.get(idx).methods.get(mth), names);
-            }
+    // Names already collected from trait implementations, trait method tables,
+    // globals/constants and builtin seeds are AST-stage roots. Names in an
+    // ordinary body become edges only; scanning a dead body roots nothing.
+    var root_name_count: i64 = g_rc_new.len();
+    var rn: i64 = 0;
+    while rn < root_name_count {
+        graph.roots.push(ReachRoot_new(rc_ast_name_node(g_rc_new.get(rn)),
+            REACH_ROOT_GLOBAL_INIT));
+        rn = rn + 1;
+    }
+    // Build body -> name rows. g_rc_track retains the lowering's p_X -> pert_X
+    // and extern-alias edges in each body's local name set.
+    fi = 0;
+    while fi < program.funcs.len() {
+        if pl_has(program.funcs.get(fi).name) {
+            // precompiled: rc_graph_lib adds its rows
+            fi = fi + 1;
+            continue;
         }
-        if nq >= g_rc_new.len() {
-            more = false;
+        var body_names: i64 = HashMap_new();
+        val first_new: i64 = g_rc_new.len();
+        rc_collect_func(program.funcs.get(fi), body_names);
+        var bn: i64 = first_new;
+        while bn < g_rc_new.len() {
+            graph.edges.push(ReachEdge_new(rc_ast_fn_node(program.funcs.get(fi).name),
+                rc_ast_name_node(g_rc_new.get(bn)), REACH_EDGE_NAME));
+            bn = bn + 1;
         }
-        while nq < g_rc_new.len() {
-            val n: str = g_rc_new.get(nq);
-            nq = nq + 1;
-            g_rc_why_name = n;
-            rc_keep_fns(program.funcs, keep, &mut todo, HashMap_get_or(fn_head, n, -1), fn_next);
-            rc_keep_methods(program.impls, keep, &mut todo, HashMap_get_or(mname_head, n, -1), mname_next, m_ii, m_mi);
-            if str_starts_with(n, "#m:") {
-                rc_keep_methods(program.impls, keep, &mut todo, HashMap_get_or(mname_head, str_slice(n, 3, str_len(n)), -1), mname_next, m_ii, m_mi);
+        HashMap_drop(body_names);
+        fi = fi + 1;
+    }
+    ii = 0;
+    while ii < program.impls.len() {
+        var bmi: i64 = 0;
+        while bmi < program.impls.get(ii).methods.len() {
+            var method_names: i64 = HashMap_new();
+            val method_first: i64 = g_rc_new.len();
+            rc_collect_func(program.impls.get(ii).methods.get(bmi), method_names);
+            var mn: i64 = method_first;
+            while mn < g_rc_new.len() {
+                graph.edges.push(ReachEdge_new(
+                    rc_ast_impl_node(program.impls.get(ii).struct_name,
+                        program.impls.get(ii).methods.get(bmi).name),
+                    rc_ast_name_node(g_rc_new.get(mn)), REACH_EDGE_NAME));
+                mn = mn + 1;
             }
-            rc_keep_methods(program.impls, keep, &mut todo, HashMap_get_or(sname_head, n, -1), sname_next, m_ii, m_mi);
-            if n == "#dyn" {
-                // every instance whose trait method is named already
-                var di: i64 = 0;
-                while di < nf {
-                    if rc_dyn_instance(program.funcs.get(di).name, names) {
-                        rc_keep_fn(program.funcs, keep, &mut todo, di);
-                    }
-                    di = di + 1;
+            HashMap_drop(method_names);
+            bmi = bmi + 1;
+        }
+        ii = ii + 1;
+    }
+    // Name -> definition rows use the indexes above. A live #dyn name reaches
+    // every generic instance of every known trait method, as the former
+    // two-sided #dyn/#tm fixpoint did (trait method names are roots above).
+    var ni: i64 = 0;
+    while ni < g_rc_new.len() {
+        val n: str = g_rc_new.get(ni);
+        val from: str = rc_ast_name_node(n);
+        if pl_has(n) {
+            rc_graph_lib(&mut graph, from, n);
+        }
+        rc_graph_fns(&mut graph, from, program.funcs,
+            HashMap_get_or(fn_head, n, -1), fn_next);
+        rc_graph_methods(&mut graph, from, program.impls,
+            HashMap_get_or(mname_head, n, -1), mname_next, m_ii, m_mi);
+        if str_starts_with(n, "#m:") {
+            rc_graph_methods(&mut graph, from, program.impls,
+                HashMap_get_or(mname_head, str_slice(n, 3, str_len(n)), -1),
+                mname_next, m_ii, m_mi);
+        }
+        rc_graph_methods(&mut graph, from, program.impls,
+            HashMap_get_or(sname_head, n, -1), sname_next, m_ii, m_mi);
+        if n == "#dyn" {
+            var di: i64 = 0;
+            while di < nf {
+                val dyn_name: str = program.funcs.get(di).name;
+                val segment: str = rc_dyn_segment(dyn_name);
+                if str_len(segment) > 0 && HashMap_contains(names, "#tm:" + segment) {
+                    graph.edges.push(ReachEdge_new(from, rc_def_node(dyn_name,
+                        rc_ast_fn_node(dyn_name)), REACH_EDGE_NAME));
                 }
-            } else if str_starts_with(n, "#tm:") && HashMap_contains(names, "#dyn") {
-                rc_keep_fns(program.funcs, keep, &mut todo, HashMap_get_or(dyn_head, str_slice(n, 4, str_len(n)), -1), dyn_next);
+                di = di + 1;
             }
         }
+        ni = ni + 1;
+    }
+    val reached: Vec<str> = reach_compute(&graph, REACH_CONFIG_AST);
+    HashMap_clear(keep);
+    var rki: i64 = 0;
+    while rki < reached.len() {
+        val node: str = reached.get(rki);
+        if str_starts_with(node, "@reach:fn:") {
+            val key: str = "fn:" + str_slice(node, str_len("@reach:fn:"), str_len(node));
+            if g_rc_why {
+                rc_ast_explain(&graph, &reached, node, key);
+            }
+            HashMap_insert(keep, key, 1);
+        } else if str_starts_with(node, "@reach:impl:") {
+            val key: str = "impl:" + str_slice(node, str_len("@reach:impl:"), str_len(node));
+            if g_rc_why {
+                rc_ast_explain(&graph, &reached, node, key);
+            }
+            HashMap_insert(keep, key, 1);
+        }
+        rki = rki + 1;
     }
     g_rc_track = false;
     g_rc_new = Vec::new();
@@ -348,9 +452,8 @@ var g_rc_track: bool = false;
 var g_rc_new: Vec<str> = Vec::new();
 // FC15: FID_REACH_ANN_ALL=1 (rc_entry_annotations: any annotation roots)
 var g_rc_ann_all: bool = false;
-// FID_REACH_WHY=1 (reach_keep_set): the name being handled
+// FID_REACH_WHY=1 (reach_keep_set): explain admitted name edges
 var g_rc_why: bool = false;
-var g_rc_why_name: str = "";
 // CS5: sharp runtime roots (FID_REACH_SHARP=0 keeps the whole-runtime
 // rooting, as before). The runtime functions machine code calls by name
 // stay roots; every other runtime function is kept when a body it is
@@ -442,9 +545,9 @@ fn rc_core_named_text() -> str {
     s = s + "str_replace,str_rfind,str_slice,str_slice_len,str_split,str_split_char,";
     s = s + "str_starts_with,str_to_lower,str_to_upper,str_trim,str_trim_end,str_trim_start,";
     s = s + "to_str,u64_to_str,unwrap,unwrap_or,vec_box_free,vec_buf_alloc,vec_buf_free,vec_code,";
-    s = s + "vec_elem_drop,vec_elem_dup,vec_fill_at,vec_get_or,vec_ld,vec_own,vec_pop_empty,";
-    s = s + "vec_raw_extend,vec_raw_insert,vec_raw_remove,vec_raw_reverse,vec_raw_sort,vec_st,";
-    s = s + "vec_sz_pop,vec_sz_push,vec_sz_set,vec_tid,with_context,";
+    s = s + "vec_drop_range,vec_elem_drop,vec_elem_dup,vec_fill_at,vec_get_or,vec_ld,vec_own,";
+    s = s + "vec_pop_empty,vec_raw_extend,vec_raw_insert,vec_raw_remove,vec_raw_reverse,";
+    s = s + "vec_raw_sort,vec_st,vec_sz_pop,vec_sz_push,vec_sz_set,vec_tid,with_context,";
     return s;
 }
 // reach-core-names: end
@@ -616,46 +719,105 @@ fn rc_seed_autograd(names: i64) {
     rc_seed_builtin(names, "p_ag_tape_len");
 }
 
-/// FC14: keep function `fi` (its "fn:" key) and queue its body, once.
-fn rc_keep_fn(funcs: Vec<Func>, keep: i64, todo: &mut Vec<i64>, fi: i64) {
-    val k: str = "fn:" + funcs.get(fi).name;
-    if !HashMap_contains(keep, k) {
-        if g_rc_why {
-            p_eprint_str("[reach] " + k + " by name " + g_rc_why_name + "
-");
-        }
-        HashMap_insert(keep, k, 1);
-        todo.push(0);
-        todo.push(fi);
-        todo.push(0);
+/// The precompiled functions rc_lib_name has added to the name stream.
+var g_rc_lib_seen: i64 = 0;
+
+/// Put a function of the precompiled library (compiler/prelib.fd) in the
+/// name stream (g_rc_new) once: reach_keep_set then adds its rows.
+fn rc_lib_name(name: str) {
+    if !HashMap_contains(g_rc_lib_seen, name) {
+        HashMap_insert(g_rc_lib_seen, name, 1);
+        g_rc_new.push(name);
     }
 }
 
-/// FC14: rc_keep_fn along a chain of function indexes (`next` links them).
-fn rc_keep_fns(funcs: Vec<Func>, keep: i64, todo: &mut Vec<i64>, first: i64, next: Vec<i64>) {
+/// The node of a definition of lowered name `name`: its own (`node`), or for
+/// a precompiled function its name, whose rows are what its code names. It
+/// is not kept: there is no body to lower.
+fn rc_def_node(name: str, node: str) -> str {
+    if pl_has(name) {
+        rc_lib_name(name);
+        return rc_ast_name_node(name);
+    }
+    return node;
+}
+
+/// Add precompiled function -> name rows: a generic or program-made function
+/// its code names is kept and lowered. `from` is its name's node.
+fn rc_graph_lib(graph: &mut ReachGraph, from: str, name: str) {
+    if HashMap_contains(g_rc_lib_done, name) {
+        return;
+    }
+    HashMap_insert(g_rc_lib_done, name, 1);
+    val refs: Vec<str> = pl_refs(name);
+    var names: i64 = HashMap_new();
+    val first: i64 = g_rc_new.len();
+    var i: i64 = 0;
+    while i < refs.len() {
+        rc_name(names, refs.get(i));
+        i = i + 1;
+    }
+    HashMap_drop(names);
+    i = first;
+    while i < g_rc_new.len() {
+        graph.edges.push(ReachEdge_new(from, rc_ast_name_node(g_rc_new.get(i)),
+            REACH_EDGE_NAME));
+        i = i + 1;
+    }
+}
+
+/// The precompiled functions whose rows rc_graph_lib has added.
+var g_rc_lib_done: i64 = 0;
+
+/// Add name -> function rows along an indexed chain.
+fn rc_graph_fns(graph: &mut ReachGraph, from: str, funcs: Vec<Func>, first: i64,
+        next: Vec<i64>) {
     var fi: i64 = first;
     while fi >= 0 {
-        rc_keep_fn(funcs, keep, todo, fi);
+        graph.edges.push(ReachEdge_new(from, rc_def_node(funcs.get(fi).name,
+            rc_ast_fn_node(funcs.get(fi).name)), REACH_EDGE_NAME));
         fi = next.get(fi);
     }
 }
 
-/// FC14: keep the impl methods along a chain of flat method ids (their
-/// "impl:" keys) and queue their bodies, once.
-fn rc_keep_methods(impls: Vec<ImplDef>, keep: i64, todo: &mut Vec<i64>, first: i64, next: Vec<i64>, m_ii: Vec<i64>, m_mi: Vec<i64>) {
+/// Add name -> impl-method rows along an indexed chain.
+fn rc_graph_methods(graph: &mut ReachGraph, from: str, impls: Vec<ImplDef>, first: i64,
+        next: Vec<i64>, m_ii: Vec<i64>, m_mi: Vec<i64>) {
     var id: i64 = first;
     while id >= 0 {
         val ii: i64 = m_ii.get(id);
         val mi: i64 = m_mi.get(id);
         var imp: ImplDef = impls.get(ii);
-        val k: str = "impl:" + imp.struct_name + ":" + imp.methods.get(mi).name;
-        if !HashMap_contains(keep, k) {
-            HashMap_insert(keep, k, 1);
-            todo.push(1);
-            todo.push(ii);
-            todo.push(mi);
-        }
+        val mname: str = imp.methods.get(mi).name;
+        graph.edges.push(ReachEdge_new(from, rc_def_node(imp.struct_name + "_" + mname,
+            rc_ast_impl_node(imp.struct_name, mname)), REACH_EDGE_NAME));
         id = next.get(id);
+    }
+}
+
+fn rc_reached_contains(reached: &Vec<str>, name: str) -> bool {
+    var i: i64 = 0;
+    while i < reached.len() {
+        if reached.get(i) == name {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// FID_REACH_WHY: retain the former name-edge explanation over the graph.
+fn rc_ast_explain(graph: &ReachGraph, reached: &Vec<str>, node: str, key: str) {
+    var i: i64 = 0;
+    while i < graph.edges.len() {
+        var edge: ReachEdge = graph.edges.get(i);
+        if edge.to == node && str_starts_with(edge.from, "@reach:name:")
+                && rc_reached_contains(reached, edge.from) {
+            p_eprint_str("[reach] " + key + " by name "
+                + str_slice(edge.from, str_len("@reach:name:"), str_len(edge.from)) + "\n");
+            return;
+        }
+        i = i + 1;
     }
 }
 
@@ -742,27 +904,9 @@ fn rc_property_annotation(name: str) -> bool {
     if n == "conserve" || n == "gas" || n == "no-alloc" || n == "no-recursion" || n == "no-unbounded" || n == "no-indirect" || n == "no-panic" || n == "bounded-stack" || n == "requires-audit" || n == "audit" || n == "medical" || n == "safety-critical" || n == "autosar" || n == "dal-a" || n == "realtime" || n == "grid-safe" || n == "no-blocking" {
         return true;
     }
-    return n == "simd" || n == "cold" || n == "inline" || n == "deprecated" || n == "must_use" || n == "doc" || n == "cfg" || n == "lifetime" || n == "dimension";
-}
-
-/// BG183: a generic impl method's instance (`Slot__show__i64`, mono.fd
-/// mangle_method) of a trait method, when the program casts to `dyn`: a
-/// dyn value's forwarders (lower.fd Lowerer_dyn_forwarder, one for every
-/// method of the trait) call it though no body names it.
-fn rc_dyn_instance(n: str, names: i64) -> bool {
-    if !HashMap_contains(names, "#dyn") {
-        return false;
-    }
-    val a: i64 = str_find(n, "__");
-    if a <= 0 {
-        return false;
-    }
-    val rest: str = str_slice(n, a + 2, str_len(n));
-    val b: i64 = str_find(rest, "__");
-    if b <= 0 {
-        return false;
-    }
-    return HashMap_contains(names, "#tm:" + str_slice(rest, 0, b));
+    // Monomorphization's internal provenance is metadata, not an entry
+    // annotation: treating it as a root kept every dead generic instance.
+    return n == "simd" || n == "cold" || n == "inline" || n == "deprecated" || n == "must_use" || n == "doc" || n == "cfg" || n == "lifetime" || n == "dimension" || n == "__generic_origin" || n == "__generic_args";
 }
 
 fn rc_name(names: i64, n: str) {
@@ -788,11 +932,21 @@ fn rc_name(names: i64, n: str) {
     }
     if !HashMap_contains(names, n) {
         HashMap_insert(names, n, 1);
-        if g_rc_track {
+        if g_rc_track && !g_rc_prescan {
             g_rc_new.push(n);
             // CA9/CN74: pe_ir's p_panic stub calls it once tasks exist
             if n == "pe_co_new_block" || n == "pert_thread_spawn_v" {
                 rc_name(names, "pert_task_chain");
+            }
+            // The machine code of these two hands over to a runtime function
+            // no body names (ir.fd pe_stub_deps)
+            if n == "pe_thread_entry_addr" {
+                rc_name(names, "pert_thread_main");
+            } else if n == "pe_ctx_tramp_addr" {
+                rc_name(names, "pe_ctx_new");
+            } else if n == "p_thread_spawn" || n == "p_executor_spawn" || n == "p_co_async" || n == "p_co_spawn" {
+                // (a build with every runtime body roots these whole)
+                rc_name(names, "pert_" + str_slice(n, 2, str_len(n)) + "_v");
             }
         }
     }
@@ -807,7 +961,7 @@ fn rc_name(names: i64, n: str) {
         val pn: str = rc_pert_edge(n);
         if str_len(pn) > 0 && !HashMap_contains(names, pn) {
             HashMap_insert(names, pn, 1);
-            if g_rc_track {
+            if g_rc_track && !g_rc_prescan {
                 g_rc_new.push(pn);
             }
         }
@@ -819,7 +973,9 @@ fn rc_name(names: i64, n: str) {
             val cn: str = "pert_c_" + g_rc_extern_c.get(xi - 1);
             if !HashMap_contains(names, cn) {
                 HashMap_insert(names, cn, 1);
-                g_rc_new.push(cn);
+                if !g_rc_prescan {
+                    g_rc_new.push(cn);
+                }
             }
         }
     }

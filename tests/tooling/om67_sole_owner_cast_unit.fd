@@ -1,0 +1,260 @@
+// OM67: sole-owner provenance through transparent word/pointer BitCasts.
+// FID_IROPT_ON=soleown enables the pass; FID_IROPT_OFF=soleown is the A/B
+// control. FID_OM67_SAVE=1 writes current-source optimized C for the Python
+// behavior/leak gate. That harness supplies an explicit shim for Vec sharing
+// and dropping; the pass-count fixture itself is small hand-built IR.
+use core;
+use file;
+use compiler::ir;
+use compiler::iropt;
+use compiler::codegen_c;
+
+fn emit_call(f: &mut IrFunction, name: str, args: Vec<i64>, ret_ty: IrType) -> i64 {
+    return IrFunction_emit(f, Inst::Call(name, args, ret_ty, EffectSet_new()));
+}
+
+fn vec_stub(name: str, ret_ty: IrType, n: i64) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, ret_ty);
+    var i: i64 = 0;
+    while i < n {
+        var p: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::I64));
+        f.params.push(ValueIdType_new(p, IrType::I64));
+        i = i + 1;
+    }
+    return f;
+}
+
+fn add_word_extern(module: &mut IrModule, name: str, n: i64, ret_ty: IrType) {
+    var params: Vec<IrType> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        params.push(IrType::I64);
+        i = i + 1;
+    }
+    IrModule_add_extern(module, name, params, ret_ty);
+}
+
+fn case_function(name: str, kind: i64) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    var env: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::I64));
+    f.params.push(ValueIdType_new(env, IrType::I64));
+    var new_args: Vec<i64> = Vec::new();
+    new_args.push(env);
+    var h: i64 = emit_call(&mut f, "Vec_new", new_args, IrType::I64);
+    var handle: i64 = h;
+    if kind == 1 {
+        IrFunction_emit(&mut f, Inst::Alloca(IrType::I64, Region::Stack));
+    }
+    if kind != 1 {
+        handle = IrFunction_emit(&mut f,
+            Inst::BitCast(h, IrType::I64, IrType::Opaque("Vec")));
+    }
+    if kind == 4 {
+        handle = IrFunction_emit(&mut f,
+            Inst::BitCast(h, IrType::I64, IrType::I32));
+        var narrow_own_args: Vec<i64> = Vec::new();
+        narrow_own_args.push(env);
+        narrow_own_args.push(handle);
+        emit_call(&mut f, "vec_own", narrow_own_args, IrType::Void);
+        IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(env)));
+        return f;
+    }
+    var slot: i64 = -1;
+    if kind == 1 {
+        slot = h + 1;
+        var alias: i64 = IrFunction_emit(&mut f,
+            Inst::BitCast(h, IrType::I64, IrType::Ptr(Box::new(IrType::I64))));
+        IrFunction_emit(&mut f, Inst::Store(slot, alias, OptIrType::None));
+        handle = IrFunction_emit(&mut f, Inst::Load(slot, IrType::I64));
+    }
+    if kind == 3 {
+        var initial_args: Vec<i64> = Vec::new();
+        initial_args.push(env);
+        initial_args.push(handle);
+        var seven: i64 = IrFunction_emit(&mut f, Inst::ConstInt(7, IrType::I64));
+        initial_args.push(seven);
+        emit_call(&mut f, "Vec_push", initial_args, IrType::Void);
+    }
+    var shared: i64 = -1;
+    if kind == 2 {
+        var escape_args: Vec<i64> = Vec::new();
+        escape_args.push(env);
+        escape_args.push(handle);
+        emit_call(&mut f, "om67_escape", escape_args, IrType::I64);
+    }
+    if kind == 3 {
+        var share_args: Vec<i64> = Vec::new();
+        share_args.push(env);
+        share_args.push(handle);
+        shared = emit_call(&mut f, "Vec_share", share_args, IrType::I64);
+    }
+    var own_args: Vec<i64> = Vec::new();
+    own_args.push(env);
+    own_args.push(handle);
+    emit_call(&mut f, "vec_own", own_args, IrType::Void);
+    var value: i64 = IrFunction_emit(&mut f, Inst::ConstInt(8, IrType::I64));
+    var push_args: Vec<i64> = Vec::new();
+    push_args.push(env);
+    push_args.push(handle);
+    push_args.push(value);
+    emit_call(&mut f, "Vec_push", push_args, IrType::Void);
+    var len_args: Vec<i64> = Vec::new();
+    len_args.push(env);
+    len_args.push(handle);
+    var len: i64 = emit_call(&mut f, "Vec_len", len_args, IrType::I64);
+    var drop_args: Vec<i64> = Vec::new();
+    drop_args.push(env);
+    drop_args.push(handle);
+    emit_call(&mut f, "Vec_drop", drop_args, IrType::Void);
+    if shared >= 0 {
+        var shared_drop_args: Vec<i64> = Vec::new();
+        shared_drop_args.push(env);
+        shared_drop_args.push(shared);
+        emit_call(&mut f, "Vec_drop", shared_drop_args, IrType::Void);
+        var two: i64 = IrFunction_emit(&mut f, Inst::ConstInt(2, IrType::I64));
+        len = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Sub, len, two, IrType::I64));
+    }
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(len)));
+    return f;
+}
+
+fn escape_function() -> IrFunction {
+    var f: IrFunction = IrFunction_new("om67_escape", IrType::I64);
+    var env: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::I64));
+    var value: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::I64));
+    f.params.push(ValueIdType_new(env, IrType::I64));
+    f.params.push(ValueIdType_new(value, IrType::I64));
+    var zero: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(zero)));
+    return f;
+}
+
+fn main_function() -> IrFunction {
+    var f: IrFunction = IrFunction_new("main", IrType::I64);
+    var env: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    var args: Vec<i64> = Vec::new();
+    args.push(env);
+    var a: i64 = emit_call(&mut f, "om67_positive", args, IrType::I64);
+    var b: i64 = emit_call(&mut f, "om67_slot", args, IrType::I64);
+    var c: i64 = emit_call(&mut f, "om67_escaped", args, IrType::I64);
+    var d: i64 = emit_call(&mut f, "om67_shared", args, IrType::I64);
+    var ab: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Add, a, b, IrType::I64));
+    var cd: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Add, c, d, IrType::I64));
+    var total: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Add, ab, cd, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(total)));
+    return f;
+}
+
+fn fixture() -> IrModule {
+    var module: IrModule = IrModule_new();
+    IrModule_add_function(&mut module, vec_stub("Vec_new", IrType::I64, 1));
+    IrModule_add_function(&mut module, vec_stub("Vec_push", IrType::Void, 3));
+    IrModule_add_function(&mut module, vec_stub("Vec_len", IrType::I64, 2));
+    add_word_extern(&mut module, "Vec_share", 2, IrType::I64);
+    add_word_extern(&mut module, "Vec_drop", 2, IrType::Void);
+    add_word_extern(&mut module, "vec_own", 2, IrType::Void);
+    add_word_extern(&mut module, "rg_vec_fit", 3, IrType::I64);
+    IrModule_add_function(&mut module, escape_function());
+    IrModule_add_function(&mut module, case_function("om67_positive", 0));
+    IrModule_add_function(&mut module, case_function("om67_slot", 1));
+    IrModule_add_function(&mut module, case_function("om67_escaped", 2));
+    IrModule_add_function(&mut module, case_function("om67_shared", 3));
+    IrModule_add_function(&mut module, case_function("om67_narrow", 4));
+    IrModule_add_function(&mut module, main_function());
+    return module;
+}
+
+fn own_count(module: &IrModule, name: str) -> i64 {
+    var pos: i64 = IrModule_fn_pos(module, name);
+    if pos < 0 {
+        return -1;
+    }
+    var f: IrFunction = module.functions.get(pos).func;
+    var count: i64 = 0;
+    var b: i64 = 0;
+    while b < f.blocks.len() {
+        var ids: Vec<i64> = f.blocks.get(b).instructions;
+        var k: i64 = 0;
+        while k < ids.len() {
+            match IrFunction_get_inst(&f, ids.get(k)) {
+                OptInst::Some(inst) => {
+                    match inst {
+                        Inst::Call(callee, args, _, _) => {
+                            if callee == "vec_own" && args.len() == 2 {
+                                count = count + 1;
+                            }
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptInst::None => {
+                }
+            }
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    return count;
+}
+
+fn main() -> i64 {
+    var module: IrModule = fixture();
+    iropt_native_c(&mut module);
+    var failures: i64 = 0;
+    var expect_optimized: bool = true;
+    match env_var("FID_OM67_EXPECT") {
+        Option::Some(mode) => {
+            expect_optimized = mode == "on";
+        }
+        Option::None => {
+        }
+    }
+    val names: Vec<str> = Vec::new();
+    names.push("om67_positive");
+    names.push("om67_slot");
+    names.push("om67_escaped");
+    names.push("om67_shared");
+    names.push("om67_narrow");
+    var i: i64 = 0;
+    while i < names.len() {
+        var expected: i64 = 1;
+        if expect_optimized && i < 2 {
+            expected = 0;
+        }
+        var actual: i64 = own_count(&module, names.get(i));
+        if actual != expected {
+            println("FAIL " + names.get(i) + " vec_own count " + int_to_str(actual)
+                + ", expected " + int_to_str(expected));
+            failures = failures + 1;
+        }
+        i = i + 1;
+    }
+    match env_var("FID_OM67_SAVE") {
+        Option::Some(value) => {
+            if value == "1" {
+                match env_var("FID_OM67_C") {
+                    Option::Some(path) => {
+                        set_c_panic_mode(0);
+                        var generator: CCodeGen = CCodeGen_new();
+                        var generated: str = CCodeGen_generate(&mut generator, module);
+                        if file::file_write(path, generated) != 0 {
+                            println("FAIL could not write " + path);
+                            failures = failures + 1;
+                        }
+                    }
+                    Option::None => {
+                        println("FAIL FID_OM67_C is required with FID_OM67_SAVE=1");
+                        failures = failures + 1;
+                    }
+                }
+            }
+        }
+        Option::None => {
+        }
+    }
+    if failures == 0 {
+        println("om67 sole-owner cast provenance unit: PASS");
+    }
+    return failures;
+}

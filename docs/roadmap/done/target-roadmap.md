@@ -756,3 +756,20 @@
       (`pe_rt_init`, `pe_wasi_syscall`, `pe_wasi_start_sp`, `pert_c_fmod`)
       and `tests/wasm/simd-yield-check.sh` (5 of 5): a `@simd` function
       that yields is still left scalar. Neither check is in CI yet.
+
+<!-- archived Dec 26 2026 by scripts/roadmap-archive.py -->
+
+## C. WASM native to tier 1, WASI preview 2, the browser (XT28-XT42)
+
+- [x] XT29. Green tasks that interleave on WASM (L): compiler/wasm.fd's
+      asyncify-style stack unwinding and rewinding lets green tasks
+      suspend and resume, so channels between tasks work.
+      Its test is test_tasks (from XT28, Dec 4), run through `fid wasm`
+      and compared with the interpreter.
+      Dec 24, completed with the old release/fid.exe under Node:
+      test_wasm_task_switch passes 3/3 and test_tasks now passes through
+      scripts/wasm-test.sh instead of timing out. A manual timeout-controlled
+      probe of test_chan_one_worker matched fid run's five output lines and status
+      0; after removing its obsolete WASM exclusion, the formal driver reports 1
+      passed, 0 failed, 0 skipped. test_task_interleave's part 7 still requires
+      shared-memory OS threads, which is XT37, not green-task stack switching.

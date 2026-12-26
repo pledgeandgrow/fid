@@ -26,6 +26,15 @@ check_unit() {
         bad "$1: $(tr '\n' ' ' < "$OUT/$1.out" 2>/dev/null) $(tail -c 300 "$OUT/$1.err" 2>/dev/null)"
     fi
 }
+check_lifecycle() {
+    if [ -f "$OUT/$2.out" ] && grep -q "^finish: $1$" "$OUT/$2.out" \
+        && grep -q '^schema: current iropt memo version$' "$OUT/$2.out" \
+        && grep -q '^reload: real file hit and exact function$' "$OUT/$2.out"; then
+        ok "$2: $1, current schema and bounded reload"
+    else
+        bad "$2: $(tr '\n' ' ' < "$OUT/$2.out" 2>/dev/null) $(tail -c 300 "$OUT/$2.err" 2>/dev/null)"
+    fi
+}
 
 if "$FID" ccompile tests/tooling/mm_incremental_unit.fd -o "$OUT/unit$EXT" --no-cache > "$OUT/unit-build.log" 2>&1 \
     && [ -s "$OUT/unit$EXT" ]; then
@@ -69,6 +78,43 @@ if "$FID" ccompile tests/tooling/mm_incremental_unit.fd -o "$OUT/unit-leaks$EXT"
     fi
 else
     bad "leak instrumented unit: $(tail -c 500 "$OUT/unit-leaks-build.log")"
+fi
+
+# A one-shot emit must drop both memo generations before backend code
+# generation. A server keeps them. In either mode the just-written file must
+# reload and replay an actual bounded IrFunction entry.
+LIFE=tests/tooling/mm_imc_lifecycle_unit.fd
+if "$FID" ccompile "$LIFE" -o "$OUT/lifecycle$EXT" --no-cache > "$OUT/lifecycle-build.log" 2>&1 \
+    && [ -s "$OUT/lifecycle$EXT" ]; then
+    FID_IROCACHE="$OUT/lifecycle-c-retained.bin" "$OUT/lifecycle$EXT" > "$OUT/lifecycle-c-retained.out" 2> "$OUT/lifecycle-c-retained.err"
+    check_lifecycle "retained in-process memo" lifecycle-c-retained
+    FID_IROCACHE="$OUT/lifecycle-c-emit.bin" "$OUT/lifecycle$EXT" emit > "$OUT/lifecycle-c-emit.out" 2> "$OUT/lifecycle-c-emit.err"
+    check_lifecycle "released one-shot memo" lifecycle-c-emit
+else
+    bad "lifecycle unit C build: $(tail -c 500 "$OUT/lifecycle-build.log")"
+fi
+FID_IROCACHE="$OUT/lifecycle-run.bin" "$FID" run "$LIFE" > "$OUT/lifecycle-run.out" 2> "$OUT/lifecycle-run.err"
+check_lifecycle "retained in-process memo" lifecycle-run
+
+extra=("${EARGS[@]}")
+if "$FID" emit "$LIFE" "${extra[@]}" -o "$OUT/lifecycle-native$EXT" --no-cache > "$OUT/lifecycle-native-build.log" 2>&1 \
+    && [ -s "$OUT/lifecycle-native$EXT" ]; then
+    FID_IROCACHE="$OUT/lifecycle-native.bin" "$OUT/lifecycle-native$EXT" emit > "$OUT/lifecycle-native.out" 2> "$OUT/lifecycle-native.err"
+    check_lifecycle "released one-shot memo" lifecycle-native
+else
+    bad "lifecycle unit native build: $(tail -c 500 "$OUT/lifecycle-native-build.log")"
+fi
+if "$FID" ccompile "$LIFE" -o "$OUT/lifecycle-leaks$EXT" --no-cache --leaks > "$OUT/lifecycle-leaks-build.log" 2>&1 \
+    && FID_IROCACHE="$OUT/lifecycle-leaks.bin" "$OUT/lifecycle-leaks$EXT" emit > "$OUT/lifecycle-leaks.out" 2> "$OUT/lifecycle-leaks.err"; then
+    check_lifecycle "released one-shot memo" lifecycle-leaks
+    if grep -q 'fid --leaks: .* block(s), .* bytes' "$OUT/lifecycle-leaks.err" \
+        && ! grep -q 'Invalid free\|Invalid memory access' "$OUT/lifecycle-leaks.err"; then
+        ok "one-shot lifecycle leak unit: no invalid free or access"
+    else
+        bad "one-shot lifecycle leak summary or memory safety: $(tail -c 300 "$OUT/lifecycle-leaks.err")"
+    fi
+else
+    bad "one-shot lifecycle leak unit: $(tail -c 500 "$OUT/lifecycle-leaks-build.log")"
 fi
 
 WARM="$OUT/warm"

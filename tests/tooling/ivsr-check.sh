@@ -1,6 +1,6 @@
 #!/bin/bash
-# ivsr-check.sh — OP10 (competitive-roadmap): the mid-end's strength
-# reduction (compiler/iropt_me.fd ime_strength_reduce, pass `ivsr`, opt-in)
+# ivsr-check.sh — OP10 (competitive-roadmap): the canonical iropt.fd `iv`
+# strength reduction retains the `ivsr` compatibility switch and statistics.
 # also outside @wrapping code, where checks.fd iro_iv_bounded proves that
 # no value of the stepped copy of `i * c` can overflow.
 #

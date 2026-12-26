@@ -31,6 +31,7 @@ use compiler::checks;
 use compiler::inc;
 use compiler::ast_ser;
 use compiler::ir_ser;
+use compiler::prelib;
 use compiler::token;
 use compiler::lexer;
 use compiler::parser;
@@ -332,13 +333,17 @@ var g_peir_blk_vec: bool = true;
 var g_peir_blk_map: i64 = 0;
 
 fn PeirGen_block_label(self: &mut PeirGen, block_id: i64) -> i64 {
-    if !g_peir_blk_vec {
-        return HashMap_get(g_peir_blk_map, self.cur_func + ":" + int_to_str(block_id));
+    // SAFETY: code generation's worker threads read this only: the thread that
+    // starts them wrote it before (peir_analysis_prime, pe_par_threads).
+    unsafe {
+        if !g_peir_blk_vec {
+            return HashMap_get(g_peir_blk_map, self.cur_func + ":" + int_to_str(block_id));
+        }
+        if block_id < 0 || block_id >= self.block_labels.len() {
+            return 0;
+        }
+        return self.block_labels.get(block_id);
     }
-    if block_id < 0 || block_id >= self.block_labels.len() {
-        return 0;
-    }
-    return self.block_labels.get(block_id);
 }
 
 /// Index of `pledge_name` in module.extern_functions, or -1
@@ -974,7 +979,11 @@ pub fn pe_set_cpu(cpu: str) {
 
 /// OP20: may this build use BMI1/BMI2 (SHLX/SARX/SHRX, BLSR)?
 fn peir_bmi() -> bool {
-    return g_pe_cpu == "x86-64-v3" || g_pe_cpu == "x86-64-v4" || g_pe_cpu == "x86-64-v5";
+    // SAFETY: code generation's worker threads read this only: the thread that
+    // starts them wrote it before (peir_analysis_prime, pe_par_threads).
+    unsafe {
+        return g_pe_cpu == "x86-64-v3" || g_pe_cpu == "x86-64-v4" || g_pe_cpu == "x86-64-v5";
+    }
 }
 
 /// Record the output file of the next PE build (its folder: g_pe_out_dir).
@@ -999,7 +1008,9 @@ pub fn pe_set_output_path(path: str) {
 // ===========================================================================
 
 /// Generate the complete PE file from an IR module.
-pub fn PeirGen_generate(self: &mut PeirGen, module: &IrModule) -> Vec {
+/// With g_pe_free_ir (pe_ir_generate_pe_take) the module's functions lose
+/// their bodies as their code is made.
+pub fn PeirGen_generate(self: &mut PeirGen, module: &mut IrModule) -> Vec {
     machine_meta_reset();
     // 1. Collect all string constants from IR (sorted for determinism)
     var all_strings: Vec<str> = Vec::new();
@@ -1508,6 +1519,8 @@ pub fn PeirGen_generate(self: &mut PeirGen, module: &IrModule) -> Vec {
     var gen_done: Vec<i64> = peir_zeros(func_names.len());
     var reach_set: i64 = HashMap_new();
     var reach: Vec<str> = pe_ir_reachable_functions(module);
+    self.reach = reach;
+    self.dyn_made = peir_dyn_made(module);
     var rsi: i64 = 0;
     while rsi < reach.len() {
         HashMap_insert(reach_set, reach.get(rsi), 1);
@@ -1518,26 +1531,48 @@ pub fn PeirGen_generate(self: &mut PeirGen, module: &IrModule) -> Vec {
         HashMap_insert(reach_set, self.named_fns.get(rsi), 1);
         rsi = rsi + 1;
     }
+    var todo: Vec<i64> = Vec::new();
     fi = 0;
     while fi < func_names.len() {
         var fname: str = func_names.get(fi);
-        if is_pe_runtime_fn(fname) && !pe_ir_strs_contains(needed, fname) {
+        if is_pe_runtime_fn(fname) && !pe_ir_strs_contains(needed, fname) && !g_pl_make {
             fi = fi + 1;
             continue;
         }
-        if PEIR_REACHABLE_ONLY && !HashMap_contains(reach_set, fname) {
+        if g_pl_make && IrModule_fn_pos(module, fname) >= 0 {
+            val mkf: IrFunction = module.functions.get(IrModule_fn_pos(module, fname)).func;
+            if !peir_fc_cacheable(&mkf) || !pl_can_keep(&mkf) {
+                fi = fi + 1;
+                continue;
+            }
+        }
+        if PEIR_REACHABLE_ONLY && !HashMap_contains(reach_set, fname) && !g_pl_make {
             fi = fi + 1;
             continue;
         }
-        match IrModule_get_function(module, fname) {
-            OptIrFunction::Some(func) => {
-                PeirGen_gen_cached(self, fname, func, module);
-            }
-            OptIrFunction::None => {
-            }
+        if IrModule_fn_pos(module, fname) >= 0 {
+            todo.push(IrModule_fn_pos(module, fname));
         }
         gen_done.set(fi, 1);
         fi = fi + 1;
+    }
+    if self.par_n > 1 {
+        PeirGen_gen_par(self, module, todo);
+    } else {
+        fi = 0;
+        while fi < todo.len() {
+            PeirGen_gen_cached(self, module.functions.get(todo.get(fi)).name, module.functions.get(todo.get(fi)).func, module);
+            if self.par_n > 0 && g_pe_free_ir {
+                peir_drop_body(module, todo.get(fi));
+            }
+            PeirGen_fc_spill(self);
+            fi = fi + 1;
+        }
+    }
+
+    if g_pl_make {
+        PeirGen_pl_write(self, module);
+        return Vec::new();
     }
 
     // 5. Generate runtime stubs
@@ -2290,6 +2325,68 @@ fn pe_nat_sort_keys(v: Vec<i64>) -> Vec<i64> {
 // ===========================================================================
 
 /// Generate code for a single function.
+/// Two switches kept in module variables for the encoder and the block
+/// labels: written when they change, which on a worker thread is never
+/// (PeirGen_gen_par calls this before it starts them).
+fn peir_note_switches() {
+    // SAFETY: a worker thread finds both as they should be and writes nothing.
+    unsafe {
+        if g_peir_cp != peir_on("cprop") {
+            g_peir_cp = peir_on("cprop");
+        }
+        if g_peir_blk_vec != peir_on("blklabels") {
+            g_peir_blk_vec = peir_on("blklabels");
+        }
+        if !g_peir_blk_vec && g_peir_blk_map == 0 {
+            g_peir_blk_map = HashMap_new();
+        }
+    }
+}
+
+fn peir_blk_vec_on() -> bool {
+    // SAFETY: read-only while worker threads run (peir_note_switches).
+    unsafe {
+        return g_peir_blk_vec;
+    }
+}
+
+fn peir_debug_build_on() -> bool {
+    // SAFETY: written before any code is generated.
+    unsafe {
+        return g_peir_debug_build;
+    }
+}
+
+fn peir_lines_named() -> bool {
+    // SAFETY: written before any code is generated.
+    unsafe {
+        return g_pe_lines_names != "";
+    }
+}
+
+fn pe_dbg_vars_count() -> i64 {
+    // SAFETY: a build with debug rows generates code on one thread.
+    unsafe {
+        return g_pe_dbg_vars.len();
+    }
+}
+
+fn pe_dbg_inl_count() -> i64 {
+    // SAFETY: a build with debug rows generates code on one thread.
+    unsafe {
+        return g_pe_dbg_inl.len();
+    }
+}
+
+/// BG243: does the function have inlined calls to mark?
+fn pe_inl_marks() -> bool {
+    // SAFETY: a build with debug rows generates code on one thread; without
+    // them this stays 0.
+    unsafe {
+        return g_pe_inl_before != 0 || g_pe_inl_of != 0;
+    }
+}
+
 pub fn PeirGen_gen_function(self: &mut PeirGen, name: str, func: &IrFunction, module: &IrModule) -> void {
     self.cur_func = name;
     // The Fides runtime is machine-level code the interpreter never runs:
@@ -2301,7 +2398,11 @@ pub fn PeirGen_gen_function(self: &mut PeirGen, name: str, func: &IrFunction, mo
         var ct_errs: Vec<str> = peir_ct_check(func, name);
         var cti: i64 = 0;
         while cti < ct_errs.len() {
-            g_pe_ct_errors.push(ct_errs.get(cti));
+            // SAFETY: never on code generation's worker threads (pe_ir.fd
+            // pe_par_threads leaves such builds and functions on one thread).
+            unsafe {
+                g_pe_ct_errors.push(ct_errs.get(cti));
+            }
             cti = cti + 1;
         }
     }
@@ -2318,8 +2419,8 @@ pub fn PeirGen_gen_function(self: &mut PeirGen, name: str, func: &IrFunction, mo
     PeirEnc_place_label(&mut self.enc, label);
     var fc_start: i64 = self.enc.code.len();
     // CN73: the rows a panic's trace reads
-    peir_rt_begin(name);
-    g_peir_fn_start = fc_start;
+    PeirGen_rt_begin(self, name);
+    self.fn_start = fc_start;
     // DB3: line rows for the functions of the input file
     self.lines_cur_fn = HashMap_contains(self.line_fns, name) && !peir_is_interrupt(self, func);
     self.cur_line = 0;
@@ -2327,14 +2428,30 @@ pub fn PeirGen_gen_function(self: &mut PeirGen, name: str, func: &IrFunction, mo
         // N9: one entry of variables per function named (a new generator
         // starts the list again: PE88 may build the image twice)
         if self.dbg_names.len() == 0 {
-            g_pe_dbg_vars = Vec::new();
-            g_pe_dbg_inl = Vec::new();
+            // SAFETY: never on code generation's worker threads (pe_ir.fd
+            // pe_par_threads leaves such builds and functions on one thread).
+            unsafe {
+                g_pe_dbg_vars = Vec::new();
+            }
+            // SAFETY: never on code generation's worker threads (pe_ir.fd
+            // pe_par_threads leaves such builds and functions on one thread).
+            unsafe {
+                g_pe_dbg_inl = Vec::new();
+            }
         }
         self.dbg_names.push(name);
         self.dbg_starts.push(fc_start);
-        g_pe_dbg_vars.push("");
+        // SAFETY: never on code generation's worker threads (pe_ir.fd
+        // pe_par_threads leaves such builds and functions on one thread).
+        unsafe {
+            g_pe_dbg_vars.push("");
+        }
         // BG243: the calls inlined into it (their nops and ranges)
-        g_pe_dbg_inl.push("");
+        // SAFETY: never on code generation's worker threads (pe_ir.fd
+        // pe_par_threads leaves such builds and functions on one thread).
+        unsafe {
+            g_pe_dbg_inl.push("");
+        }
         peir_inl_setup(name, func);
         // N9: a row at the function's first byte with its `fn` line, so a
         // debugger's `break <function>` steps over the prologue to the
@@ -2495,7 +2612,7 @@ pub fn PeirGen_gen_function(self: &mut PeirGen, name: str, func: &IrFunction, mo
         }
     }
 
-    if g_peir_debug_build {
+    if peir_debug_build_on() {
         self.unchecked = Vec::new();
     } else {
         self.unchecked = peir_unchecked_ops(func, nvals);
@@ -2514,7 +2631,7 @@ pub fn PeirGen_gen_function(self: &mut PeirGen, name: str, func: &IrFunction, mo
     // runs without it.
     var use_regs: bool = !self.bare_mode && !peir_is_interrupt(self, func) && !self.has_asm && peir_on("ra");
     // D13: repeated register moves left out (FID_PE_OFF=cprop: kept)
-    g_peir_cp = peir_on("cprop");
+    peir_note_switches();
     // LF20: a function holding secrets clears its frame and scratch
     // registers before it returns (PeirGen_wipe_frame)
     self.wipe_frame = peir_on("wipe") && !peir_is_interrupt(self, func) && (func.zeroize_locals.len() > 0 || func.is_constant_time);
@@ -2528,7 +2645,7 @@ pub fn PeirGen_gen_function(self: &mut PeirGen, name: str, func: &IrFunction, mo
     // (FID_PE_DEBUG_RA=1) keeps the parameters in their frame slots, which
     // hold them for the whole function: in a register they showed as
     // optimized out, and a register is theirs only to their last use
-    if use_regs && g_pe_lines_names != "" && peir_on("dbgvars") {
+    if use_regs && peir_lines_named() && peir_on("dbgvars") {
         var dpi: i64 = 0;
         while dpi < func.params.len() {
             peir_mark(&mut no_reg, func.params.get(dpi).id, nvals);
@@ -2732,8 +2849,15 @@ pub fn PeirGen_gen_function(self: &mut PeirGen, name: str, func: &IrFunction, mo
             }
             ar = ar + 1;
         }
-        used_regs.push(0x100 + 6);
-        used_regs.push(0x100 + 7);
+        // xmm6-xmm15: the assembly may change any of them, and callers keep
+        // values in them
+        var ax: i64 = 6;
+        while ax <= 15 {
+            if !peir_has_i64(used_regs, 0x100 + ax) {
+                used_regs.push(0x100 + ax);
+            }
+            ax = ax + 1;
+        }
     }
     self.saved_regs = Vec::new();
     var ri: i64 = 0;
@@ -2745,9 +2869,9 @@ pub fn PeirGen_gen_function(self: &mut PeirGen, name: str, func: &IrFunction, mo
         }
         ri = ri + 1;
     }
-    // xmm6 and xmm7 are callee-saved, all 128 bits (id 100 + n)
+    // xmm6-xmm15 are callee-saved, all 128 bits (id 100 + n)
     var xsave: i64 = 6;
-    while xsave <= 7 {
+    while xsave <= 15 {
         if peir_has_i64(used_regs, 0x100 + xsave) {
             self.saved_regs.push(PeOffEnt {
                 id: 100 + xsave, offset: PeStackFrame_alloc_raw(&mut frame, 16)
@@ -2864,10 +2988,6 @@ pub fn PeirGen_gen_function(self: &mut PeirGen, name: str, func: &IrFunction, mo
     // (was a module-wide map keyed "func:block", built as a string for
     // every block and branch and never cleared)
     self.block_labels = Vec::new();
-    g_peir_blk_vec = peir_on("blklabels");
-    if !g_peir_blk_vec && g_peir_blk_map == 0 {
-        g_peir_blk_map = HashMap_new();
-    }
     var bi: i64 = 0;
     while bi < func.blocks.len() {
         var block: BasicBlock = func.blocks.get(bi);
@@ -2876,8 +2996,12 @@ pub fn PeirGen_gen_function(self: &mut PeirGen, name: str, func: &IrFunction, mo
             self.block_labels.push(0);
         }
         self.block_labels.set(block.id, blabel);
-        if !g_peir_blk_vec {
-            HashMap_insert(g_peir_blk_map, self.cur_func + ":" + int_to_str(block.id), blabel);
+        if !peir_blk_vec_on() {
+            // SAFETY: never on code generation's worker threads (pe_ir.fd
+            // pe_par_threads leaves such builds and functions on one thread).
+            unsafe {
+                HashMap_insert(g_peir_blk_map, self.cur_func + ":" + int_to_str(block.id), blabel);
+            }
         }
         bi = bi + 1;
     }
@@ -2973,11 +3097,23 @@ pub fn PeirGen_gen_function(self: &mut PeirGen, name: str, func: &IrFunction, mo
         // N9: its parameters and variables, now that the frame is laid out
         PeirGen_dbg_vars_note(self, func, module, &frame);
         // BG243: the calls inlined into it, where their code is
-        if g_pe_dbg_inl.len() == self.dbg_names.len() {
-            g_pe_dbg_inl.set(g_pe_dbg_inl.len() - 1, peir_inl_note(fc_start));
+        if pe_dbg_inl_count() == self.dbg_names.len() {
+            // SAFETY: never on code generation's worker threads (pe_ir.fd
+            // pe_par_threads leaves such builds and functions on one thread).
+            unsafe {
+                g_pe_dbg_inl.set(g_pe_dbg_inl.len() - 1, peir_inl_note(fc_start));
+            }
         }
-        g_pe_inl_before = 0;
-        g_pe_inl_of = 0;
+        // SAFETY: never on code generation's worker threads (pe_ir.fd
+        // pe_par_threads leaves such builds and functions on one thread).
+        unsafe {
+            g_pe_inl_before = 0;
+        }
+        // SAFETY: never on code generation's worker threads (pe_ir.fd
+        // pe_par_threads leaves such builds and functions on one thread).
+        unsafe {
+            g_pe_inl_of = 0;
+        }
         self.lines_cur_fn = false;
     }
     // CN73: the checks' cold blocks, then the rows (both inside the
@@ -3061,11 +3197,11 @@ fn PeirGen_gen_insts(self: &mut PeirGen, ids: Vec<i64>, n: i64, frame: &mut PeSt
         }
         // CN73: the row of a panic's trace (-g or not; the function's own
         // offsets: PeirGen_emit_line_trailer)
-        peir_rt_note(name, func, inst_id, self.enc.code.len() - g_peir_fn_start);
+        PeirGen_rt_note(self, name, func, inst_id, self.enc.code.len() - self.fn_start);
         // DB3: a row where the source line changes
         if self.lines_cur_fn {
             // BG243: first the lines of an inlined body that kept no code
-            if g_pe_inl_before != 0 {
+            if pe_inl_marks() {
                 PeirGen_inl_nops(self, func, inst_id);
             }
             var sl: i64 = peir_inst_line(func, inst_id);
@@ -3115,7 +3251,7 @@ fn PeirGen_gen_insts(self: &mut PeirGen, ids: Vec<i64>, n: i64, frame: &mut PeSt
             }
         }
         // BG243: the code of an inlined body (its call's range)
-        if g_pe_inl_of != 0 && self.lines_cur_fn {
+        if pe_inl_marks() && self.lines_cur_fn {
             peir_inl_mark(inst_id, inl_at, self.enc.code.len());
         }
         self.tail_next = false;
@@ -3617,6 +3753,100 @@ fn peir_value_word(func: &IrFunction, module: &IrModule, id: i64) -> bool {
     }
 }
 
+/// Weight 0 for the loops iropt.fd's vecguard kept as the fallback (their
+/// Vec calls have __env 2, the guarded copy's 1): entered only when a Vec's
+/// header is unusual, they must not take registers from the copy. A loop
+/// around both keeps its weight.
+fn peir_cold_loops(func: &IrFunction, index: &Vec<i64>, depth: &mut Vec<i64>) {
+    val nb: i64 = func.blocks.len();
+    // per block: 1 marked calls, 2 calls of the fallback, 3 both
+    var kind: Vec<i64> = peir_zeros(nb);
+    var any: bool = false;
+    var b: i64 = 0;
+    while b < nb {
+        var ids: Vec<i64> = func.blocks.get(b).instructions;
+        var k: i64 = 0;
+        while k < ids.len() {
+            match IrFunction_get_inst(func, ids.get(k)) {
+                OptInst::Some(inst) => {
+                    match inst {
+                        Inst::Call(cn, args, _, _) => {
+                            var env: i64 = 0;
+                            if cn == "Vec_get" {
+                                env = peir_vec_env(func, &args, 3);
+                            } else if cn == "Vec_set" {
+                                env = peir_vec_env(func, &args, 4);
+                            }
+                            if env == 1 || env == 2 {
+                                kind.set(b, kind.get(b) | env);
+                                any = any || env == 2;
+                            }
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptInst::None => {
+                }
+            }
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    if !any {
+        return;
+    }
+    b = 0;
+    while b < nb {
+        var ids2: Vec<i64> = func.blocks.get(b).instructions;
+        if ids2.len() > 0 {
+            match IrFunction_get_inst(func, ids2.get(ids2.len() - 1)) {
+                OptInst::Some(last) => {
+                    match last {
+                        Inst::Jump(t) => {
+                            peir_cold_range(index, &kind, depth, t, b);
+                        }
+                        Inst::Branch(_, t, e) => {
+                            peir_cold_range(index, &kind, depth, t, b);
+                            peir_cold_range(index, &kind, depth, e, b);
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptInst::None => {
+                }
+            }
+        }
+        b = b + 1;
+    }
+}
+
+/// Weight 0 for the blocks of the back edge `at` -> `target` when fallback
+/// calls, and no marked ones, are among them.
+fn peir_cold_range(index: &Vec<i64>, kind: &Vec<i64>, depth: &mut Vec<i64>, target: i64, at: i64) {
+    if target < 0 || target >= index.len() {
+        return;
+    }
+    val head: i64 = index.get(target);
+    if head < 0 || head > at {
+        return;
+    }
+    var seen: i64 = 0;
+    var d: i64 = head;
+    while d <= at {
+        seen = seen | kind.get(d);
+        d = d + 1;
+    }
+    if seen == 2 {
+        d = head;
+        while d <= at {
+            depth.set(d, 0);
+            d = d + 1;
+        }
+    }
+}
+
 fn peir_loop_back(index: Vec<i64>, depth: &mut Vec<i64>, target: i64, at: i64) {
     if target < 0 || target >= index.len() {
         return;
@@ -3931,16 +4161,23 @@ fn peir_ra_scan(nc: i64, lo: &Vec<i64>, hi: &Vec<i64>, wt: &Vec<i64>, part: &Vec
     return reg_of;
 }
 
-/// The xmm register of index i of the float register file: xmm6 and xmm7
-/// (callee-saved), then xmm2-xmm5 (caller-saved).
+/// How many callee-saved xmm registers the float register file has:
+/// xmm6-xmm15 (FID_PE_OFF=xmmhigh: xmm6 and xmm7).
+fn peir_ra_xmm_fixed() -> i64 {
+    if peir_on("xmmhigh") {
+        return 10;
+    }
+    return 2;
+}
+
+/// The xmm register of index i of the float register file: the callee-saved
+/// ones from xmm6 up, then xmm2-xmm5 (caller-saved).
 fn peir_ra_xmm(i: i64) -> i64 {
-    if i == 0 {
-        return 6;
+    val fixed: i64 = peir_ra_xmm_fixed();
+    if i < fixed {
+        return 6 + i;
     }
-    if i == 1 {
-        return 7;
-    }
-    return i;
+    return i - fixed + 2;
 }
 
 /// Is BinOp `op` of type `ty` one that int_binop_in_reg computes into its
@@ -4533,7 +4770,7 @@ fn peir_global_ra(func: &IrFunction, module: &IrModule, frame: &mut PeStackFrame
             ci = ci + 1;
         }
         reg_gp = peir_ra_scan(nc, &lo, &hi, &wt, &part_gp, &vok, &hint, PEIR_ALL_REGS, PEIR_VALUE_REGS, PEIR_ARG_VALUE_REGS, npos);
-        reg_x = peir_ra_scan(nc, &lo, &hi, &wt, &part_x, &vok, &hint, 6, 2, 6, npos);
+        reg_x = peir_ra_scan(nc, &lo, &hi, &wt, &part_x, &vok, &hint, peir_ra_xmm_fixed() + 4, peir_ra_xmm_fixed(), peir_ra_xmm_fixed() + 4, npos);
         // A local left in memory: its members get registers of their own
         var again: bool = false;
         ci = 0;
@@ -4652,6 +4889,7 @@ fn peir_pick_reg_vars(func: &IrFunction, module: &IrModule, frame: &mut PeStackF
         }
         b = b + 1;
     }
+    peir_cold_loops(func, &index, &mut depth);
     // Per value: weight + 1 when it is a candidate, and whether it must stay in memory
     var weight: Vec<i64> = peir_zeros(nvals);
     var bad: Vec<i64> = peir_zeros(nvals);
@@ -5159,6 +5397,13 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
             if size < 1 {
                 size = 1;
             }
+            // CN24: a local left in the frame is read at its place, not
+            // through its address (FID_PE_OFF=slotdirect: as before)
+            val lslot: i64 = peir_frame_slot(frame, ptr);
+            if lslot != 0 && size >= 8 {
+                PeirGen_move_slot(self, dst, lslot);
+                return;
+            }
             // Unsigned values zero-extend (a u8 255 stays 255), as in C
             var unsigned: bool = false;
             match ty {
@@ -5176,6 +5421,15 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
                 }
                 _ => {
                 }
+            }
+            if lslot != 0 {
+                var lreg: i64 = PEIR_RAX;
+                if dst >= PEIR_REG_SLOT && !peir_is_xmm_slot(dst) {
+                    lreg = peir_value_reg(dst - PEIR_REG_SLOT);
+                }
+                PeirEnc_mov_reg_mem_rbp_sized(&mut self.enc, lreg, lslot, size, unsigned);
+                PeirEnc_mov_mem_rbp_reg(&mut self.enc, dst, lreg);
+                return;
             }
             PeirEnc_mov_reg_mem_rbp(&mut self.enc, PEIR_RAX, poff);
             if size == 1 {
@@ -5224,8 +5478,6 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
             }
             var poff: i64 = PeStackFrame_offset(frame, ptr);
             var voff: i64 = PeStackFrame_offset(frame, value);
-            PeirEnc_mov_reg_mem_rbp(&mut self.enc, PEIR_RAX, poff);
-            PeirEnc_mov_reg_mem_rbp(&mut self.enc, PEIR_RCX, voff);
             // As in the C backend: the explicit store type, else the
             // pointee type, else the value's type.
             var pointee: OptIrType = OptIrType::None;
@@ -5271,6 +5523,13 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
                     }
                 }
             }
+            // CN24: a local left in the frame is written at its place
+            val sslot: i64 = peir_frame_slot(frame, ptr);
+            if sslot != 0 && peir_store_slot(self, module, func, store_ty, value, sslot, voff) {
+                return;
+            }
+            PeirEnc_mov_reg_mem_rbp(&mut self.enc, PEIR_RAX, poff);
+            PeirEnc_mov_reg_mem_rbp(&mut self.enc, PEIR_RCX, voff);
             match store_ty {
                 // Structs are passed by pointer: copy the struct itself.
                 IrType::Struct(_) => {
@@ -5335,32 +5594,11 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
             var offset: i64 = field_index * 8;
             match IrFunction_get_meta(func, struct_ptr) {
                 OptValueMeta::Some(ptr_meta) => {
-                    var struct_name: str = "";
-                    match ptr_meta.ty {
-                        IrType::Ptr(inner) => {
-                            match box_ir_type_unbox(inner) {
-                                IrType::Struct(n) => {
-                                    struct_name = n;
-                                }
-                                _ => {
-                                }
-                            }
+                    match IrModule_field_offset(module, ptr_meta.ty, field_index) {
+                        OptI64::Some(typed_offset) => {
+                            offset = typed_offset;
                         }
-                        IrType::Struct(n2) => {
-                            struct_name = n2;
-                        }
-                        _ => {
-                        }
-                    }
-                    if struct_name != "" {
-                        match IrModule_get_struct(module, struct_name) {
-                            OptStructLayout::Some(layout) => {
-                                if field_index >= 0 && field_index < layout.fields.len() {
-                                    offset = layout.fields.get(field_index).offset;
-                                }
-                            }
-                            OptStructLayout::None => {
-                            }
+                        OptI64::None => {
                         }
                     }
                 }
@@ -5646,14 +5884,14 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
             // A Fides function standing in for a runtime builtin (called
             // without one) takes a null `__env` first
             var call_args: Vec<OptValueId> = Vec::new();
-            if PeirGen_is_module_fn(self, target_func) && !PeirGen_is_module_fn(self, call_name) {
+            if PeirGen_is_module_fn(self, target_func) && !PeirGen_is_module_fn(self, call_name) && !pl_known(call_name) {
                 call_args.push(OptValueId::None);
             }
             var ai: i64 = 0;
             // RT8: a call of core's p_malloc_uninit(__env, size) routed to
             // the allocator's stub (PeirGen_resolve_call), which takes
             // p_malloc's rcx = size: the env word is left out
-            if target_func == "__p_malloc_uninit" && call_name == "p_malloc_uninit" && args.len() == 2 && PeirGen_is_module_fn(self, call_name) {
+            if target_func == "__p_malloc_uninit" && call_name == "p_malloc_uninit" && args.len() == 2 && (PeirGen_is_module_fn(self, call_name) || pl_known(call_name)) {
                 ai = 1;
             }
             while ai < args.len() {
@@ -6040,21 +6278,10 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
                 }
                 ti = ti + 1;
             }
-            var fi2: i64 = 0;
-            while fi2 < module.functions.len() {
-                var f2: IrFunction = module.functions.get(fi2).func;
-                var ii2: i64 = 0;
-                while ii2 < f2.insts.len() {
-                    match f2.insts.get(ii2).inst {
-                        Inst::MakeDyn(_, type_name, _) => {
-                            types = pe_ir_strs_insert_sorted(types, type_name);
-                        }
-                        _ => {
-                        }
-                    }
-                    ii2 = ii2 + 1;
-                }
-                fi2 = fi2 + 1;
+            var mdi: i64 = 0;
+            while mdi < self.dyn_made.len() {
+                types = pe_ir_strs_insert_sorted(types, self.dyn_made.get(mdi));
+                mdi = mdi + 1;
             }
             var candidates: Vec<PeDynCandidate> = Vec::new();
             var tj: i64 = 0;
@@ -6345,7 +6572,11 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
                 // their registers, the instructions, the first output out
                 var enc_res: PeAsmResult = pe_asm_encode(template);
                 if enc_res.error != "" {
-                    g_pe_asm_errors.push("asm!(\"" + template + "\") in " + func_name + ": " + enc_res.error);
+                    // SAFETY: never on code generation's worker threads (pe_ir.fd
+                    // pe_par_threads leaves such builds and functions on one thread).
+                    unsafe {
+                        g_pe_asm_errors.push("asm!(\"" + template + "\") in " + func_name + ": " + enc_res.error);
+                    }
                 }
                 var ii2: i64 = 0;
                 while ii2 < inputs.len() {
@@ -6353,7 +6584,11 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
                     if inputs.get(ii2).id < 0 {
                     // a clobber("reg"): nothing to load (2g.53)
                     } else if inr < 0 {
-                        g_pe_asm_errors.push("asm! in " + func_name + ": in(\"" + inputs.get(ii2).name + "\") is not a 64-bit register\n    Fix: name a 64-bit general register: rax, rbx, rcx, rdx, rsi, rdi, rbp or r8 to r15");
+                        // SAFETY: never on code generation's worker threads (pe_ir.fd
+                        // pe_par_threads leaves such builds and functions on one thread).
+                        unsafe {
+                            g_pe_asm_errors.push("asm! in " + func_name + ": in(\"" + inputs.get(ii2).name + "\") is not a 64-bit register\n    Fix: name a 64-bit general register: rax, rbx, rcx, rdx, rsi, rdi, rbp or r8 to r15");
+                        }
                     } else {
                         PeirGen_load_operand(self, inr, inputs.get(ii2).id, frame);
                     }
@@ -6368,7 +6603,11 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
                 if outputs.len() > 0 {
                     outr = pe_asm_reg64(outputs.get(0).name);
                     if outr < 0 {
-                        g_pe_asm_errors.push("asm! in " + func_name + ": out(\"" + outputs.get(0).name + "\") is not a 64-bit register\n    Fix: name a 64-bit general register: rax, rbx, rcx, rdx, rsi, rdi, rbp or r8 to r15");
+                        // SAFETY: never on code generation's worker threads (pe_ir.fd
+                        // pe_par_threads leaves such builds and functions on one thread).
+                        unsafe {
+                            g_pe_asm_errors.push("asm! in " + func_name + ": out(\"" + outputs.get(0).name + "\") is not a 64-bit register\n    Fix: name a 64-bit general register: rax, rbx, rcx, rdx, rsi, rdi, rbp or r8 to r15");
+                        }
                         outr = PEIR_RAX;
                     }
                 } else {
@@ -6388,12 +6627,20 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
                     var aline: i64 = peir_inst_line(func, id);
                     var rerr: str = peir_asm_reg_error(&inputs, &outputs);
                     if rerr != "" {
-                        g_pe_asm_errors.push(peir_asm_error(template, func_name, aline, rerr, "name a 64-bit general register: rax, rbx, rcx, rdx, rsi, rdi, rbp or r8 to r15"));
+                        // SAFETY: never on code generation's worker threads (pe_ir.fd
+                        // pe_par_threads leaves such builds and functions on one thread).
+                        unsafe {
+                            g_pe_asm_errors.push(peir_asm_error(template, func_name, aline, rerr, "name a 64-bit general register: rax, rbx, rcx, rdx, rsi, rdi, rbp or r8 to r15"));
+                        }
                     }
                     if !pe_asm_privileged(template) {
                         var penc: PeAsmResult = pe_asm_encode(template);
                         if penc.error != "" {
-                            g_pe_asm_errors.push(peir_asm_error(template, func_name, aline, penc.error, peir_asm_insn_fix()));
+                            // SAFETY: never on code generation's worker threads (pe_ir.fd
+                            // pe_par_threads leaves such builds and functions on one thread).
+                            unsafe {
+                                g_pe_asm_errors.push(peir_asm_error(template, func_name, aline, penc.error, peir_asm_insn_fix()));
+                            }
                         }
                     }
                 }
@@ -6633,24 +6880,24 @@ fn PeirGen_jump_panic(self: &mut PeirGen, cc: i64, which: i64) -> void {
     // CN73: to this function's cold block of (message, line, file), which
     // calls the framed stub (PeirGen_emit_cold_panics); bare code and
     // `FID_PE_OFF=panicsite` jump to the shared stub as before
-    if self.bare_mode || !g_peir_rt_on {
+    if self.bare_mode || !self.rt_on {
         PeirEnc_jcc_label(&mut self.enc, cc, self.arith_panics.get(which));
         return;
     }
-    var key: str = int_to_str(which) + ":" + int_to_str(g_peir_rt_line) + ":" + int_to_str(g_peir_rt_fx);
-    if g_peir_cold_keys == 0 {
-        g_peir_cold_keys = HashMap_new();
+    var key: str = int_to_str(which) + ":" + int_to_str(self.rt_line) + ":" + int_to_str(self.rt_fx);
+    if self.cold_keys == 0 {
+        self.cold_keys = HashMap_new();
     }
     var l: i64 = 0;
-    if HashMap_contains(g_peir_cold_keys, key) {
-        l = HashMap_get(g_peir_cold_keys, key);
+    if HashMap_contains(self.cold_keys, key) {
+        l = HashMap_get(self.cold_keys, key);
     } else {
         l = PeirEnc_alloc_label(&mut self.enc);
-        HashMap_insert(g_peir_cold_keys, key, l);
-        g_peir_cold_list.push(which);
-        g_peir_cold_list.push(g_peir_rt_line);
-        g_peir_cold_list.push(g_peir_rt_fx);
-        g_peir_cold_list.push(l);
+        HashMap_insert(self.cold_keys, key, l);
+        self.cold_list.push(which);
+        self.cold_list.push(self.rt_line);
+        self.cold_list.push(self.rt_fx);
+        self.cold_list.push(l);
     }
     PeirEnc_jcc_label(&mut self.enc, cc, l);
 }
@@ -6659,46 +6906,39 @@ fn PeirGen_jump_panic(self: &mut PeirGen, cc: i64, which: i64) -> void {
 // Kept for every function but the runtime's (with or without -g), and
 // written after its code (PeirGen_emit_line_trailer). FID_PE_OFF=panicsite:
 // none (traces name functions only).
-var g_peir_rt_on: bool = true;
-var g_peir_fn_start: i64 = 0;  // where the function being generated starts
-var g_peir_rt_line: i64 = 0;  // the line of the instruction being generated
-var g_peir_rt_fx: i64 = 0;  // its file: an index into g_peir_rt_files
-var g_peir_rt_rows: Vec<i64> = Vec::new();  // [offset from the function's start, line, file]
-var g_peir_rt_files: Vec<str> = Vec::new();  // the function's files, its own first
-var g_peir_rt_vf: bool = false;  // some of its code came from other files
-var g_peir_cold_keys: i64 = 0;  // "which:line:file" -> cold label
-var g_peir_cold_list: Vec<i64> = Vec::new();  // [which, line, file, label]
+// Their state is PeirGen's (rt_*, cold_keys, cold_list, fn_start): several
+// threads generate functions at once (pe_par_worker).
 
 /// Start the rows of function `name` (its own file first).
-fn peir_rt_begin(name: str) {
-    g_peir_rt_on = peir_on("panicsite") && !is_pe_runtime_fn(name);
-    g_peir_rt_line = 0;
-    g_peir_rt_fx = 0;
-    g_peir_rt_rows = Vec::new();
-    g_peir_rt_files = Vec::new();
-    g_peir_rt_files.push(ir_fn_shown_file(name));
-    g_peir_rt_vf = ir_fn_has_value_files(name);
-    g_peir_cold_keys = 0;
-    g_peir_cold_list = Vec::new();
+fn PeirGen_rt_begin(self: &mut PeirGen, name: str) {
+    self.rt_on = peir_on("panicsite") && !is_pe_runtime_fn(name);
+    self.rt_line = 0;
+    self.rt_fx = 0;
+    self.rt_rows = Vec::new();
+    self.rt_files = Vec::new();
+    self.rt_files.push(ir_fn_shown_file(name));
+    self.rt_vf = ir_fn_has_value_files(name);
+    self.cold_keys = 0;
+    self.cold_list = Vec::new();
 }
 
 /// The index of `file` among the function's files.
-fn peir_rt_file_ix(file: str) -> i64 {
+fn PeirGen_rt_file_ix(self: &mut PeirGen, file: str) -> i64 {
     var i: i64 = 0;
-    while i < g_peir_rt_files.len() {
-        if g_peir_rt_files.get(i) == file {
+    while i < self.rt_files.len() {
+        if self.rt_files.get(i) == file {
             return i;
         }
         i = i + 1;
     }
-    g_peir_rt_files.push(file);
-    return g_peir_rt_files.len() - 1;
+    self.rt_files.push(file);
+    return self.rt_files.len() - 1;
 }
 
 /// Instruction `id` of `name` starts at offset `off`: a row when its line
 /// or file differs from the last row's.
-fn peir_rt_note(name: str, func: &IrFunction, id: i64, off: i64) {
-    if !g_peir_rt_on {
+fn PeirGen_rt_note(self: &mut PeirGen, name: str, func: &IrFunction, id: i64, off: i64) {
+    if !self.rt_on {
         return;
     }
     var ln: i64 = peir_inst_line(func, id);
@@ -6706,52 +6946,55 @@ fn peir_rt_note(name: str, func: &IrFunction, id: i64, off: i64) {
         return;
     }
     var fx: i64 = 0;
-    if g_peir_rt_vf {
+    if self.rt_vf {
         var vf: str = ir_value_file_rec(name, id);
         if str_len(vf) > 0 {
-            fx = peir_rt_file_ix(ir_shown_path(vf));
+            fx = PeirGen_rt_file_ix(self, ir_shown_path(vf));
         }
     }
-    g_peir_rt_line = ln;
-    g_peir_rt_fx = fx;
-    peir_rt_row(off, ln, fx);
+    self.rt_line = ln;
+    self.rt_fx = fx;
+    PeirGen_rt_row(self, off, ln, fx);
 }
 
-fn peir_rt_row(off: i64, ln: i64, fx: i64) {
-    var n: i64 = g_peir_rt_rows.len();
-    if n >= 3 && g_peir_rt_rows.get(n - 2) == ln && g_peir_rt_rows.get(n - 1) == fx {
+fn PeirGen_rt_row(self: &mut PeirGen, off: i64, ln: i64, fx: i64) {
+    var n: i64 = self.rt_rows.len();
+    if n >= 3 && self.rt_rows.get(n - 2) == ln && self.rt_rows.get(n - 1) == fx {
         return;
     }
-    if n >= 3 && g_peir_rt_rows.get(n - 3) == off {
+    if n >= 3 && self.rt_rows.get(n - 3) == off {
         // the same place: the later row wins
-        g_peir_rt_rows.set(n - 2, ln);
-        g_peir_rt_rows.set(n - 1, fx);
+        self.rt_rows.set(n - 2, ln);
+        self.rt_rows.set(n - 1, fx);
         return;
     }
-    g_peir_rt_rows.push(off);
-    g_peir_rt_rows.push(ln);
-    g_peir_rt_rows.push(fx);
+    self.rt_rows.push(off);
+    self.rt_rows.push(ln);
+    self.rt_rows.push(fx);
 }
 
 /// The cold blocks of the function's checks: a row with the check's line,
 /// a call of the framed stub, ud2.
 fn PeirGen_emit_cold_panics(self: &mut PeirGen, fc_start: i64) {
     var i: i64 = 0;
-    while i + 3 < g_peir_cold_list.len() {
-        var which: i64 = g_peir_cold_list.get(i);
-        var ln: i64 = g_peir_cold_list.get(i + 1);
-        var fx: i64 = g_peir_cold_list.get(i + 2);
-        PeirEnc_place_label(&mut self.enc, g_peir_cold_list.get(i + 3));
+    while i + 3 < self.cold_list.len() {
+        var which: i64 = self.cold_list.get(i);
+        var ln: i64 = self.cold_list.get(i + 1);
+        var fx: i64 = self.cold_list.get(i + 2);
+        PeirEnc_place_label(&mut self.enc, self.cold_list.get(i + 3));
         if ln > 0 {
-            peir_rt_row(self.enc.code.len() - fc_start, ln, fx);
+            PeirGen_rt_row(self, self.enc.code.len() - fc_start, ln, fx);
         }
         PeirEnc_call_label(&mut self.enc, self.arith_panics.get(9 + which));
         machine_frame_call("p_panic");
         PeirEnc_ud2(&mut self.enc);
         i = i + 4;
     }
-    g_peir_cold_list = Vec::new();
-    g_peir_cold_keys = 0;
+    self.cold_list = Vec::new();
+    if self.cold_keys != 0 {
+        HashMap_drop(self.cold_keys);
+        self.cold_keys = 0;
+    }
 }
 
 /// FC100: branch relaxation of the function just emitted at `fc_start`
@@ -6770,9 +7013,9 @@ fn PeirGen_relax_fn(self: &mut PeirGen, fc_start: i64, pl0: i64, rr0: i64) {
     var saved: i64 = PeirEnc_relax(&mut self.enc, fc_start, pl0, rr0);
     if saved > 0 {
         var i: i64 = 0;
-        while i + 2 < g_peir_rt_rows.len() {
-            var off: i64 = g_peir_rt_rows.get(i);
-            g_peir_rt_rows.set(i, PeirEnc_relax_map(&self.enc, fc_start + off) - fc_start);
+        while i + 2 < self.rt_rows.len() {
+            var off: i64 = self.rt_rows.get(i);
+            self.rt_rows.set(i, PeirEnc_relax_map(&self.enc, fc_start + off) - fc_start);
             i = i + 3;
         }
     }
@@ -6787,7 +7030,7 @@ fn PeirGen_relax_fn(self: &mut PeirGen, fc_start: i64, pl0: i64, rr0: i64) {
 /// start is the footer's end): the rows' offset, their count, the files'
 /// offset (all from the function's start) and 'FLN1'.
 fn PeirGen_emit_line_trailer(self: &mut PeirGen, fc_start: i64) {
-    if !g_peir_rt_on || g_peir_rt_rows.len() == 0 {
+    if !self.rt_on || self.rt_rows.len() == 0 {
         return;
     }
     while (self.enc.code.len() - fc_start) % 4 != 0 {
@@ -6796,24 +7039,24 @@ fn PeirGen_emit_line_trailer(self: &mut PeirGen, fc_start: i64) {
     var rows_off: i64 = self.enc.code.len() - fc_start;
     var n: i64 = 0;
     var i: i64 = 0;
-    while i + 2 < g_peir_rt_rows.len() {
-        var ln: i64 = g_peir_rt_rows.get(i + 1);
-        var fx: i64 = g_peir_rt_rows.get(i + 2);
+    while i + 2 < self.rt_rows.len() {
+        var ln: i64 = self.rt_rows.get(i + 1);
+        var fx: i64 = self.rt_rows.get(i + 2);
         if ln > 16777215 {
             ln = 0;
         }
         if fx > 255 {
             fx = 0;
         }
-        PeirEnc_emit_u32(&mut self.enc, g_peir_rt_rows.get(i));
+        PeirEnc_emit_u32(&mut self.enc, self.rt_rows.get(i));
         PeirEnc_emit_u32(&mut self.enc, (fx << 24) | ln);
         n = n + 1;
         i = i + 3;
     }
     var files_off: i64 = self.enc.code.len() - fc_start;
     i = 0;
-    while i < g_peir_rt_files.len() && i < 256 {
-        var f: str = g_peir_rt_files.get(i);
+    while i < self.rt_files.len() && i < 256 {
+        var f: str = self.rt_files.get(i);
         var k: i64 = 0;
         while k < str_len(f) {
             PeirEnc_emit_u8(&mut self.enc, String_byte_at(f, k));
@@ -6829,7 +7072,7 @@ fn PeirGen_emit_line_trailer(self: &mut PeirGen, fc_start: i64) {
     PeirEnc_emit_u32(&mut self.enc, n);
     PeirEnc_emit_u32(&mut self.enc, files_off);
     PeirEnc_emit_u32(&mut self.enc, 0x314E4C46);
-    g_peir_rt_rows = Vec::new();
+    self.rt_rows = Vec::new();
 }
 
 /// Integer arithmetic in type `ty`: the one meaning the interpreter and the
@@ -7463,6 +7706,53 @@ fn PeirGen_int_binop_in_reg(self: &mut PeirGen, op: BinOp, loff: i64, roff: i64,
 
 /// Copy the value at frame offset `src` to frame offset `dst`, either of
 /// which may be a register (D13: one mov between registers).
+/// The place in the frame (an rbp offset, below 0) of the local `ptr` names
+/// when `ptr` is an Alloca kept there; 0: not one. Its loads and stores then
+/// need no address (FID_PE_OFF=slotdirect).
+fn peir_frame_slot(frame: &PeStackFrame, ptr: i64) -> i64 {
+    if !pe_idmap_has(&frame.alloca_slots, ptr) || !peir_on("slotdirect") {
+        return 0;
+    }
+    return pe_idmap_get(&frame.alloca_slots, ptr);
+}
+
+/// `store value -> local at slot`, for the types one instruction stores;
+/// false (nothing emitted): a struct, or an f64 put into an f32.
+fn peir_store_slot(self: &mut PeirGen, module: &IrModule, func: &IrFunction, ty: IrType, value: i64, slot: i64, voff: i64) -> bool {
+    var size: i64 = 8;
+    match ty {
+        IrType::Struct(_) => {
+            return false;
+        }
+        IrType::Array(_, _) => {
+        }
+        IrType::Ptr(_) => {
+        }
+        IrType::Opaque(_) => {
+        }
+        IrType::Generic(_, _) => {
+        }
+        _ => {
+            size = IrModule_type_size(module, ty);
+            if size == 4 && ir_type_eq(ty, IrType::F32) && ir_type_eq(peir_operand_ty(func, value), IrType::F64) {
+                return false;
+            }
+        }
+    }
+    if size != 1 && size != 2 && size != 4 {
+        PeirGen_move_slot(self, slot, voff);
+        return true;
+    }
+    var reg: i64 = PEIR_RAX;
+    if voff >= PEIR_REG_SLOT && !peir_is_xmm_slot(voff) {
+        reg = peir_value_reg(voff - PEIR_REG_SLOT);
+    } else {
+        PeirEnc_mov_reg_mem_rbp(&mut self.enc, reg, voff);
+    }
+    PeirEnc_mov_mem_rbp_reg_sized(&mut self.enc, slot, reg, size);
+    return true;
+}
+
 fn PeirGen_move_slot(self: &mut PeirGen, dst: i64, src: i64) -> void {
     if dst == src {
         return;
@@ -7514,7 +7804,7 @@ fn PeirGen_vec_kind_check(self: &mut PeirGen, code: i64, cold: i64) {
 
 /// A cold path: its kind (1 get, 2 set, 3 push), entry and return labels,
 /// whether the hot path tried bytes first; emitted after the function.
-fn peir_cold_add(frame: &mut PeStackFrame, kind: i64, entry: i64, back: i64, bytes: bool) {
+fn PeirGen_cold_add(self: &PeirGen, frame: &mut PeStackFrame, kind: i64, entry: i64, back: i64, bytes: bool) {
     frame.cold.push(kind);
     frame.cold.push(entry);
     frame.cold.push(back);
@@ -7524,8 +7814,8 @@ fn peir_cold_add(frame: &mut PeStackFrame, kind: i64, entry: i64, back: i64, byt
         frame.cold.push(0);
     }
     // CN73: the line and file of the call it belongs to (its row)
-    frame.cold.push(g_peir_rt_line);
-    frame.cold.push(g_peir_rt_fx);
+    frame.cold.push(self.rt_line);
+    frame.cold.push(self.rt_fx);
 }
 
 fn peir_vec_elem_shift(size: i64) -> i64 {
@@ -7545,6 +7835,16 @@ fn peir_vec_elem_shift(size: i64) -> i64 {
 /// signed elements extend exactly as core's vec_ld; unsigned ones zero-extend.
 fn PeirGen_vec_load(self: &mut PeirGen, size: i64, signed: bool) {
     PeirEnc_mov_reg_ptr(&mut self.enc, PEIR_RDX, PEIR_RAX);
+    // CN24: a word or an unsigned byte in one instruction, [rdx + rcx * size]
+    // (FID_PE_OFF=vecindex: the address first)
+    if size == 8 && peir_on("vecindex") {
+        PeirEnc_mem_op(&mut self.enc, 0x8B, PEIR_RDX, true, PEIR_RDX, PEIR_RCX, 0);
+        return;
+    }
+    if size == 1 && !signed && peir_on("vecindex") {
+        PeirEnc_movzx_r_byte_idx(&mut self.enc, PEIR_RDX, PEIR_RDX, PEIR_RCX);
+        return;
+    }
     PeirEnc_lea_base_index(&mut self.enc, PEIR_RDX, PEIR_RDX, PEIR_RCX, peir_vec_elem_shift(size));
     if size == 8 {
         PeirEnc_mov_reg_ptr(&mut self.enc, PEIR_RDX, PEIR_RDX);
@@ -7573,6 +7873,14 @@ fn PeirGen_vec_load(self: &mut PeirGen, size: i64, signed: bool) {
 /// Store `value` at element `index` of the Vec at rax, through r8.
 fn PeirGen_vec_store(self: &mut PeirGen, size: i64, index: i64, value: i64) {
     PeirEnc_mov_reg_ptr(&mut self.enc, PEIR_R8, PEIR_RAX);
+    if size == 8 && peir_on("vecindex") {
+        PeirEnc_mem_op(&mut self.enc, 0x89, value, true, PEIR_R8, index, 0);
+        return;
+    }
+    if size == 1 && peir_on("vecindex") {
+        PeirEnc_mov_byte_idx_r(&mut self.enc, PEIR_R8, index, value);
+        return;
+    }
     PeirEnc_lea_base_index(&mut self.enc, PEIR_R8, PEIR_R8, index, peir_vec_elem_shift(size));
     if size == 8 {
         PeirEnc_mov_ptr_reg(&mut self.enc, PEIR_R8, value);
@@ -7601,6 +7909,34 @@ fn peir_is_c_sqrt(self: &PeirGen, module: &IrModule, name: str) -> bool {
         i = i + 1;
     }
     return false;
+}
+
+/// Does this Vec_get or Vec_set carry iropt.fd's vecguard marker (`nargs`
+/// arguments, the first, __env, the constant 1)? Its Vec's header was tested
+/// before the loop.
+fn peir_vec_marked(func: &IrFunction, args: &Vec<i64>, nargs: i64) -> bool {
+    return peir_vec_env(func, args, nargs) == 1;
+}
+
+/// The constant __env of a Vec_get or Vec_set of `nargs` arguments, or -1.
+fn peir_vec_env(func: &IrFunction, args: &Vec<i64>, nargs: i64) -> i64 {
+    if args.len() != nargs {
+        return -1;
+    }
+    match IrFunction_get_inst(func, args.get(0)) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::ConstInt(c, _) => {
+                    return c;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return -1;
 }
 
 /// Vec_len, Vec_get, Vec_set and Vec_push (core.fd), the hottest calls of
@@ -7633,7 +7969,23 @@ fn PeirGen_inline_vec_call(self: &mut PeirGen, name: str, args: Vec<i64>, dst: i
             PeirGen_jump_panic(self, 0x3, PEIR_PANIC_VEC_INDEX);
             // jae
         }
-        if !HashMap_contains(self.func_labels, "Vec_get") {
+        // CN23: an f64 whose place is an xmm register is loaded into it (the
+        // cold path, kind 100 + register, ends by moving the result there);
+        // FID_PE_OFF=vecxmm: through rdx
+        if ginfo.size == 8 && peir_is_xmm_slot(dst) && peir_on("vecxmm") {
+            val gx: i64 = dst - PEIR_XMM_SLOT;
+            var gxback: i64 = PeirEnc_alloc_label(&mut self.enc);
+            if HashMap_contains(self.func_labels, "Vec_get") && !peir_vec_marked(func, &args, 3) {
+                var gxcold: i64 = PeirEnc_alloc_label(&mut self.enc);
+                PeirGen_vec_kind_check(self, ginfo.code, gxcold);
+                PeirGen_cold_add(self, frame, 100 + gx, gxcold, gxback, false);
+            }
+            PeirEnc_mov_reg_ptr(&mut self.enc, PEIR_RDX, PEIR_RAX);
+            PeirEnc_movsd_idx(&mut self.enc, false, gx, PEIR_RDX, PEIR_RCX);
+            PeirEnc_place_label(&mut self.enc, gxback);
+            return true;
+        }
+        if !HashMap_contains(self.func_labels, "Vec_get") || peir_vec_marked(func, &args, 3) {
             PeirGen_vec_load(self, ginfo.size, ginfo.signed);
             PeirEnc_mov_mem_rbp_reg(&mut self.enc, dst, PEIR_RDX);
             return true;
@@ -7644,7 +7996,7 @@ fn PeirGen_inline_vec_call(self: &mut PeirGen, name: str, args: Vec<i64>, dst: i
         PeirGen_vec_load(self, ginfo.size, ginfo.signed);
         PeirEnc_place_label(&mut self.enc, gdone);
         PeirEnc_mov_mem_rbp_reg(&mut self.enc, dst, PEIR_RDX);
-        peir_cold_add(frame, 1, gcold, gdone, ginfo.size == 1);
+        PeirGen_cold_add(self, frame, 1, gcold, gdone, ginfo.size == 1);
         return true;
     }
     if name == "Vec_set" && args.len() >= 3 {
@@ -7655,13 +8007,30 @@ fn PeirGen_inline_vec_call(self: &mut PeirGen, name: str, args: Vec<i64>, dst: i
         }
         PeirGen_load_operand(self, PEIR_RAX, sv, frame);
         PeirGen_load_operand(self, PEIR_RCX, args.get(args.len() - 2), frame);
-        PeirGen_load_operand(self, PEIR_RDX, args.get(args.len() - 1), frame);
+        // CN23: an f64 held in an xmm register is stored from it (cold path:
+        // kind 200 + register, which moves it to rdx first)
+        var sx: i64 = -1;
+        val sval: i64 = args.get(args.len() - 1);
+        if sinfo.size == 8 && !pe_idmap_has(&frame.const_vals, sval) && peir_on("vecxmm") {
+            val svoff: i64 = PeStackFrame_offset(frame, sval);
+            if peir_is_xmm_slot(svoff) {
+                sx = svoff - PEIR_XMM_SLOT;
+            }
+        }
+        if sx < 0 {
+            PeirGen_load_operand(self, PEIR_RDX, sval, frame);
+        }
         if !self.cur_unchecked {
             PeirEnc_cmp_r_mem(&mut self.enc, PEIR_RCX, PEIR_RAX, 8);
             PeirGen_jump_panic(self, 0x3, PEIR_PANIC_VEC_INDEX);
             // jae
         }
-        if !HashMap_contains(self.func_labels, "Vec_set") {
+        if !HashMap_contains(self.func_labels, "Vec_set") || peir_vec_marked(func, &args, 4) {
+            if sx >= 0 {
+                PeirEnc_mov_reg_ptr(&mut self.enc, PEIR_R8, PEIR_RAX);
+                PeirEnc_movsd_idx(&mut self.enc, true, sx, PEIR_R8, PEIR_RCX);
+                return true;
+            }
             PeirGen_vec_store(self, sinfo.size, PEIR_RCX, PEIR_RDX);
             return true;
         }
@@ -7677,9 +8046,16 @@ fn PeirGen_inline_vec_call(self: &mut PeirGen, name: str, args: Vec<i64>, dst: i
         PeirEnc_cmp_mem_imm8(&mut self.enc, PEIR_RAX, 32, 0);
         PeirEnc_jcc_label(&mut self.enc, 0x5, scold);
         // jne
+        if sx >= 0 {
+            PeirEnc_mov_reg_ptr(&mut self.enc, PEIR_R8, PEIR_RAX);
+            PeirEnc_movsd_idx(&mut self.enc, true, sx, PEIR_R8, PEIR_RCX);
+            PeirEnc_place_label(&mut self.enc, sdone);
+            PeirGen_cold_add(self, frame, 200 + sx, scold, sdone, false);
+            return true;
+        }
         PeirGen_vec_store(self, sinfo.size, PEIR_RCX, PEIR_RDX);
         PeirEnc_place_label(&mut self.enc, sdone);
-        peir_cold_add(frame, 2, scold, sdone, sinfo.size == 1);
+        PeirGen_cold_add(self, frame, 2, scold, sdone, sinfo.size == 1);
         return true;
     }
     // Vec_push with room in the buffer; growing stays a call
@@ -7706,7 +8082,7 @@ fn PeirGen_inline_vec_call(self: &mut PeirGen, name: str, args: Vec<i64>, dst: i
         PeirEnc_inc_r(&mut self.enc, PEIR_RDX);
         PeirEnc_mov_mem_disp_reg(&mut self.enc, PEIR_RAX, 8, PEIR_RDX);
         PeirEnc_place_label(&mut self.enc, pdone);
-        peir_cold_add(frame, 3, pcold, pdone, false);
+        PeirGen_cold_add(self, frame, 3, pcold, pdone, false);
         return true;
     }
     return false;
@@ -7725,8 +8101,18 @@ fn PeirGen_emit_cold(self: &mut PeirGen, frame: &mut PeStackFrame) {
         var entry: i64 = frame.cold.get(i + 1);
         var back: i64 = frame.cold.get(i + 2);
         PeirEnc_place_label(&mut self.enc, entry);
-        if frame.cold.get(i + 4) > 0 && g_peir_rt_on {
-            peir_rt_row(self.enc.code.len() - g_peir_fn_start, frame.cold.get(i + 4), frame.cold.get(i + 5));
+        if frame.cold.get(i + 4) > 0 && self.rt_on {
+            PeirGen_rt_row(self, self.enc.code.len() - self.fn_start, frame.cold.get(i + 4), frame.cold.get(i + 5));
+        }
+        // the xmm register of an f64 read (100 + n) or written (200 + n)
+        var kx: i64 = -1;
+        if kind >= 200 {
+            kx = kind - 200;
+            kind = 2;
+            PeirEnc_movq_r64_xmm(&mut self.enc, PEIR_RDX, kx);
+        } else if kind >= 100 {
+            kx = kind - 100;
+            kind = 1;
         }
         if kind == 1 {
             PeirEnc_mov_rr(&mut self.enc, PEIR_R8, PEIR_RCX);
@@ -7736,7 +8122,11 @@ fn PeirGen_emit_cold(self: &mut PeirGen, frame: &mut PeStackFrame) {
             machine_frame_call("Vec_get");
             PeirEnc_call_label(&mut self.enc, HashMap_get(self.func_labels, "Vec_get"));
             PeirEnc_add_rsp_i32(&mut self.enc, 32);
-            PeirEnc_mov_rr(&mut self.enc, PEIR_RDX, PEIR_RAX);
+            if kx >= 0 {
+                PeirEnc_movq_xmm_r64(&mut self.enc, kx, PEIR_RAX);
+            } else {
+                PeirEnc_mov_rr(&mut self.enc, PEIR_RDX, PEIR_RAX);
+            }
             PeirEnc_jmp_label(&mut self.enc, back);
         } else if kind == 2 {
             PeirEnc_mov_rr(&mut self.enc, PEIR_R9, PEIR_RDX);
@@ -8037,7 +8427,7 @@ pub fn PeirGen_gen_float_binop(self: &mut PeirGen, op: BinOp, loff: i64, roff: i
         is_f32 = false;
     }
     // OP17: an f64 operation reads an operand held in an xmm register
-    // (xmm2..xmm7, peir_ra_xmm: no REX) where it is, and computes into the
+    // (xmm2..xmm15, peir_ra_xmm) where it is, and computes into the
     // result's register when it has one (movsd to or from an xmm slot is a
     // register move or nothing). The result's register is used only when
     // it is not the right operand's (or both operands are the same value).
@@ -8722,6 +9112,14 @@ fn PeirGen_block_cold(self: &PeirGen, func: &IrFunction, blk: BasicBlock) -> boo
 /// the block before it in the IR both end in a jump, a branch, a return
 /// or Unreachable (nothing falls into it, and it falls into nothing);
 /// jumps to the block laid out next are still left out (next_block).
+fn pe_branch_block_weight(func: &IrFunction, block: i64) -> i64 {
+    var explicit: i64 = IrFunction_explicit_block_weight(func, block);
+    if explicit >= 0 {
+        return explicit;
+    }
+    return pgo_block_weight(func.name, block);
+}
+
 fn PeirGen_block_order(self: &PeirGen, func: &IrFunction) -> Vec<i64> {
     var hot: Vec<i64> = Vec::new();
     var cold: Vec<i64> = Vec::new();
@@ -8736,7 +9134,7 @@ fn PeirGen_block_order(self: &PeirGen, func: &IrFunction) -> Vec<i64> {
                 // Movable block: classify by PGO weight.
                 // weight == 0 -> cold (rarely entered); > 0 -> hot (sort by weight);
                 // -1 -> unknown (no profile), keep in IR order.
-                var w: i64 = pgo_block_weight(func.name, blk.id);
+                var w: i64 = pe_branch_block_weight(func, blk.id);
                 if w == 0 {
                     moved = true;
                 }
@@ -8755,8 +9153,8 @@ fn PeirGen_block_order(self: &PeirGen, func: &IrFunction) -> Vec<i64> {
     while i < hot.len() {
         var j: i64 = i + 1;
         while j < hot.len() {
-            var wi: i64 = pgo_block_weight(func.name, func.blocks.get(hot.get(i)).id);
-            var wj: i64 = pgo_block_weight(func.name, func.blocks.get(hot.get(j)).id);
+            var wi: i64 = pe_branch_block_weight(func, func.blocks.get(hot.get(i)).id);
+            var wj: i64 = pe_branch_block_weight(func, func.blocks.get(hot.get(j)).id);
             if wi < 0 {
                 wi = 0;
             }
@@ -8908,10 +9306,14 @@ pub var g_pe_lines_decl: i64 = 0;
 
 /// N9: the `fn` line of function `name` of the input file (0: unknown).
 fn peir_dbg_decl_line(name: str) -> i64 {
-    if g_pe_lines_decl == 0 || !HashMap_contains(g_pe_lines_decl, name) {
-        return 0;
+    // SAFETY: never on code generation's worker threads (pe_ir.fd
+    // pe_par_threads leaves such builds and functions on one thread).
+    unsafe {
+        if g_pe_lines_decl == 0 || !HashMap_contains(g_pe_lines_decl, name) {
+            return 0;
+        }
+        return HashMap_get(g_pe_lines_decl, name);
     }
-    return HashMap_get(g_pe_lines_decl, name);
 }
 
 // --- BG243: calls inlined into a function of a debug build ------------------
@@ -8959,254 +9361,278 @@ var g_pe_inl_runs: Vec<str> = Vec::new();
 /// BG243: the nops and records of the calls inlined into `name`, whose
 /// final IR is `func`.
 fn peir_inl_setup(name: str, func: &IrFunction) {
-    g_pe_inl_before = 0;
-    g_pe_inl_of = 0;
-    g_pe_inl_names = Vec::new();
-    g_pe_inl_calls = Vec::new();
-    g_pe_inl_lo = Vec::new();
-    g_pe_inl_hi = Vec::new();
-    g_pe_inl_rs = Vec::new();
-    g_pe_inl_re = Vec::new();
-    g_pe_inl_runs = Vec::new();
-    if g_iro_inl_sites.len() == 0 || !peir_on("dbginl") {
-        return;
-    }
-    // the records by caller, indexed once per set of records
-    if g_pe_inl_index == 0 || g_pe_inl_index_n != g_iro_inl_sites.len() || g_pe_inl_index_gen != g_iro_inl_gen {
-        g_pe_inl_index = HashMap_new();
-        g_pe_inl_index_n = g_iro_inl_sites.len();
-        g_pe_inl_index_gen = g_iro_inl_gen;
-        var x: i64 = 0;
-        while x < g_iro_inl_sites.len() {
-            var rec: str = g_iro_inl_sites.get(x);
-            var tab: i64 = str_find(rec, "\t");
-            if str_len(peir_env_or_empty("FID_PE_INL_TRACE")) > 1 {
-                p_eprint_str("[pe-inl] record " + int_to_str(x) + ": " + rec + "\n");
-            }
-            if tab > 0 {
-                var caller: str = str_slice(rec, 0, tab);
-                var at: str = int_to_str(x);
-                if HashMap_contains(g_pe_inl_index, caller) {
-                    var was: str = HashMap_get(g_pe_inl_index, caller);
-                    at = was + "," + at;
+    // SAFETY: never on code generation's worker threads (pe_ir.fd
+    // pe_par_threads leaves such builds and functions on one thread).
+    unsafe {
+        g_pe_inl_before = 0;
+        g_pe_inl_of = 0;
+        g_pe_inl_names = Vec::new();
+        g_pe_inl_calls = Vec::new();
+        g_pe_inl_lo = Vec::new();
+        g_pe_inl_hi = Vec::new();
+        g_pe_inl_rs = Vec::new();
+        g_pe_inl_re = Vec::new();
+        g_pe_inl_runs = Vec::new();
+        if g_iro_inl_sites.len() == 0 || !peir_on("dbginl") {
+            return;
+        }
+        // the records by caller, indexed once per set of records
+        if g_pe_inl_index == 0 || g_pe_inl_index_n != g_iro_inl_sites.len() || g_pe_inl_index_gen != g_iro_inl_gen {
+            g_pe_inl_index = HashMap_new();
+            g_pe_inl_index_n = g_iro_inl_sites.len();
+            g_pe_inl_index_gen = g_iro_inl_gen;
+            var x: i64 = 0;
+            while x < g_iro_inl_sites.len() {
+                var rec: str = g_iro_inl_sites.get(x);
+                var tab: i64 = str_find(rec, "\t");
+                if str_len(peir_env_or_empty("FID_PE_INL_TRACE")) > 1 {
+                    p_eprint_str("[pe-inl] record " + int_to_str(x) + ": " + rec + "\n");
                 }
-                HashMap_insert(g_pe_inl_index, caller, at);
-            }
-            x = x + 1;
-        }
-    }
-    if !HashMap_contains(g_pe_inl_index, name) {
-        return;
-    }
-    var idx_s: str = HashMap_get(g_pe_inl_index, name);
-    var idx: Vec<str> = str_split(idx_s, ",");
-    var recs: Vec<str> = Vec::new();
-    var i: i64 = 0;
-    while i < idx.len() {
-        recs.push(g_iro_inl_sites.get(str_parse_int(idx.get(i))));
-        i = i + 1;
-    }
-    // the instructions generated, and the lines they give rows
-    var present: i64 = HashMap_new();
-    var lines: i64 = HashMap_new();
-    var b: i64 = 0;
-    while b < func.blocks.len() {
-        var ids: Vec<i64> = func.blocks.get(b).instructions;
-        var k: i64 = 0;
-        while k < ids.len() {
-            HashMap_insert(present, int_to_str(ids.get(k)), 1);
-            var ln: i64 = peir_inst_line(func, ids.get(k));
-            if ln > 0 {
-                HashMap_insert(lines, int_to_str(ln), 1);
-            }
-            k = k + 1;
-        }
-        b = b + 1;
-    }
-    g_pe_inl_before = HashMap_new();
-    g_pe_inl_of = HashMap_new();
-    var r: i64 = 0;
-    while r < recs.len() {
-        var p: Vec<str> = str_split(recs.get(r), "\t");
-        r = r + 1;
-        if str_len(peir_env_or_empty("FID_PE_INL_TRACE")) > 0 {
-            // BG505: what each record holds and how much of it is generated
-            var tn: i64 = 0;
-            var tb: Vec<str> = Vec::new();
-            if p.len() > 3 {
-                tb = str_split(p.get(3), ",");
-            }
-            var tk: i64 = 0;
-            while tk < tb.len() {
-                var tkv: Vec<str> = str_split(tb.get(tk), ":");
-                if tkv.len() == 2 && HashMap_contains(present, tkv.get(0)) {
-                    tn = tn + 1;
+                if tab > 0 {
+                    var caller: str = str_slice(rec, 0, tab);
+                    var at: str = int_to_str(x);
+                    if HashMap_contains(g_pe_inl_index, caller) {
+                        var was: str = HashMap_get(g_pe_inl_index, caller);
+                        at = was + "," + at;
+                    }
+                    HashMap_insert(g_pe_inl_index, caller, at);
                 }
-                tk = tk + 1;
+                x = x + 1;
             }
-            var tcallee: str = "";
-            if p.len() > 1 {
-                tcallee = p.get(1);
+        }
+        if !HashMap_contains(g_pe_inl_index, name) {
+            return;
+        }
+        var idx_s: str = HashMap_get(g_pe_inl_index, name);
+        var idx: Vec<str> = str_split(idx_s, ",");
+        var recs: Vec<str> = Vec::new();
+        var i: i64 = 0;
+        while i < idx.len() {
+            recs.push(g_iro_inl_sites.get(str_parse_int(idx.get(i))));
+            i = i + 1;
+        }
+        // the instructions generated, and the lines they give rows
+        var present: i64 = HashMap_new();
+        var lines: i64 = HashMap_new();
+        var b: i64 = 0;
+        while b < func.blocks.len() {
+            var ids: Vec<i64> = func.blocks.get(b).instructions;
+            var k: i64 = 0;
+            while k < ids.len() {
+                HashMap_insert(present, int_to_str(ids.get(k)), 1);
+                var ln: i64 = peir_inst_line(func, ids.get(k));
+                if ln > 0 {
+                    HashMap_insert(lines, int_to_str(ln), 1);
+                }
+                k = k + 1;
             }
-            p_eprint_str("[pe-inl] " + name + ": " + int_to_str(p.len()) + " fields, callee " + tcallee + " decl " + int_to_str(peir_dbg_decl_line(tcallee)) + ", " + int_to_str(tn) + " of " + int_to_str(tb.len()) + " copies generated: " + recs.get(r - 1) + "\n");
+            b = b + 1;
         }
-        if p.len() < 5 || peir_dbg_decl_line(p.get(1)) <= 0 {
-            continue;
-        }
-        var ri: i64 = g_pe_inl_names.len();
-        g_pe_inl_names.push(p.get(1));
-        g_pe_inl_calls.push(str_parse_int(p.get(2)));
-        g_pe_inl_lo.push(0 - 1);
-        g_pe_inl_hi.push(0 - 1);
-        g_pe_inl_rs.push(0 - 1);
-        g_pe_inl_re.push(0 - 1);
-        g_pe_inl_runs.push("");
-        // the body's lines without code, each before the next copy kept
-        var pending: Vec<str> = Vec::new();
-        var seen: i64 = HashMap_new();
-        var body: Vec<str> = str_split(p.get(3), ",");
-        var e: i64 = 0;
-        while e < body.len() {
-            var kv: Vec<str> = str_split(body.get(e), ":");
-            e = e + 1;
-            if kv.len() != 2 {
+        g_pe_inl_before = HashMap_new();
+        g_pe_inl_of = HashMap_new();
+        var r: i64 = 0;
+        while r < recs.len() {
+            var p: Vec<str> = str_split(recs.get(r), "\t");
+            r = r + 1;
+            if str_len(peir_env_or_empty("FID_PE_INL_TRACE")) > 0 {
+                // BG505: what each record holds and how much of it is generated
+                var tn: i64 = 0;
+                var tb: Vec<str> = Vec::new();
+                if p.len() > 3 {
+                    tb = str_split(p.get(3), ",");
+                }
+                var tk: i64 = 0;
+                while tk < tb.len() {
+                    var tkv: Vec<str> = str_split(tb.get(tk), ":");
+                    if tkv.len() == 2 && HashMap_contains(present, tkv.get(0)) {
+                        tn = tn + 1;
+                    }
+                    tk = tk + 1;
+                }
+                var tcallee: str = "";
+                if p.len() > 1 {
+                    tcallee = p.get(1);
+                }
+                p_eprint_str("[pe-inl] " + name + ": " + int_to_str(p.len()) + " fields, callee " + tcallee + " decl " + int_to_str(peir_dbg_decl_line(tcallee)) + ", " + int_to_str(tn) + " of " + int_to_str(tb.len()) + " copies generated: " + recs.get(r - 1) + "\n");
+            }
+            if p.len() < 5 || peir_dbg_decl_line(p.get(1)) <= 0 {
                 continue;
             }
-            var key: str = kv.get(0);
-            var lt: str = kv.get(1);
-            if HashMap_contains(present, key) {
-                HashMap_insert(g_pe_inl_of, key, ri + 1);
-                peir_inl_put(key, ri, pending);
-                pending = Vec::new();
-            } else if str_parse_int(lt) > 0 && !HashMap_contains(lines, lt) && !HashMap_contains(seen, lt) {
-                pending.push(lt);
-                HashMap_insert(seen, lt, 1);
-            }
-        }
-        // the rest before the first instruction kept after the body
-        if pending.len() > 0 {
-            var after: Vec<str> = str_split(p.get(4), ",");
-            var a: i64 = 0;
-            while a < after.len() {
-                if HashMap_contains(present, after.get(a)) {
-                    peir_inl_put(after.get(a), ri, pending);
-                    a = after.len();
+            var ri: i64 = g_pe_inl_names.len();
+            g_pe_inl_names.push(p.get(1));
+            g_pe_inl_calls.push(str_parse_int(p.get(2)));
+            g_pe_inl_lo.push(0 - 1);
+            g_pe_inl_hi.push(0 - 1);
+            g_pe_inl_rs.push(0 - 1);
+            g_pe_inl_re.push(0 - 1);
+            g_pe_inl_runs.push("");
+            // the body's lines without code, each before the next copy kept
+            var pending: Vec<str> = Vec::new();
+            var seen: i64 = HashMap_new();
+            var body: Vec<str> = str_split(p.get(3), ",");
+            var e: i64 = 0;
+            while e < body.len() {
+                var kv: Vec<str> = str_split(body.get(e), ":");
+                e = e + 1;
+                if kv.len() != 2 {
+                    continue;
                 }
-                a = a + 1;
+                var key: str = kv.get(0);
+                var lt: str = kv.get(1);
+                if HashMap_contains(present, key) {
+                    HashMap_insert(g_pe_inl_of, key, ri + 1);
+                    peir_inl_put(key, ri, pending);
+                    pending = Vec::new();
+                } else if str_parse_int(lt) > 0 && !HashMap_contains(lines, lt) && !HashMap_contains(seen, lt) {
+                    pending.push(lt);
+                    HashMap_insert(seen, lt, 1);
+                }
             }
+            // the rest before the first instruction kept after the body
+            if pending.len() > 0 {
+                var after: Vec<str> = str_split(p.get(4), ",");
+                var a: i64 = 0;
+                while a < after.len() {
+                    if HashMap_contains(present, after.get(a)) {
+                        peir_inl_put(after.get(a), ri, pending);
+                        a = after.len();
+                    }
+                    a = a + 1;
+                }
+            }
+            HashMap_drop(seen);
         }
-        HashMap_drop(seen);
+        HashMap_drop(present);
+        HashMap_drop(lines);
     }
-    HashMap_drop(present);
-    HashMap_drop(lines);
 }
 
 /// BG243: nops for the lines `pending` of record `ri` before instruction
 /// `key`.
 fn peir_inl_put(key: str, ri: i64, pending: Vec<str>) {
-    if pending.len() == 0 {
-        return;
+    // SAFETY: never on code generation's worker threads (pe_ir.fd
+    // pe_par_threads leaves such builds and functions on one thread).
+    unsafe {
+        if pending.len() == 0 {
+            return;
+        }
+        var s: str = int_to_str(ri) + "|" + str_join(pending, ",");
+        if HashMap_contains(g_pe_inl_before, key) {
+            var old: str = HashMap_get(g_pe_inl_before, key);
+            s = old + ";" + s;
+        }
+        HashMap_insert(g_pe_inl_before, key, s);
     }
-    var s: str = int_to_str(ri) + "|" + str_join(pending, ",");
-    if HashMap_contains(g_pe_inl_before, key) {
-        var old: str = HashMap_get(g_pe_inl_before, key);
-        s = old + ";" + s;
-    }
-    HashMap_insert(g_pe_inl_before, key, s);
 }
 
 /// BG243: record `ri`'s code includes [s, e).
 fn peir_inl_span(ri: i64, s: i64, e: i64) {
-    if ri < 0 || ri >= g_pe_inl_lo.len() || e <= s {
-        return;
-    }
-    if g_pe_inl_lo.get(ri) < 0 || s < g_pe_inl_lo.get(ri) {
-        g_pe_inl_lo.set(ri, s);
-    }
-    if e > g_pe_inl_hi.get(ri) {
-        g_pe_inl_hi.set(ri, e);
-    }
-    // BG503: extend the current run, or close it and start another
-    if g_pe_inl_re.get(ri) == s {
+    // SAFETY: never on code generation's worker threads (pe_ir.fd
+    // pe_par_threads leaves such builds and functions on one thread).
+    unsafe {
+        if ri < 0 || ri >= g_pe_inl_lo.len() || e <= s {
+            return;
+        }
+        if g_pe_inl_lo.get(ri) < 0 || s < g_pe_inl_lo.get(ri) {
+            g_pe_inl_lo.set(ri, s);
+        }
+        if e > g_pe_inl_hi.get(ri) {
+            g_pe_inl_hi.set(ri, e);
+        }
+        // BG503: extend the current run, or close it and start another
+        if g_pe_inl_re.get(ri) == s {
+            g_pe_inl_re.set(ri, e);
+            return;
+        }
+        peir_inl_flush(ri);
+        g_pe_inl_rs.set(ri, s);
         g_pe_inl_re.set(ri, e);
-        return;
     }
-    peir_inl_flush(ri);
-    g_pe_inl_rs.set(ri, s);
-    g_pe_inl_re.set(ri, e);
 }
 
 /// BG503: record `ri`'s current run joins its list of runs.
 fn peir_inl_flush(ri: i64) {
-    var rs: i64 = g_pe_inl_rs.get(ri);
-    var re: i64 = g_pe_inl_re.get(ri);
-    if rs < 0 || re <= rs {
-        return;
+    // SAFETY: never on code generation's worker threads (pe_ir.fd
+    // pe_par_threads leaves such builds and functions on one thread).
+    unsafe {
+        var rs: i64 = g_pe_inl_rs.get(ri);
+        var re: i64 = g_pe_inl_re.get(ri);
+        if rs < 0 || re <= rs {
+            return;
+        }
+        var run: str = int_to_str(rs) + ":" + int_to_str(re);
+        var was: str = g_pe_inl_runs.get(ri);
+        if str_len(was) > 0 {
+            run = was + "," + run;
+        }
+        g_pe_inl_runs.set(ri, run);
+        g_pe_inl_rs.set(ri, 0 - 1);
+        g_pe_inl_re.set(ri, 0 - 1);
     }
-    var run: str = int_to_str(rs) + ":" + int_to_str(re);
-    var was: str = g_pe_inl_runs.get(ri);
-    if str_len(was) > 0 {
-        run = was + "," + run;
-    }
-    g_pe_inl_runs.set(ri, run);
-    g_pe_inl_rs.set(ri, 0 - 1);
-    g_pe_inl_re.set(ri, 0 - 1);
 }
 
 /// BG243: instruction `id`'s code [s, e) is part of an inlined body.
 fn peir_inl_mark(id: i64, s: i64, e: i64) {
-    var key: str = int_to_str(id);
-    if HashMap_contains(g_pe_inl_of, key) {
-        var ri: i64 = HashMap_get(g_pe_inl_of, key);
-        if str_len(peir_env_or_empty("FID_PE_INL_TRACE")) > 2 {
-            p_eprint_str("[pe-inl] mark " + key + " -> record " + int_to_str(ri - 1) + " [" + int_to_str(s) + ", " + int_to_str(e) + ")\n");
+    // SAFETY: never on code generation's worker threads (pe_ir.fd
+    // pe_par_threads leaves such builds and functions on one thread).
+    unsafe {
+        var key: str = int_to_str(id);
+        if HashMap_contains(g_pe_inl_of, key) {
+            var ri: i64 = HashMap_get(g_pe_inl_of, key);
+            if str_len(peir_env_or_empty("FID_PE_INL_TRACE")) > 2 {
+                p_eprint_str("[pe-inl] mark " + key + " -> record " + int_to_str(ri - 1) + " [" + int_to_str(s) + ", " + int_to_str(e) + ")\n");
+            }
+            peir_inl_span(ri - 1, s, e);
         }
-        peir_inl_span(ri - 1, s, e);
     }
 }
 
 /// BG243: the nops (one byte, a line row each) peir_inl_setup put before
 /// instruction `id`.
 fn PeirGen_inl_nops(self: &mut PeirGen, func: &IrFunction, id: i64) {
-    var key: str = int_to_str(id);
-    if !HashMap_contains(g_pe_inl_before, key) {
-        return;
-    }
-    var spec: str = HashMap_get(g_pe_inl_before, key);
-    var prev: i64 = self.cur_line;
-    var groups: Vec<str> = str_split(spec, ";");
-    var g: i64 = 0;
-    while g < groups.len() {
-        var rl: Vec<str> = str_split(groups.get(g), "|");
-        g = g + 1;
-        if rl.len() != 2 {
-            continue;
+    // SAFETY: never on code generation's worker threads (pe_ir.fd
+    // pe_par_threads leaves such builds and functions on one thread).
+    unsafe {
+        var key: str = int_to_str(id);
+        if !HashMap_contains(g_pe_inl_before, key) {
+            return;
         }
-        var ri: i64 = str_parse_int(rl.get(0));
-        var ls: Vec<str> = str_split(rl.get(1), ",");
-        var j: i64 = 0;
-        while j < ls.len() {
-            var ln: i64 = str_parse_int(ls.get(j));
-            j = j + 1;
-            if ln <= 0 {
+        var spec: str = HashMap_get(g_pe_inl_before, key);
+        var prev: i64 = self.cur_line;
+        var groups: Vec<str> = str_split(spec, ";");
+        var g: i64 = 0;
+        while g < groups.len() {
+            var rl: Vec<str> = str_split(groups.get(g), "|");
+            g = g + 1;
+            if rl.len() != 2 {
                 continue;
             }
-            var at: i64 = self.enc.code.len();
-            self.lrows.push(at);
-            self.lrows.push(ln);
-            self.lrows.push(0);
-            PeirEnc_nop(&mut self.enc);
-            peir_inl_span(ri, at, at + 1);
-            self.cur_line = ln;
+            var ri: i64 = str_parse_int(rl.get(0));
+            var ls: Vec<str> = str_split(rl.get(1), ",");
+            var j: i64 = 0;
+            while j < ls.len() {
+                var ln: i64 = str_parse_int(ls.get(j));
+                j = j + 1;
+                if ln <= 0 {
+                    continue;
+                }
+                var at: i64 = self.enc.code.len();
+                self.lrows.push(at);
+                self.lrows.push(ln);
+                self.lrows.push(0);
+                PeirEnc_nop(&mut self.enc);
+                peir_inl_span(ri, at, at + 1);
+                self.cur_line = ln;
+            }
         }
-    }
-    // the instruction's code is its own line's (its row follows), or, with
-    // no line, the line's before the nops
-    if peir_inst_line(func, id) <= 0 && prev > 0 && self.cur_line != prev {
-        self.lrows.push(self.enc.code.len());
-        self.lrows.push(prev);
-        self.lrows.push(0);
-        self.cur_line = prev;
+        // the instruction's code is its own line's (its row follows), or, with
+        // no line, the line's before the nops
+        if peir_inst_line(func, id) <= 0 && prev > 0 && self.cur_line != prev {
+            self.lrows.push(self.enc.code.len());
+            self.lrows.push(prev);
+            self.lrows.push(0);
+            self.cur_line = prev;
+        }
     }
 }
 
@@ -9215,35 +9641,39 @@ fn PeirGen_inl_nops(self: &mut PeirGen, func: &IrFunction, id: i64) {
 /// from the function's start `fstart`; a call whose code is in several
 /// runs has a line per run (BG503).
 fn peir_inl_note(fstart: i64) -> str {
-    var out: Vec<str> = Vec::new();
-    var i: i64 = 0;
-    while i < g_pe_inl_names.len() {
-        var lo: i64 = g_pe_inl_lo.get(i);
-        var hi: i64 = g_pe_inl_hi.get(i);
-        if str_len(peir_env_or_empty("FID_PE_INL_TRACE")) > 0 {
-            p_eprint_str("[pe-inl] note " + g_pe_inl_names.get(i) + " [" + int_to_str(lo) + ", " + int_to_str(hi) + ") fn at " + int_to_str(fstart) + " runs " + g_pe_inl_runs.get(i) + "\n");
-        }
-        if lo >= fstart && hi > lo {
-            var callee: str = g_pe_inl_names.get(i);
-            // BG503: one entry (a DW_TAG_inlined_subroutine, an
-            // S_INLINESITE) per run of its code, not one hull around them:
-            // block layout spreads the copies apart, and the hull overlapped
-            // the sibling calls and the caller's own code
-            peir_inl_flush(i);
-            var head: str = "I\t" + callee + "\t" + int_to_str(g_pe_inl_calls.get(i)) + "\t" + int_to_str(peir_dbg_decl_line(callee)) + "\t";
-            var rl: Vec<str> = str_split(g_pe_inl_runs.get(i), ",");
-            var q: i64 = 0;
-            while q < rl.len() {
-                var se: Vec<str> = str_split(rl.get(q), ":");
-                q = q + 1;
-                if se.len() == 2 && str_parse_int(se.get(0)) >= fstart {
-                    out.push(head + int_to_str(str_parse_int(se.get(0)) - fstart) + "\t" + int_to_str(str_parse_int(se.get(1)) - fstart));
+    // SAFETY: never on code generation's worker threads (pe_ir.fd
+    // pe_par_threads leaves such builds and functions on one thread).
+    unsafe {
+        var out: Vec<str> = Vec::new();
+        var i: i64 = 0;
+        while i < g_pe_inl_names.len() {
+            var lo: i64 = g_pe_inl_lo.get(i);
+            var hi: i64 = g_pe_inl_hi.get(i);
+            if str_len(peir_env_or_empty("FID_PE_INL_TRACE")) > 0 {
+                p_eprint_str("[pe-inl] note " + g_pe_inl_names.get(i) + " [" + int_to_str(lo) + ", " + int_to_str(hi) + ") fn at " + int_to_str(fstart) + " runs " + g_pe_inl_runs.get(i) + "\n");
+            }
+            if lo >= fstart && hi > lo {
+                var callee: str = g_pe_inl_names.get(i);
+                // BG503: one entry (a DW_TAG_inlined_subroutine, an
+                // S_INLINESITE) per run of its code, not one hull around them:
+                // block layout spreads the copies apart, and the hull overlapped
+                // the sibling calls and the caller's own code
+                peir_inl_flush(i);
+                var head: str = "I\t" + callee + "\t" + int_to_str(g_pe_inl_calls.get(i)) + "\t" + int_to_str(peir_dbg_decl_line(callee)) + "\t";
+                var rl: Vec<str> = str_split(g_pe_inl_runs.get(i), ",");
+                var q: i64 = 0;
+                while q < rl.len() {
+                    var se: Vec<str> = str_split(rl.get(q), ":");
+                    q = q + 1;
+                    if se.len() == 2 && str_parse_int(se.get(0)) >= fstart {
+                        out.push(head + int_to_str(str_parse_int(se.get(0)) - fstart) + "\t" + int_to_str(str_parse_int(se.get(1)) - fstart));
+                    }
                 }
             }
+            i = i + 1;
         }
-        i = i + 1;
+        return str_join(out, "\n");
     }
-    return str_join(out, "\n");
 }
 
 fn peir_dbg_type_name(t: IrType) -> str {
@@ -9497,7 +9927,7 @@ fn PeirGen_dbg_value_loc(self: &PeirGen, frame: &PeStackFrame, id: i64, is_param
 /// scopes. Called while `frame` is the function's laid-out frame.
 fn PeirGen_dbg_vars_note(self: &mut PeirGen, func: &IrFunction, module: &IrModule, frame: &PeStackFrame) {
     var at: i64 = self.dbg_names.len() - 1;
-    if at < 0 || g_pe_dbg_vars.len() != self.dbg_names.len() || !peir_on("dbgvars") {
+    if at < 0 || pe_dbg_vars_count() != self.dbg_names.len() || !peir_on("dbgvars") {
         return;
     }
     var written: i64 = peir_dbg_written(func);
@@ -9579,7 +10009,11 @@ fn PeirGen_dbg_vars_note(self: &mut PeirGen, func: &IrFunction, module: &IrModul
         }
         i = i + 1;
     }
-    g_pe_dbg_vars.set(at, str_join(entries, "\n"));
+    // SAFETY: never on code generation's worker threads (pe_ir.fd
+    // pe_par_threads leaves such builds and functions on one thread).
+    unsafe {
+        g_pe_dbg_vars.set(at, str_join(entries, "\n"));
+    }
 }
 
 /// DB3: the functions pe_lines_setup named get line rows.
@@ -9601,10 +10035,20 @@ fn PeirGen_lines_start(self: &mut PeirGen) {
 // keeps, in <path>.pe, each generated function's code before its labels
 // and .rdata references are resolved, with those references by name: a
 // function, an arithmetic panic stub, a string (its text), a global, an
-// import slot, the allocator's state. The key is the function's IR
-// (iw_irfunc) and a salt of everything else its code depends on: struct
-// layouts, globals, externs, every name that has a label, the C
-// overrides, the named functions, the cold functions and FID_PE_OFF. A
+// import slot, the allocator's state. The key (PeirGen_fc_key) mixes
+//   - the function's IR (ir_ser.fd mec_fn_hash),
+//   - what else code generation asks about it: the ranges its parameters
+//     and result were found to have, the files its panic lines name,
+//   - for each function or global it names, what a caller reads of that
+//     name (PeirGen_fc_fact): what the call resolves to, whether it has a
+//     label and is the module's, its signature, whether it only panics,
+//     keeps every Vec's length, and the range of its result,
+//   - the salt (PeirGen_fc_salt): the compiler, the switches, the struct
+//     layouts and the runtime names every function may use.
+// So an edit that adds a function or a global leaves the others' keys as
+// they were. FID_PE_FNCACHE_VERIFY=1 generates the function on a hit too
+// and reports a record that differs ("[pe] fncache MISMATCH <function>");
+// the generated code is what the image gets. A
 // hit copies the bytes to wherever the function lands now and registers
 // its references again; the image is laid out and linked afresh each
 // build. Left out: @interrupt and @constant_time functions, asm!, dyn
@@ -9613,7 +10057,8 @@ fn PeirGen_lines_start(self: &mut PeirGen) {
 
 /// B5: may `func`'s code come from the cache?
 fn peir_fc_cacheable(func: &IrFunction) -> bool {
-    if func.is_interrupt || func.is_constant_time || g_pe_lines_file != "" || env_or_empty("PE_DUMP_FN") != "" {
+    // (OP30: a profile's block and call counts are not in the key)
+    if func.is_interrupt || func.is_constant_time || g_pe_lines_file != "" || pgo_active() || env_or_empty("PE_DUMP_FN") != "" {
         return false;
     }
     var i: i64 = 0;
@@ -9645,53 +10090,136 @@ fn peir_fc_cacheable(func: &IrFunction) -> bool {
     return true;
 }
 
-@wrapping
+/// B5: the hash of a serialised entry (mec_mix over its words, then its
+/// last bytes): the order of the bytes counts.
 fn peir_fc_hash(v: Vec<i64>, seed: i64) -> i64 {
-    var h: i64 = ((seed & 0x7FFFFFFFFFFFFFFF) ^ (1469598103934665603 & 0x7FFFFFFFFFFFFFFF)) & 0x7FFFFFFFFFFFFFFF;
+    var h: i64 = mec_mix(seed, v.len());
     var i: i64 = 0;
+    while i + 8 <= v.len() {
+        h = mec_mix(h, Vec_word_at(v, i));
+        i = i + 8;
+    }
     while i < v.len() {
-        h = (h ^ v.get(i) ^ (1099511628211 & 0x7FFFFFFFFFFFFFFF)) & 0x7FFFFFFFFFFFFFFF;
+        h = mec_mix(h, v.get(i));
         i = i + 1;
     }
     return h;
 }
 
-/// B5: the key of `func` under `salt` (never 0).
-fn peir_fc_key(func: IrFunction, salt: i64) -> i64 {
+fn peir_fc_ty(h: i64, ty: IrType) -> i64 {
     var b: AwBuf = awbuf_new();
-    iw_irfunc(&mut b, func);
-    var bytes: Vec<i64> = b.bytes;
-    var h: i64 = peir_fc_hash(bytes, salt);
+    iw_irtype(&mut b, ty);
+    return peir_fc_hash(b.bytes, h);
+}
+
+/// B5: what the code of a function that names `name` depends on, besides
+/// that function's own IR. A name's facts do not change while code is
+/// generated, so each is worked out once.
+fn PeirGen_fc_fact(self: &mut PeirGen, module: &IrModule, name: str) -> i64 {
+    if HashMap_contains(self.fc_facts, name) {
+        return HashMap_get(self.fc_facts, name);
+    }
+    var target: str = PeirGen_resolve_call(self, name);
+    var h: i64 = mec_mix(mec_mix(PEFC_VERSION, hash_source(name)), hash_source(target));
+    h = mec_mix(h, mec_b(HashMap_contains(self.func_labels, name)));
+    h = mec_mix(h, mec_b(HashMap_contains(self.func_labels, target)));
+    h = mec_mix(h, mec_b(PeirGen_is_module_fn(self, name) || pl_known(name)));
+    h = mec_mix(h, mec_b(PeirGen_is_module_fn(self, target)));
+    h = mec_mix(h, mec_b(HashMap_contains(self.global_rdata_offsets, name)));
+    h = mec_mix(h, mec_b(PeirGen_is_cold_fn(self, name)));
+    h = mec_mix(h, mec_b(PeirGen_is_cold_fn(self, target)));
+    h = mec_mix(h, mec_b(peir_vec_safe(name)));
+    var which: i64 = 0;
+    while which < 2 {
+        var nm: str = name;
+        if which == 1 {
+            nm = target;
+        }
+        var ps: Vec<IrType> = peir_callee_params(module, nm);
+        h = mec_mix(h, ps.len());
+        var i: i64 = 0;
+        while i < ps.len() {
+            h = peir_fc_ty(h, ps.get(i));
+            i = i + 1;
+        }
+        h = peir_fc_ty(h, peir_callee_ret(module, nm));
+        // the range of its result: what peir_prm_facts gives after the -7
+        // (its parameters' ranges are its own function's business)
+        var fs: Vec<i64> = peir_prm_facts(nm);
+        var at: i64 = 0;
+        if fs.len() > 0 && fs.get(0) != 0 - 7 {
+            while at < fs.len() && at != 1 + 3 * fs.get(0) {
+                at = at + 1;
+            }
+        }
+        while at < fs.len() {
+            h = mec_mix(h, fs.get(at));
+            at = at + 1;
+        }
+        which = which + 1;
+    }
+    HashMap_insert(self.fc_facts, name, h);
+    return h;
+}
+
+/// B5: the key of `func` (never 0).
+fn PeirGen_fc_key(self: &mut PeirGen, func: IrFunction, module: &IrModule) -> i64 {
+    var h: i64 = mec_mix(mec_fn_hash(func), self.fc_salt);
+    var fs: Vec<i64> = peir_prm_facts(func.name);
+    var i: i64 = 0;
+    while i < fs.len() {
+        h = mec_mix(h, fs.get(i));
+        i = i + 1;
+    }
+    h = mec_mix(h, hash_source(ir_fn_shown_file(func.name)));
+    var files: bool = ir_fn_has_value_files(func.name);
+    h = mec_mix(h, mec_b(files));
+    i = 0;
+    while i < func.insts.len() {
+        var ve: ValueIdInst = func.insts.get(i);
+        match ve.inst {
+            Inst::Call(cn, _, _, _) => {
+                h = mec_mix(h, PeirGen_fc_fact(self, module, cn));
+            }
+            Inst::ConstFnRef(fnm) => {
+                h = mec_mix(h, PeirGen_fc_fact(self, module, fnm));
+            }
+            Inst::GlobalAddr(gn, _) => {
+                h = mec_mix(h, PeirGen_fc_fact(self, module, gn));
+            }
+            _ => {
+            }
+        }
+        if files {
+            var vf: str = ir_value_file_rec(func.name, ve.id);
+            if str_len(vf) > 0 {
+                h = mec_mix(mec_mix(h, ve.id), hash_source(ir_shown_path(vf)));
+            }
+        }
+        i = i + 1;
+    }
     if h == 0 {
         h = 1;
     }
     return h;
 }
 
-/// B5: what besides its own IR a function's code depends on.
-// CS7: order-insensitive entry accumulation wraps on purpose.
+/// B5: what every function's code depends on besides its key's own parts.
+/// The tables are folded in as sums of their entries' hashes: the lowered-
+/// IR cache replays the module's tables in another order (CS7), and their
+/// order means nothing to code generation.
 @wrapping
 fn PeirGen_fc_salt(self: &PeirGen, module: &IrModule) -> i64 {
     var b: AwBuf = awbuf_new();
     // the compiler itself (its executable's hash): another compiler may
     // generate other code, or another runtime, for the same IR
-    aw_str(&mut b, "pefc1;" + int_to_str(inc_compiler_hash()) + ";" + env_or_empty("FID_PE_OFF") + ";" + env_or_empty("FID_PE_CT_OFF") + ";");
-    // code generation switches: --cpu (OP20: BMI forms), --checked-alloc
+    aw_str(&mut b, "pefc2;" + int_to_str(inc_compiler_hash()) + ";" + env_or_empty("FID_PE_OFF") + ";" + env_or_empty("FID_PE_CT_OFF") + ";" + env_or_empty("FID_IROPT_OFF") + ";");
+    // code generation switches: --cpu (OP20: BMI forms), --checked-alloc,
+    // --leaks (RL16)
     aw_str(&mut b, "cpu=" + g_pe_cpu + ";");
-    if g_pe_checked_alloc {
-        aw_i64(&mut b, 11);
-    }
-    // RL16: --leaks
-    if g_pe_leaks {
-        aw_i64(&mut b, 12);
-    }
-    // CS7: the module tables and the generated-name vectors are folded in
-    // order-insensitively: each entry is serialized on its own, hashed,
-    // and the entry hashes summed (wrapping, so commutative). The lowered-
-    // IR cache's replay rebuilds the module in replay order, not lowering
-    // order; the vector orders carry no meaning for code generation, but
-    // an order-sensitive salt flipped every function-cache key on the
-    // first cached build.
+    aw_bool(&mut b, g_pe_checked_alloc);
+    aw_bool(&mut b, g_pe_leaks);
+    aw_bool(&mut b, g_peir_debug_build);
     var acc: i64 = 0;
     var i: i64 = 0;
     while i < module.struct_layouts.len() {
@@ -9700,12 +10228,8 @@ fn PeirGen_fc_salt(self: &PeirGen, module: &IrModule) -> i64 {
         aw_str(&mut eb, sl.name);
         aw_i64(&mut eb, sl.size);
         aw_i64(&mut eb, sl.align);
-        if sl.repr_c {
-            aw_i64(&mut eb, 1);
-        }
-        if sl.packed_layout {
-            aw_i64(&mut eb, 2);
-        }
+        aw_bool(&mut eb, sl.repr_c);
+        aw_bool(&mut eb, sl.packed_layout);
         var f: i64 = 0;
         while f < sl.fields.len() {
             var fd: StringIrTypeOffset = sl.fields.get(f);
@@ -9714,87 +10238,34 @@ fn PeirGen_fc_salt(self: &PeirGen, module: &IrModule) -> i64 {
             iw_irtype(&mut eb, fd.ty);
             f = f + 1;
         }
-        acc = (((acc & 0x7FFFFFFFFFFFFFFF) ^ (peir_fc_hash(eb.bytes, 31) & 0x7FFFFFFFFFFFFFFF)) & 0x7FFFFFFFFFFFFFFF);
+        acc = acc + peir_fc_hash(eb.bytes, 31);
         i = i + 1;
     }
+    aw_i64(&mut b, module.struct_layouts.len());
     aw_i64(&mut b, acc);
-    acc = 0;
+    // the names code generation asks for on its own, not because the
+    // function's IR names them: the runtime's stubs and primitives, and
+    // core's Vec functions (PeirGen_inline_vec_call)
+    var own: Vec<str> = pe_runtime_stub_names();
+    var more: Vec<str> = pe_primitive_names();
     i = 0;
-    while i < module.globals.len() {
-        var eb2: AwBuf = awbuf_new();
-        aw_str(&mut eb2, module.globals.get(i).name);
-        iw_irtype(&mut eb2, module.globals.get(i).ty);
-        acc = (((acc & 0x7FFFFFFFFFFFFFFF) ^ (peir_fc_hash(eb2.bytes, 37) & 0x7FFFFFFFFFFFFFFF)) & 0x7FFFFFFFFFFFFFFF);
+    while i < more.len() {
+        own.push(more.get(i));
         i = i + 1;
     }
-    aw_i64(&mut b, acc);
-    acc = 0;
+    own.push("Vec_get");
+    own.push("Vec_set");
+    own.push("Vec_push");
+    own.push("Vec_len");
+    own.push("__p_malloc_uninit");
     i = 0;
-    while i < module.extern_functions.len() {
-        var ef: StringVecIrType = module.extern_functions.get(i);
-        var eb3: AwBuf = awbuf_new();
-        aw_str(&mut eb3, ef.name);
-        iw_irtype(&mut eb3, ef.ret);
-        var p: i64 = 0;
-        while p < ef.params.len() {
-            iw_irtype(&mut eb3, ef.params.get(p));
-            p = p + 1;
-        }
-        acc = (((acc & 0x7FFFFFFFFFFFFFFF) ^ (peir_fc_hash(eb3.bytes, 41) & 0x7FFFFFFFFFFFFFFF)) & 0x7FFFFFFFFFFFFFFF);
+    while i < own.len() {
+        aw_bool(&mut b, HashMap_contains(self.func_labels, own.get(i)));
+        aw_bool(&mut b, PeirGen_is_module_fn(self, own.get(i)));
+        aw_str(&mut b, PeirGen_resolve_call(self, own.get(i)));
         i = i + 1;
     }
-    aw_i64(&mut b, acc);
-    acc = 0;
-    i = 0;
-    while i < module.extern_decls.len() {
-        var eb4: AwBuf = awbuf_new();
-        aw_str(&mut eb4, module.extern_decls.get(i).pledge_name);
-        aw_str(&mut eb4, module.extern_decls.get(i).c_name);
-        acc = (((acc & 0x7FFFFFFFFFFFFFFF) ^ (peir_fc_hash(eb4.bytes, 43) & 0x7FFFFFFFFFFFFFFF)) & 0x7FFFFFFFFFFFFFFF);
-        i = i + 1;
-    }
-    aw_i64(&mut b, acc);
-    acc = 0;
-    var rev: Vec<str> = self.fc_rev;
-    i = 0;
-    while i < rev.len() {
-        var eb6: AwBuf = awbuf_new();
-        aw_str(&mut eb6, rev.get(i));
-        acc = (((acc & 0x7FFFFFFFFFFFFFFF) ^ (peir_fc_hash(eb6.bytes, 47) & 0x7FFFFFFFFFFFFFFF)) & 0x7FFFFFFFFFFFFFFF);
-        i = i + 1;
-    }
-    aw_i64(&mut b, acc);
-    acc = 0;
-    var ovs: Vec<COverride> = self.c_overrides;
-    i = 0;
-    while i < ovs.len() {
-        var eb5: AwBuf = awbuf_new();
-        aw_str(&mut eb5, ovs.get(i).name);
-        aw_str(&mut eb5, ovs.get(i).over);
-        acc = (((acc & 0x7FFFFFFFFFFFFFFF) ^ (peir_fc_hash(eb5.bytes, 53) & 0x7FFFFFFFFFFFFFFF)) & 0x7FFFFFFFFFFFFFFF);
-        i = i + 1;
-    }
-    aw_i64(&mut b, acc);
-    acc = 0;
-    var nfs: Vec<str> = self.named_fns;
-    i = 0;
-    while i < nfs.len() {
-        var eb7: AwBuf = awbuf_new();
-        aw_str(&mut eb7, nfs.get(i));
-        acc = (((acc & 0x7FFFFFFFFFFFFFFF) ^ (peir_fc_hash(eb7.bytes, 59) & 0x7FFFFFFFFFFFFFFF)) & 0x7FFFFFFFFFFFFFFF);
-        i = i + 1;
-    }
-    aw_i64(&mut b, acc);
-    var mfs: Vec<str> = self.module_fns;
-    i = 0;
-    while i < mfs.len() {
-        if PeirGen_is_cold_fn(self, mfs.get(i)) {
-            aw_str(&mut b, mfs.get(i));
-        }
-        i = i + 1;
-    }
-    var bytes: Vec<i64> = b.bytes;
-    return peir_fc_hash(bytes, 7);
+    return peir_fc_hash(b.bytes, 7);
 }
 
 /// B5: what lives at .rdata offset `off`, for the cache's references.
@@ -9881,10 +10352,19 @@ fn pe_fc_output() -> str {
 /// Windows image, not a debug build), once every label the functions may refer to exists: names for
 /// labels and .rdata offsets, the salt, the cache file.
 fn PeirGen_fc_start(self: &mut PeirGen, module: &IrModule, all_strings: Vec<str>, global_names: Vec<str>) {
-    var path: str = pe_fc_base_path();
-    if str_len(path) == 0 || self.bare_mode || g_pe_lines_file != "" {
+    if self.bare_mode || g_pe_lines_file != "" {
         return;
     }
+    var path: str = pe_fc_base_path();
+    self.par_n = pe_par_threads(module);
+    if g_pl_make {
+        path = "";
+        self.par_n = 0;
+    }
+    if str_len(path) == 0 && self.par_n < 2 && !g_pl_make {
+        return;
+    }
+    self.fc_out = Vec_new_bytes(0);
     var rev: Vec<str> = Vec::new();
     while rev.len() < self.enc.next_label {
         rev.push("");
@@ -9976,7 +10456,11 @@ fn PeirGen_fc_start(self: &mut PeirGen, module: &IrModule, all_strings: Vec<str>
         PeirGen_fc_rip_add(self, self.alloc_rdata_off + i, PEFC_ALLOC, i, "");
         i = i + 1;
     }
+    if str_len(path) == 0 {
+        return;
+    }
     self.fc_salt = PeirGen_fc_salt(self, module);
+    self.fc_verify = str_len(env_or_empty("FID_PE_FNCACHE_VERIFY")) > 0 && env_or_empty("FID_PE_FNCACHE_VERIFY") != "0";
     self.fc_path = path + ".pe";
     self.fc_on = true;
     g_pe_fc_reemit = Vec::new();
@@ -9995,6 +10479,51 @@ fn pefc_fix(pos: i64, kind: i64, tkind: i64, toff: i64, tstr: str) -> PeFcFix {
 /// B5: keep the code just generated for `name` [start, end of code), when
 /// every reference it makes has a name.
 fn PeirGen_fc_capture(self: &mut PeirGen, name: str, key: i64, start: i64, pl0: i64, rr0: i64, lab0: i64, unres0: i64) {
+    var was: i64 = self.fc_out.len();
+    PeirGen_fc_record(self, name, key, start, pl0, rr0, lab0, unres0);
+    if self.fc_verify {
+        PeirGen_fc_compare(self, name, key, was);
+    }
+}
+
+/// FID_PE_FNCACHE_VERIFY: the record just made for `name` (bytes `was` on of
+/// fc_out) against the one a hit would have used.
+fn PeirGen_fc_compare(self: &mut PeirGen, name: str, key: i64, was: i64) {
+    var at: i64 = PeirGen_fc_find(self, name, key);
+    if at < 0 {
+        return;
+    }
+    self.fc_checked = self.fc_checked + 1;
+    var off: i64 = self.fc_rec.get(at + 1);
+    var len: i64 = self.fc_rec.get(at + 2);
+    // a record is [name, key, length] then what the length counts
+    var from: i64 = was + 8 + str_len(name) + 16;
+    var same: bool = self.fc_out.len() - from == len;
+    var i: i64 = 0;
+    while same && i < len {
+        same = self.fc_out.get(from + i) == self.fc_buf.get(off + i);
+        i = i + 1;
+    }
+    if !same {
+        self.fc_bad = self.fc_bad + 1;
+        p_eprint_str("[pe] fncache MISMATCH " + name + "\n");
+    }
+}
+
+/// B5: where `name`'s [key, offset, length] is in fc_rec when its key is
+/// `key`, else -1.
+fn PeirGen_fc_find(self: &PeirGen, name: str, key: i64) -> i64 {
+    if !HashMap_contains(self.fc_ix, name) {
+        return 0 - 1;
+    }
+    var at: i64 = HashMap_get(self.fc_ix, name) - 1;
+    if self.fc_rec.get(at) != key {
+        return 0 - 1;
+    }
+    return at;
+}
+
+fn PeirGen_fc_record(self: &mut PeirGen, name: str, key: i64, start: i64, pl0: i64, rr0: i64, lab0: i64, unres0: i64) {
     if self.unres_adds != unres0 {
         return;
     }
@@ -10050,15 +10579,48 @@ fn PeirGen_fc_capture(self: &mut PeirGen, name: str, key: i64, start: i64, pl0: 
         fixes.push(pefc_fix(rr.code_offset - start, -1, self.fc_rip_kind.get(ix), self.fc_rip_k.get(ix), self.fc_rip_s.get(ix)));
         i = i + 1;
     }
-    var bytes: Vec<i64> = Vec::new();
+    var b: AwBuf = awbuf_new();
+    aw_i64(&mut b, end - start);
     var c: i64 = start;
     while c < end {
-        bytes.push(self.enc.code.get(c));
+        aw_u8(&mut b, self.enc.code.get(c));
         c = c + 1;
     }
-    self.fc_new.push(PeFcEntry {
-        name: name, key: key, bytes: bytes, fixes: fixes
-    });
+    aw_i64(&mut b, fixes.len());
+    i = 0;
+    while i < fixes.len() {
+        var fx: PeFcFix = fixes.get(i);
+        aw_i64(&mut b, fx.pos);
+        aw_i64(&mut b, fx.kind);
+        aw_i64(&mut b, fx.tkind);
+        aw_i64(&mut b, fx.toff);
+        aw_str(&mut b, fx.tstr);
+        i = i + 1;
+    }
+    PeirGen_fc_put(self, name, key, b.bytes, 0, b.bytes.len());
+}
+
+/// B5: a record of the file this build writes: `name`, `key`, the length
+/// of the rest, then v[off .. off + len].
+fn PeirGen_fc_put(self: &mut PeirGen, name: str, key: i64, v: Vec<i64>, off: i64, len: i64) {
+    var n: i64 = str_len(name);
+    Vec_append_word(self.fc_out, n);
+    // SAFETY: name holds n readable bytes; fc_out is a byte Vec
+    // (PeirGen_fc_start).
+    unsafe {
+        Vec_append_bytes(self.fc_out, name as i64, n);
+    }
+    Vec_append_word(self.fc_out, key);
+    Vec_append_word(self.fc_out, len);
+    var i: i64 = 0;
+    while i + 8 <= len {
+        Vec_append_word(self.fc_out, Vec_word_at(v, off + i));
+        i = i + 8;
+    }
+    while i < len {
+        self.fc_out.push(v.get(off + i));
+        i = i + 1;
+    }
 }
 
 /// B5: the label (or .rdata offset) a cached reference names in this
@@ -10102,7 +10664,10 @@ fn PeirGen_fc_target(self: &PeirGen, fx: PeFcFix) -> i64 {
         return -2;
     }
     if fx.tkind == PEFC_ALLOC {
-        return self.alloc_rdata_off + fx.toff;
+        if fx.toff >= 0 && fx.toff < PEIR_ALLOC_STATE_SIZE {
+            return self.alloc_rdata_off + fx.toff;
+        }
+        return -2;
     }
     return -2;
 }
@@ -10110,32 +10675,95 @@ fn PeirGen_fc_target(self: &PeirGen, fx: PeFcFix) -> i64 {
 /// B5: place `name` from the cache when its entry has `key` and all it
 /// refers to exists; false: generate it.
 fn PeirGen_fc_replay(self: &mut PeirGen, name: str, key: i64) -> bool {
-    if !HashMap_contains(self.fc_ix, name) {
+    var at: i64 = PeirGen_fc_find(self, name, key);
+    if at < 0 {
         return false;
     }
-    var e: PeFcEntry = self.fc_old.get(HashMap_get(self.fc_ix, name) - 1);
-    if e.key != key {
+    var off: i64 = self.fc_rec.get(at + 1);
+    var len: i64 = self.fc_rec.get(at + 2);
+    if !PeirGen_fc_place(self, name, arbuf_bounded(self.fc_buf, off, len)) {
         return false;
     }
-    var tgt: Vec<i64> = Vec::new();
-    var i: i64 = 0;
-    while i < e.fixes.len() {
-        var v: i64 = PeirGen_fc_target(self, e.fixes.get(i));
-        if v == -2 {
+    PeirGen_fc_put(self, name, key, self.fc_buf, off, len);
+    return true;
+}
+
+/// B5: validate the complete on-disk fix before any position arithmetic or
+/// label creation. The target-specific index/name checks remain in
+/// PeirGen_fc_target. Public for the current-source malformed-record unit.
+pub fn peir_fc_fix_valid(nb: i64, pos: i64, kind: i64, tkind: i64, toff: i64) -> bool {
+    // Subtraction cannot overflow once nb is nonnegative; pos + 4 could.
+    if nb < 0 || pos < 0 || pos > nb - 4 {
+        return false;
+    }
+    if kind < 0 {
+        if kind != -1 {
             return false;
         }
+        if tkind == PEFC_ALLOC {
+            return toff >= 0 && toff < PEIR_ALLOC_STATE_SIZE;
+        }
+        return tkind == PEFC_STR || tkind == PEFC_GLOBAL || tkind == PEFC_IAT;
+    }
+    // PEIR_RELOC_RIPREL32 is a marker for PeirRipRef, not a cache label fix.
+    if kind != PEIR_RELOC_REL32 && kind != PEIR_RELOC_LEALABEL {
+        return false;
+    }
+    if tkind == PEFC_LOCAL {
+        return toff >= 0 && toff <= nb;
+    }
+    return tkind == PEFC_NAME || tkind == PEFC_PANIC || tkind == PEFC_CRASH;
+}
+
+/// B5: place the function `name` from its record (what PeirGen_fc_record
+/// wrote after the length); false, with nothing emitted, when the record is
+/// damaged or something it refers to is gone.
+fn PeirGen_fc_place(self: &mut PeirGen, name: str, rec: ArBuf) -> bool {
+    var r: ArBuf = rec;
+    var nb: i64 = ar_i64(&mut r);
+    var code_at: i64 = r.pos;
+    if !r.ok || nb < 0 || nb > r.end - r.pos {
+        return false;
+    }
+    r.pos = r.pos + nb;
+    var nf: i64 = ar_i64(&mut r);
+    if !r.ok || nf < 0 || nf > r.end - r.pos {
+        return false;
+    }
+    var fixes: Vec<PeFcFix> = Vec::new();
+    var tgt: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < nf {
+        var pos: i64 = ar_i64(&mut r);
+        var kind: i64 = ar_i64(&mut r);
+        var tkind: i64 = ar_i64(&mut r);
+        var toff: i64 = ar_i64(&mut r);
+        var tstr: str = ar_str(&mut r);
+        if !r.ok || !peir_fc_fix_valid(nb, pos, kind, tkind, toff) {
+            return false;
+        }
+        var fx: PeFcFix = pefc_fix(pos, kind, tkind, toff, tstr);
+        var v: i64 = PeirGen_fc_target(self, fx);
+        if v == -2 {
+            self.fc_missing = int_to_str(tkind) + " " + tstr;
+            return false;
+        }
+        fixes.push(fx);
         tgt.push(v);
         i = i + 1;
+    }
+    if !arbuf_done(&r) {
+        return false;
     }
     self.cur_func = name;
     var label: i64 = HashMap_get(self.func_labels, name);
     PeirEnc_align_to(&mut self.enc, 16);
     PeirEnc_place_label(&mut self.enc, label);
     var base: i64 = self.enc.code.len();
-    PeirEnc_emit_bytes(&mut self.enc, e.bytes);
+    PeirEnc_emit_slice(&mut self.enc, r.v, code_at, nb);
     i = 0;
-    while i < e.fixes.len() {
-        var fx: PeFcFix = e.fixes.get(i);
+    while i < fixes.len() {
+        var fx: PeFcFix = fixes.get(i);
         if fx.kind < 0 {
             PeirEnc_add_rip_ref(&mut self.enc, base + fx.pos, tgt.get(i));
         } else {
@@ -10148,104 +10776,112 @@ fn PeirGen_fc_replay(self: &mut PeirGen, name: str, key: i64) -> bool {
         }
         i = i + 1;
     }
-    self.fc_new.push(e);
     return true;
 }
 
 const PEFC_MAGIC: i64 = 0x4346455044494601;
-const PEFC_VERSION: i64 = 1;
+const PEFC_VERSION: i64 = 2;
+// the header: magic, version, salt, the length of the records after it
+const PEFC_HEADER: i64 = 32;
 
+/// B5: find the records of the cache file; they stay in its bytes. A file of
+/// another version or salt, or not whole, is no cache.
 fn PeirGen_fc_load(self: &mut PeirGen) {
     var vb: Vec<i64> = p_file_read_bytes(self.fc_path);
-    if vb.len() < 32 {
+    if vb.len() < PEFC_HEADER {
         return;
     }
     var r: ArBuf = arbuf_new(vb);
     if ar_i64(&mut r) != PEFC_MAGIC || ar_i64(&mut r) != PEFC_VERSION || ar_i64(&mut r) != self.fc_salt {
         return;
     }
-    var count: i64 = ar_i64(&mut r);
-    var i: i64 = 0;
-    while i < count && r.ok {
+    val rlen: i64 = ar_i64(&mut r);
+    if rlen == 0 - 1 {
+        // written in parts: whole when it ends with its length
+        val body: i64 = vb.len() - PEFC_HEADER - 16;
+        if body < 0 || Vec_word_at(vb, vb.len() - 16) != body || Vec_word_at(vb, vb.len() - 8) != PEFC_MAGIC {
+            return;
+        }
+        r.end = PEFC_HEADER + body;
+    } else if rlen != vb.len() - PEFC_HEADER {
+        return;
+    }
+    while r.ok && r.pos < r.end {
         var name: str = ar_str(&mut r);
         var key: i64 = ar_i64(&mut r);
-        var nb: i64 = ar_i64(&mut r);
-        if !r.ok || nb < 0 || nb > vb.len() {
+        var len: i64 = ar_i64(&mut r);
+        if !r.ok || len < 0 || len > r.end - r.pos {
             return;
         }
-        var bytes: Vec<i64> = Vec::new();
-        var b: i64 = 0;
-        while b < nb {
-            bytes.push(ar_u8(&mut r));
-            b = b + 1;
-        }
-        var nf: i64 = ar_i64(&mut r);
-        if !r.ok || nf < 0 || nf > vb.len() {
-            return;
-        }
-        var fixes: Vec<PeFcFix> = Vec::new();
-        var f: i64 = 0;
-        while f < nf {
-            var pos: i64 = ar_i64(&mut r);
-            var kind: i64 = ar_i64(&mut r);
-            var tkind: i64 = ar_i64(&mut r);
-            var toff: i64 = ar_i64(&mut r);
-            var tstr: str = ar_str(&mut r);
-            if pos < 0 || pos + 4 > nb {
-                return;
-            }
-            fixes.push(pefc_fix(pos, kind, tkind, toff, tstr));
-            f = f + 1;
-        }
-        if !r.ok {
-            return;
-        }
-        self.fc_old.push(PeFcEntry {
-            name: name, key: key, bytes: bytes, fixes: fixes
-        });
-        HashMap_insert(self.fc_ix, name, self.fc_old.len());
-        i = i + 1;
+        self.fc_rec.push(key);
+        self.fc_rec.push(r.pos);
+        self.fc_rec.push(len);
+        HashMap_insert(self.fc_ix, name, self.fc_rec.len() - 2);
+        r.pos = r.pos + len;
     }
+    self.fc_buf = vb;
 }
 
-/// B5: write the entries this build used or made (others drop out).
+// The records of a big build go to the cache's temporary file as they are
+// made (PeirGen_fc_spill), not to memory. Such a file has -1 where the
+// length of the records stands, and ends with that length and PEFC_MAGIC.
+var g_pe_fc_tmp: str = "";  // the temporary file ("": nothing written yet)
+var g_pe_fc_written: i64 = 0;  // bytes of records written to it
+
+/// Write the records made so far when they are many. Not while they are
+/// compared with the last build's (FID_PE_FNCACHE_VERIFY).
+fn PeirGen_fc_spill(self: &mut PeirGen) {
+    if !self.fc_on || self.fc_verify || self.fc_out.len() < cache_spill_bytes() {
+        return;
+    }
+    if str_len(g_pe_fc_tmp) == 0 {
+        g_pe_fc_tmp = cache_tmp_begin(self.fc_path);
+        g_pe_fc_written = 0;
+        var head: Vec<i64> = Vec_new_bytes(PEFC_HEADER);
+        Vec_append_word(head, PEFC_MAGIC);
+        Vec_append_word(head, PEFC_VERSION);
+        Vec_append_word(head, self.fc_salt);
+        Vec_append_word(head, 0 - 1);
+        var _h: i64 = p_file_write_vec(g_pe_fc_tmp, head);
+    }
+    PeirGen_fc_spill_out(self);
+}
+
+fn PeirGen_fc_spill_out(self: &mut PeirGen) {
+    var _w: i64 = p_file_append_vec(g_pe_fc_tmp, self.fc_out);
+    g_pe_fc_written = g_pe_fc_written + self.fc_out.len();
+    self.fc_out = Vec_new_bytes(0);
+}
+
+/// B5: write the records this build used or made (others drop out).
 fn PeirGen_fc_finish(self: &mut PeirGen) {
     if !self.fc_on {
         return;
     }
-    var b: AwBuf = awbuf_new();
-    aw_i64(&mut b, PEFC_MAGIC);
-    aw_i64(&mut b, PEFC_VERSION);
-    aw_i64(&mut b, self.fc_salt);
-    var ents: Vec<PeFcEntry> = self.fc_new;
-    aw_i64(&mut b, ents.len());
-    var i: i64 = 0;
-    while i < ents.len() {
-        var e: PeFcEntry = ents.get(i);
-        aw_str(&mut b, e.name);
-        aw_i64(&mut b, e.key);
-        aw_i64(&mut b, e.bytes.len());
-        var k: i64 = 0;
-        while k < e.bytes.len() {
-            aw_u8(&mut b, e.bytes.get(k));
-            k = k + 1;
+    self.fc_buf = Vec::new();
+    if str_len(g_pe_fc_tmp) > 0 {
+        PeirGen_fc_spill_out(self);
+        Vec_append_word(self.fc_out, g_pe_fc_written);
+        Vec_append_word(self.fc_out, PEFC_MAGIC);
+        var _t: i64 = p_file_append_vec(g_pe_fc_tmp, self.fc_out);
+        cache_tmp_commit(g_pe_fc_tmp, self.fc_path);
+        g_pe_fc_tmp = "";
+    } else {
+        var head: Vec<i64> = Vec_new_bytes(PEFC_HEADER);
+        Vec_append_word(head, PEFC_MAGIC);
+        Vec_append_word(head, PEFC_VERSION);
+        Vec_append_word(head, self.fc_salt);
+        Vec_append_word(head, self.fc_out.len());
+        if p_file_write_vec(self.fc_path, head) >= 0 {
+            var _w: i64 = p_file_append_vec(self.fc_path, self.fc_out);
         }
-        aw_i64(&mut b, e.fixes.len());
-        var f: i64 = 0;
-        while f < e.fixes.len() {
-            var fx: PeFcFix = e.fixes.get(f);
-            aw_i64(&mut b, fx.pos);
-            aw_i64(&mut b, fx.kind);
-            aw_i64(&mut b, fx.tkind);
-            aw_i64(&mut b, fx.toff);
-            aw_str(&mut b, fx.tstr);
-            f = f + 1;
-        }
-        i = i + 1;
     }
-    p_file_write_vec(self.fc_path, b.bytes);
-    if env_or_empty("FID_PE_FNCACHE_STATS") != "" {
+    self.fc_out = Vec::new();
+    if env_or_empty("FID_PE_FNCACHE_STATS") != "" || self.fc_verify {
         p_eprint_str("[pe] fncache: " + int_to_str(self.fc_hits) + " hits, " + int_to_str(self.fc_misses) + " misses\n");
+        if self.fc_verify {
+            p_eprint_str("[pe] fncache verified: " + int_to_str(self.fc_checked) + " checked, " + int_to_str(self.fc_bad) + " mismatches\n");
+        }
         if g_pe_fc_reemit.len() > 0 {
             p_eprint_str("[pe] fncache re-emitted: " + str_join(g_pe_fc_reemit, ", ") + "\n");
         }
@@ -10253,17 +10889,30 @@ fn PeirGen_fc_finish(self: &mut PeirGen) {
 }
 
 /// CB3: the functions this build generated again (cache misses), in order,
-/// for FID_PE_FNCACHE_STATS's log.
-var g_pe_fc_reemit: Vec<str> = Vec::new();
+/// for FID_PE_FNCACHE_STATS's log. Public for the worker-record unit.
+pub var g_pe_fc_reemit: Vec<str> = Vec::new();
 
 /// B5: generate `func`, or place its code from the cache.
 fn PeirGen_gen_cached(self: &mut PeirGen, name: str, func: IrFunction, module: &IrModule) {
     self.fc_key = 0;
+    // --quick: a precompiled library function
+    if pl_has(name) {
+        if !PeirGen_fc_place(self, name, pl_code(name)) {
+            g_pl_why = "library code of " + name + " refers to something this program does not have: " + self.fc_missing;
+        }
+        return;
+    }
+    if g_pl_make {
+        self.fc_key = 1;
+        PeirGen_gen_function(self, name, &func, module);
+        return;
+    }
     if self.fc_on && peir_fc_cacheable(&func) {
-        var key: i64 = peir_fc_key(func, self.fc_salt);
+        var key: i64 = PeirGen_fc_key(self, func, module);
         // Cached bytes do not execute the prologue/call hooks. Re-emit when
         // metadata is requested; the freshly emitted bytes may still be cached.
-        if !machine_meta_active() && PeirGen_fc_replay(self, name, key) {
+        // (FID_PE_FNCACHE_VERIFY generates too, and compares: fc_capture)
+        if !machine_meta_active() && !self.fc_verify && PeirGen_fc_replay(self, name, key) {
             self.fc_hits = self.fc_hits + 1;
             return;
         }
@@ -10272,6 +10921,410 @@ fn PeirGen_gen_cached(self: &mut PeirGen, name: str, func: IrFunction, module: &
         self.fc_key = key;
     }
     PeirGen_gen_function(self, name, &func, module);
+}
+
+// ---------------------------------------------------------------------------
+// Code generation on several threads
+//
+// A function's code depends on the function and on tables that no longer
+// change once PeirGen_fc_start has run, so the functions are generated on
+// several threads (pe_par_worker), each with a generator of its own that
+// emits one function at a time from offset 0. What comes back is the
+// function cache's record (PeirGen_fc_record: its bytes, its references by
+// name), and this thread places the records in the order it would have
+// generated the functions (PeirGen_fc_place), so the image is the same byte
+// for byte. A function the cache cannot record is generated here, in its
+// place. Workers read the module and the tables and write no module
+// variable (tests/nattools/par_emit_globals.py).
+//
+// FID_PE_PAR=<n>: n threads (0 or 1: none; at most 16). By default half the
+// processors, at most 8, and fewer when the system is short of memory
+// (inc.fd mem_fit_threads), for a module of PE_PAR_MIN_INSTS instructions.
+
+const PE_PAR_MIN_INSTS: i64 = 60000;
+
+/// What a worker made of the jobs of chunk `chunk`: their records.
+pub struct PeParOut {
+    pub chunk: i64,
+    pub bytes: Vec<i64>,
+}
+
+// Written by PeirGen_gen_par before the workers start, read-only after
+// (g_pe_par_next is the address of the next chunk's number, taken with
+// p_atomic_add).
+var g_pe_par_gen: Vec<PeirGen> = Vec::new();
+var g_pe_par_mod: Vec<IrModule> = Vec::new();
+var g_pe_par_jobs: Vec<i64> = Vec::new();  // positions in module.functions
+var g_pe_par_keys: Vec<i64> = Vec::new();
+var g_pe_par_chunks: Vec<i64> = Vec::new();  // [first job, end]
+var g_pe_par_next: i64 = 0;
+// The function of each job, its IR moved out of the module. Workers only read
+// their slots; the main thread releases them after the join (g_pe_free_ir).
+var g_pe_par_fns: Vec<IrFunction> = Vec::new();
+
+/// The caller of PeirGen_generate gave its module away: free the IR of each
+/// function once its code exists.
+var g_pe_free_ir: bool = false;
+
+/// Free the body of the module's function at `pos`.
+fn peir_drop_body(module: &mut IrModule, pos: i64) {
+    var e: IrFunctionEntry = module.functions.get(pos);
+    e.func = IrFunction_light(e.func);
+    module.functions.set(pos, e);
+}
+
+/// The types the module makes dyn values of (MakeDyn), sorted.
+fn peir_dyn_made(module: &IrModule) -> Vec<str> {
+    var types: Vec<str> = Vec::new();
+    var seen: i64 = HashMap_new();
+    var fi: i64 = 0;
+    while fi < module.functions.len() {
+        var f: IrFunction = module.functions.get(fi).func;
+        var ii: i64 = 0;
+        while ii < f.insts.len() {
+            match f.insts.get(ii).inst {
+                Inst::MakeDyn(_, type_name, _) => {
+                    if !HashMap_contains(seen, type_name) {
+                        HashMap_insert(seen, type_name, 1);
+                        types = pe_ir_strs_insert_sorted(types, type_name);
+                    }
+                }
+                _ => {
+                }
+            }
+            ii = ii + 1;
+        }
+        fi = fi + 1;
+    }
+    HashMap_drop(seen);
+    return types;
+}
+
+/// How many threads generate `module`. 0 or 1: this one alone; 1 or more:
+/// a module big enough to free IR early for.
+fn pe_par_threads(module: &IrModule) -> i64 {
+    if machine_meta_active() || pgo_active() || g_peir_debug_build || g_peir_keep_ranges || !peir_on("blklabels") || env_or_empty("PE_DUMP_FN") != "" || env_or_empty("FID_PE_RELAX_STATS") != "" {
+        return 0;
+    }
+    var v: str = env_or_empty("FID_PE_PAR");
+    if str_len(v) > 0 {
+        var n: i64 = str_parse_int(v);
+        if n > 16 {
+            n = 16;
+        }
+        return n;
+    }
+    if mem_mode() == MEM_LOW {
+        return 1;
+    }
+    var insts: i64 = 0;
+    var i: i64 = 0;
+    while i < module.functions.len() && insts < PE_PAR_MIN_INSTS {
+        insts = insts + module.functions.get(i).func.insts.len();
+        i = i + 1;
+    }
+    if insts < PE_PAR_MIN_INSTS {
+        return 0;
+    }
+    return mem_mode_threads(mem_mode(), str_parse_int(env_or_empty("NUMBER_OF_PROCESSORS")), mem_room());
+}
+
+/// A worker: chunks of jobs until there is none left.
+pub fn pe_par_worker(wi: i64) -> Vec<PeParOut> {
+    var out: Vec<PeParOut> = Vec::new();
+    var w: PeirGen = PeirGen_new();
+    var m: IrModule = IrModule_new();
+    var jobs: Vec<i64> = Vec::new();
+    var keys: Vec<i64> = Vec::new();
+    var chunks: Vec<i64> = Vec::new();
+    var next: i64 = 0;
+    // SAFETY: the g_pe_par_ variables are written before the workers spawn
+    // and read-only until the last one is awaited; owner counts are atomic.
+    unsafe {
+        w = g_pe_par_gen.get(0);
+        m = g_pe_par_mod.get(0);
+        jobs = g_pe_par_jobs;
+        keys = g_pe_par_keys;
+        chunks = g_pe_par_chunks;
+        next = g_pe_par_next;
+    }
+    var n0: i64 = w.enc.next_label;
+    var more: bool = true;
+    while more {
+        var c: i64 = p_atomic_add(next, 1);
+        if 2 * c >= chunks.len() {
+            more = false;
+        } else {
+            w.fc_out = Vec_new_bytes(0);
+            var j: i64 = chunks.get(2 * c);
+            while j < chunks.get(2 * c + 1) {
+                PeirGen_par_job(&mut w, &m, j, keys.get(j), n0);
+                j = j + 1;
+            }
+            out.push(PeParOut {
+                chunk: c, bytes: w.fc_out
+            });
+        }
+    }
+    return out;
+}
+
+/// The function of job `j`.
+fn pe_par_job_fn(j: i64) -> IrFunction {
+    // SAFETY: slot j is the asking worker's alone (a job is in one chunk, a
+    // chunk is one worker's); the Vec itself is not changed while they run.
+    unsafe {
+        return g_pe_par_fns.get(j);
+    }
+}
+
+/// Generate the function of job `j` alone, from offset 0, into a record.
+fn PeirGen_par_job(self: &mut PeirGen, module: &IrModule, j: i64, key: i64, n0: i64) {
+    var f: IrFunction = pe_par_job_fn(j);
+    var name: str = f.name;
+    self.fc_key = key;
+    PeirGen_gen_function(self, name, &f, module);
+    // Keep the IR slot alive until every worker has joined. Although job
+    // slots are disjoint, their owned IR graphs share strings, types and
+    // metadata with the module and other jobs. Dropping a slot here runs
+    // those destructors concurrently with other workers' reads. The main
+    // thread still frees each slot during ordered placement below.
+    // the encoder as it was: no code, and only the image's labels, unplaced
+    PeirEnc_reset(&mut self.enc, n0);
+    PeirEnc_set_label(&mut self.enc, HashMap_get(self.func_labels, name), 0 - 1);
+}
+
+fn peir_no_fn() -> IrFunction {
+    return IrFunction_new("", IrType::Void);
+}
+
+/// FC94: a worker record whose code cannot be placed is an internal error.
+/// Keep its text separate from the impossible branch so a small unit can run it.
+pub fn peir_par_placement_error(name: str) -> str {
+    return "internal compiler error: the code of `" + name + "` could not be placed after parallel PE generation\n    Fix: this is a compiler bug: report it with the program; meanwhile retry with `FID_MEM_EARLY=0` or `FID_PE_PAR=0`, or build through C (`fid ccompile`)";
+}
+
+/// A malformed worker header/length is a compiler bug, not permission to read
+/// outside the returned bytes or to copy the record into the next cache.
+pub fn peir_par_record_error(name: str) -> str {
+    return "internal compiler error: the worker record for `" + name + "` is truncated or has an invalid length after parallel PE generation\n    Fix: this is a compiler bug: report it with the program; meanwhile retry with `FID_PE_PAR=0`, or build through C (`fid ccompile`)";
+}
+
+/// The declared payload must fit after its complete header. In particular, do
+/// this before arbuf_bounded, PeirGen_fc_put or advancing the outer reader.
+/// Public for the current-source malformed-record unit.
+pub fn peir_par_record_bounds(r: &ArBuf, len: i64) -> bool {
+    return r.ok && r.pos >= 0 && r.pos <= r.end && len >= 0 && len <= r.end - r.pos;
+}
+
+/// Place one already bounded worker record and commit exactly that record only
+/// after placement succeeds. The ordered caller handles serial regeneration
+/// and diagnostics on false; its retained IR slot is still alive at that point.
+/// Public so the current-source unit can exercise cache admission directly.
+pub fn PeirGen_par_place_record(self: &mut PeirGen, name: str, key: i64, rec: ArBuf) -> bool {
+    var placed: bool = PeirGen_fc_place(self, name, rec);
+    if !placed {
+        return false;
+    }
+    if self.fc_on {
+        var was: i64 = self.fc_out.len();
+        PeirGen_fc_put(self, name, key, rec.v, rec.pos, rec.end - rec.pos);
+        if self.fc_verify {
+            PeirGen_fc_compare(self, name, key, was);
+        }
+        self.fc_misses = self.fc_misses + 1;
+        g_pe_fc_reemit.push(name);
+    }
+    return true;
+}
+
+/// Generate the functions at positions `todo` of the module, in order, on
+/// self.par_n threads.
+fn PeirGen_gen_par(self: &mut PeirGen, module: &mut IrModule, todo: Vec<i64>) {
+    // Which come from the cache (how 1), from a worker (2), from here (0)
+    var how: Vec<i64> = Vec::new();
+    var keys: Vec<i64> = Vec::new();
+    var jobs: Vec<i64> = Vec::new();
+    var jkeys: Vec<i64> = Vec::new();
+    var total: i64 = 0;
+    var i: i64 = 0;
+    while i < todo.len() {
+        var k: i64 = 0;
+        var h: i64 = 0;
+        // (a precompiled library function is placed from its file, here)
+        if !pl_has(module.functions.get(todo.get(i)).name) && peir_fc_cacheable(&module.functions.get(todo.get(i)).func) {
+            // (1: no cache, only a record for this build)
+            k = 1;
+            h = 2;
+            if self.fc_on {
+                k = PeirGen_fc_key(self, module.functions.get(todo.get(i)).func, module);
+                if !self.fc_verify && PeirGen_fc_find(self, module.functions.get(todo.get(i)).name, k) >= 0 {
+                    h = 1;
+                }
+            }
+        }
+        if h == 2 {
+            jobs.push(todo.get(i));
+            jkeys.push(k);
+            total = total + module.functions.get(todo.get(i)).func.insts.len() + 20;
+        }
+        how.push(h);
+        keys.push(k);
+        i = i + 1;
+    }
+    // Chunks of about equal work, several per thread
+    var chunks: Vec<i64> = Vec::new();
+    var target: i64 = total / (self.par_n * 16) + 1;
+    var s: i64 = 0;
+    var acc: i64 = 0;
+    i = 0;
+    while i < jobs.len() {
+        acc = acc + module.functions.get(jobs.get(i)).func.insts.len() + 20;
+        i = i + 1;
+        if acc >= target || i == jobs.len() {
+            chunks.push(s);
+            chunks.push(i);
+            s = i;
+            acc = 0;
+        }
+    }
+    // The jobs' functions, each in a slot of its own; the module keeps what
+    // other functions' code reads of them
+    g_pe_par_fns = Vec::new();
+    i = 0;
+    while i < jobs.len() {
+        g_pe_par_fns.push(module.functions.get(jobs.get(i)).func);
+        if g_pe_free_ir {
+            peir_drop_body(module, jobs.get(i));
+        }
+        i = i + 1;
+    }
+    var recs: Vec<Vec<i64>> = Vec::new();
+    i = 0;
+    while 2 * i < chunks.len() {
+        recs.push(Vec::new());
+        i = i + 1;
+    }
+    if chunks.len() > 0 {
+        // what is worked out once and kept in a module variable, before the
+        // threads read it
+        var _sw: i64 = peir_analysis_prime();
+        peir_note_switches();
+        var w: PeirGen = *self;
+        w.fc_on = false;
+        w.fc_verify = false;
+        w.fc_buf = Vec::new();
+        w.enc = PeirEnc_new();
+        w.enc.labels = self.enc.labels;
+        PeirEnc_reset(&mut w.enc, self.enc.next_label);
+        g_pe_par_gen.push(w);
+        g_pe_par_mod.push(*module);
+        g_pe_par_jobs = jobs;
+        g_pe_par_keys = jkeys;
+        g_pe_par_chunks = chunks;
+        // SAFETY: one word, freed below when the last worker is done.
+        unsafe {
+            g_pe_par_next = p_malloc(8);
+        }
+        g_iro_par = true;
+        var futs: Vec<Future<Vec<PeParOut>> > = Vec::new();
+        i = 0;
+        while i < self.par_n && 2 * i < chunks.len() {
+            futs.push(spawn pe_par_worker(i));
+            i = i + 1;
+        }
+        i = 0;
+        while i < futs.len() {
+            var part: Vec<PeParOut> = await futs.get(i);
+            var k: i64 = 0;
+            while k < part.len() {
+                recs.set(part.get(k).chunk, part.get(k).bytes);
+                k = k + 1;
+            }
+            i = i + 1;
+        }
+        g_iro_par = false;
+        // SAFETY: allocated above, and every worker was awaited.
+        unsafe {
+            p_free(g_pe_par_next);
+        }
+        g_pe_par_next = 0;
+        g_pe_par_gen = Vec::new();
+        g_pe_par_mod = Vec::new();
+        g_pe_par_jobs = Vec::new();
+        g_pe_par_keys = Vec::new();
+        g_pe_par_chunks = Vec::new();
+    }
+    // The image, in order
+    var ci: i64 = 0;
+    var ji: i64 = 0;
+    var r: ArBuf = arbuf_new(Vec::new());
+    i = 0;
+    while i < todo.len() {
+        var name: str = module.functions.get(todo.get(i)).name;
+        var done: bool = false;
+        if how.get(i) == 1 && PeirGen_fc_replay(self, name, keys.get(i)) {
+            self.fc_hits = self.fc_hits + 1;
+            done = true;
+        }
+        if how.get(i) == 2 {
+            if ci < recs.len() && ji == chunks.get(2 * ci) {
+                r = arbuf_new(recs.get(ci));
+                recs.set(ci, Vec::new());
+            }
+            // The next record, unless this function has none. A partial or
+            // out-of-range header poisons this chunk and selects clean serial
+            // regeneration; it is never copied or used to advance the reader.
+            var at: i64 = r.pos;
+            var rn: str = "";
+            if r.pos < r.end {
+                rn = ar_str(&mut r);
+                if !r.ok {
+                    g_pe_label_errors.push(peir_par_record_error(name));
+                    r.pos = r.end;
+                }
+            }
+            if rn == name {
+                var _k: i64 = ar_i64(&mut r);
+                var len: i64 = ar_i64(&mut r);
+                if !peir_par_record_bounds(&r, len) {
+                    g_pe_label_errors.push(peir_par_record_error(name));
+                    r.pos = r.end;
+                } else {
+                    var rec: ArBuf = arbuf_bounded(r.v, r.pos, len);
+                    done = PeirGen_par_place_record(self, name, keys.get(i), rec);
+                    r.pos = r.pos + len;
+                    if !done {
+                        // The full IR slot is retained until below, so this is
+                        // safe to regenerate. Only that serial generation may
+                        // now make a cache record or account for a miss.
+                        g_pe_label_errors.push(peir_par_placement_error(name));
+                    }
+                }
+            } else if r.ok {
+                r.pos = at;
+            }
+            ji = ji + 1;
+            if ci < recs.len() && ji == chunks.get(2 * ci + 1) {
+                ci = ci + 1;
+            }
+        }
+        if !done && how.get(i) == 2 {
+            PeirGen_gen_cached(self, name, g_pe_par_fns.get(ji - 1), module);
+        } else if !done {
+            PeirGen_gen_cached(self, name, module.functions.get(todo.get(i)).func, module);
+        }
+        if g_pe_free_ir {
+            if how.get(i) == 2 {
+                g_pe_par_fns.set(ji - 1, peir_no_fn());
+            } else {
+                peir_drop_body(module, todo.get(i));
+            }
+        }
+        PeirGen_fc_spill(self);
+        i = i + 1;
+    }
+    g_pe_par_fns = Vec::new();
 }
 
 // ===========================================================================
@@ -10303,7 +11356,8 @@ pub fn pe_ir_generate_flat(module: IrModule, panic_handler: str) -> ResultBytes 
         }
         g_pe_bare_load = g_pe_bare_boot_load;
     }
-    var bytes: Vec = PeirGen_generate(&mut gen, &module);
+    var own: IrModule = module;
+    var bytes: Vec = PeirGen_generate(&mut gen, &mut own);
     g_pe_bare_load = saved_load;
     if pe_bare_boot_on() && g_pe_bare_boot_load < g_pe_bare_heap && g_pe_bare_boot_load + bytes.len() > g_pe_bare_heap {
         return ResultBytes::Err(c_vec1("bare-metal build: the image (" + int_to_str(bytes.len()) + " bytes) loaded at " + "0x" + int_to_hex(g_pe_bare_boot_load) + " runs into the heap at " + "0x" + int_to_hex(g_pe_bare_heap) + ": give a higher --load address"));
@@ -10317,7 +11371,7 @@ pub fn pe_ir_generate_flat(module: IrModule, panic_handler: str) -> ResultBytes 
     if g_pe_ct_errors.len() > 0 {
         return ResultBytes::Err(peir_ct_report(g_pe_ct_errors, "bare-metal build"));
     }
-    var reachable: Vec<str> = pe_ir_reachable_functions(&module);
+    var reachable: Vec<str> = gen.reach;
     var names: Vec<str> = Vec::new();
     var i: i64 = 0;
     while i < gen.unresolved.len() {
@@ -10372,8 +11426,23 @@ pub fn pe_ir_generate_uefi(module: IrModule, panic_handler: str) -> ResultBytes 
 }
 
 pub fn pe_ir_generate_pe(module: IrModule) -> ResultBytes {
+    var own: IrModule = module;
+    return pe_ir_generate_pe_from(&mut own);
+}
+
+/// The same for a caller that needs `module` no more: with `give`, its
+/// functions lose their bodies as their code is made (FID_MEM_EARLY=0:
+/// they do not).
+pub fn pe_ir_generate_pe_take(module: &mut IrModule, give: bool) -> ResultBytes {
+    g_pe_free_ir = give && mem_early_on();
+    val r: ResultBytes = pe_ir_generate_pe_from(module);
+    g_pe_free_ir = false;
+    return r;
+}
+
+fn pe_ir_generate_pe_from(module: &mut IrModule) -> ResultBytes {
     // The entry point calls main (it used to panic when there was none).
-    if !pe_module_has_fn(&module, "main") {
+    if !pe_module_has_fn(module, "main") {
         return ResultBytes::Err(c_vec1("PE backend: the program has no `main` function"));
     }
     g_pe_ct_errors = Vec::new();
@@ -10381,7 +11450,7 @@ pub fn pe_ir_generate_pe(module: IrModule) -> ResultBytes {
     g_pe_asm_errors = Vec::new();
     g_pe_label_errors = Vec::new();
     var gen: PeirGen = PeirGen_new();
-    var bytes: Vec = PeirGen_generate(&mut gen, &module);
+    var bytes: Vec = PeirGen_generate(&mut gen, module);
     if g_pe_asm_errors.len() > 0 {
         return ResultBytes::Err(g_pe_asm_errors);
     }
@@ -10396,7 +11465,7 @@ pub fn pe_ir_generate_pe(module: IrModule) -> ResultBytes {
     if gen.nat_missing != "" {
         return ResultBytes::Err(c_vec1("PE backend: " + gen.nat_missing));
     }
-    var reachable: Vec<str> = pe_ir_reachable_functions(&module);
+    var reachable: Vec<str> = gen.reach;
     var names: Vec<str> = Vec::new();
     var i: i64 = 0;
     while i < gen.unresolved.len() {
@@ -10423,4 +11492,81 @@ pub fn pe_ir_generate_pe(module: IrModule) -> ResultBytes {
         return ResultBytes::Err(c_vec1(metadata_error));
     }
     return ResultBytes::Ok(bytes);
+}
+
+// --- The precompiled library's file (compiler/prelib.fd) ---------------------
+
+/// Write what was recorded of each library function (fc_out, as
+/// PeirGen_fc_put lays it out) to the file FID_PRELIB_MAKE names. A function
+/// that reads an import slot of a DLL beyond the fixed ones stays out: those
+/// slots are numbered per program. So does one that gives a function to C.
+fn PeirGen_pl_write(self: &mut PeirGen, module: &IrModule) {
+    val dlls: Vec<PeDllImport> = pe_dll_imports();
+    var fixed: i64 = 0;
+    var d: i64 = 0;
+    while d < PE_STATIC_DLLS && d < dlls.len() {
+        fixed = fixed + dlls.get(d).names.len();
+        d = d + 1;
+    }
+    var body: AwBuf = awbuf_new();
+    var n: i64 = 0;
+    var r: ArBuf = arbuf_new(self.fc_out);
+    while r.ok && r.pos < r.end {
+        val name: str = ar_str(&mut r);
+        val _key: i64 = ar_i64(&mut r);
+        val len: i64 = ar_i64(&mut r);
+        val at: i64 = r.pos;
+        if !r.ok || len < 0 || len > r.end - at {
+            print("Error: the library's code does not read back at " + name + "\n");
+            p_exit(1);
+        }
+        var refs: Vec<str> = Vec::new();
+        var strs: Vec<str> = Vec::new();
+        var globals: Vec<str> = Vec::new();
+        var fits: bool = true;
+        var q: ArBuf = arbuf_bounded(self.fc_out, at, len);
+        val nb: i64 = ar_i64(&mut q);
+        q.pos = q.pos + nb;
+        val nf: i64 = ar_i64(&mut q);
+        var i: i64 = 0;
+        while i < nf && q.ok {
+            val _pos: i64 = ar_i64(&mut q);
+            val _kind: i64 = ar_i64(&mut q);
+            val tkind: i64 = ar_i64(&mut q);
+            val toff: i64 = ar_i64(&mut q);
+            val tstr: str = ar_str(&mut q);
+            if tkind == PEFC_NAME && str_starts_with(tstr, "__c_fn_") {
+                // the adapter of a function given to C, made per program
+                fits = false;
+            } else if tkind == PEFC_NAME && !pe_ir_strs_contains(refs, tstr) {
+                refs = pe_ir_strs_insert_sorted(refs, tstr);
+            } else if tkind == PEFC_STR && !pe_ir_strs_contains(strs, tstr) {
+                strs = pe_ir_strs_insert_sorted(strs, tstr);
+            } else if tkind == PEFC_GLOBAL && !pe_ir_strs_contains(globals, tstr) {
+                globals = pe_ir_strs_insert_sorted(globals, tstr);
+            } else if tkind == PEFC_IAT && toff >= fixed {
+                fits = false;
+            }
+            i = i + 1;
+        }
+        // a thread's entry function is named only by a string
+        i = 0;
+        while i < strs.len() {
+            if IrModule_fn_pos(module, strs.get(i)) >= 0 && !pe_ir_strs_contains(refs, strs.get(i)) {
+                refs = pe_ir_strs_insert_sorted(refs, strs.get(i));
+            }
+            i = i + 1;
+        }
+        val pos: i64 = IrModule_fn_pos(module, name);
+        if fits && q.ok && pos >= 0 {
+            pl_write_fn(&mut body, module.functions.get(pos).func, refs, strs, globals, self.fc_out, at, len);
+            n = n + 1;
+        }
+        r.pos = at + len;
+    }
+    if !pl_write(env_or_empty("FID_PRELIB_MAKE"), str_parse_int(env_or_empty("FID_PRELIB_KEY")), g_pl_make_types, n, body) {
+        print("Error: cannot write the library file\n");
+        p_exit(1);
+    }
+    print("precompiled library: " + int_to_str(n) + " functions, " + int_to_str(body.bytes.len()) + " bytes\n");
 }

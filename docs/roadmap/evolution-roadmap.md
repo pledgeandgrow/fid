@@ -38,21 +38,6 @@ Two costs come on top of every entry:
       and four bugs, BG499-BG502, fixed the same day. BG108's tests
       (test_midend_rotate, test_verify_peir_rotate) pass on all three lanes.
 
-## Phase 1 — small, low risk (about a month)
-
-- [ ] EV4. Generators (M). From Python, C#.
-      `yield` is a keyword, but `yield e` "evaluates `e`: not implemented
-      as a suspension" (reference §10.2). Green tasks already switch
-      stacks on every backend, so a generator can be a task that suspends
-      at each `yield`. The risk is ownership of values that live across a
-      `yield` point.
-      First version: about a week. Solid: 2-3 weeks.
-      Dec 24 disposition: CN68 deliberately rejected generators. Edition 2026
-      rejects `yield` with a Vec/channel/`task_yield` fix; edition 2027 makes
-      it an ordinary name. This is not a generator implementation: reopening
-      the feature requires a new proposal that reverses CN68 and designs
-      ownership across suspension points.
-
 ## Phase 2 — the security niche (about two months)
 
 - [~] EV5. Proved contracts (M, then L). From Dafny, Liquid Haskell, SPARK.

@@ -134,6 +134,8 @@ pub struct CCodeGen {
     pub scalar_dead: Vec<i64>,
     // OM65: blocks a branch or jump refers to after fall-through folding.
     pub label_needed: Vec<i64>,
+    // OM155: per block index, 1 for a simple structured two-return diamond.
+    pub structured_returns: Vec<i64>,
     pub cur_block_index: i64,
     pub cur_inst_index: i64,
 }
@@ -147,7 +149,7 @@ pub fn CCodeGen_new() -> CCodeGen {
         fn_param_types: Vec::new(), user_functions: Vec::new(), user_fn_param_types: Vec::new(),
         fn_ret_types: Vec::new(), extern_func_names: Vec::new(), struct_layouts: Vec::new(),
         layout_index: HashMap_new(), scalar_slots: Vec::new(), scalar_state: Vec::new(),
-        scalar_dead: Vec::new(), label_needed: Vec::new(), cur_block_index: -1, cur_inst_index: -1,
+        scalar_dead: Vec::new(), label_needed: Vec::new(), structured_returns: Vec::new(), cur_block_index: -1, cur_inst_index: -1,
     };
     CCodeGen_insert_runtime_sigs(&mut cg);
     return cg;
@@ -260,7 +262,16 @@ fn cg_lt_row(self: &mut CCodeGen, ln: i64) {
 /// Returns the condition wrapped in `__builtin_expect(cond, likely)` when
 /// PGO indicates one side is hot; otherwise returns cond unchanged.
 /// likely=1 means cond is likely true; likely=0 means cond is likely false.
-fn cg_be(func: IrFunction, cond: str, then_id: i64, else_id: i64) -> str {
+fn cg_be(func: IrFunction, cond: str, source_id: i64, then_id: i64, else_id: i64) -> str {
+    var explicit: Vec<i64> = IrFunction_get_branch_weights(&func, source_id);
+    if explicit.len() == 2 {
+        var likely: i64 = IrFunction_branch_likely(&func, source_id);
+        if likely >= 0 {
+            return "__builtin_expect(" + cond + ", " + int_to_str(likely) + ")";
+        }
+        // Present but tied/all-zero facts mean unknown, not "use legacy PGO".
+        return cond;
+    }
     var then_hot: bool = !pgo_block_cold(func.name, then_id);
     var else_hot: bool = !pgo_block_cold(func.name, else_id);
     if then_hot && !else_hot {
@@ -3615,6 +3626,10 @@ fn emit_extern_decls(self: &mut CCodeGen, module: IrModule) -> void {
     var ed: i64 = 0;
     while ed < module.extern_decls.len() {
         var ext: ExternDecl = module.extern_decls.get(ed);
+        if !cg_extern_is_live(ext) {
+            ed = ed + 1;
+            continue;
+        }
         match ext.include {
             OptStr::Some(inc) => {
                 if !vec_contains_str(emitted_includes, inc) {
@@ -4515,6 +4530,12 @@ fn emit_runtime_types(self: &mut CCodeGen) -> void {
     wln(self, "static inline void p_print_line_begin(void) { flockfile(stdout); }");
     wln(self, "static inline void p_print_line_end(void) { funlockfile(stdout); }");
     wln(self, "#endif");
+    // OM178: primitive println trees make their typed writes under exactly one
+    // acquisition. Conversion, output order, newline and flushing stay as before.
+    wln(self, "static inline void p_print_str_line(const char* s) { p_print_line_begin(); p_print_str(s); p_print_newline(); p_print_line_end(); }");
+    wln(self, "static inline void p_print_int_line(int64_t v) { p_print_line_begin(); p_print_int(v); p_print_newline(); p_print_line_end(); }");
+    wln(self, "static inline void p_print_bool_line(bool v) { p_print_line_begin(); p_print_bool(v); p_print_newline(); p_print_line_end(); }");
+    wln(self, "static inline void p_print_float_line(double v) { p_print_line_begin(); p_print_float(v); p_print_newline(); p_print_line_end(); }");
     wln(self, "void p_eprint_str(const char* s);");
     wln(self, "void p_flush_stdout(void);");
     // OM184: the panic path is cold: GCC and clang move it (and the
@@ -4670,6 +4691,17 @@ fn emit_runtime_types(self: &mut CCodeGen) -> void {
     // The name p_malloc_uninit is core's function (stdlib/core.fd, with an
     // environment word); fast_core_vec_body makes its body a call of this
     wln(self, "void* __p_malloc_uninit(int64_t size);");
+    // OM182: the fixed Vec-header allocation can inline its small-block fast
+    // path, but debug allocator and embedded-call recording stay boundaries.
+    wln(self, "static inline void* __p_malloc_inl(int64_t size, int zero);");
+    // OM166: a constant small allocation also supplies its existing class.
+    // The definition keeps the ordinary guards and debug-mode fallback.
+    wln(self, "static inline void* __p_malloc_known(int64_t size, unsigned k, int zero);");
+    wln(self, "#if !defined(P_MEMCHECK) && !defined(P_LEAKS) && !defined(P_CHECKED_ALLOC) && !defined(P_MEMPROF) && !defined(P_EMBED_LOG)");
+    wln(self, "#define __p_malloc_uninit40() __p_malloc_inl(40, 0)");
+    wln(self, "#else");
+    wln(self, "#define __p_malloc_uninit40() __p_malloc_uninit(40)");
+    wln(self, "#endif");
     // (n bytes at p zeroed as p_malloc zeroes: Vec growth's spare capacity)
     wln(self, "void __p_zero_tail(void* p, size_t n);");
     wln(self, "void* p_malloc_persistent(int64_t size);");
@@ -4701,13 +4733,30 @@ fn emit_runtime_types(self: &mut CCodeGen) -> void {
     // Counting a string inline (proposal 0004): one more owner, or one fewer
     // with a call to core's Str_drop only to free it (or to stop on a string
     // already freed)
+    // (__p_mt: a thread was started. The plain add and subtract below lose
+    // counts when two threads hold one string, so from then on core's atomic
+    // Str_dup and Str_drop do it; EV6)
+    wln(self, "extern int __p_mt;");
+    // OM185: publication is lazy, immediately before the first thread-create,
+    // and every string fast path observes it atomically. No-thread programs
+    // never publish; a create failure still follows the original panic path.
+    wln(self, "#ifdef _WIN32");
+    wln(self, "#define P_MT_ACTIVE() ((int)InterlockedCompareExchange((volatile LONG*)&__p_mt, 0, 0))");
+    wln(self, "#define P_MT_PUBLISH() ((void)InterlockedExchange((volatile LONG*)&__p_mt, 1))");
+    wln(self, "#elif defined(__TINYC__)");
+    wln(self, "#define P_MT_ACTIVE() (__sync_fetch_and_add(&__p_mt, 0) != 0)");
+    wln(self, "#define P_MT_PUBLISH() ((void)__sync_lock_test_and_set(&__p_mt, 1))");
+    wln(self, "#else");
+    wln(self, "#define P_MT_ACTIVE() (__atomic_load_n(&__p_mt, __ATOMIC_ACQUIRE) != 0)");
+    wln(self, "#define P_MT_PUBLISH() __atomic_store_n(&__p_mt, 1, __ATOMIC_RELEASE)");
+    wln(self, "#endif");
     // (anything but a counted string's fast path or a literal goes to core:
     // a freed string stops there, and so does a str without a string
     // header, string header by construction, core p_str_no_header)
     wln(self,
-        "#define P_STR_DUP(sv) do { int64_t __q = (int64_t)(sv); if (__q) { if (!(__q & 7)) { int64_t* __h = (int64_t*)(intptr_t)(__q - 16); if (P_STR_COUNTED_C(__h[0]) && (uint64_t)__h[1] < 0x10000000000ULL && (__h[0] & 0x3FFFFFFFLL) < 0x3FFFFFFELL) __h[0] += 1; else if (__h[0] != P_STR_STATIC_C && __h[0] != P_STR_MAGIC_C) Str_dup(0, __q); } else Str_dup(0, __q); } } while (0)");
+        "#define P_STR_DUP(sv) do { int64_t __q = (int64_t)(sv); if (__q) { if (!(__q & 7)) { int64_t* __h = (int64_t*)(intptr_t)(__q - 16); if (!P_MT_ACTIVE() && P_STR_COUNTED_C(__h[0]) && (uint64_t)__h[1] < 0x10000000000ULL && (__h[0] & 0x3FFFFFFFLL) < 0x3FFFFFFELL) __h[0] += 1; else if (__h[0] != P_STR_STATIC_C && __h[0] != P_STR_MAGIC_C) Str_dup(0, __q); } else Str_dup(0, __q); } } while (0)");
     wln(self,
-        "#define P_STR_DROP(sv) do { int64_t __q = (int64_t)(sv); if (__q) { if (!(__q & 7)) { int64_t* __h = (int64_t*)(intptr_t)(__q - 16); if (P_STR_COUNTED_C(__h[0]) && (uint64_t)__h[1] < 0x10000000000ULL && (__h[0] & 0x3FFFFFFFLL) > 1) __h[0] -= 1; else if (__h[0] != P_STR_STATIC_C && __h[0] != P_STR_MAGIC_C) Str_drop(0, __q); } else Str_drop(0, __q); } } while (0)");
+        "#define P_STR_DROP(sv) do { int64_t __q = (int64_t)(sv); if (__q) { if (!(__q & 7)) { int64_t* __h = (int64_t*)(intptr_t)(__q - 16); if (!P_MT_ACTIVE() && P_STR_COUNTED_C(__h[0]) && (uint64_t)__h[1] < 0x10000000000ULL && (__h[0] & 0x3FFFFFFFLL) > 1) __h[0] -= 1; else if (__h[0] != P_STR_STATIC_C && __h[0] != P_STR_MAGIC_C) Str_drop(0, __q); } else Str_drop(0, __q); } } while (0)");
     // A Fides string with one owner made from what a runtime function built:
     // a counted or literal string is itself; anything else is copied into a
     // counted one, and a plain block of the allocator is freed (a C heap or
@@ -4950,6 +4999,9 @@ fn emit_runtime_types(self: &mut CCodeGen) -> void {
     wln(self, "bool p_regex_match(const char* s, const char* pattern);");
     wln(self, "const char* p_intern_str(const char* s);");
     wln(self, "int64_t p_future_ready(int64_t value);");
+    // OM18: declarations follow the same live-feature decision as definitions.
+    // In particular, plain hello has no task/executor/spawn entry points.
+    if g_c_conc {
     wln(self, "int64_t p_future_poll(int64_t future);");
     wln(self, "int64_t p_thread_spawn(const char* func_name, int64_t num_args, ...);");
     wln(self, "void p_thread_join(int64_t handle);");
@@ -5010,6 +5062,7 @@ fn emit_runtime_types(self: &mut CCodeGen) -> void {
     wln(self,
         "int64_t p_select_wait(int64_t num_chans, int64_t ch0, int64_t ch1, int64_t ch2, int64_t ch3, int64_t ch4, int64_t ch5, int64_t ch6, int64_t ch7, int64_t timeout_ms);");
     wln(self, "void p_thread_register(const char* name, int64_t (*fn)());");
+    }
     wln(self, "int64_t p_dl_open(const char* path);");
     wln(self, "int64_t p_dl_sym(int64_t handle, const char* symbol);");
     wln(self, "void p_dl_close(int64_t handle);");
@@ -5180,29 +5233,56 @@ fn cg_field_is_array(ty: IrType) -> bool {
     return false;
 }
 
-// HashMap: the type names a DynCall can dispatch to (every MakeDyn's type
-// and every trait impl's type, as pe_ir and nat_ir find them); 0 before
-// CCodeGen_generate fills it
+// HashMap: the type names a DynCall can dispatch to (MakeDyn types in a
+// closed executable, plus every trait impl's type for an open entry mode);
+// 0 before CCodeGen_generate fills it
 var g_c_dyn_types: i64 = 0;
+// Whether this generation is a closed executable; open entry modes retain
+// the complete raw C collection API as well as every dynamic receiver type.
+var g_c_dyn_closed: bool = false;
 
-/// Fills g_c_dyn_types from `module`.
+/// Fills g_c_dyn_types from `module`. A closed executable needs only types
+/// actually converted to trait objects. Every other entry mode keeps all
+/// implementations: an outside caller can supply a dyn value this module
+/// never constructs. Scanning all functions for MakeDyn is deliberately
+/// conservative; the live-function walk may only remove targets, not add them.
 fn cg_collect_dyn_types(module: &IrModule) {
     if g_c_dyn_types == 0 {
         g_c_dyn_types = HashMap_new();
     } else {
         HashMap_clear(g_c_dyn_types);
     }
-    var ti: i64 = 0;
-    while ti < module.trait_impls.len() {
-        var items: Vec<str> = module.trait_impls.get(ti).items;
-        var ii: i64 = 0;
-        while ii < items.len() {
-            HashMap_insert(g_c_dyn_types, items.get(ii), 1);
-            ii = ii + 1;
-        }
-        ti = ti + 1;
-    }
+    var closed: bool = g_cg_prune_dead && !g_c_register_all && !g_c_lib;
+    var has_main: bool = false;
     var fi: i64 = 0;
+    while fi < module.functions.len() {
+        var entry: IrFunctionEntry = module.functions.get(fi);
+        if entry.name == "main" {
+            has_main = true;
+        }
+        if entry.func.is_interrupt
+                || str_contains(g_ir_exports, "," + entry.name + ",") {
+            closed = false;
+        }
+        fi = fi + 1;
+    }
+    if !has_main {
+        closed = false;
+    }
+    g_c_dyn_closed = closed;
+    if !closed {
+        var ti: i64 = 0;
+        while ti < module.trait_impls.len() {
+            var items: Vec<str> = module.trait_impls.get(ti).items;
+            var ii: i64 = 0;
+            while ii < items.len() {
+                HashMap_insert(g_c_dyn_types, items.get(ii), 1);
+                ii = ii + 1;
+            }
+            ti = ti + 1;
+        }
+    }
+    fi = 0;
     while fi < module.functions.len() {
         var f: IrFunction = module.functions.get(fi).func;
         var k: i64 = 0;
@@ -5860,9 +5940,28 @@ fn c_unit_linkage() -> str {
     return "static ";
 }
 
+/// OM68: an ordinary whole-program executable owns its panic function table.
+/// Split objects and shared libraries retain the existing external contract.
+fn c_fn_table_linkage() -> str {
+    cg_c_off_read();
+    if g_c_unit_marks || g_c_lib || g_c_off_internalconst {
+        return "";
+    }
+    return "static ";
+}
+
+fn c_fn_table_declaration() -> str {
+    if c_fn_table_linkage() == "static " {
+        return "static ";
+    }
+    return "extern ";
+}
+
 fn emit_prototypes(self: &mut CCodeGen, module: IrModule) -> void {
     wln(self, "// --- Function prototypes ---");
-    wln(self, "void p_thread_register(const char* name, int64_t (*fn)());");
+    if g_c_conc {
+        wln(self, "void p_thread_register(const char* name, int64_t (*fn)());");
+    }
     var f: i64 = 0;
     while f < module.functions.len() {
         var entry: IrFunctionEntry = module.functions.get(f);
@@ -6578,7 +6677,9 @@ fn emit_main_wrapper(self: &mut CCodeGen, module: IrModule) -> void {
         if g_c_ml {
             wln(self, "    __p_tp_boot();");
         }
-        cg_emit_registrations(self, module);
+        if g_c_conc {
+            cg_emit_registrations(self, module);
+        }
         wln(self, "    __init_globals();");
         // DB9: FID_PROF set: sampled from here to exit
         wln(self, "    __p_sp_boot();");
@@ -6626,11 +6727,9 @@ fn cg_runtime_root(name: str) -> bool {
 // that can look a function up by its name: a spawn or task by name
 // (p_thread_spawn, p_executor_spawn, p_co_*, ...) or a call through a
 // function value (CallPtr: a function value is its name, dispatched by
-// strcmp). Until one is seen the names wait in g_cg_om16_pending; once one
-// is, they become roots (cg_om16_late) and later strings root at once.
-// FID_C_STR_ROOTS=all: every string naming a function is a root, as before.
+// strcmp). The typed C_STRING edges stay disabled until a live closure
+// contains such a lookup. FID_C_STR_ROOTS=all enables them from the start.
 var g_cg_om16_lookup: bool = false;
-var g_cg_om16_pending: Vec<str> = Vec::new();
 
 fn cg_om16_all() -> bool {
     return p_getenv("FID_C_STR_ROOTS") == "all";
@@ -6653,40 +6752,12 @@ fn cg_om16_roots_now() -> bool {
     return g_cg_om16_lookup || cg_om16_all();
 }
 
-/// OM16: when the worklist runs dry, the waiting names become roots if a
-/// lookup by name was seen; true when that put work on the list.
-fn cg_om16_late(pos: i64, work: &mut Vec<i64>) -> bool {
-    if !cg_om16_roots_now() || g_cg_om16_pending.len() == 0 {
-        return false;
-    }
-    if g_cg_why_on {
-        cg_why_set("", "a string naming it, once a lookup by name was live (OM16)");
-    }
-    var i: i64 = 0;
-    while i < g_cg_om16_pending.len() {
-        cg_live_push(pos, work, g_cg_om16_pending.get(i));
-        i = i + 1;
-    }
-    g_cg_om16_pending = Vec::new();
-    return work.len() > 0;
-}
-
-/// OM15/OM16: the roots that wait for the live graph (the string-named
-/// functions first: they may touch maps).
-fn cg_late_roots(pos: i64, work: &mut Vec<i64>) -> bool {
-    if cg_om16_late(pos, work) {
-        return true;
-    }
-    return cg_om15_late(pos, work);
-}
-
 // OM15: map construction follows reachable map types/operations; map
 // printing follows a reachable print of a map. Generic Vec ownership helpers
 // contain map branches for every element type, so those branches alone do
 // not prove that the program has a map. FID_C_RT_ROOTS=all is the old rule.
 var g_cg_om15_maps: bool = false;
 var g_cg_om15_prints: bool = false;
-var g_cg_om15_late_done: bool = false;
 
 fn cg_runtime_root_lazy(name: str) -> bool {
     return name == "HashMap_to_str" || name == "HashMap_new";
@@ -6750,7 +6821,8 @@ fn cg_om15_generic_map_edge(from: str, name: str) -> bool {
     if !str_starts_with(name, "HashMap_") && !str_starts_with(name, "p_map_") {
         return false;
     }
-    return from == "vec_elem_dup" || from == "vec_elem_drop" || from == "vec_pop_empty";
+    return from == "vec_elem_dup" || from == "vec_elem_drop" || from == "vec_pop_empty"
+        || from == "vec_drop_range";
 }
 
 /// vec_pop_empty's map branch is emitted only in a program with a map use.
@@ -6771,29 +6843,16 @@ fn cg_runtime_root_now(name: str) -> bool {
     return true;
 }
 
-/// OM15: add only the runtime printing/construction roots justified by the
-/// completed walk. If map use was discovered after vec_pop_empty was walked,
-/// this late root restores its deferred constructor edge.
-fn cg_om15_late(pos: i64, work: &mut Vec<i64>) -> bool {
-    if g_cg_om15_late_done || cg_om15_all() {
-        return false;
-    }
-    g_cg_om15_late_done = true;
-    if g_cg_om15_maps {
+/// Record an enabled edge's map use. Unknown C targets count too, matching
+/// the old admission hook, which inspected the name before looking it up.
+fn cg_om15_note_edge(from: str, name: str) {
+    if !g_cg_om15_maps && (str_starts_with(name, "HashMap_") || str_starts_with(name, "p_map_"))
+            && !cg_om15_generic_map_edge(from, name) {
+        g_cg_om15_maps = true;
         if g_cg_why_on {
-            cg_why_set("", "a reachable map type or operation needs map construction (OM15)");
-            cg_why_use_set("the first map use: " + g_cg_why_om15_edge);
+            g_cg_why_om15_edge = from + " -> " + name;
         }
-        cg_live_push(pos, work, "HashMap_new");
     }
-    if g_cg_om15_prints {
-        if g_cg_why_on {
-            cg_why_set("", "a reachable print of a map calls HashMap_to_str by name (OM15)");
-            cg_why_use_set("the generated map-print call");
-        }
-        cg_live_push(pos, work, "HashMap_to_str");
-    }
-    return work.len() > 0;
 }
 
 /// Whether `name` is listed in __p_fns.
@@ -6804,45 +6863,12 @@ fn cg_is_live(name: str) -> bool {
     return HashMap_contains(g_cg_live, name);
 }
 
-fn cg_live_push_from(pos: i64, work: &mut Vec<i64>, from: str, name: str) {
-    // OM15: vec_pop_empty has a real map-constructor edge only when a live
-    // typed use needs it. Its C emission below substitutes 0 otherwise.
-    if from == "vec_pop_empty" && name == "HashMap_new" && cg_om15_skip_empty_map() {
-        return;
-    }
-    // A generic Vec helper's map branch is not by itself a map use.
-    if !g_cg_om15_maps && (str_starts_with(name, "HashMap_") || str_starts_with(name, "p_map_"))
-            && !cg_om15_generic_map_edge(from, name) {
-        g_cg_om15_maps = true;
-        if g_cg_why_on {
-            g_cg_why_om15_edge = from + " -> " + name;
-        }
-    }
-    // OM16: a lookup by name: the waiting string names become roots
-    if !g_cg_om16_lookup && cg_om16_is_lookup(name) {
-        g_cg_om16_lookup = true;
-    }
-    // OM20/OM11: every live referrer of a function, not only the first
-    if g_cg_why_on && str_len(g_cg_why_from) > 0 && HashMap_get(pos, name) != 0 {
-        cg_why_ref(name);
-    }
-    if HashMap_contains(g_cg_live, name) {
-        return;
-    }
-    var at: i64 = HashMap_get(pos, name);
-    if at == 0 {
-        return;
-    }
-    HashMap_insert(g_cg_live, name, 1);
-    // OM20: who brought it in, and by what edge (fid explain --reach)
-    if g_cg_why_on {
-        cg_why_note(name);
-    }
-    work.push(at - 1);
-}
-
-fn cg_live_push(pos: i64, work: &mut Vec<i64>, name: str) {
-    cg_live_push_from(pos, work, "", name);
+/// Raw C collection adapters are part of the public API in open/library
+/// builds. In a closed pruned executable an adapter that delegates to core
+/// must disappear with that core body, or its unused C definition still
+/// references an undeclared function.
+fn cg_raw_vec_delegate_live(name: str) -> bool {
+    return !g_c_dyn_closed || cg_is_live(name);
 }
 
 // --- OM20: fid explain --reach <name> ----------------------------------------
@@ -7657,11 +7683,12 @@ fn cg_compute_live_artifacts(module: IrModule, main_found: bool) {
     }
 }
 
-/// Root the functions an AST expression can name (a global initializer's
+/// Function targets an AST expression can name (a global initializer's
 /// calls, method calls, function values and strings). This is deliberately
 /// conservative for method names: an exact function-name hit wins, then a
 /// `#m:<method>` name keeps functions whose last `_` suffix is that method.
-fn cg_live_push_ast_expr(pos: i64, work: &mut Vec<i64>, expr: Expr, module: IrModule) {
+fn cg_live_ast_targets(expr: Expr, module: IrModule) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
     var names: i64 = HashMap_new();
     reach_collect_expr_names(expr, names);
     var fi: i64 = 0;
@@ -7678,11 +7705,12 @@ fn cg_live_push_ast_expr(pos: i64, work: &mut Vec<i64>, expr: Expr, module: IrMo
             }
         }
         if hit {
-            cg_live_push(pos, work, nm);
+            out.push(nm);
         }
         fi = fi + 1;
     }
     HashMap_drop(names);
+    return out;
 }
 
 /// The live graph of emission (cg_live_graph), then the OM114 check of its
@@ -7785,9 +7813,402 @@ fn cg_om17_dyn_target(fname: str, method: str) -> bool {
     return HashMap_contains(g_c_dyn_types, str_slice(fname, 0, cut));
 }
 
-/// MM92: backend-generated calls have one canonical edge list in ir.fd.
-/// Both IR dead-function elimination and this C live graph consume it, so a
-/// generated callee cannot be retained by one layer and dropped by the other.
+/// Root explanations parallel the typed roots while --reach is active.
+var g_cg_typed_root_kinds: Vec<str> = Vec::new();
+var g_cg_typed_root_uses: Vec<str> = Vec::new();
+
+fn cg_typed_root(graph: &mut ReachGraph, name: str, kind: i64,
+        why_kind: str, why_use: str) {
+    graph.roots.push(ReachRoot_new(name, kind));
+    if g_cg_why_on {
+        g_cg_typed_root_kinds.push(why_kind);
+        g_cg_typed_root_uses.push(why_use);
+    }
+}
+
+/// Build the generated-C graph without deciding membership. OM15/OM16 rows
+/// are present from the start but disabled until a shared closure justifies
+/// them; this is what preserves pending strings and deferred map roots.
+fn cg_typed_reach_graph(module: IrModule, pos: i64, main_found: bool) -> ReachGraph {
+    var graph: ReachGraph = ReachGraph_new();
+    var ginit_at: i64 = HashMap_new();
+    var ginit_targets: Vec<Vec<str>> = Vec::new();
+    val ginit_all: bool = p_getenv("FID_C_INIT_ROOTS") == "all";
+    var f: i64 = 0;
+    while f < module.functions.len() {
+        var root_entry: IrFunctionEntry = module.functions.get(f);
+        var rn: str = root_entry.name;
+        var export_key: str = "," + rn + ",";
+        // OM104: a module with no main keeps everything, except that a --lib
+        // build with exports uses its ABI surface instead.
+        var nomain_keeps_all: bool = !main_found;
+        if g_c_lib && g_c_lib_exports != 0 && HashMap_len(g_c_lib_exports) > 0 {
+            nomain_keeps_all = false;
+        }
+        val runtime_root: bool = cg_runtime_root_now(rn);
+        if nomain_keeps_all || rn == "main" || runtime_root
+                || str_contains(g_ir_exports, export_key) || root_entry.func.is_interrupt
+                || root_entry.func.is_kernel
+                || (g_c_lib && g_c_lib_exports != 0 && HashMap_contains(g_c_lib_exports, rn)) {
+            var root_kind: i64 = REACH_ROOT_EXPORT;
+            var why_kind: str = "";
+            var why_use: str = "";
+            if nomain_keeps_all {
+                root_kind = REACH_ROOT_ALL;
+            } else if rn == "main" {
+                root_kind = REACH_ROOT_ENTRY;
+            } else if runtime_root {
+                root_kind = REACH_ROOT_RUNTIME;
+            }
+            if g_cg_why_on {
+                if nomain_keeps_all {
+                    why_kind = "a module without main keeps every function";
+                } else if rn == "main" {
+                    why_kind = "the program's entry";
+                } else if runtime_root {
+                    why_kind = "the C runtime calls it by name (cg_runtime_root)";
+                    why_use = "listed in codegen_c.fd cg_runtime_root: the C runtime text (emit_runtime_impl) is written whole and may call it";
+                } else {
+                    why_kind = "an export, interrupt or kernel entry";
+                    if root_entry.func.is_interrupt {
+                        why_use = "@interrupt";
+                    } else if root_entry.func.is_kernel {
+                        why_use = "@kernel";
+                    } else if str_contains(g_ir_exports, export_key) {
+                        why_use = "@export";
+                    } else {
+                        why_use = "a --lib export";
+                    }
+                }
+            }
+            cg_typed_root(&mut graph, rn, root_kind, why_kind, why_use);
+        }
+        f = f + 1;
+    }
+
+    // Eager initializers are roots. A literal initializer also gets an edge
+    // from every live function that takes its global's address (OM109).
+    var rgi: i64 = 0;
+    while rgi < module.globals.len() {
+        var rge: GlobalEntry = module.globals.get(rgi);
+        if HashMap_get(ginit_at, rge.name) == 0 {
+            HashMap_insert(ginit_at, rge.name, rgi + 1);
+        }
+        var targets: Vec<str> = cg_live_ast_targets(rge.init, module);
+        ginit_targets.push(targets);
+        if ginit_all || !main_found || (!is_simple_init_expr(rge.init)
+                && !cg_global_array_done(rge)) {
+            var ti: i64 = 0;
+            while ti < targets.len() {
+                var why_kind: str = "";
+                if g_cg_why_on {
+                    why_kind = "named by the initializer of global " + rge.name
+                        + ", which runs before main";
+                }
+                cg_typed_root(&mut graph, targets.get(ti), REACH_ROOT_GLOBAL_INIT,
+                    why_kind, "");
+                ti = ti + 1;
+            }
+        }
+        rgi = rgi + 1;
+    }
+    var cb: i64 = 0;
+    while cb < module.c_callbacks.len() {
+        val callback_name: str = module.c_callbacks.get(cb);
+        HashMap_insert(g_cg_fn_values, callback_name, 1);
+        cg_typed_root(&mut graph, callback_name, REACH_ROOT_CALLBACK, "a C callback", "");
+        cb = cb + 1;
+    }
+    // Late roots are typed but initially disabled. String edges are enabled
+    // first on the next closure, so strings can themselves reveal map use.
+    cg_typed_root(&mut graph, "HashMap_new", REACH_ROOT_C_MAP,
+        "a reachable map type or operation needs map construction (OM15)", "");
+    cg_typed_root(&mut graph, "HashMap_to_str", REACH_ROOT_C_PRINT,
+        "a reachable print of a map calls HashMap_to_str by name (OM15)", "");
+
+    // OM17: collect the exact dynamic receiver types before adding DynCall rows.
+    cg_collect_dyn_types(&module);
+    f = 0;
+    while f < module.functions.len() {
+        val why_caller: str = module.functions.get(f).name;
+        // The old position map selected the first body for a duplicate name.
+        if HashMap_get(pos, why_caller) == f + 1 {
+            var func: IrFunction = module.functions.get(f).func;
+            var sb: Vec<str> = ir_generated_body_callees(why_caller);
+            var si: i64 = 0;
+            while si < sb.len() {
+                var edge_kind: i64 = REACH_EDGE_GENERATED;
+                if why_caller == "vec_pop_empty" && sb.get(si) == "HashMap_new" {
+                    edge_kind = REACH_EDGE_C_MAP;
+                }
+                graph.edges.push(ReachEdge_new(why_caller, sb.get(si), edge_kind));
+                si = si + 1;
+            }
+            var k: i64 = 0;
+            while k < func.insts.len() {
+                var vi: ValueIdInst = func.insts.get(k);
+                match vi.inst {
+                    Inst::Call(cn, _, _, _) => {
+                        graph.edges.push(ReachEdge_new(why_caller, cn, REACH_EDGE_CALL));
+                    }
+                    Inst::GlobalAddr(gn, _) => {
+                        val gat: i64 = HashMap_get(ginit_at, gn);
+                        if gat != 0 {
+                            var targets: Vec<str> = ginit_targets.get(gat - 1);
+                            var ti: i64 = 0;
+                            while ti < targets.len() {
+                                graph.edges.push(ReachEdge_new(why_caller, targets.get(ti),
+                                    REACH_EDGE_GLOBAL_INIT));
+                                ti = ti + 1;
+                            }
+                        }
+                    }
+                    Inst::ConstFnRef(rn) => {
+                        graph.edges.push(ReachEdge_new(why_caller, c_fn_target(rn),
+                            REACH_EDGE_FUNCTION_REF));
+                    }
+                    Inst::ConstStr(sv) => {
+                        if str_len(sv) > 0 && str_len(sv) < 256 && HashMap_get(pos, sv) != 0 {
+                            graph.edges.push(ReachEdge_new(why_caller, sv,
+                                REACH_EDGE_C_STRING));
+                        }
+                    }
+                    Inst::DynCall(_, method, _, _, _) => {
+                        var suffix: str = "_" + method;
+                        var di: i64 = 0;
+                        while di < module.functions.len() {
+                            var dn: str = module.functions.get(di).name;
+                            if str_ends_with(dn, suffix) && cg_om17_dyn_target(dn, method) {
+                                graph.edges.push(ReachEdge_new(why_caller, dn, REACH_EDGE_DYN));
+                            }
+                            di = di + 1;
+                        }
+                    }
+                    _ => {
+                    }
+                }
+                k = k + 1;
+            }
+        }
+        f = f + 1;
+    }
+    HashMap_drop(ginit_at);
+    return graph;
+}
+
+fn cg_typed_record_edge(pos: i64, name: str) {
+    if HashMap_get(pos, name) != 0 {
+        if str_len(g_cg_why_from) > 0 {
+            cg_why_ref(name);
+        }
+        cg_why_note(name);
+    }
+}
+
+/// Replay only the enabled rows for explain metadata. reach_compute's BFS
+/// order makes the first recorded parent a shortest-path parent; membership
+/// has already been decided by the shared kernel, not by this replay.
+fn cg_typed_record_walk(module: IrModule, pos: i64, graph: &ReachGraph,
+        config: i64, reached: Vec<str>) {
+    if !g_cg_why_on {
+        return;
+    }
+    var ri: i64 = 0;
+    while ri < graph.roots.len() {
+        var root: ReachRoot = graph.roots.get(ri);
+        if (config & root.kind) != 0 && HashMap_get(pos, root.name) != 0 {
+            var why_kind: str = g_cg_typed_root_kinds.get(ri);
+            var why_use: str = g_cg_typed_root_uses.get(ri);
+            if root.kind == REACH_ROOT_C_MAP {
+                why_use = "the first map use: " + g_cg_why_om15_edge;
+            } else if root.kind == REACH_ROOT_C_PRINT {
+                why_use = "the generated map-print call";
+            }
+            cg_why_set("", why_kind);
+            cg_why_use_set(why_use);
+            cg_why_note(root.name);
+        }
+        ri = ri + 1;
+    }
+    var r: i64 = 0;
+    while r < reached.len() {
+        val why_caller: str = reached.get(r);
+        val at: i64 = HashMap_get(pos, why_caller);
+        if at != 0 {
+            var func: IrFunction = module.functions.get(at - 1).func;
+            var sb: Vec<str> = ir_generated_body_callees(why_caller);
+            var si: i64 = 0;
+            while si < sb.len() {
+                if why_caller != "vec_pop_empty" || sb.get(si) != "HashMap_new"
+                        || (config & REACH_EDGE_C_MAP) != 0 {
+                    cg_why_set(why_caller, "call");
+                    cg_why_use_set("is called by the C generator's own body for " + why_caller);
+                    cg_typed_record_edge(pos, sb.get(si));
+                }
+                si = si + 1;
+            }
+            var k: i64 = 0;
+            while k < func.insts.len() {
+                var vi: ValueIdInst = func.insts.get(k);
+                match vi.inst {
+                    Inst::Call(cn, _, _, _) => {
+                        cg_why_set(why_caller, "call");
+                        cg_why_use_set("calls " + cn + "(..)" + cg_why_line(&func, vi.id));
+                        cg_typed_record_edge(pos, cn);
+                    }
+                    Inst::GlobalAddr(gn, _) => {
+                        var gi: i64 = 0;
+                        while gi < module.globals.len() {
+                            if module.globals.get(gi).name == gn {
+                                var targets: Vec<str> = cg_live_ast_targets(
+                                    module.globals.get(gi).init, module);
+                                var ti: i64 = 0;
+                                while ti < targets.len() {
+                                    cg_why_set(why_caller, "named by the initializer of global "
+                                        + gn + ", which it uses");
+                                    cg_why_use_set("uses global " + gn + cg_why_line(&func, vi.id));
+                                    cg_typed_record_edge(pos, targets.get(ti));
+                                    ti = ti + 1;
+                                }
+                            }
+                            gi = gi + 1;
+                        }
+                    }
+                    Inst::ConstFnRef(rn) => {
+                        cg_why_set(why_caller, "function reference");
+                        cg_why_use_set("takes the function value " + rn
+                            + cg_why_line(&func, vi.id));
+                        cg_typed_record_edge(pos, c_fn_target(rn));
+                    }
+                    Inst::ConstStr(sv) => {
+                        if (config & REACH_EDGE_C_STRING) != 0 && str_len(sv) > 0
+                                && str_len(sv) < 256 {
+                            cg_why_set(why_caller,
+                                "a string naming it, and a lookup by name is live");
+                            cg_why_use_set("the string \"" + sv + "\""
+                                + cg_why_line(&func, vi.id));
+                            cg_typed_record_edge(pos, sv);
+                        }
+                    }
+                    Inst::DynCall(_, method, _, _, _) => {
+                        var suffix: str = "_" + method;
+                        var di: i64 = 0;
+                        while di < module.functions.len() {
+                            var dn: str = module.functions.get(di).name;
+                            if str_ends_with(dn, suffix) && cg_om17_dyn_target(dn, method) {
+                                cg_why_set(why_caller, "dyn call ." + method);
+                                cg_why_use_set("a dyn call ." + method + "(..)"
+                                    + cg_why_line(&func, vi.id) + " keeps <T>_" + method
+                                    + " for each dyn type T (a trait impl's or a MakeDyn's type)");
+                                cg_typed_record_edge(pos, dn);
+                            }
+                            di = di + 1;
+                        }
+                    }
+                    _ => {
+                    }
+                }
+                k = k + 1;
+            }
+        }
+        r = r + 1;
+    }
+}
+
+/// Discover monotone OM15/OM16 facts from the current shared closure. This
+/// scans facts and enabled rows; it never adds a function to the live set.
+fn cg_typed_analyze(module: IrModule, pos: i64, graph: &ReachGraph,
+        config: i64, reached: Vec<str>) {
+    var live: i64 = reach_name_set(reached);
+    var r: i64 = 0;
+    while r < reached.len() {
+        if cg_om16_is_lookup(reached.get(r)) {
+            g_cg_om16_lookup = true;
+        }
+        r = r + 1;
+    }
+    var ri: i64 = 0;
+    while ri < graph.roots.len() {
+        var root: ReachRoot = graph.roots.get(ri);
+        if (config & root.kind) != 0 {
+            cg_om15_note_edge("", root.name);
+        }
+        ri = ri + 1;
+    }
+    var ei: i64 = 0;
+    while ei < graph.edges.len() {
+        var edge: ReachEdge = graph.edges.get(ei);
+        if (config & edge.kind) != 0 && HashMap_contains(live, edge.from) {
+            // Calls and generated bodies used the caller-aware admission hook;
+            // refs, strings, dyn targets and AST initializers used its root form.
+            if edge.kind == REACH_EDGE_CALL || edge.kind == REACH_EDGE_GENERATED
+                    || edge.kind == REACH_EDGE_C_MAP {
+                cg_om15_note_edge(edge.from, edge.to);
+            } else {
+                cg_om15_note_edge("", edge.to);
+            }
+        }
+        ei = ei + 1;
+    }
+    r = 0;
+    while r < reached.len() {
+        val at: i64 = HashMap_get(pos, reached.get(r));
+        if at != 0 {
+            var func: IrFunction = module.functions.get(at - 1).func;
+            var om15p: i64 = 0;
+            while !g_cg_om15_maps && om15p < func.params.len() {
+                if cg_om15_type_has_map(func.params.get(om15p).ty) {
+                    g_cg_om15_maps = true;
+                    if g_cg_why_on {
+                        g_cg_why_om15_edge = reached.get(r) + " parameter type";
+                    }
+                }
+                om15p = om15p + 1;
+            }
+            var k: i64 = 0;
+            while k < func.insts.len() {
+                var vi: ValueIdInst = func.insts.get(k);
+                if !g_cg_om15_maps && cg_om15_type_has_map(inst_result_type(vi.inst)) {
+                    g_cg_om15_maps = true;
+                    if g_cg_why_on {
+                        g_cg_why_om15_edge = reached.get(r) + " result type"
+                            + cg_why_line(&func, vi.id);
+                    }
+                }
+                match vi.inst {
+                    Inst::Call(cn, cargs, _, _) => {
+                        if cn == "print" && cargs.len() > 0
+                                && cg_om15_map_print_type(value_ty_for_id(func, cargs.get(0))) {
+                            g_cg_om15_maps = true;
+                            g_cg_om15_prints = true;
+                        }
+                    }
+                    Inst::Print(_, pty) => {
+                        if cg_om15_map_print_type(pty) {
+                            g_cg_om15_maps = true;
+                            g_cg_om15_prints = true;
+                        }
+                    }
+                    Inst::ConstFnRef(rn) => {
+                        HashMap_insert(g_cg_fn_values, c_fn_target(rn), 1);
+                    }
+                    Inst::CallPtr(_, _, _, _, _) => {
+                        g_cg_om16_lookup = true;
+                    }
+                    _ => {
+                    }
+                }
+                k = k + 1;
+            }
+        }
+        r = r + 1;
+    }
+    HashMap_drop(live);
+}
+
+/// MM92/OM110: backend-generated calls have one canonical edge list in ir.fd.
+/// All C membership is computed by reach_compute; the loop only enables newly
+/// justified OM15/OM16 root and edge kinds and recomputes to a fixpoint.
 fn cg_live_graph(module: IrModule) -> i64 {
     if g_cg_live == 0 {
         g_cg_live = HashMap_new();
@@ -7796,15 +8217,14 @@ fn cg_live_graph(module: IrModule) -> i64 {
     }
     g_cg_om15_maps = false;
     g_cg_om15_prints = false;
-    g_cg_om15_late_done = false;
     g_cg_om16_lookup = false;
-    g_cg_om16_pending = Vec::new();
+    g_cg_typed_root_kinds = Vec::new();
+    g_cg_typed_root_uses = Vec::new();
     if g_cg_fn_values == 0 {
         g_cg_fn_values = HashMap_new();
     } else {
         HashMap_clear(g_cg_fn_values);
     }
-    // OM20: the uses and referrers of this walk (fid explain --reach)
     if g_cg_why_on {
         g_cg_why_uses = Vec::new();
         g_cg_why_use = "";
@@ -7815,7 +8235,6 @@ fn cg_live_graph(module: IrModule) -> i64 {
         }
     }
     var pos: i64 = HashMap_new();
-    var work: Vec<i64> = Vec::new();
     var main_found: bool = false;
     var f: i64 = 0;
     while f < module.functions.len() {
@@ -7828,251 +8247,46 @@ fn cg_live_graph(module: IrModule) -> i64 {
         }
         f = f + 1;
     }
-    f = 0;
-    while f < module.functions.len() {
-        var root_entry: IrFunctionEntry = module.functions.get(f);
-        var rn: str = root_entry.name;
-        var export_key: str = "," + rn + ",";
-        // OM38: an export, interrupt or kernel entry is observable from
-        // outside the normal call graph. A name lookup is not needed as a
-        // seed here: a ConstStr/ConstFnRef edge of a live function roots it
-        // below, and scanning dead functions for names would keep everything.
-        // OM104: a module with no main keeps everything — except in a --lib
-        // build with at least one export. A library almost never has a
-        // main, and treating that as "keep everything" kept every dead
-        // private implementation in the shared object; the export set is
-        // the library's ABI surface and governs the roots instead.
-        var nomain_keeps_all: bool = !main_found;
-        if g_c_lib && g_c_lib_exports != 0 && HashMap_len(g_c_lib_exports) > 0 {
-            nomain_keeps_all = false;
-        }
-        if nomain_keeps_all || rn == "main" || cg_runtime_root_now(rn)
-                || str_contains(g_ir_exports, export_key) || root_entry.func.is_interrupt
-                || root_entry.func.is_kernel
-                || (g_c_lib && g_c_lib_exports != 0 && HashMap_contains(g_c_lib_exports, rn)) {
-            if g_cg_why_on {
-                if nomain_keeps_all {
-                    cg_why_set("", "a module without main keeps every function");
-                } else if rn == "main" {
-                    cg_why_set("", "the program's entry");
-                } else if cg_runtime_root_now(rn) {
-                    cg_why_set("", "the C runtime calls it by name (cg_runtime_root)");
-                    cg_why_use_set(
-                        "listed in codegen_c.fd cg_runtime_root: the C runtime text (emit_runtime_impl) is written whole and may call it");
-                } else {
-                    cg_why_set("", "an export, interrupt or kernel entry");
-                    // OM20: the annotation or switch that made it one
-                    if root_entry.func.is_interrupt {
-                        cg_why_use_set("@interrupt");
-                    } else if root_entry.func.is_kernel {
-                        cg_why_use_set("@kernel");
-                    } else if str_contains(g_ir_exports, export_key) {
-                        cg_why_use_set("@export");
-                    } else {
-                        cg_why_use_set("a --lib export");
-                    }
-                }
-            }
-            cg_live_push(pos, &mut work, rn);
-        }
-        f = f + 1;
+    var graph: ReachGraph = cg_typed_reach_graph(module, pos, main_found);
+    var config: i64 = REACH_CONFIG_C;
+    if cg_om16_all() {
+        config = config | REACH_EDGE_C_STRING;
     }
-    // Global initializers run before main. Their function/method/name edges
-    // are roots even though they are AST expressions, not IR instructions.
-    // OM109: only the initializers of globals that survive add edges: one
-    // kept as observable (cg_compute_live_artifacts' rule: not a literal) at
-    // once, any other when a live function takes its address (GlobalAddr
-    // below). A string in a dead global's initializer roots nothing.
-    // FID_C_INIT_ROOTS=all: every initializer, as before.
-    var ginit_at: i64 = HashMap_new();
-    var ginit_done: i64 = HashMap_new();
-    val ginit_all: bool = p_getenv("FID_C_INIT_ROOTS") == "all";
-    var rgi: i64 = 0;
-    while rgi < module.globals.len() {
-        var rge: GlobalEntry = module.globals.get(rgi);
-        if HashMap_get(ginit_at, rge.name) == 0 {
-            HashMap_insert(ginit_at, rge.name, rgi + 1);
-        }
-        if ginit_all || !main_found || (!is_simple_init_expr(rge.init)
-                && !cg_global_array_done(rge)) {
-            HashMap_insert(ginit_done, rge.name, 1);
-            if g_cg_why_on {
-                cg_why_set("", "named by the initializer of global " + rge.name
-                    + ", which runs before main");
-            }
-            cg_live_push_ast_expr(pos, &mut work, rge.init, module);
-        }
-        rgi = rgi + 1;
+    if cg_om15_all() {
+        config = config | REACH_ROOT_C_MAP | REACH_ROOT_C_PRINT | REACH_EDGE_C_MAP;
     }
-    var cb: i64 = 0;
-    while cb < module.c_callbacks.len() {
-        if g_cg_why_on {
-            cg_why_set("", "a C callback");
-        }
-        val callback_name: str = module.c_callbacks.get(cb);
-        HashMap_insert(g_cg_fn_values, callback_name, 1);
-        cg_live_push(pos, &mut work, callback_name);
-        cb = cb + 1;
-    }
-    var dyn_done: i64 = HashMap_new();
-    // OM17: the dyn types (a trait impl's type, a MakeDyn's) before the
-    // walk, the set DynCall's emission dispatches over
-    cg_collect_dyn_types(&module);
-    // OM15: when the list runs dry, the map roots if a map was touched.
-    // OM20: under g_cg_why_on the list is a queue (breadth first), so each
-    // function's first discovery is on a shortest path from a root; the set
-    // found is the same either way.
-    var head: i64 = 0;
+    var reached: Vec<str> = Vec::new();
     while true {
-        if head >= work.len() {
-            if head > 0 {
-                work = Vec::new();
-                head = 0;
-            }
-            if !cg_late_roots(pos, &mut work) {
-                break;
-            }
+        reached = reach_compute(&graph, config);
+        cg_typed_record_walk(module, pos, &graph, config, reached);
+        cg_typed_analyze(module, pos, &graph, config, reached);
+        // OM16 goes first: newly rooted string bodies may reveal OM15 maps.
+        if (config & REACH_EDGE_C_STRING) == 0 && cg_om16_roots_now() {
+            config = config | REACH_EDGE_C_STRING;
             continue;
         }
-        var at: i64 = 0;
-        if g_cg_why_on {
-            at = work.get(head);
-            head = head + 1;
-        } else {
-            at = work.get(work.len() - 1);
-            work.pop();
+        var next: i64 = config;
+        if g_cg_om15_maps || cg_om15_all() {
+            next = next | REACH_ROOT_C_MAP | REACH_EDGE_C_MAP;
         }
-        var func: IrFunction = module.functions.get(at).func;
-        val why_caller: str = module.functions.get(at).name;
-        // BG517: a body the generator writes itself names its callees
-        var sb: Vec<str> = ir_generated_body_callees(why_caller);
-        var si: i64 = 0;
-        while si < sb.len() {
-            if g_cg_why_on {
-                cg_why_set(why_caller, "call");
-                cg_why_use_set("is called by the C generator's own body for " + why_caller);
-            }
-            cg_live_push_from(pos, &mut work, why_caller, sb.get(si));
-            si = si + 1;
+        if g_cg_om15_prints || cg_om15_all() {
+            next = next | REACH_ROOT_C_PRINT;
         }
-        // A map can be reachable through a value's type before any direct
-        // HashMap call (notably the result of Vec_pop on an empty Vec).
-        var om15p: i64 = 0;
-        while !g_cg_om15_maps && om15p < func.params.len() {
-            if cg_om15_type_has_map(func.params.get(om15p).ty) {
-                g_cg_om15_maps = true;
-                if g_cg_why_on {
-                    g_cg_why_om15_edge = why_caller + " parameter type";
-                }
-            }
-            om15p = om15p + 1;
+        if next == config {
+            break;
         }
-        var k: i64 = 0;
-        while k < func.insts.len() {
-            var vi: ValueIdInst = func.insts.get(k);
-            if !g_cg_om15_maps && cg_om15_type_has_map(inst_result_type(vi.inst)) {
-                g_cg_om15_maps = true;
-                if g_cg_why_on {
-                    g_cg_why_om15_edge = why_caller + " result type" + cg_why_line(&func, vi.id);
-                }
-            }
-            match vi.inst {
-                Inst::Call(cn, cargs, _, _) => {
-                    if cn == "print" && cargs.len() > 0
-                            && cg_om15_map_print_type(value_ty_for_id(func, cargs.get(0))) {
-                        g_cg_om15_maps = true;
-                        g_cg_om15_prints = true;
-                    }
-                    if g_cg_why_on {
-                        cg_why_set(why_caller, "call");
-                        cg_why_use_set("calls " + cn + "(..)" + cg_why_line(&func, vi.id));
-                    }
-                    cg_live_push_from(pos, &mut work, why_caller, cn);
-                }
-                Inst::Print(_, pty) => {
-                    if cg_om15_map_print_type(pty) {
-                        g_cg_om15_maps = true;
-                        g_cg_om15_prints = true;
-                    }
-                }
-                // OM109: a global a live function uses: its initializer's
-                // edges (once)
-                Inst::GlobalAddr(gn, _) => {
-                    val gat: i64 = HashMap_get(ginit_at, gn);
-                    if gat != 0 && !HashMap_contains(ginit_done, gn) {
-                        HashMap_insert(ginit_done, gn, 1);
-                        if g_cg_why_on {
-                            cg_why_set(why_caller, "named by the initializer of global " + gn
-                                + ", which it uses");
-                            cg_why_use_set("uses global " + gn + cg_why_line(&func, vi.id));
-                        }
-                        cg_live_push_ast_expr(pos, &mut work, module.globals.get(gat - 1).init,
-                            module);
-                    }
-                }
-                Inst::ConstFnRef(rn) => {
-                    if g_cg_why_on {
-                        cg_why_set(why_caller, "function reference");
-                        cg_why_use_set("takes the function value " + rn
-                            + cg_why_line(&func, vi.id));
-                    }
-                    val target_name: str = c_fn_target(rn);
-                    HashMap_insert(g_cg_fn_values, target_name, 1);
-                    cg_live_push(pos, &mut work, target_name);
-                }
-                Inst::ConstStr(sv) => {
-                    if str_len(sv) > 0 && str_len(sv) < 256 {
-                        // OM16: a root only once a lookup by name is live
-                        if cg_om16_roots_now() {
-                            if g_cg_why_on {
-                                cg_why_set(why_caller,
-                                    "a string naming it, and a lookup by name is live");
-                                cg_why_use_set("the string \"" + sv + "\""
-                                    + cg_why_line(&func, vi.id));
-                            }
-                            cg_live_push(pos, &mut work, sv);
-                        } else if HashMap_get(pos, sv) != 0 {
-                            g_cg_om16_pending.push(sv);
-                        }
-                    }
-                }
-                // OM16: a function value is its name: a call through one
-                // is a lookup by name
-                Inst::CallPtr(_, _, _, _, _) => {
-                    g_cg_om16_lookup = true;
-                }
-                Inst::DynCall(_, method, _, _, _) => {
-                    if HashMap_get(dyn_done, method) == 0 {
-                        HashMap_insert(dyn_done, method, 1);
-                        var suffix: str = "_" + method;
-                        var di: i64 = 0;
-                        while di < module.functions.len() {
-                            var dn: str = module.functions.get(di).name;
-                            if str_ends_with(dn, suffix) && cg_om17_dyn_target(dn, method) {
-                                if g_cg_why_on {
-                                    cg_why_set(why_caller, "dyn call ." + method);
-                                    cg_why_use_set("a dyn call ." + method + "(..)"
-                                        + cg_why_line(&func, vi.id) + " keeps <T>_" + method
-                                        + " for each dyn type T (a trait impl's or a MakeDyn's type)");
-                                }
-                                cg_live_push(pos, &mut work, dn);
-                            }
-                            di = di + 1;
-                        }
-                    }
-                }
-                _ => {
-                }
-            }
-            k = k + 1;
-        }
+        config = next;
     }
-    HashMap_drop(dyn_done);
-    HashMap_drop(ginit_at);
-    HashMap_drop(ginit_done);
+    var r: i64 = 0;
+    while r < reached.len() {
+        if HashMap_get(pos, reached.get(r)) != 0 {
+            HashMap_insert(g_cg_live, reached.get(r), 1);
+        }
+        r = r + 1;
+    }
     // OM114: FID_C_PRUNE_DROP=<name>[,<name>...] takes live functions out
     // of the set (a test hook: a pruning mistake on purpose, for the check
-    // below)
+    // below).
     var forced: str = p_getenv("FID_C_PRUNE_DROP");
     if (forced as i64) != 0 && str_len(forced) > 0 {
         val fparts: Vec<str> = str_split(forced, ",");
@@ -8088,6 +8302,25 @@ fn cg_live_graph(module: IrModule) -> i64 {
     cg_compute_live_artifacts(module, main_found);
     g_cg_live_ready = true;
     return pos;
+}
+
+/// Exact generated-C stage names for reachability differential tests and
+/// tooling. Unknown edge targets are leaves in the shared kernel but are not
+/// module functions, so this query returns only names backed by `module`.
+pub fn cg_reachable_names(module: IrModule) -> Vec<str> {
+    cg_read_prune_env();
+    val pos: i64 = cg_live_graph(module);
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < module.functions.len() {
+        val name: str = module.functions.get(i).name;
+        if HashMap_contains(g_cg_live, name) && !pe_strs_contains(out, name) {
+            out.push(name);
+        }
+        i = i + 1;
+    }
+    HashMap_drop(pos);
+    return out;
 }
 
 /// OM112: the C generator's state of one compilation, back to what a fresh
@@ -8115,6 +8348,8 @@ pub fn cg_reset_state() {
     g_c_ml = true;
     g_c_simd = true;
     g_c_prof_called = true;
+    g_c_threads = true;
+    g_c_conc = true;
     g_c_size = false;
     if g_cg_live != 0 {
         HashMap_clear(g_cg_live);
@@ -8276,6 +8511,12 @@ fn cg_is_bare_prim(n: str) -> bool {
 // True whenever it cannot be told (no pruning, register-all).
 var g_c_threads: bool = true;
 
+/// OM18: the task/thread runtime itself, selected from the final live IR.
+/// Unlike g_c_threads (which also controls print locking), a network user
+/// needs the task-aware socket layer and therefore keeps this closure too.
+/// With pruning disabled the conservative default retains the old runtime.
+var g_c_conc: bool = true;
+
 /// OM181: a runtime call that starts or serves other threads. Wide on
 /// purpose: a name it matches wrongly only keeps the lock.
 fn cg_om44_net_name(n: str) -> bool {
@@ -8303,6 +8544,9 @@ fn cg_is_thread_call(n: str) -> bool {
         || str_starts_with(n, "p_pool") || str_starts_with(n, "p_chan")
         || str_starts_with(n, "p_spawn") || str_starts_with(n, "p_worker")
         || str_starts_with(n, "p_timeout") || str_starts_with(n, "p_mutex")
+        || str_starts_with(n, "p_tls") || str_starts_with(n, "p_tl_")
+        || str_starts_with(n, "p_shared") || str_starts_with(n, "p_atomic")
+        || str_starts_with(n, "p_rc_")
         || str_starts_with(n, "p_gt_") || str_starts_with(n, "p_io_") || str_ends_with(n, "_async");
 }
 
@@ -8322,6 +8566,7 @@ fn cg_compute_bare_prims(module: IrModule) {
     g_c_simd = true;
     g_c_prof_called = true;
     g_c_threads = true;
+    g_c_conc = true;
     if !g_cg_prune_dead || g_c_register_all || g_cg_live == 0 {
         return;
     }
@@ -8510,6 +8755,7 @@ fn cg_compute_bare_prims(module: IrModule) {
     g_c_simd = simd;
     g_c_prof_called = prof;
     g_c_threads = threads;
+    g_c_conc = threads || net;
 }
 
 /// OM114: the pruning mistakes found before any C is written, one line
@@ -8728,19 +8974,10 @@ fn cg_spawn_word_arg(self: &CCodeGen, func: IrFunction, name_id: i64, pidx: i64,
 /// pointer result has a different function type, and a bool or narrow integer
 /// result leaves the register's upper bits unset. The thunk converts both ways.
 fn cg_thunk_native(func: IrFunction) -> bool {
-    if !cg_wasi_thunk_ok(func) {
-        return false;
-    }
-    var p: i64 = 1;
-    while p < func.params.len() {
-        var pc: str = c_type(func.params.get(p).ty);
-        if pc != "int64_t" {
-            return true;
-        }
-        p = p + 1;
-    }
-    var rc: str = c_ret_type(func.ret_ty);
-    return rc != "int64_t";
+    // OM174: every runtime-named function with a supported boundary shape gets
+    // an exact word-ABI thunk. Direct internal calls keep their narrow C
+    // signature; only this wrapper converts arguments and results.
+    return cg_wasi_thunk_ok(func);
 }
 
 /// F9: whether function `func` gets a thunk on wasm32 (cg_emit_wasi_thunks):
@@ -8775,8 +9012,9 @@ fn cg_wasi_thunk_ok(func: IrFunction) -> bool {
 /// gets a thunk of exactly that type that converts the words (an f64 is
 /// its bits) and the result back to a word; the registrations
 /// (cg_emit_registrations) name the thunk there.
-/// BG133: pass 0 writes, for every target, the thunks of the functions
-/// cg_thunk_native picks; pass 1 the others, under __wasi__ only.
+/// BG133: pass 0 writes the supported thunks for runtime-named functions on
+/// every target (OM174 makes cg_thunk_native accept every supported shape);
+/// pass 1 is now empty but retains the historical two-pass structure.
 fn cg_emit_wasi_thunks(self: &mut CCodeGen, module: IrModule) {
     var pass: i64 = 0;
     while pass < 2 {
@@ -9056,7 +9294,9 @@ fn cg_lib_emit(self: &mut CCodeGen, module: IrModule) {
     wln(self, "P_EXPORT int fides_init(void) {");
     wln(self, "    if (__p_lib_ready) return 0;");
     wln(self, "    __p_lib_ready = 1;");
-    cg_emit_registrations(self, module);
+    if g_c_conc {
+        cg_emit_registrations(self, module);
+    }
     wln(self, "    __init_globals();");
     wln(self, "    return 0;");
     wln(self, "}");
@@ -9401,6 +9641,20 @@ fn cg_ptr_add(self: &CCodeGen, func: IrFunction, value: i64) -> str {
         }
     }
     return "";
+}
+
+/// OM63: both sides already have exactly the same pointer C type. Omitting
+/// this BitCast is representation preservation, not a new aliasing assertion.
+fn cg_ptr_cast_same(func: IrFunction, value: i64, to_ty: IrType) -> bool {
+    cg_c_off_read();
+    if g_c_off_ptrsame {
+        return false;
+    }
+    var from_ty: IrType = value_ty_for_id(func, value);
+    if !is_ptr_type(from_ty) || !is_ptr_type(to_ty) {
+        return false;
+    }
+    return c_type(from_ty) == c_type(to_ty);
 }
 
 /// OM64: `value` is an integer whose C type is `to_ty`'s: no cast is needed.
@@ -10192,7 +10446,7 @@ fn fast_core_vec_body(self: &mut CCodeGen, name: str, func: IrFunction, c_ret: s
     var bounds: bool = fn_has_const_str(func, "Vec index out of bounds");
     if name == "Vec_new" && n == 1 && c_ret == "int64_t" {
         // (all 40 bytes are written: RT8's p_malloc_uninit)
-        out.push("    int64_t* __h = (int64_t*)__p_malloc_uninit(40);");
+        out.push("    int64_t* __h = (int64_t*)__p_malloc_uninit40();");
         out.push("    __h[0] = 0; __h[1] = 0; __h[2] = 0; __h[3] = 0; __h[4] = 0;");
         out.push("    return (int64_t)(intptr_t)__h;");
     } else if name == "p_malloc_uninit" && n == 2 && c_ret == "int64_t" {
@@ -10216,6 +10470,14 @@ fn fast_core_vec_body(self: &mut CCodeGen, name: str, func: IrFunction, c_ret: s
         out.push("    if (" + p.get(3) + " <= 0) return 1;");
         out.push("    return memcmp((const void*)(intptr_t)" + p.get(1)
             + ", (const void*)(intptr_t)" + p.get(2) + ", (size_t)" + p.get(3) + ") == 0;");
+    } else if name == "p_str_equal" && n == 3 && c_ret == "bool" {
+        // OM177: the runtime's NUL-terminated equality, including its null and
+        // pointer-alias rules. strcmp stops at NUL just as core's byte loop does.
+        out.push("    const char* __a = (const char*)(intptr_t)" + p.get(1) + ";");
+        out.push("    const char* __b = (const char*)(intptr_t)" + p.get(2) + ";");
+        out.push("    if (__a == __b) return 1;");
+        out.push("    if (!__a || !__b) return 0;");
+        out.push("    return strcmp(__a, __b) == 0;");
     } else if name == "p_mem_copy" && n == 4 && c_ret == "void" {
         // OP23: core's word loop as the C library's vectorized copy
         // (memmove: the same result as the forward loop where the areas
@@ -10952,6 +11214,108 @@ fn cg_label_needs(func: IrFunction) -> Vec<i64> {
     return needed;
 }
 
+/// A structured arm contains only side-effect-free constants and its Return.
+fn cg_structured_return_arm(func: &IrFunction, block: &BasicBlock) -> bool {
+    if block.params.len() != 0 || block.instructions.len() == 0 {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < block.instructions.len() {
+        match IrFunction_get_inst(func, block.instructions.get(i)) {
+            OptInst::Some(inst) => {
+                if i + 1 == block.instructions.len() {
+                    match inst { Inst::Return(_) => {} _ => { return false; } }
+                } else {
+                    match inst {
+                        Inst::ConstInt(_, _) => {}
+                        Inst::ConstBool(_) => {}
+                        Inst::ConstFloat(_, _) => {}
+                        Inst::ConstStr(_) => {}
+                        _ => { return false; }
+                    }
+                }
+            }
+            OptInst::None => { return false; }
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+/// OM155: conservative structured-C slice. A branch whose two distinct arms
+/// are the next two blocks, each constants plus Return with this branch as its
+/// only incoming edge, becomes if/else. All other CFGs retain labels and gotos.
+fn cg_structured_return_blocks(func: &IrFunction, enabled: bool) -> Vec<i64> {
+    var plan: Vec<i64> = peir_zeros(func.blocks.len());
+    if !enabled || func.is_constant_time {
+        return plan;
+    }
+    cg_c_off_read();
+    if g_c_off_structured {
+        return plan;
+    }
+    var incoming: Vec<i64> = peir_zeros(func.next_block + 1);
+    var bi: i64 = 0;
+    while bi < func.blocks.len() {
+        var ids: Vec<i64> = func.blocks.get(bi).instructions;
+        if ids.len() > 0 {
+            match IrFunction_get_inst(func, ids.get(ids.len() - 1)) {
+                OptInst::Some(inst) => {
+                    match inst {
+                        Inst::Jump(target) => {
+                            if target >= 0 && target < incoming.len() { incoming.set(target, incoming.get(target) + 1); }
+                        }
+                        Inst::Branch(_, yes, no) => {
+                            if yes >= 0 && yes < incoming.len() { incoming.set(yes, incoming.get(yes) + 1); }
+                            if no >= 0 && no < incoming.len() { incoming.set(no, incoming.get(no) + 1); }
+                        }
+                        Inst::Switch(_, _, targets, dflt) => {
+                            var ti: i64 = 0;
+                            while ti < targets.len() {
+                                var target: i64 = targets.get(ti);
+                                if target >= 0 && target < incoming.len() { incoming.set(target, incoming.get(target) + 1); }
+                                ti = ti + 1;
+                            }
+                            if dflt >= 0 && dflt < incoming.len() { incoming.set(dflt, incoming.get(dflt) + 1); }
+                        }
+                        _ => {}
+                    }
+                }
+                OptInst::None => {}
+            }
+        }
+        bi = bi + 1;
+    }
+    bi = 0;
+    while bi + 2 < func.blocks.len() {
+        var first: BasicBlock = func.blocks.get(bi + 1);
+        var second: BasicBlock = func.blocks.get(bi + 2);
+        if cg_structured_return_arm(func, &first) && cg_structured_return_arm(func, &second)
+                && first.id >= 0 && first.id < incoming.len() && incoming.get(first.id) == 1
+                && second.id >= 0 && second.id < incoming.len() && incoming.get(second.id) == 1 {
+            var source: Vec<i64> = func.blocks.get(bi).instructions;
+            if source.len() > 0 {
+                match IrFunction_get_inst(func, source.get(source.len() - 1)) {
+                    OptInst::Some(inst) => {
+                        match inst {
+                            Inst::Branch(_, yes, no) => {
+                                if yes != no && ((yes == first.id && no == second.id)
+                                        || (yes == second.id && no == first.id)) {
+                                    plan.set(bi, 1);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    OptInst::None => {}
+                }
+            }
+        }
+        bi = bi + 1;
+    }
+    return plan;
+}
+
 fn cg_block_no_fallthrough(func: IrFunction, b: i64) -> bool {
     var n: i64 = func.blocks.get(b).instructions.len();
     if n == 0 {
@@ -11258,6 +11622,8 @@ fn gen_function(self: &mut CCodeGen, name: str, func: IrFunction) -> void {
     // RL12: source-line marks for line coverage (cg_line_marks_on)
     var cov_marks: bool = cg_line_marks_on();
     var cov_line: i64 = 0;
+    self.structured_returns = cg_structured_return_blocks(&func,
+        !g_c_dbg && !mc_lines && !cov_marks);
     b = 0;
     while b < func.blocks.len() {
         var block: BasicBlock = func.blocks.get(b);
@@ -11341,6 +11707,9 @@ fn gen_function(self: &mut CCodeGen, name: str, func: IrFunction) -> void {
                 }
             }
             j = j + 1;
+        }
+        if b < self.structured_returns.len() && self.structured_returns.get(b) == 1 {
+            b = b + 2;
         }
         b = b + 1;
     }
@@ -11947,6 +12316,42 @@ fn cg_sole_zero(f: &IrFunction, v: i64) -> bool {
     return false;
 }
 
+/// OM175: an integer constant visible at a runtime-wrapper call site.
+fn cg_int_constant(f: &IrFunction, v: i64) -> OptI64 {
+    match IrFunction_get_inst(f, v) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::ConstInt(c, _) => { return OptI64::Some(c); }
+                Inst::BitCast(x, _, _) => { return cg_int_constant(f, x); }
+                _ => {}
+            }
+        }
+        OptInst::None => {}
+    }
+    return OptI64::None;
+}
+
+/// OM166: the existing small-block class for a compile-time payload size.
+/// This is exactly __P_CLASS(size + 8), for sizes covered by __p_cls_small.
+/// -1 keeps the ordinary dynamic/oversized allocator call.
+pub fn cg_small_alloc_class(size: i64) -> i64 {
+    if size < 0 || size > 1016 {
+        return -1;
+    }
+    val total: i64 = size + 8;
+    var power: i64 = 4;
+    if total > 16 {
+        while (1 << power) < total {
+            power = power + 1;
+        }
+    }
+    var class: i64 = power * 2;
+    if class > 8 && total <= (1 << power) - (1 << power) / 4 {
+        class = class - 1;
+    }
+    return class;
+}
+
 /// FC65: a 32-bit FNV-1a type-name hash, kept in an i64 without overflow.
 /// Generated C repeats these exact steps and masks to the same 32 bits.
 fn cg_dyn_type_hash(name: str) -> i64 {
@@ -12051,6 +12456,44 @@ fn cg_emit_dyn_call(self: &mut CCodeGen, func: IrFunction, id: i64, dst: str, tr
     }
     wln(self, "    else { p_panic(\"dyn call " + escape_c_string(trait_name + "::" + method) + ": no implementation for this value's type\"); }");
     wln(self, "    }");
+}
+
+/// Emit an OM155 structured arm through the ordinary instruction consumer,
+/// preserving constant and return-type/pointer-cast rules.
+fn cg_structured_arm(self: &mut CCodeGen, func: IrFunction, b: i64) {
+    cg_reset_scalar_state(self);
+    self.cur_block_index = b;
+    var ids: Vec<i64> = func.blocks.get(b).instructions;
+    var i: i64 = 0;
+    while i < ids.len() {
+        self.cur_inst_index = i;
+        var id: i64 = ids.get(i);
+        match IrFunction_get_inst(&func, id) {
+            OptInst::Some(inst) => { gen_inst(self, inst, id, func); }
+            OptInst::None => {}
+        }
+        i = i + 1;
+    }
+}
+
+/// OM178: the direct primitive-write wrapper for a statically typed println.
+/// Compound conversions keep the existing path and their ownership/panic order.
+fn cg_println_primitive(ty: IrType) -> str {
+    match ty {
+        IrType::Opaque(name) => {
+            if name == "any" { return "p_print_int_line"; }
+            if name == "Vec" || name == "HashMap" || name == "Tensor" { return ""; }
+            return "p_print_str_line";
+        }
+        IrType::Generic(name, _) => {
+            if name == "Vec" || name == "HashMap" { return ""; }
+            return "p_print_int_line";
+        }
+        IrType::Ptr(_) => { return "p_print_str_line"; }
+        IrType::F64 => { return "p_print_float_line"; }
+        IrType::Bool => { return "p_print_bool_line"; }
+        _ => { return "p_print_int_line"; }
+    }
 }
 
 fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void {
@@ -12366,20 +12809,11 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
             // Falls back to field_index * 8 if the struct can't be determined.
             var ptr_ty: IrType = value_ty_for_id(func, struct_ptr);
             var offset: i64 = field_index * 8;
-            match ptr_ty {
-                IrType::Ptr(inner) => {
-                    match cc_box_ir_type_unbox(inner) {
-                        IrType::Struct(sn) => {
-                            offset = lookup_field_offset(self, sn, field_index, offset);
-                        }
-                        _ => {
-                        }
-                    }
+            match ir_layout_field_offset(&self.struct_layouts, ptr_ty, field_index) {
+                OptI64::Some(typed_offset) => {
+                    offset = typed_offset;
                 }
-                IrType::Struct(sn) => {
-                    offset = lookup_field_offset(self, sn, field_index, offset);
-                }
-                _ => {
+                OptI64::None => {
                 }
             }
             wln(self, "    " + dst + " = (char*)" + s + " + " + int_to_str(offset) + ";");
@@ -12401,9 +12835,30 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
             }
         }
         Inst::Branch(cond, then0, else0) => {
+            if self.cur_block_index >= 0 && self.cur_block_index < self.structured_returns.len()
+                    && self.structured_returns.get(self.cur_block_index) == 1 {
+                var source_block: i64 = self.cur_block_index;
+                var source_inst: i64 = self.cur_inst_index;
+                var then_index: i64 = source_block + 1;
+                var else_index: i64 = source_block + 2;
+                if then0 == func.blocks.get(else_index).id {
+                    then_index = source_block + 2;
+                    else_index = source_block + 1;
+                }
+                var c_struct: str = cg_be(func, val_name(self, cond),
+                    func.blocks.get(source_block).id, then0, else0);
+                wln(self, "    if (" + c_struct + ") {");
+                cg_structured_arm(self, func, then_index);
+                wln(self, "    } else {");
+                cg_structured_arm(self, func, else_index);
+                wln(self, "    }");
+                self.cur_block_index = source_block;
+                self.cur_inst_index = source_inst;
+                return;
+            }
             val then: i64 = cg_thread(&func, then0);
             val else_: i64 = cg_thread(&func, else0);
-            var c: str = cg_be(func, val_name(self, cond), then0, else0);
+            var c: str = cg_be(func, val_name(self, cond), func.blocks.get(self.cur_block_index).id, then0, else0);
             var next: i64 = cg_thread(&func, cg_next_block_id(func, self.cur_block_index));
             // OM65: a branch whose two ways are one block is a jump there;
             // before, nothing was written and the block fell through into
@@ -12542,6 +12997,63 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
                     c_fname = "__p_pvec_set_u";
                 }
             }
+            // OM175/OM182: a typed empty Vec whose layout words are visible
+            // constants builds its complete 40-byte header at the call site.
+            // The allocation macro retains debug/embed recording and the
+            // ordinary allocator's limit, region and failure behavior.
+            if fname == "Vec_new_typed" && args.len() == 3 {
+                match cg_int_constant(&func, args.get(1)) {
+                    OptI64::Some(code) => {
+                        match cg_int_constant(&func, args.get(2)) {
+                            OptI64::Some(tid) => {
+                                wln(self, "    { int64_t* __vh = (int64_t*)__p_malloc_uninit40();");
+                                wln(self, "      __vh[0] = 0; __vh[1] = 0; __vh[2] = 0; __vh[3] = "
+                                    + int_to_str(code) + "LL; __vh[4] = " + int_to_str(tid) + "LL;");
+                                wln(self, "      " + dst + " = (" + c_type(ret_ty) + ")(intptr_t)__vh; }");
+                                return;
+                            }
+                            OptI64::None => {}
+                        }
+                    }
+                    OptI64::None => {}
+                }
+            }
+            // OM166: constant raw small allocations carry the allocator's
+            // existing class into the C fast path. Other sizes and backends
+            // keep the ordinary call; the helper retains every runtime guard.
+            if (fname == "p_malloc" || fname == "p_malloc_uninit") && args.len() == 1 {
+                match cg_int_constant(&func, args.get(0)) {
+                    OptI64::Some(size) => {
+                        val class: i64 = cg_small_alloc_class(size);
+                        if class >= 0 {
+                            var zero: i64 = 0;
+                            if fname == "p_malloc" {
+                                zero = 1;
+                            }
+                            cg_lt_row(self, cg_src_line(&func, id));
+                            var result_cast: str = "(int64_t)(intptr_t)";
+                            if is_ptr_type(ret_ty) {
+                                result_cast = "(void*)";
+                            }
+                            wln(self, "    " + dst + " = " + result_cast + "__p_malloc_known("
+                                + int_to_str(size) + "LL, " + int_to_str(class) + ", "
+                                + int_to_str(zero) + ");");
+                            return;
+                        }
+                    }
+                    OptI64::None => {}
+                }
+            }
+            // OM66: the direct two-word Vec_len wrapper is exactly header word
+            // one. Other arities and every other Vec operation keep their call.
+            if fname == "Vec_len" && args.len() == 2 && ir_type_eq(ret_ty, IrType::I64) {
+                cg_c_off_read();
+                if !g_c_off_veclendir {
+                    wln(self, "    " + dst + " = ((int64_t*)(intptr_t)"
+                        + val_name(self, args.get(1)) + ")[1];");
+                    return;
+                }
+            }
             // F9: an element read (`v[i]`, for-in) as the 64-bit word core
             // stores, not through p_vec_get's void*, which is 32 bits on
             // wasm32 (the high half of an f64 or a negative i64 was lost)
@@ -12620,6 +13132,14 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
                 var arg_val: i64 = args.get(1);
                 var arg_ty: IrType = value_ty_for_id(func, arg_val);
                 var arg_str: str = val_name(self, arg_val);
+                var primitive_line: str = cg_println_primitive(arg_ty);
+                if primitive_line != "" {
+                    wln(self, "    " + primitive_line + "(" + arg_str + ");");
+                    if !is_void_or_never(ret_ty) {
+                        wln(self, "    " + dst + " = 0;");
+                    }
+                    return;
+                }
                 // one line under the stdout lock (cg_println_pair)
                 wln(self, "    p_print_line_begin();");
                 match arg_ty {
@@ -12967,6 +13487,27 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
                 ci = ci + 1;
             }
 
+            // OM176: a closure environment whose target is visible locally is
+            // an exact callee. Keep the null/name validity checks, but emit its
+            // typed call directly instead of a name-dispatch chain.
+            var exact_callee: str = cgct_callptr_target(&func, fn_ptr);
+            var direct_exact: bool = false;
+            if exact_callee != "" {
+                var exi: i64 = 0;
+                while exi < candidates.len() {
+                    if candidates.get(exi) == exact_callee {
+                        direct_exact = true;
+                        exi = candidates.len();
+                    } else {
+                        exi = exi + 1;
+                    }
+                }
+                if direct_exact {
+                    candidates.clear();
+                    candidates.push(exact_callee);
+                }
+            }
+
             // Build the dispatch block
             wln(self, "    {");
             wln(self, "        if (!" + fp + ") abort();");
@@ -12975,7 +13516,8 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
             // A C function's address made a function value (`addr as
             // fn(..)`, lower.fd: word 0 the marker, word 1 the address;
             // stdlib-agent-bugs 45, 50): called with the call's own C types
-            var c_ptr_branch: bool = !sret_call && string_consts_contains(self, "__fid_c_fnptr");
+            var c_ptr_branch: bool = !sret_call && !direct_exact
+                && string_consts_contains(self, "__fid_c_fnptr");
             if c_ptr_branch {
                 var cp_types: str = "";
                 var cp_args: str = "";
@@ -13106,7 +13648,10 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
                 }
                 call_expr = call_expr + ")";
 
-                if first {
+                if direct_exact {
+                    wln(self, "        /* OM176 exact " + fname + ": direct typed call */");
+                    first = false;
+                } else if first {
                     wln(self, "        if (strcmp(_fn_name, \"" + fname + "\") == 0) {");
                     first = false;
                 } else {
@@ -13134,7 +13679,7 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
                 // prototype that does not compile with more arguments:
                 // stdlib-agent-bugs 14's C build.)
                 wln(self, "        abort();");
-            } else {
+            } else if !direct_exact {
                 wln(self, "        } else { abort(); }");
             }
             if c_ptr_branch {
@@ -13199,6 +13744,9 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
                 }
             } else if cg_bool_canon(func, value, c_type(to_ty)) {
                 // OM171: Bool to Bool, nothing to convert
+                wln(self, "    " + dst + " = " + v + ";");
+            } else if cg_ptr_cast_same(func, value, to_ty) {
+                // OM63: a pointer to the identical C pointer type
                 wln(self, "    " + dst + " = " + v + ";");
             } else if cg_cast_same(func, value, to_ty) {
                 // OM64: an integer to its own C type
@@ -14448,6 +14996,9 @@ fn cgct_fnref_at(f: &IrFunction, obj: i64) -> str {
                             name = fname;
                         }
                         _ => {
+                            // A later non-function store makes the target mutable
+                            // or unknown; never keep an earlier exact callee.
+                            return "";
                         }
                     }
                 }
@@ -15173,7 +15724,7 @@ pub fn CCodeGen_generate(self: &mut CCodeGen, module: IrModule) -> str {
     // Panic traces name each frame through this table. A9': only functions
     // a run can reach are listed (a dead one cannot be in a trace), so the
     // table takes no dead function's address and they can be dropped.
-    wln(self, "const __p_fn_entry __p_fns[] = {");
+    wln(self, c_fn_table_linkage() + "const __p_fn_entry __p_fns[] = {");
     var tf: i64 = 0;
     var n_listed: i64 = 0;
     while tf < module.functions.len() {
@@ -15190,7 +15741,7 @@ pub fn CCodeGen_generate(self: &mut CCodeGen, module: IrModule) -> str {
         wln(self, "    {0, 0},");
     }
     wln(self, "};");
-    wln(self, "const int __p_fn_count = " + int_to_str(n_listed) + ";");
+    wln(self, c_fn_table_linkage() + "const int __p_fn_count = " + int_to_str(n_listed) + ";");
     // CN73: the file of each function of __p_fns, in its order. OM74: each
     // distinct file name is stored once (__p_ffN) and the table points at
     // it (a C compiler need not merge equal literals: tcc does not)
@@ -15298,7 +15849,10 @@ pub fn CCodeGen_generate(self: &mut CCodeGen, module: IrModule) -> str {
 // declaration, as before), `profsampler` (OM78: the `#ifdef P_PROFILE`
 // sampler text in every build), `boolcanon` (OM171: the redundant bool
 // conversions are written again), `jumpthread` (OM65: every jump to its
-// own target); `all` turns every one off. Read once.
+// own target); `structured` (OM155: simple return diamonds remain gotos);
+// `ptrsame` (OM63), `veclendir` (OM66) and `internalconst` (OM68) restore
+// their respective pre-optimization C shapes; `all` turns every one off.
+// Read once.
 
 var g_c_off_read: bool = false;
 var g_c_off_decls: bool = false;
@@ -15306,6 +15860,10 @@ var g_c_off_profsampler: bool = false;
 var g_c_off_boolcanon: bool = false;
 var g_c_off_jumpthread: bool = false;
 var g_c_off_ptradd: bool = false;
+var g_c_off_structured: bool = false;
+var g_c_off_ptrsame: bool = false;
+var g_c_off_veclendir: bool = false;
+var g_c_off_internalconst: bool = false;
 
 fn cg_c_off_read() {
     if g_c_off_read {
@@ -15321,6 +15879,10 @@ fn cg_c_off_read() {
         g_c_off_boolcanon = all || str_contains(l, ",boolcanon,");
         g_c_off_jumpthread = all || str_contains(l, ",jumpthread,");
         g_c_off_ptradd = all || str_contains(l, ",ptradd,");
+        g_c_off_structured = all || str_contains(l, ",structured,");
+        g_c_off_ptrsame = all || str_contains(l, ",ptrsame,");
+        g_c_off_veclendir = all || str_contains(l, ",veclendir,");
+        g_c_off_internalconst = all || str_contains(l, ",internalconst,");
     }
 }
 
@@ -16986,6 +17548,40 @@ fn emit_block_alloc_runtime(self: &mut CCodeGen) {
     wln(self, "    b[0] = P_BLOCK_MAGIC | (uint64_t)k;");
     wln(self, "    return b + 1;");
     wln(self, "}");
+    // OM166: the same small-block path with its class supplied by codegen.
+    // A debug/leak/profile/embed build crosses the ordinary recording boundary.
+    // The class check is constant-folded at generated call sites; a mismatch
+    // retains the table-driven implementation rather than trusting a bad hint.
+    wln(self, "#if defined(P_LEAKS) || defined(P_CHECKED_ALLOC) || defined(P_MEMPROF) || defined(P_EMBED_LOG)");
+    wln(self, "static inline void* __p_malloc_known(int64_t size, unsigned k, int zero) {");
+    wln(self, "    (void)k; return zero ? p_malloc(size) : __p_malloc_uninit(size);");
+    wln(self, "}");
+    wln(self, "#else");
+    wln(self, "static inline P_ZERO_ALWAYS void* __p_malloc_known(int64_t size, unsigned k, int zero) {");
+    wln(self, "    if (size >= 0 && (uint64_t)size > (uint64_t)SIZE_MAX - 24) { fprintf(stderr, \"Panic: out of memory (%lld bytes requested)\\n\", (long long)size); fflush(stdout); exit(1); }");
+    wln(self, "    if (P_UNLIKELY((uint64_t)size > P_SMALL_MAX || __P_ASLOW())) return __p_malloc_slow(size, zero);");
+    wln(self, "    if (P_UNLIKELY(k != __p_cls_small[((uint64_t)size + 7) >> 3])) return __p_malloc_inl(size, zero);");
+    wln(self, "    __p_heap* h = __P_HEAP();");
+    wln(self, "    if (P_UNLIKELY(!h)) return __p_malloc_slow(size, zero);");
+    wln(self, "    uint64_t* b = h->fl[k];");
+    wln(self, "    if (P_UNLIKELY(!b)) return __p_malloc_slow(size, zero);");
+    wln(self, "    int64_t sz = __p_cls_sz[k];");
+    wln(self, "    h->fl[k] = (uint64_t*)(uintptr_t)b[0];");
+    wln(self, "    h->fl_bytes -= sz;");
+    wln(self, "    h->traffic += (uint64_t)sz;");
+    wln(self, "    if (zero) {");
+    wln(self, "#ifdef P_ZERO_FULL");
+    wln(self, "        memset(b, 0, (size_t)sz - 8);");
+    wln(self, "#else");
+    wln(self, "        size_t zn = ((size_t)size + 15) & ~(size_t)15;");
+    wln(self, "        if (zn > (size_t)sz - 8) zn = (size_t)sz - 8;");
+    wln(self, "        __p_zero_small(b, zn);");
+    wln(self, "#endif");
+    wln(self, "    }");
+    wln(self, "    b[-1] = P_BLOCK_MAGIC | (uint64_t)k;");
+    wln(self, "    return b;");
+    wln(self, "}");
+    wln(self, "#endif");
     // RT8: p_malloc's whole path for a small block: a class by table, the
     // head of this thread's free list of the class, zeroed in the bytes asked
     // for (zero 1; a constant at each use, so its test folds), its header;
@@ -17488,7 +18084,14 @@ fn emit_prof_api_runtime(self: &mut CCodeGen) {
     wln(self, "            c.ContextFlags = CONTEXT_FULL;");
     wln(self, "            uintptr_t f[P_SP_DEPTH];");
     wln(self, "            int n = 0;");
-    wln(self, "            if (GetThreadContext(t, &c)) n = __p_frames(&c, 1, f, P_SP_DEPTH);");
+    wln(self, "            __p_sp_fault = 0;");
+    wln(self, "            RtlCaptureContext(&__p_sp_safe);");
+    wln(self, "            if (__p_sp_fault) n = 0;");
+    wln(self, "            else if (GetThreadContext(t, &c)) {");
+    wln(self, "                __p_sp_walker = GetCurrentThreadId();");
+    wln(self, "                n = __p_frames(&c, 1, f, P_SP_DEPTH);");
+    wln(self, "            }");
+    wln(self, "            __p_sp_walker = 0;");
     wln(self, "            ResumeThread(t);");
     wln(self, "            if (__p_sp_on) __p_sp_record(f, n);");
     wln(self, "        }");
@@ -18321,12 +18924,20 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     // fid at compile time so an installed compiler needs no runtime source tree.
     // FIDES_COLLECTIONS_EXTERNAL links the exact same bytes as a cached object;
     // only that mode exports adapters for this unit's private element access.
+    // Raw C adapters delegate to core's Vec functions. Omit them from a
+    // closed pruned executable when no call keeps those Fides bodies alive;
+    // standalone collections and open/library builds retain the full C API.
+    if !cg_raw_vec_delegate_live("Vec_pop") {
+        wln(self, "#define P_C_OMIT_VEC_POP 1");
+    }
     wln(self, "#ifndef FIDES_COLLECTIONS_EXTERNAL");
     wln(self, str_from_bytes(comptime embed("runtime/c/collections.c")));
     wln(self, "#else");
     wln(self, "int64_t p_fc70_vec_ld(const int64_t* h, int64_t i) { return __p_vec_ld(h, i); }");
     wln(self, "void p_fc70_vec_st(int64_t* h, int64_t i, int64_t value) { __p_vec_st(h, i, value); }");
+    wln(self, "#ifndef P_C_OMIT_VEC_POP");
     wln(self, "int64_t p_fc70_vec_pop(int64_t vec) { return Vec_pop(0, vec); }");
+    wln(self, "#endif");
     wln(self, "#endif");
     // String runtime
     wln(self, "/* Release D16: strings carry their length (p_slen): these keep zero bytes */");
@@ -18462,8 +19073,8 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "   Fides function; a stack overflow hits the OS guard page, and its handler");
     wln(self, "   runs on reserved stack. */");
     wln(self, "typedef struct { const void* addr; const char* name; } __p_fn_entry;");
-    wln(self, "extern const __p_fn_entry __p_fns[];");
-    wln(self, "extern const int __p_fn_count;");
+    wln(self, c_fn_table_declaration() + "const __p_fn_entry __p_fns[];");
+    wln(self, c_fn_table_declaration() + "const int __p_fn_count;");
     // CO5: `fid profile --pid` finds the table of a running program through
     // this (two magic words, then its own address), defined after __p_fns
     // OM48: not in a --size build (cg_size_drops_prof)
@@ -18520,6 +19131,26 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "    }");
     wln(self, "    return NULL;");
     wln(self, "}");
+    // Mach-O linkers fold neighbouring functions with the same unwind encoding
+    // into one entry, so an unwinder's region start may be an earlier
+    // function's. The last listed function between that start and the frame's
+    // pc is the one the frame is in (the table is sorted by __p_fn_name).
+    wln(self, "#if defined(__APPLE__)");
+    wln(self, "static uintptr_t __p_fn_start_at(uintptr_t start, uintptr_t pc) {");
+    wln(self, "    if (!__p_fns_sorted) (void)__p_fn_name(start);");
+    wln(self, "    if (!__p_fns_sorted) return start;");
+    wln(self, "    int lo = 0, hi = __p_fn_count - 1;");
+    wln(self, "    uintptr_t best = start;");
+    wln(self, "    while (lo <= hi) {");
+    wln(self, "        int mid = (lo + hi) / 2;");
+    wln(self, "        uintptr_t a = (uintptr_t)__p_fns_sorted[mid].addr;");
+    wln(self, "        if (a <= pc) { if (a > best) best = a; lo = mid + 1; } else hi = mid - 1;");
+    wln(self, "    }");
+    wln(self, "    return best;");
+    wln(self, "}");
+    wln(self, "#else");
+    wln(self, "#define __p_fn_start_at(start, pc) (start)");
+    wln(self, "#endif");
     // CI6: every capability until fides_call narrows them
     wln(self, "P_THREAD_LOCAL uint64_t __p_caps = ~(uint64_t)0;");
     wln(self, "#ifdef P_MN");
@@ -18581,7 +19212,7 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "    if (u->n >= u->max) return _URC_END_OF_STACK;");
     wln(self, "    uintptr_t s = (uintptr_t)_Unwind_GetRegionStart(uc);");
     wln(self, "    if (s && u->pcs) u->pcs[u->n] = (uintptr_t)_Unwind_GetIP(uc);");
-    wln(self, "    if (s) u->out[u->n++] = s;");
+    wln(self, "    if (s) u->out[u->n++] = __p_fn_start_at(s, (uintptr_t)_Unwind_GetIP(uc) - 1);");
     wln(self, "    return _URC_NO_REASON;");
     wln(self, "}");
     wln(self,
@@ -18718,7 +19349,12 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self,
         "        if (info_result != 0 || !info.start_ip) { __P_SP_ADD(&__p_sp_diag_info_error, 1); break; }");
     wln(self, "        __p_sp_diag_start = (uintptr_t)info.start_ip;");
-    wln(self, "        out[n++] = (uintptr_t)info.start_ip;");
+    wln(self, "        unw_word_t frame_ip = 0;");
+    wln(self, "        unw_get_reg(&cursor, UNW_REG_IP, &frame_ip);");
+    // (a caller's ip is a return address, which may be the next function's)
+    wln(self,
+        "        out[n] = __p_fn_start_at((uintptr_t)info.start_ip, (uintptr_t)frame_ip - (n > 0 ? 1 : 0));");
+    wln(self, "        n++;");
     wln(self,
         "        if (unw_step(&cursor) <= 0) { __P_SP_ADD(&__p_sp_diag_step_stop, 1); break; }");
     wln(self, "    }");
@@ -18908,11 +19544,26 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     // OM32: a prototype before the definition (-Wmissing-prototypes)
     wln(self, "void __p_thread_guard_done(void);");
     wln(self, "void __p_thread_guard_done(void) {}");
+    // The profiler's sampler (emit_prof_api_runtime): a thread stopped in the middle of a prologue, or in code without
+    // unwind data, can lead the walk to memory that is not there. The
+    // vectored crash handler sees that fault first: it must not end the
+    // program, so it takes the sampler back to where it stood before the
+    // walk (__p_sp_safe), and the sample has no frames.
+    wln(self, "static volatile DWORD __p_sp_walker;");
+    wln(self, "static volatile int __p_sp_fault;");
+    wln(self, "static CONTEXT __p_sp_safe;");
     // OM32: a prototype before the definition (-Wmissing-prototypes)
     wln(self, "LONG WINAPI __p_crash_handler(PEXCEPTION_POINTERS ep);");
     wln(self, "LONG WINAPI __p_crash_handler(PEXCEPTION_POINTERS ep) {");
     wln(self, "    DWORD code = ep->ExceptionRecord->ExceptionCode;");
     wln(self, "    char why[128];");
+    // the profiler's sampler faulted in its stack walk: back to before it
+    wln(self, "    if (code == EXCEPTION_ACCESS_VIOLATION && __p_sp_walker != 0 && __p_sp_walker == GetCurrentThreadId()) {");
+    wln(self, "        __p_sp_walker = 0;");
+    wln(self, "        __p_sp_fault = 1;");
+    wln(self, "        *ep->ContextRecord = __p_sp_safe;");
+    wln(self, "        return EXCEPTION_CONTINUE_EXECUTION;");
+    wln(self, "    }");
     // frames are named without sorting (an allocation) in the handler:
     // the fault may be inside the heap
     wln(self,
@@ -19164,6 +19815,12 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     // wrote its own (__p_panic_line) and its place is its caller's
     wln(self, "P_THREAD_LOCAL __p_trace_frame* __p_trace_top = 0;");
     wln(self, "int64_t __p_panic_line = 0;");
+    // (a library's host may call it from threads of its own)
+    if g_c_lib {
+        wln(self, "int __p_mt = 1;");
+    } else {
+        wln(self, "int __p_mt = 0;");
+    }
     wln(self, "static void __p_panic_do(const char* msg, int64_t ln, int skip_core) P_COLD;");
     wln(self, "void p_panic_ln(const char* msg, int64_t ln) { __p_panic_do(msg, ln, 0); }");
     wln(self,
@@ -19346,8 +20003,24 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "#define __P_MC_UNLOCK() __sync_lock_release(&__p_mc_lk)");
     wln(self, "#endif");
     wln(self, "#define __P_MC_SITES 4");
-    wln(self,
-        "typedef struct { void* p; void* base; int64_t size; int64_t span; uintptr_t site[__P_MC_SITES]; const char* at; } __p_mc_rec;");
+    // OM168: this private debug record has no cross-mode ABI. Checked-alloc
+    // alone needs its guarded mapping base; leak/profile alone need the source
+    // site. Leak reporting also reuses span as its blocks-per-site count.
+    // Keep each field exactly in the modes that read it.
+    wln(self, "typedef struct {");
+    wln(self, "    void* p;");
+    wln(self, "#ifdef P_CHECKED_ALLOC");
+    wln(self, "    void* base;");
+    wln(self, "#endif");
+    wln(self, "    int64_t size;");
+    wln(self, "#if defined(P_CHECKED_ALLOC) || defined(P_LEAKS)");
+    wln(self, "    int64_t span;");
+    wln(self, "#endif");
+    wln(self, "    uintptr_t site[__P_MC_SITES];");
+    wln(self, "#if defined(P_LEAKS) || defined(P_MEMPROF)");
+    wln(self, "    const char* at;");
+    wln(self, "#endif");
+    wln(self, "} __p_mc_rec;");
     wln(self, "#if defined(P_LEAKS) || defined(P_MEMPROF)");
     wln(self, "/* CM8: \"file.fd:LINE\" of the input file's last call site on this thread");
     wln(self, "   (its functions store it before each line's first call and after calls) */");
@@ -20846,6 +21519,7 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "#include <pthread.h>");
     wln(self, "#endif");
     wln(self, "int64_t p_future_ready(int64_t value) { return value; }");
+    if g_c_conc {
     // BG73: a thread future was -(slot + 1), so an eager future holding a
     // negative value (an async fn's result -5, a negative f64's bits, a
     // non-call `spawn -3`) was taken for a thread: awaiting it joined an
@@ -20866,6 +21540,7 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "    if (P_FT_IS(future)) return __p_ft_poll(future);");
     wln(self, "    return future; // eager future (BG73: negative values included)");
     wln(self, "}");
+    }
     // --- Phase 8A: Threads + atomics + mutex (using pthread) ---
     wln(self, "#ifndef _WIN32");
     wln(self, "#include <stdatomic.h>");
@@ -20892,6 +21567,10 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "#define atomic_init(a, v) (*(a) = (v))");
     wln(self, "#endif");
     wln(self, "#include <stdarg.h>");
+    // OM18: everything below is the spawn/task/executor/channel dependency
+    // closure. The pthread/atomic compatibility types above stay because the
+    // allocator and other selected runtime facilities use them directly.
+    if g_c_conc {
     // Thread entry point - calls a Fides function by name with i64 args.
     // The function lookup uses a simple dispatch table generated below.
     // FC59: an open-addressing hash table (FNV-1a, linear probing, power
@@ -22113,7 +22792,7 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "                for (int i = 0; i < n; i++) {");
     wln(self, "                    pthread_t t;");
     wln(self,
-        "                    if (pthread_create(&t, NULL, __p_mn_worker, (void*)(intptr_t)i) != 0) p_panic(\"tasks: could not start a worker thread\");");
+        "                    P_MT_PUBLISH(); if (pthread_create(&t, NULL, __p_mn_worker, (void*)(intptr_t)i) != 0) p_panic(\"tasks: could not start a worker thread\");");
     wln(self, "                }");
     wln(self, "            }");
     wln(self, "        }");
@@ -22341,7 +23020,7 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "#endif");
     wln(self, "        pthread_t t;");
     wln(self,
-        "        if (pthread_create(&t, NULL, __p_pl_main, NULL) != 0) p_panic(\"tasks: could not start the poller thread\");");
+        "        P_MT_PUBLISH(); if (pthread_create(&t, NULL, __p_pl_main, NULL) != 0) p_panic(\"tasks: could not start the poller thread\");");
     wln(self, "    }");
     wln(self, "    c->qnext = __p_pl_in;");
     wln(self, "    __p_pl_in = c;");
@@ -23474,7 +24153,7 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "#else");
     wln(self, "    pthread_t tid;");
     wln(self,
-        "    if (pthread_create(&tid, NULL, p_thread_wrapper, ta) != 0) p_panic(\"could not start a thread\");");
+        "    P_MT_PUBLISH(); if (pthread_create(&tid, NULL, p_thread_wrapper, ta) != 0) p_panic(\"could not start a thread\");");
     wln(self, "    __p_ft_started(fs, tid);");
     wln(self, "#endif");
     wln(self, "    return P_FT_FUT(idx);");
@@ -23594,7 +24273,7 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
         wln(self, "    ia->done = &fs->done; ia->op = op; ia->caps = __p_caps;");
         wln(self, "    pthread_t tid;");
         wln(self,
-            "    if (pthread_create(&tid, NULL, p_io_worker, ia) != 0) p_panic(\"could not start a thread\");");
+            "    P_MT_PUBLISH(); if (pthread_create(&tid, NULL, p_io_worker, ia) != 0) p_panic(\"could not start a thread\");");
         wln(self, "    __p_ft_started(fs, tid);");
         wln(self, "    return P_FT_FUT(idx);");
         wln(self, "}");
@@ -23714,7 +24393,7 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "#else");
     wln(self, "    pthread_t tid;");
     wln(self,
-        "    if (pthread_create(&tid, NULL, p_thread_wrapper, ta) != 0) p_panic(\"could not start a thread\");");
+        "    P_MT_PUBLISH(); if (pthread_create(&tid, NULL, p_thread_wrapper, ta) != 0) p_panic(\"could not start a thread\");");
     wln(self, "    // Store thread handle and return negative index as Future");
     wln(self, "    __p_ft_started(fs, tid);");
     wln(self, "#endif");
@@ -24144,6 +24823,7 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
         wln(self, "    return closed;");
         wln(self, "}");
     }
+    }
     // Dynamic loading builtins (Phase 7.7) - simulated to match interpreter
     wln(self, "// Simulated dlopen: returns sequential handles (1, 2, ...) to match interpreter");
     wln(self, "static int64_t dl_handle_counter = 0;");
@@ -24371,14 +25051,22 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     // the raw 8-byte slots below moved and compared elements at whatever
     // size the Vec stores them, and wrote a shared buffer other Vecs read
     // (core's vec_own copies it first)
-    wln(self, "void* p_vec_remove(PVec* v, int64_t idx) {");
-    wln(self, "    if (!v || idx < 0 || idx >= v->len) return NULL;");
-    wln(self, "    return (void*)(intptr_t)Vec_remove(0, (int64_t)(intptr_t)v, idx);");
-    wln(self, "}");
-    wln(self, "void p_vec_reverse(PVec* v) { if (v) Vec_reverse(0, (int64_t)(intptr_t)v); }");
-    wln(self, "void p_vec_sort(PVec* v) { if (v) Vec_sort(0, (int64_t)(intptr_t)v); }");
-    wln(self,
-        "void p_vec_truncate(PVec* v, int64_t len) { if (v) Vec_truncate(0, (int64_t)(intptr_t)v, len); }");
+    if cg_raw_vec_delegate_live("Vec_remove") {
+        wln(self, "void* p_vec_remove(PVec* v, int64_t idx) {");
+        wln(self, "    if (!v || idx < 0 || idx >= v->len) return NULL;");
+        wln(self, "    return (void*)(intptr_t)Vec_remove(0, (int64_t)(intptr_t)v, idx);");
+        wln(self, "}");
+    }
+    if cg_raw_vec_delegate_live("Vec_reverse") {
+        wln(self, "void p_vec_reverse(PVec* v) { if (v) Vec_reverse(0, (int64_t)(intptr_t)v); }");
+    }
+    if cg_raw_vec_delegate_live("Vec_sort") {
+        wln(self, "void p_vec_sort(PVec* v) { if (v) Vec_sort(0, (int64_t)(intptr_t)v); }");
+    }
+    if cg_raw_vec_delegate_live("Vec_truncate") {
+        wln(self,
+            "void p_vec_truncate(PVec* v, int64_t len) { if (v) Vec_truncate(0, (int64_t)(intptr_t)v, len); }");
+    }
     wln(self, "");
     // Additional map functions
     // OM32: a prototype before the definition (-Wmissing-prototypes)

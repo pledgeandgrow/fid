@@ -55,6 +55,9 @@ ERROR_PREFIXES = (
     "Sandbox error", "Conservation error", "Gas error", "Safety error",
     "Escape error", "escape error", "Region error", "Secret error",
     "Firmware error", "Send error", "Generic error", "Lint error",
+    # Internal errors can be returned by directly tested formatter helpers,
+    # not only pushed at their call sites.
+    "internal compiler error",
 )
 
 # Modules whose `errors.push` is a self-check of the compiler's own tables,

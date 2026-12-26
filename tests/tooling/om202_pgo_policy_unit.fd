@@ -1,0 +1,69 @@
+// OM202: profile data controls optimization intensity without becoming a
+// semantic or compiler-stability input. Exercise the real policy and the
+// overflow-safe profile arithmetic on adversarial counts.
+use core;
+use compiler::opt_policy;
+use compiler::pgo;
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    var cold: OptInlineDecision = opt_inline_decision("native", 40, 0, true, 0);
+    var warm: OptInlineDecision = opt_inline_decision("native", 40, 0, true, 10);
+    var hot: OptInlineDecision = opt_inline_decision("native", 40, 0, true, 1000);
+    var very_hot: OptInlineDecision = opt_inline_decision("native", 40, 0, true, 10000);
+    if cold.limit != 8 || cold.reason != "profile-cold"
+            || warm.limit != 40 || warm.reason != "profile-warm"
+            || hot.limit != 80 || hot.reason != "profile-hot"
+            || very_hot.limit != 120 || very_hot.reason != "profile-very-hot" {
+        println("FAIL profile-directed inline intensity");
+        failures = failures + 1;
+    }
+    var repeated: OptInlineDecision = opt_inline_decision("native", 40, 0, true, 10000);
+    if repeated.limit != very_hot.limit || repeated.reason != very_hot.reason
+            || opt_inline_decision("c", 40, 0, true, 0).limit != 8
+            || opt_inline_decision("wasm", 40, 0, true, 1000).limit != 80 {
+        println("FAIL deterministic/target-specific profile policy");
+        failures = failures + 1;
+    }
+    val hi: i64 = 9223372036854775807;
+    if !pgo_cold_at_ratio(0, hi, 1000)
+            || pgo_cold_at_ratio(hi, hi, 1000)
+            || !pgo_cold_at_ratio(1, 1001, 1000)
+            || pgo_cold_at_ratio(1, 1000, 1000)
+            || pgo_cold_at_ratio(0 - 1, hi, 1000)
+            || pgo_cold_at_ratio(0, 0, 1000)
+            || pgo_cold_at_ratio(0, hi, 0) {
+        println("FAIL overflow-safe cold-profile comparison");
+        failures = failures + 1;
+    }
+    if pgo_weight_at_ratio(0 - 1, hi) != 0 - 1
+            || pgo_weight_at_ratio(0, 0) != 0 - 1
+            || pgo_weight_at_ratio(0, hi) != 0
+            || pgo_weight_at_ratio(1, 1001) != 0
+            || pgo_weight_at_ratio(1, 1000) != 1
+            || pgo_weight_at_ratio(hi, hi) != 16
+            || pgo_weight_at_ratio(hi, 1) != (1 << 20)
+            || pgo_weight_at_ratio(1000, 1001) != 15 {
+        println("FAIL saturated profile weights");
+        failures = failures + 1;
+    }
+    // Exercise the public loading/block-weight path, not only the arithmetic
+    // helpers: this malformed huge count must saturate rather than wrap to 1.
+    var profile: str = "build/om202_pgo_policy_unit.prof";
+    if p_file_write(profile, "fides-profile 2\n1 hot\n9223372036854775807 hot@0\n1 hot@1\n") < 0 {
+        println("FAIL write public-path profile fixture");
+        failures = failures + 1;
+    } else {
+        g_pgo_use_path = profile;
+        if pgo_block_weight("hot", 0) != (1 << 20)
+                || pgo_block_weight("hot", 1) != 0
+                || pgo_block_cold("hot", 0) || !pgo_block_cold("hot", 1) {
+            println("FAIL public profile loading/block-weight path");
+            failures = failures + 1;
+        }
+    }
+    if failures == 0 {
+        println("om202 pgo intensity/corruption unit: PASS");
+    }
+    return failures;
+}

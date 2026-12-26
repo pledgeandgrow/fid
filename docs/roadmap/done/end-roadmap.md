@@ -164,3 +164,35 @@
       Open VSX namespace verification checkmark (the claim issue for
       pledgeandgrow is filed with Eclipse) and the editor-setup page on the
       website, which still says the extension is not published.
+
+<!-- archived Dec 26 2026 manually; scoped to OM93 and OM195 -->
+
+### From optimisation-roadmap.md
+
+- [x] OM93. Every optimization has a proof or validator story (L).
+      Today: some native passes have translation validation, rules or SMT
+      evidence, but the C-path composition does not.
+      Done when: each enabled pass has at least one of targeted semantic tests,
+      IR verification, translation validation, rule proof or documented manual
+      reasoning; the matrix is visible in docs.
+      Dec 26: `scripts/end_om93_matrix.py` derives 261 rows from the current
+      mid-end, rules, e-graph, native, PE and C-output pipelines and records
+      each row's proof or validation mechanism in
+      `docs/verification/optimization-validation.md`. `--write`, `--check` and
+      `--self-test` pass; `tests/tooling/end-om93-matrix-check.py` passes 4/4,
+      including missing/stale evidence rejection. The matrix records the
+      correctness stories, not a claim that every long validation run is green;
+      those runs remain owned by their existing gates.
+
+- [x] OM195. Whole-program compile time has a hard regression budget (M).
+      Today: compile speed is measured in pieces, but optimization additions can regress end-to-end time unnoticed.
+      Done when: a fixed source corpus records parse/check/lower/optimize/codegen/link time; CI fails beyond documented percentage budgets per stage.
+      Dec 26: `scripts/compile-gate.sh` measures a fixed hello/hashmap/tasks
+      corpus with cold (`FIDES_NO_CACHE=1`) best-of-three runs, records numeric
+      total and per-stage times including native image/write stages, and fails
+      a stage beyond the documented 10% budget or when a stage disappears.
+      Its six-case offline regression fixture passes. A real best-of-three
+      comparison saved `build/end-om195-best3/baseline` and passed at the 10%
+      limit; a prior one-run comparison failed from timing noise and is not
+      used as the recorded result. CI wiring is checked by
+      `scripts/ci-wiring-check.sh`.

@@ -63,27 +63,31 @@ programs today. Fix them first.
   - FC77: faked SQLite and sockets.
 ## The machine layer (nat_ir, mir, nat_thumb, reach, pgo)
 
-- [ ] FC3. Give each failure of the Dec 1 `--nat` Windows lane a bug entry, then fix them (M, bug).
+- [~] FC3. Give each failure of the Dec 1 `--nat` Windows lane a bug entry, then fix them (M, bug).
       bugs-roadmap.md:9976-9977: after BG499 the lane gave 8 failures and 2 programs that did not build, none with a BG entry, while the roadmap says 0 open.
       Done when: the `--nat` lane builds every program and every remaining failure has a BG id. Related: CN4, CN16.
-- [ ] FC6. Give x86-64 a caller-saved register pool (r10, r11) on the machine layer (L, perf).
+      Dec 25: no full `--nat` Windows lane was run in this lane (full native suites were explicitly out of scope), and no failure was given a BG id. The directed CN52 native regressions below are not FC3 lane evidence. This remains open: run the lane with a current-tree compiler, triage every failure into its own entry, and fix or explicitly account for each one.
+      Dec 26: a JOBS=4 attempt failed in Git Bash with fork/resource errors (`Resource temporarily unavailable`, `unable to load advapi32.dll, Win32 error 1455`, `CreateProcessW failed ... errno 11`) and produced no test results. A serial `NATIVE=1 FID=release/fid-dev.exe JOBS=1 REUSE=1 OUT=build/fc3-windows bash scripts/cross-test.sh x86_64-windows` lane was then started; its artifacts go to `build/fc3-windows-native`. The serial lane discovered 1,668 tests (55 target skips) but hit its 3,600-second timeout before completing the build phase; its detached script/compiler children were then stopped. At that point 501 tests had a `*.build_rc`, all zero, so no build failure was observed among those completed tests. `build/fc3-lane-j1.log` contains only the lane header and `results.txt` does not exist: no runtime comparison, complete-lane verdict, failure triage or BG entry is claimed. This uses the prebuilt `fid-dev`, not a current-tree compiler. Left: finish the lane, triage every BUILD/FAIL into a BG entry and fix or account for each, then repeat with a current-tree compiler.
+- [~] FC6. Give x86-64 a caller-saved register pool (r10, r11) on the machine layer (L, perf).
       nat_ir.fd:449-470 allocates only rbx and r12-r15 on x86-64; rax, rcx, rdx, r8, r10, r11 are generator temporaries, so IPRA gains nothing there, while pe_ir (to be retired) already uses r10/r11 and xmm2-7.
       Done when: machine_* checks pass under FID_VERIFY=1 on x86_64-linux and `--nat`, and `--stats` spills and reloads drop on the benchmark set, fib and the CN24 loops measured. Related: RA3, CN22, CN24, MI17.
-- [ ] FC8. Run MIR passes and allocation in parallel by default, with the function cache (L, perf).
-      `ng_par_on` (nat_ir.fd:24768) is off unless FID_NAT_PAR is set, and always off with the (default) function cache; ~15 MIR passes and allocation run serially (:25656-25760); the allocator writes module globals (`g_ng_live_err` :13160, `g_ng_split_*` :16758-16776).
+      Dec 25 source audit: `nat_target_desc` still gives x86-64 an empty `int_caller` pool and reserves r10/r11 as `ad`/`ad2`; instruction selection and emission still use those registers as generator temporaries. Adding two pool entries alone would corrupt generated code, so no partial register-pool change was made. The scratch-register redesign, FID_VERIFY target gates and spill/reload benchmarks remain.
+      Dec 26: implemented the r10/r11 pool behind `FID_NAT_OFF=x64caller`, with ordered clobber sites for calls and every audited x86-64 ad/ad2 emission family, entry/exit callee-mask accounting, float-call separation and allocation-checker rejection of live or current operands at scratch sites. `release/fid-dev.exe check tests/nattools/fc6_caller_pool_unit.fd` and `release/fid-dev.exe check compiler/nat_ir.fd` report no errors. A native executable emitted from that current-source test passes with the pool on and off: high-pressure MIR really uses the new pool, COPY/unsigned-I2F/ALUM/JTAB and large-shift-LDX/STX allocations verify and avoid clobbered registers, forced bad assignments are rejected, and AArch64/RISC-V pools are unchanged. Current-source `split_alloc_unit.fd`, natively emitted and run in both modes, passes all directed and 24-random-program cases on all three targets with 0 rejected and 0 differing. On its synthetic x86-64 random set the estimated default cost is 11957 -> 10143 with FC6 versus 12829 -> 11119 with it off; this is not the required benchmark evidence. These test executables were emitted by the prebuilt `fid-dev`, not by a current-tree compiler. Left: the required `FID_VERIFY=1` machine_* gates on x86_64-linux and `--nat` with a current-tree compiler, and benchmark/fib/CN24 spill/reload measurements.
+- [~] FC8. Run MIR passes and allocation in parallel by default, with the function cache (L, perf).
+      `ng_par_workers` defaults to 4 (0: serial, 1: worker code on the main thread, 2..16: workers). Cache misses run MIR passes and allocation in dependency waves with worker-local `NatGen` allocation/split state, diagnostics and labels; serial-position commits and label relocation preserve cache replay and image order. Cache hits/replay/capture and cache-enabled emission stay serial; cache-off emission also uses the existing ordered worker buffers. `ng_prep_on` keeps MIR dumps and the split unit hook serial, and `nc_path_pick` no longer disables the cache for `FID_NAT_PAR`.
       Done when: native-code time of `fid emit compiler/main.fd --target x86_64-linux` drops by a measured factor on 4+ threads, with identical images for 1 and N threads, cache on and off. Related: SP5, SP12, CN37.
-- [ ] FC10. Delete nat_ir's direct (non-MIR) path and `ng_regalloc` (M, health).
+      Dec 26 implementation and focused evidence: `release/fid-dev.exe check compiler/nat_ir.fd` and the current-source `fc8_par_alloc_unit.fd` harness check pass. `tests/nattools/fc8_par_alloc_check.sh` natively emits that harness (which calls the imported `nat_generate_elf`) and passes 0/1/4/default-worker identity with the cache off, cold/warm identity at 1 and 4 workers, partially invalidated and rewarmed variant caches, and `FID_VERIFY=1 FID_NAT_ON=splitall,bparams`. The 71,608-byte cache-off image has SHA-256 `bd03950910199a7c54aeaeca91f415fcf9c415ea48def7083669d79e6328cc9d`; the 71,608-byte variant/mixed-cache image has `013eaa72f3560f18225a14d98d2a441af2899d6b4da8b3b00c56bccdea2fa77d`; the 67,528-byte verified split/bparam image has `5705dda529ab0dc0a80e86e7ed00ece01c761cd32006948e388795feb68d05a4`. The global-write scan and planted-violation self-test pass over 1,482 reached functions.
+      Dec 26 timing: 64 independent leaf/work pairs at 500 operations, cache off, three interleaved rounds. `native_ms` excludes fixture construction: 0 workers 28,719 / 29,995 / 29,011 (median 29,011), 1 worker 30,545 / 31,483 / 27,833 (median 30,545), 4 workers 9,138 / 9,590 / 8,066 (median 9,138): 3.175x versus serial and 3.343x versus one worker. A dependency-heavy control instead had 0/1/4 medians 38,109 / 34,726 / 34,870 ms, so the gain is workload-dependent. This is synthetic current-source backend evidence, not the required full-compiler measurement. `fid emit compiler/main.fd --target x86_64-linux` was explicitly not run in this lane, so FC8 stays [~]. The separate `split_alloc_unit.fd` regression did not build: the prebuilt `fid-dev` reported E082 race-check reachability errors after allocation entered the preparation-worker graph, so no runtime verdict is claimed. Full self-host, cross-target and pass-matrix gates remain unrun.
+- [~] FC10. Delete nat_ir's direct (non-MIR) path and `ng_regalloc` (M, health).
       `FID_NAT_OFF=mir` still runs the 459-line `ng_regalloc` (:8768) and `!mir_on` branches (:32644, :35093, :41110) on AArch64 and RISC-V; it does not depend on pe_ir.
       Done when: no NG_REGALLOC or `ng_on("mir")` remains and pass-matrix.sh and cross-test NATIVE=1 pass on aarch64 and riscv64. Related: MI17.
       Dec 4 (written, not yet built or run): deleted from nat_ir.fd `ng_regalloc` (and its `ng_touch`, `NG_REGALLOC`), `NG_MIR`, `ng_vreg` and the slot-register branches of `ng_ld_val` / `ng_st_val`, the `!mir_on` branches of `ng_gen_function` (direct placement, `ng_regalloc` call and save area, the DB4 position marks), the direct path's debug variables (`ng_dbg_vars_direct`, `ng_dbg_dpos_mark`, `g_ng_dbg_dpos`), and the `ng_on("mir")` tests in nat_generate_image1 and nc_start (about 530 lines). Every target records machine IR. `FID_NAT_OFF=mir` is gone from kill-switches.md (and so from the pass matrix's and nat-coverage.py's lists, which read that table; nat-coverage.py's self-test now names `promote`), AGENTS.md's switch list, tests/nattools/dbg_scopes_check.sh (its direct-path builds), test_machine_dbg_scopes.fd, file-analysis/nat_ir.md, debugging-and-profiling.md and jump-tables.md. `NatGen.vreg` stays (empty; the SP5 worker copy reads it). Left: build, `check compiler/main.fd`, then `NATIVE=1 bash scripts/pass-matrix.sh aarch64-linux` (and riscv64-linux) and `NATIVE=1 FID=<fid> bash scripts/cross-test.sh aarch64-linux` / `riscv64-linux`; also tests/nattools/dbg_scopes_check.sh and machine_* gates on aarch64/riscv64.
+      Dec 25: added `tests/nattools/fc10_direct_path_check.py` and wired its static check into main.yml. With the existing Dec 24 release/fid.exe (not a new current-tree compiler), the full focused gate passed: executable source has no `ng_regalloc`, `NG_REGALLOC`, `NG_MIR`, `ng_vreg` or `ng_on("mir")`; `check compiler/nat_ir.fd` reported no errors; FID_VERIFY=1 emitted non-empty hello images for x86_64-windows (`--nat`), x86_64-linux, aarch64-linux and riscv64-linux; the Windows image ran successfully. `docs/reference/machine-layer.md` now names the MIR-only pipeline and the gate. Left unchanged: the pass matrices, AArch64/RISC-V native suites, debug-scope and machine_* gates above, so this is [~], not [x].
+      Dec 26 validation: the focused gate passes with both `release/fid-dev.exe` and the rebuilt compiler. The known-good compiler's first attempt ran out of memory during `check` beside another large check, then passed on a serial retry. All required cross-target suites and machine gates remain.
 - [~] FC12. Add a thumbv7m-linux suite lane under qemu-arm (M, test).
       Only test_thumb_core.fd (23 checks) and thumb_check.sh exercise nat_thumb's 3,213 lines; cross-test.sh has no thumb target.
       Done when: cross-test.sh thumbv7m-linux reports pass/skip/fail with a documented skip list and every failure triaged. Related: PL5.
       Dec 4 (written, not run): `scripts/cross-test.sh thumbv7m-linux` is a lane: always the native backend (`emit --target thumbv7m-linux`), run under qemu-arm. Tests are skipped by their text for what nat_thumb does not generate (floats until FC13, threads and tasks, C calls, autograd/tensors), each with its reason; `THUMB_ALL=1` builds them all; scripts/lane-skips.txt has a FC12 section for target-specific skips (none yet). Left: run it (Linux or WSL with qemu-user) and triage every failure.
-- [x] FC13. Give Cortex-M floats, and make `--cpu cortex-m4/m7` mean something (L, feature).
-      `nat_cpu_check` (nat_ir.fd ~34573) accepts cortex-m4/m7 but nat_thumb never reads `g_nat_cpu`; every float operation is a `th_unsupported` panic (nat_thumb.fd:864, 994, 1477, 1533-1537, 1579).
-      Done when: a float test prints the run output under qemu-arm on both thumb targets, and `--cpu cortex-m4` changes the code (VFP), or FPU cores are rejected. Related: PL5.
-      Dec 24: took the explicit rejection alternative. `nat_cpu_check` now rejects cortex-m4/m7 with a diagnostic that Thumb VFP is not implemented, instead of silently emitting the M3 integer-only image; cortex-m3, armv7-m and baseline remain accepted. `release/fid.exe run tests/tooling/fc13_cortex_m_cpu_unit.fd --target x86_64-windows`: PASS; `check compiler/nat_ir.fd`: no errors. Thumb floating-point operations remain unsupported, so no qemu float run is claimed or needed for the rejection alternative.
 - [~] FC14. Make `reach_keep_set` a worklist instead of a rescan per round (S, perf).
       Dec 4 (written, not yet built or run): reach has its own `--time` row: compiler.fd `c_reach_keep_set` marks "reach (in lower)" around `reach_keep_set`. Left: a quiet `ccompile --time compiler/main.fd` before and after the worklist.
       Dec 4: reach_keep_set indexes the definitions once and handles each new name once (g_rc_new). Verified Dec 4 with a compiler built from the tree (build/r5): the kept set is identical (FID_REACH_ANN_ALL=1: 12,413 functions on compiler/main.fd, 1,186 on hello+crypto, as r4). Left: reach time is inside `lower` and was not shown lower (26.2 s vs 21.2 s on a loaded machine); needs a separate reach timer and a quiet run.
@@ -99,16 +103,13 @@ programs today. Fix them first.
       Dec 4 (written, not yet built or run): `ir_verify` now also rejects an empty reachable block, an instruction after a terminator, a reachable block with no terminator, a Store of a float as a word or a word as a float (by the store's type or the pointer's pointee), and a call to a module function with the wrong argument count (`p_`/`__` builtins skipped); the checks are kept narrow so that real IR does not trip them. New `ir_verify_function`, `ir_verify_on`, `ir_verify_each_on`; irverify.fd no longer imports iropt. tests/selfhost/test_irverify.fd: the four classes it asserted silent are now asserted caught (test_fc23). Left: run test_irverify on run and C, and the `--nat` suite under FID_VERIFY=1 against the run without it.
       `ir_verify` (irverify.fd:41-169) checks membership, def-before-use, dominance and targets; terminator rules live in a second verifier, `IrModule_verify` (ir.fd:4302), reached only by `fid verify`; neither checks operand types. ME4 is marked done for "types, dominance, terminators, block parameters".
       Done when: FID_VERIFY=1 rejects a missing terminator, an instruction after one, a Store type mismatch and a wrong call arity, and the `--nat` suite under FID_VERIFY=1 matches the run without it. Related: ME4.
+      Dec 26 validation: both compilers reject all 15 malformed-IR cases, but `test_irverify.fd` reports 5 ok and 15 failed because current diagnostics add category text such as `invariant cfg:` and `invariant terminators:` that the fixture's exact strings do not expect. The fixture and the required `--nat` verifier differential suite remain.
 - [~] FC26. Lower from the type checker's expression types instead of re-inferring them (L, health).
       `Lowerer_infer_expr_type` and `Lowerer_infer_expr_ast_type` are removed. Checked expression metadata now drives lowering consumers without the old syntax-based I64 fallback; declaration types cover identifiers and intrinsic literal types cover freshly synthesized literals.
       Done when: the fixpoint and conformance hold, and the leak gate passes.
       Dec 26 implementation: `typed_expr_*` in ast.fd records checker expression types and pins checked AST allocations against address reuse. Child-box and collection identities carry types through comptime substitution and monomorphization. Ownership queries, Rc/Arc arguments, indexed references, operator lowering and dynamic method returns consult those checked types before their narrow legacy fallbacks. Synthesized structural-equality Binary and Match nodes are explicitly typed Bool, fixing the generic Option equality regression covered by test_bg181_eq_parts.fd.
       Focused evidence from build/selfhost-fc26-equality/fid-dev.exe: serial and FID_PAR=2 `check compiler/main.fd` pass; test_fc26_typed_expr.fd, test_fc26_typed_expr_handoff.fd, test_fc26_checked_consumers.fd and test_bg181_eq_parts.fd all pass on `run`. On compiled backends, the AST identity test passes on C and pe_ir, the handoff and generic-equality tests pass on C, pe_ir and --nat, and the consumer test passes on C and --nat. The consumer pe_ir invalid-memory panic is also reproduced with release/fid-dev.exe and is not newly introduced by the equality fix.
       Remaining integration work: the rebuilt compiler's --nat build of the AST identity test reports an unresolved `sub` runtime call, and a large inspector compiled by that compiler exposed invalid pointer/integer bitwise C. The same inspector built by release/fid-dev.exe runs the current source pipeline and shows ordinary integer IR for pe_wep_create, so this is a self-host integration/miscompile blocker, not evidence that the source-level runtime lowering is wrong. The separate large-harness global-initialization crash remains. Full conformance, fixpoint and leak gates are still unrun; the goal stays partial.
-- [~] FC27. Close the leaks lowering documents as deliberate (M, bug).
-      lower.fd:16254-16257 (a dyn call's struct result), :21491-21496 (an untyped Result at a region exit keeps its regions forever), :24118-24121 (a future awaited twice).
-      Done when: three new tests/leaks programs covering them free every block. Related: CN54.
-      Dec 24 audit: the three ownership fixes and their required fixtures are already in HEAD (3acf7ebf): fc27_region_try_untyped, fc27_await_twice and fc27_dyn_struct_result cover untyped Result region exit, repeated await and dynamic struct results. No duplicate source fix was added. The installed release compiler generated C for all three; WSL cc with `P_LEAKS=1` compiled and ran each with exact expected output and `fid --leaks: every block was freed`. This completes the three behavioral leak probes through the available compiler. Left: central rebuild/gate validation with a current-tree compiler before treating the source integration as closed.
 
 - [~] FC33. Make lowering re-entrant so functions can be lowered in parallel (L, perf).
       About 55 `g_lw_*` globals are written while lowering (:8639-9410, :7553-7566, :24954-24981, …) plus `g_irc_*` in ir_ser.fd; lowering is the biggest front-end phase (11.8 of 43.5 s of self dump-c) and the only one SP9 does not parallelize.
@@ -119,10 +120,6 @@ programs today. Fix them first.
 
 Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" means it compiled.
 
-- [~] FC48. Merge the two lock-order analyses (M, health).
-      typechecker.fd:11921-12656 (`lo_*`, AST) and lockcheck.fd (IR) both find lock cycles and name field locks differently (lockcheck merges a struct's mutex fields, lockcheck.fd:248-251).
-      Done when: one code path reports "Deadlock error", every lock-order test passes, and a field-lock cycle test passes on it. Related: CA4, BG413, CN52.
-      Dec 24: the typed-AST analysis is the single active reporter. TypeChecker_verify_lock_order honors FID_LOCKCHECK=off; compiler.fd no longer imports lockcheck, c_lockcheck_errors is a compatibility shim returning no duplicate diagnostics, and cmd_check no longer lowers locking programs for a second IR analysis. New test_fc48_field_lock_cycle_fail.fd names the LEFT.mu/RIGHT.mu cycle; fc48_lock_order_unit.fd passes both normally and with FID_LOCKCHECK=off. `check` is clean for typechecker.fd, compiler.fd and main.fd. Left: run the complete lock-order suite with a current-tree compiler; compiler/lockcheck.fd remains as unused source for now.
 - [~] FC49. Replace the type checker's linear name scans with indexes (M, perf).
       Dec 4: tc_enum_next_ro read ename_next past its end when TypeChecker_enum_is_send ended its walk by setting `after` to the last position (a panic type-checking any spawn of an enum, s10_1_spawn_*_owned and the leak gate's spawn_structs); it returns -1 there now (build/r14).
       Dec 4, fifth batch (written, not yet built or run): the type checker
@@ -291,6 +288,7 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       NX_COMPAT and a .reloc directory on emit and --nat; a string literal
       at 4 different addresses over 4 runs on each, 1 in the fixed image).
       Left: the Windows lanes, emit and --nat, with ASLR on.
+      Dec 26 validation: the known-good compiler passes all focused header, behavior and moving-base checks (18 same, no failures). The rebuilt compiler passes headers and `pe_ir`, but its `--nat` `test_tasks` executable segfaults with ASLR on and off. The script initially labeled identical exit-139 results `SAME`; it now checks each fixture's expected status and correctly rejects this case. The Windows lanes remain.
 
 - [>] FC99. Jump tables and switch plans on pe_ir (M, perf). → merged into OM69 (optimisation-roadmap.md), Dec 4 2026; its text is kept there.
 - [~] FC100. Branch relaxation (short jumps) in pe_ir (M, perf).
@@ -331,6 +329,7 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       lines are the same both ways. Left: SELF=1 (the compiler's own
       .text both ways, two native self-compiles) and the Windows emit lane
       with FID_PE_OFF=relax on and off.
+      Dec 26 validation: the known-good compiler passes all 8 focused comparisons; total `.text` is 1,661,952 -> 1,608,704 bytes and 52,493 bytes of jumps are removed. The rebuilt compiler also shrinks all 8 images (1,667,072 -> 1,614,336 bytes), but `test_match_nested` segfaults in both modes. The script initially called identical exit-139 outcomes `SAME`; it now checks expected statuses and correctly reports this case as `DIFF`. SELF=1 and the Windows emit lane remain.
 - [~] FC103. Retire `fid build-x86` and its x86.fd, elf64.fd and linker.fd (M, health).
       Only `build-x86` reaches them (compiler.fd:46-48, 9662; main.fd:253, ~6.6K lines); x86.fd emits placeholders for MakeDyn/DynCall/TryUnwrap/asm (:858-941), elf64 turns unknown instructions into NOPs (:1787, :2128), the linker drops RELA addends (:729, :768).
       Done when: the modules are deleted, `fid build-x86` names `emit --target x86_64-linux`, and the fixpoint holds. Related: MI18.
@@ -352,6 +351,7 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       Variables, inlined calls and types travel as tab-separated `Vec<str>` globals (`g_nat_dbg_vars` :4528, `g_nat_dbg_inl` :4541, `g_nat_dbg_types` :4318) that nat_enc parses back (:5154); nat_enc has 43 globals.
       Done when: the globals are gone, pe_dwarf_vars and pe_pdb_check pass, and hello -g's DWARF is byte-identical.
       Dec 24: g_nat_dbg_vars, g_nat_dbg_inl and g_nat_dbg_types now hold NatDbgVars/NatDbgInline/NatDbgType records, including typed lexical scopes, location places and numeric code ranges. Legacy producer text is decoded once by explicit handoff adapters; the DWARF writer no longer splits records or reparses locations/runs, and PE saves/restores the typed globals. pe_dwarf_vars_unit + pe_dwarf_vars_check.py and pe_dwarf_inl_unit + pe_dwarf_inl_check.py pass (including llvm-dwarfdump --verify). Left: construct records directly in nat_ir/pe_ir and remove the legacy adapters, run pe_pdb_check, and compare hello -g DWARF byte-for-byte with a current-tree compiler.
+      Dec 26 validation: the known-good compiler passes both DWARF checks and `pe_pdb_check.py --unit` (242 procedures, 241 publics, 16 line rows, including dbghelp). The rebuilt compiler fails `pe_dwarf_vars_unit` with invalid memory in `nat_dwarf_build` and fails the PDB unit with invalid memory. Legacy adapter removal and byte-identical hello `-g` DWARF remain.
 - [~] FC110. Split nat_enc.fd and move the selection evaluator out (M, health).
       13,818 lines: three ISAs' encoders (:238-2670), ELF/PE/Mach-O, DWARF, SHA-256 (:8090) and ~3,100 lines of the FID_VERIFY-only evaluator (`nsel_*`, :10685-13818) linked into every fid.
       Done when: no file is over ~5K lines, emit output is byte-identical and the fixpoint holds.
@@ -375,6 +375,7 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       The old `pidigits` target is stale: it now updates BigInts in place, and `bi_mul_small_limbs`/`bi_mul_small_at` use raw-pointer loops, not bounds-checked Vec reads (stdlib/bigint.fd:458-483, 700-714). `test_fc116_vec_field` proves the local field case, but does not measure a real workload.
       Retarget measurement to `regexredux`: its `Pat` stores `sets`, `star`, `alts`, and `first` Vecs in struct fields; `match_at` and `find_at` access them (bench/game/fides/regexredux.fd:19-28, 161-200). Current explain keeps 13 checks in `match_at` and 4 in `find_at`.
       Done when: explain removes a field-Vec bounds check on this workload and native regexredux improves on a quiet machine with identical output.
+      Dec 26 validation: `fc116-fc117-check.sh` passes all six focused explain assertions with both compilers. No new quiet-machine regexredux timing was collected, so the performance requirement remains unmet.
       Dec 4 (written, not yet built or run): the field identity already
       held (peir_same_vec follows GetFieldPtr chains); what kept find_at's
       two `p.alts.get(a)` / `p.alts.get(a + 1)` checks (counted loop `a <
@@ -448,6 +449,7 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       tree, `fid 0.8.9+dev`): tests/tooling/tv-check.sh: 25 OK, 0 failed; the
       ten injections are caught, none missed. The Done-when holds. Still
       needed before [x]: the SUITE=1 false-rejection lane.
+      Dec 26 validation: both compilers pass the directed gate: all ten injected pass faults are caught, `tv_passes` has 0 rejected results, and expected output is unchanged. Both runs still report the same three unrelated gate failures (two unavailable C builds and no z3); neither directed FC121 check fails. The SUITE=1 lane remains required.
 - [~] FC122. Evaluate floats and u64 mul/div in the translation validator (M, test).
       The evaluator models f64/f32, conversions and exact u64 multiply/divide/remainder; it now also handles ConstFloat and C-style float remainder in constant folding.
       Done when: `FID_VALIDATE=1 emit` of nbody checks its functions and rejects an injected float fault. Related: VF6.
@@ -466,6 +468,7 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       and 18 nbody results accepted) and 18 injected float faults are caught,
       none missed. The Done-when holds. Still needed before [x]: the SUITE=1
       lane.
+      Dec 26 validation: both compilers preserve nbody output, accept the nbody/tvf results with 0 rejected, and catch all 9 injected float faults; spectral and mandelbrot also pass with 0 rejected. The same three unrelated C/z3 gate failures remain, and the SUITE=1 false-rejection lane is still required.
 - [~] FC123. Settle the six passes marked done but still opt-in (M, health).
       branchfold, simplify, ipcp and rotate need `FID_IROPT_ON` (iropt.fd:224-260); switch and ivsr are missing from `IME_DEFAULT_ON` (iropt_me.fd:206); their entries ME12, ME14, ME23, ME28, WP13 are marked done.
       Done when: each is default-on with a suite run recorded, or deleted. Related: RL3.
@@ -528,12 +531,32 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       of test_vec_builtins.fd; with only ipcp on, that test,
       test_machine_rvc.fd, test_std_haptics.fd and
       test_midend_inline2_limits.fd pass.
-- [ ] FC124. Keep one inliner, one forwarder and one induction-variable pass (L, health).
-      Two IV strength reductions (`iro_iv` iropt.fd:2550; `ime_strength_reduce` iropt_me.fd:1675, "0 products"), three store-to-load forwarders (`iro_promote` :5777, `ime_forward`, `eg_forward` egraph.fd:1942), two inliners.
+- [~] FC124. Keep one inliner, one forwarder and one induction-variable pass (L, health).
+      `iropt_me.fd ime_inline_with` is now the one general inliner, including
+      the closure-only mode; `iro_inline` and `iro_inline_in` are compatibility
+      wrappers. `ime_forward` is the one store-to-load forwarder and
+      `egraph.fd eg_forward` only adapts its live-load statistics. `iropt.fd
+      iro_iv` is the one IV transform, with `ivsr` retained as a compatibility
+      switch and statistics label. `iro_promote` deliberately remains the
+      non-SSA mem2reg fallback, not another general store-to-load forwarder.
       Done when: one of each remains with identical suite verdicts and no `SUITE=game` regression.
+      Dec 26: removed the legacy `iro_inline_function`,
+      `ime_strength_reduce`/`ime_reduce_one` and their duplicate dispatch.
+      `tests/tooling/fc124_consolidation_unit.fd` passes under `fid run` with
+      FID_VERIFY=1 in the default, `ivsr`-compatibility and closure-only
+      configurations; the default source unit also passes through generated C.
+      It covers constant-argument/once-called and closure-only inlining, local
+      and element forwarding, the e-graph adapter, non-SSA promotion, bounded
+      and wrapping IV reduction, and pipeline uniqueness. The existing
+      fid-dev.exe also passes native base/off differentials for inline, forward,
+      promote, both bounded IV fixtures and both panic fixtures; its emit lane
+      predates these source edits and is supplementary only. Left: a serial
+      rebuilt-compiler run, full-suite verdict equivalence and the SUITE=game
+      comparison before [x].
 - [~] FC127. Emit structured control flow in SPIR-V (M, feature).
       gpu.fd:296-299: no OpSelectionMerge/OpLoopMerge, so Vulkan's validator rejects any kernel with a branch or loop.
       Done when: a kernel with an if and a loop passes `spirv-val --target-env vulkan1.0`. Related: AI87.
+      Dec 26 validation: `release/fid-dev.exe` and the rebuilt `build/selfhost-fc26-equality/fid-dev.exe` both pass the focused run, C, `pe_ir` and `--nat` comparisons and every structural PTX/SPIR-V assertion in `gpu-spirv-val-check.sh`. Both hosts still report `skip spirv-val: not on PATH`; the required Vulkan 1.0 validation was not run, so this remains partial.
       Dec 4 (written, not run): compiler/gpu.fd writes structured SPIR-V: each loop gets its own header with OpLoopMerge and its own continue block (every back edge goes through it), each loop's single exit becomes its merge block, every two-way branch that is not a break or continue gets OpSelectionMerge at its post-dominator inside the loop, merge blocks are split off when one would serve two constructs, and blocks are written in reverse postorder (`gpu_cfg_build`, `gpu_dom`, `gpu_cfg_sel_merge`, `gpu_cfg_structure`). An irreducible flow, a loop with two exits or a break across two loops keeps the old output with the warning "the control flow is not structured". Every `@kernel` is now an entry point. Test: tests/bootstrap/test_fc127_gpu_structured.fd (an if/else, an if in a loop, a loop in a loop with a break), checked by tests/tooling/gpu-spirv-val-check.sh (spirv-val --target-env vulkan1.0 when installed). `fid check compiler/gpu.fd` and of the test pass. Still needed: a fid built from the tree, the check run with spirv-val installed, and the test on `run`; then [x].
 - [>] FC129. Replace core's heapsort behind `Vec::sort` (M, perf). → merged into CN27 (cons-roadmap.md), Dec 4 2026; its text is kept there.
 
@@ -559,7 +582,7 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
 
       Dec 4 (written, not run): cparser.fd binds `struct T {..};`, `typedef struct [T] {..} N;` as `@repr(C) pub struct` (cp_struct_body: scalars, pointers as i64, char* as str, structs bound before by value, `float x, y;` as two fields); a bit-field, an array, a nested body or an unknown type leaves the struct out, listed with the reason. Float #defines become `pub const N: f64`, string ones (adjacent literals joined) `pub const N: str`; the other object-like #defines are listed under "#defines not bound" (at most 100). Test: test_fc148_parse_header_structs.fd on at_import/fc148_structs.h (SDL_Point, SDL_FRect, an sqlite3_vfs-like struct, nested and skipped structs). Still needed: run it; parse-header of the real SDL_rect.h and sqlite3.h with `fid check` on the output; a test that compares a field offset with the C compiler's offsetof (ccompile); then [x].
 
-- [ ] FC149. Split the giant functions that dominate compile time and review risk (L, health).
+- [~] FC149. Split the giant functions that dominate compile time and review risk (L, health).
       Function sizes:
       - typechecker.fd: `TypeChecker_check_expr_inner` 1,876 lines, `check_stmt_inner` 1,191, `check_method_call` 1,136.
       - lower.fd: `Lowerer_lower_expr` 2,111 (302 vars, recursive, ~16K lines of C), `lower_stmt_inner` 1,560.
@@ -571,6 +594,7 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       The C build has to compile units holding a function over 500 KB of C one at a time (AGENTS.md).
       Done when: no function in these files exceeds 400 lines; self dump-c, `check compiler/main.fd`, conformance output and native images are byte-identical before and after each split; lowering and type-check times are not worse.
       Dec 24: extracted codegen_c.fd's dynamic-call emission from gen_inst into cg_emit_dyn_call as part of FC65, reducing one listed giant function while preserving its behavior through the generated-C execution test above. The other listed functions and the <=400-line criterion remain open; this is a small increment, not FC149 closure.
+      Dec 25: no additional function split is claimed. The <=400-line criterion is still unmet, and this lane had no current-tree compiler with which to prove the required per-split dump-C/native-image byte identity and unchanged lowering/typecheck times. The entry is [~] solely for the recorded FC65 extraction, not for new Dec 25 compiler code.
 
 - [~] FC151. Stdlib coverage debt: the modules whose tests call under half their public functions (L, quality).
       Today (Dec 21, 2026): scripts/stdlib-coverage.py counts 8,573 of
@@ -1158,106 +1182,6 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
 
 > These goals kept their IDs and their whole text; bugs-roadmap.md keeps a `[>]` line for each.
 
-### Found while fixing the Nov 25 batch (TL2/TL4/TL5, the six bugs) (bugs)
-
-- [x] BG243. **`tests/tooling/dbg_decl_lines_check` fails: an inlined
-      function has no DWARF subprogram**, so its declaration line is missing
-      from the debug info. Found Nov 25 (TL5). Same cause on pe_ir: `fid emit
-      -g` without `--debug` inlines `scale`/`area` in test_pe_dbg_vars.fd,
-      so lines 29, 30 and 35 have no `.debug_line` row and a breakpoint
-      there is never hit (pe_dbg_vars_check.sh: 10 passed, 1 failed, the
-      same with the Nov 25 stage 0, so not new). `--debug -g` passes every
-      check (25/25 values through the DWARF, 22/22 through the PDB).
-      Confidence: high.
-      Dec: `dbg_decl_lines_check.py` passes on a fid built from this
-      tree ? 5 targets (x86_64/aarch64/riscv64-linux, aarch64/x86_64-macos)
-      x 5 functions, 0 failed, plus the FID_NAT_OFF=declline fallback.
-      Still open below: nat_ir/inline2 inline recording, PDB S_INLINESITE.
-      Nov 27 evening batch: iropt.fd records inline sites (g_iro_inl_sites);
-      pe_ir.fd nops with line rows for folded inlined lines,
-      DW_TAG_inlined_subroutine (pe_ir_enc.fd/nat_enc.fd abbrevs 21-22);
-      FID_PE_OFF=dbginl; pe_dbg_vars_check.sh extended. Left: nat_ir and
-      inline2 do not record inlines; no PDB S_INLINESITE. Not verified: the
-      compiler with these changes was not built (stopped; another agent takes
-      it over), so compiler-side fixes have not run.
-      Nov 29: the pe_ir half verified with the fid built from the tree
-      (build/cur/fid.exe): tests/nattools/pe_dbg_vars_check.sh is 18
-      passed, 1 failed — the one failure is unrelated (fid run of
-      pe_inl_nops_unit.fd trips the interpreter's race check on the
-      compiler's own lexer parallel workers). Every debug-info check
-      passes: gdb breaks at line 29 of the inlined scale with the
-      backtrace showing it inlined in main, llvm-dwarfdump --verify
-      accepts the -g build with the inlined call described, the
-      abstract subprogram plus DW_TAG_inlined_subroutine per call
-      decode, and FID_PE_OFF=dbginl reproduces the pre-fix absence
-      of rows exactly. Still left: nat_ir and inline2 do not record
-      inlines; no PDB S_INLINESITE.
-      Nov 29: inline2 now records its inlined calls as well —
-      iropt_me.fd ime_inline_site notes each site (caller, callee,
-      call line, the copies' id:line list, what follows) into
-      g_iro_inl_sites through iro_inl_note (iro_line_of/iro_inl_note
-      are pub now), so both inliners feed the pe_ir debug records.
-      Still left: nat_ir records nothing (the machine layer): the
-      consumer side is complete (nat_enc.fd g_nat_dbg_inl, abbrevs
-      21-22, offsets relative to the function start) and nat_ir does
-      iterate lowering with the source IR instruction ids in hand
-      (nat_ir.fd ~8791), so a precise port exists: tag mir
-      instructions with their inline record when the source id is in
-      the copy lists, carry it through selection and the allocator to
-      emission, and write the byte ranges as pe_ir does. No PDB
-      S_INLINESITE either.
-      Nov 30: the nat_ir work for it (ng_inl_setup/ng_inl_load/
-      ng_inl_note) failed the race check (E082): ng_inl_decl_line built
-      g_ng_decl_map lazily from a worker's generator. The map is now
-      built by ng_inl_decl_init on the main thread (from ng_inl_setup),
-      and the workers read g_ng_decl_map and g_ng_inl_fndata inside
-      `unsafe` with a SAFETY note, as nat_ir's other read-only globals.
-      Dec 18 (a copy of build/wide9/fid-dev.exe, built 03:17 from the working
-      tree, `fid 0.8.9+dev`): tests/nattools/dbg_decl_lines_check.py: 5
-      targets, 0 failed (the machine layer). tests/nattools/pe_dbg_vars_check.sh:
-      19 passed, 1 failed, the `-g` debugger run: `@main_print` (line 55) and
-      `@main_sum` (line 60) have no row in .debug_line, are hit 0 times, 0 of
-      14 expected values. The Dec 8 release/fid-dev.exe on the same script:
-      14 passed, 2 failed (`emit -g` stops in iropt_native). So the pe_ir `-g`
-      half fails on the current tree; it passed on Nov 29 (build/cur/fid.exe).
-      Left: find what changed (pe_ir.fd, the inliner's line rows), then PDB
-      S_INLINESITE.
-      Dec 18, the cause (tests/nattools/pe_dbg_vars_check.sh fails one
-      check): lines 55 and 60 of test_pe_dbg_vars.fd are copy statements
-      (`var shown: i64 = total;`). pe_ir writes a .debug_line row only where
-      an instruction of a new source line generated code, and the mid-end's
-      `ssa` pass folds those single-use copies away, so no instruction
-      carries lines 54, 55 or 60. Not the row logic and not ssa.fd: the
-      binaries of Nov 28 (fid-0.8.7-backup.exe) and Dec 1 (fid-cn81.exe) pass
-      the check, those of Dec 5 (fid-ci-current.exe, fid-ci-chan-fix.exe)
-      fail with the same three lines, so a pass before ssa changed its input
-      between the two (a5f5cfe2 is the likely commit). With FID_IROPT_OFF=ssa
-      the whole check passes (20 ok). Proposed, not built: under -g `ssa`
-      stays off (a g_ime_dbg_build flag main.fd sets), as dalloca already
-      does for a named local.
-      Dec 18 (a compiler built from HEAD bcb61b2d plus the fix, one
-      stage with zig cc: build/goal-triage-1218/patchbuild/fid-dev.exe):
-      under -g (or FID_PE_DEBUG) the mid-end's ssa pass stays off
-      (iropt_me.fd g_ime_dbg_build, which main.fd sets;
-      FID_IROPT_OFF=ssa does the same by hand), so a statement that is
-      only a copy keeps the store its .debug_line row needs.
-      tests/nattools/pe_dbg_vars_check.sh: 20 passed, 0 failed, the -g
-      debugger run included. tests/nattools/dbg_decl_lines_check.py: 5
-      targets, 0 failed. Left: what the notes above still name, the
-      PDB's inline sites.
-      Dec 24: the remaining implementations are now in the tree and have
-      focused evidence. nat_ir's ng_inl_setup/ng_inl_load/ng_inl_note feed
-      typed NatDbgInline records; the new tests/nattools/nat_inl_unit.fd
-      builds a stand-in module through nat_generate_elf and checks the
-      callee, declaration line 6, call line 3, a non-empty machine-code
-      range, and the no-record fallback. compiler/pdb.fd now writes
-      LF_FUNC_ID, S_INLINESITE and DEBUG_S_INLINEELINES. On the current
-      release compiler, pe_dwarf_inl_unit plus pe_dwarf_inl_check decodes
-      two inline calls and passes llvm-dwarfdump --verify; the optimized
-      test_pe_dbg_vars PE passes pe_dbg_run_check, including its inline
-      checks; pe_pdb_inline_check with LLVM 21.1.0 and dbghelp resolves
-      one scale and two area inline frames (3 sites). [x].
-
 ## Moved here on Dec 4 2026 from cons-roadmap.md
 
 > These goals kept their IDs and their whole text; cons-roadmap.md keeps a `[>]` line for each.
@@ -1401,7 +1325,7 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       Dec 18: grep: docs/reference/reference.md has no "parsed and not checked"
       or "not implemented" sentence outside the legend at :10. Not run: the
       whole suites and CN83's reference sweep, still left before [x].
-- [ ] CN52. Threads share only what is `@send`; locks are typed (M).
+- [~] CN52. Threads share only what is `@send`; locks are typed (M).
       Finishes BG235; decides BG256.
       Today: `spawn` arguments must be `@send` and are deep copies (CA5),
       but "a `Vec` passed to a thread is shared unchecked" (status.md).
@@ -1468,6 +1392,7 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       values across threads) until capture-ness is typed; the useful one
       is marking capture-less values at creation, since higher-order
       parallel APIs stay sequential otherwise.
+      Dec 25: the source already implements the decision: a closure literal or a local bound directly to one may be spawned when every capture is @send and has no shared owner count; opaque local/global function values remain rejected. BG235 is already [x] in done/bugs-roadmap.md. Added `tests/tooling/cn52-thread-safety-check.py`, covering 11 rejection cases (non-@send values, opaque function values, unsafe closure captures, fake/plain/read-lock globals and both closure lock cycles) and 6 accepted cases (safe closure callee, deep Vec isolation, typed Mutex globals, unsafe publication and consistent closure locking). With the existing release/fid.exe all 17 passed on check/run and all 17 passed again with the accepted programs executed through Windows `--nat`; the directed gate is wired into linux-core and windows-core in main.yml. Updated reference.md §10.1/§10.6 and memory-model.md to describe the known-closure exception instead of saying every `spawn k()` is rejected. Left before [x]: module-state cleanup/verification, honest non-SeqCst memory-order lowering, stress/TSan evidence and the full backend matrix; these focused helpers do not establish those conditions.
 - [~] CN54. What leaks today is freed, and the leak gate covers it (M).
       Finishes BG203, BG204, BG228, BG230, BG369, BG384, BG431.
       Today: BG369, BG384 and BG431 are partial leak fixes (arrays copied
@@ -1584,17 +1509,20 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       Dec 1 progress: `ark init` now scaffolds `src/main.fd`, `tests/test_add.fd` and `.github/workflows/ci.yml` without overwriting existing files (compiler/ark.fd); scripts/ark-check.sh checks those files and runs the scaffold test; docs/reference/quickstart.md has a project-and-test section followed by scripts/guide-check.py. A compiler built from this tree created the scaffold and its test passed in 11.9 s on a cold project (well under the minute; warm-cache runs are about 0.2-0.3 s). `python scripts/guide-check.py --fid release/fid-cn81.exe` passes all 8 runnable steps, including the new scaffold and test. Not done: the strict under-2-s cold `fid test` clause is not met (a second fresh project still took >10 s; only a repeated run in one project is subsecond), and the generated CI is only a skeleton because the project does not yet publish a three-system compiler artifact it can install.
 
       Dec 1 verification: with the compiler arranged as the installer arranges it (`build/cn82/install-sim/fid.exe` with `stdlib/` beside it), `bash scripts/ark-check.sh build/cn82/install-sim/fid.exe` passes end to end, including the scaffold files and scaffold test; `python scripts/guide-check.py --guide docs/reference/quickstart.md --fid build/cn6b/fid-dev-stamped.exe` passes all 8 steps when FID_HOME names this checkout. The strict timing/hosting requirements remain unmet.
-- [ ] CN87. The playground runs `fid` (M).
-      Today: fid-lang.org/playground says it runs "the real fidesc
-      compiler, compiled to WebAssembly": the frozen Rust compiler, which
-      has no generics, no `cap`, none of `fid`'s annotation rules and none
-      of the November fixes. TL8 is marked done with that state. The
-      README sends a newcomer there ("Nothing to install").
+- [~] CN87. The playground runs `fid` (M).
+      Today: the playground now packages and loads a self-hosted `fid.wasm`,
+      never a renamed frozen `fidesc.wasm`; it names the exact commit and
+      source/WASM hashes, uses the pinned local WASI shim, and exposes the
+      current `run`, `tokens`, `ast` and `ir` commands. The build refuses
+      dirty deployment inputs unless explicitly overridden for a labeled
+      development artifact.
       Done when: the playground builds the visitor's program with the
       self-hosted `fid` compiled to WebAssembly, so every conformance
       program gives the same output in the browser as `fid run`; the page
       names the commit it runs; a headless-browser check in `pages.yml`
       builds hello and compares the output.
+      Dec 26 implementation and offline evidence: `scripts/playground-build.py` emitted a 108,824,657-byte compiler from a frozen dirty snapshot based on `1ef0750419eeb91cecf61a37dcca963294b9fd6d`; its metadata is honestly labeled `1ef0750419ee+dirty`, with source SHA-256 `88713c709c7789e06822765e2f77b8c0b0c38a8af3551edd97b27370ddb50957` and WASM SHA-256 `308c9d11b01bd9731a7eb5f4fc7d22a67dc2a15cef44f8e2781733d6ede77348`. The two required WASI target cases provide the interpreter clock and an unknown host commit limit. Initial persistent-worker runs passed once and later terminated with native status 127 at varying checks. With the unchanged artifact, Node's built-in WASI reproduced status 127 on the main thread after hello succeeded and `wasi.start()` returned 0 (66 MiB of linear memory); explicit process exit avoided that cleanup failure. The browser shim and a compiler error exit are therefore not the cause. The offline gate now gives each job an isolated IPC child with the same workerMain, shim and 64 MiB stack, and reaps it after its result arrives. Three consecutive complete 15-check runs passed (78.1 s for the first, 157.7 s for two repeats). No compiler change was needed. Both `pages.yml` and the main push-deployment path wire bundle building, the offline gate and browser hello before upload.
+      Dec 26 bounded browser diagnosis: stage telemetry and a 180-s evaluation cap replaced the unbounded startup wait, and resolving the shim URL against the loading script fixed the blob worker's relative-import failure. With the dirty-base artifact, real Chrome then completed WASM streaming compilation in about 0.75 s, loaded the shim, delivered init/ready/job messages and instantiated with 10 MiB of linear memory. The persistent worker failed inside `_start` with `Maximum call stack size exceeded` about 2.05 s after start (64 MiB V8 setting); 128 MiB behaved the same. Main-thread diagnostic runs remained inside `_start` for 30 s and 150 s. No `poll_oneoff`, `random_get` or `proc_exit` call occurred before either outcome, so the browser shim's blocking waits and worker messaging are not the stall; no post-start memory sample is available. Browser hello and conformance still do not pass, no Pages run has been observed, and this artifact does not represent the final integrated tree. Left: a browser-executable compiler artifact with a viable stack/runtime path, full browser conformance, a clean integrated-tree build and an observed Pages run.
 - [>] CN89. The formatter and the linter are clean on the tree (M). → moved to end-roadmap.md (open; continuing obligation), Dec 20 2026.
 
 ### I. Standard library and interpreter (CN91–CN95) (cons)
@@ -1640,78 +1568,6 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
 While closing small goals with a compiler built from the working tree
 (build/wide12, 10:24). The reproducer is in the entry.
 
-- [~] BG514. A comparison of two integer literals is typed by the
-  narrower one (S, wrong rejection). `fn main() { if 87 > 214 {
-  println(1); } }` does not compile: error[E079], "the literal
-  does not fit in i8" (`if 200 > 100000`: i16), while `87 > 100`
-  and `87 + 214` do. reference.md 3.4 says a literal without a
-  context takes the smallest type that holds it, and that an
-  expression of only literals is an i64; for a comparison the
-  compiler applies the first. Found Dec 18 by
-  tests/tools/fuzz_nightly/check.sh (seed 8 of its `kept` run:
-  the generator's model prints 15822, the compiler refuses the
-  program), the same on release/fid.exe (0.8.8) and two builds
-  of Dec 18. Repro: the line above under `fid check`. Left: the
-  rule first (i64 for a comparison of two literals, as for `+`),
-  then the comparison's typing in the type checker.
-      Dec 24: both literal-only operands now get an i64 hint; a literal
-      compared with a typed operand keeps the existing adaptation rule.
-      `release/fid.exe check compiler/typechecker.fd --target
-      x86_64-windows`: no errors (80.921 s). `release/fid.exe run
-      tests/tooling/bg514_literal_comparison_unit.fd --target
-      x86_64-windows`: PASS, covering 87 > 214, 200 < 100000,
-      100 + 100 < 100000, -32769 < -200 and a typed-i8 comparison.
-      Added tests/conformance/s3_4_literal_comparison_i64.fd (five output
-      checks). Left: run that conformance test with a fid built from this
-      tree; release/fid.exe predates the fix and this lane built no compiler.
-- [~] BG515. A file read into bytes costs one word per byte in a
-  vector that doubles (M, slow and large). `fs_read_bytes`
-  gives a `Vec<i64>` with one element per byte: 8 bytes for
-  each byte of the file, in a vector whose capacity is the
-  next power of two. Measured Dec 18
-  (tests/ml/parquet-load.sh, bench/peakmem.py) on a
-  100,036,571-byte Parquet file: reading it and nothing else
-  peaks at 1,608.4 MiB on ccompile and 1,545.6 MiB on emit
-  (1,024 MiB for the final capacity, and the half-size buffer
-  it grew from), and the load of its columns peaks at the
-  same. compiler/main.fd (527,425 bytes) is read into 8 MiB.
-  The C runtime's `p_file_read_bytes` also read one byte at
-  a time (`fgetc`, then `p_vec_push`: a lock and a call per
-  byte): 1,246 ms, against 619 on emit, whose runtimes read
-  64 KB blocks. pyarrow reads the file in 1,061 ms with
-  849.2 MiB. Dec 18: the time half is written (64 KB blocks
-  in the C runtime, as `p_file_read_at` reads; with the
-  build of build/goal-triage-1218, not yet run). Left: the
-  memory half, a way to size a Vec before filling it (core
-  has no `Vec_reserve`, and the C runtime's `__p_vec_grow`
-  owns the layout) or a byte buffer for the readers; then
-  the time and the peak in a test.
-      Dec 18 (build/goal-triage-1218/fid-head/fid.exe):
-      the time half. p_file_read_bytes reads 64 KB
-      at a time: the 100 MB file is read in 441 ms
-      by the clock of the program (1,246 before,
-      619 on emit), and the byte tests pass on
-      ccompile and emit (test_files_spec,
-      test_lib_fs, test_lib_fs_copy,
-      test_bg467_read_at_large, test_npy,
-      test_png). The peak is as before, 1,608.4
-      MiB: the memory half is left.
-      Dec 24: the memory half is written. `Vec_new_bytes` keeps the public
-      `Vec<i64>` API but stores element code 1 (one byte per element) and
-      reserves the known file size once; `Vec_append_bytes` bulk-copies each
-      64 KB read. The C, PE, Linux and interpreter paths use it, and the PE
-      reader now frees its 64 KB temporary. The native regression passes on
-      Windows emit, Windows `--nat` and x86_64-linux under WSL: code 1,
-      65,539 bytes, capacity 65,539, byte-exact round trip, missing-file and
-      growth cases. Native `test_files_spec` passes. The new peak check on an
-      8 MiB file passes repeatedly: 12,076-12,464 KiB compact versus
-      70,552-70,560 KiB for the word/doubling control; observed read times
-      were 37.4-325.3 ms compact and 99.6-345.3 ms control on the shared,
-      loaded machine, so no quiet timing claim is made. `check` is clean for
-      core, codegen_c.fd and interp.fd. Left: execute the C and `fid run`
-      paths with a compiler built from this tree (the C lane also needs a C
-      compiler); this lane used release/fid.exe only for the native stdlib
-      runtime tests, so the compiler-side changes are not marked done.
 - [~] BG516. A panic inside a chain of one-line functions is placed
   in the outermost one, without the lines of the others (M, wrong
   output). tests/tooling/om8/nested.fd (inner, middle, outer, main)
@@ -1744,3 +1600,5 @@ While closing small goals with a compiler built from the working tree
   runtime block, likewise gives the Vec panic at inner :4 and those four
   exact frames. Left: run the complete OM8 mode matrix and add the check
   to a gate.
+
+      Dec 26 validation: the known-good compiler passes `bg516-trace-rows-check.sh` under WSL/GCC with the exact panic and four frames. The rebuilt compiler instead panics with `Integer overflow on addition` in `trace_state_new` while running the unit, before generating the probe. The complete OM8 matrix and gate wiring remain, so this stays partial.

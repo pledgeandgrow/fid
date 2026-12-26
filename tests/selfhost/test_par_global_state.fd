@@ -1,0 +1,153 @@
+// CS5: published escape summaries and borrow lifetime tables are rebuilt for
+// every compilation, including sequential compilations in one fid serve process.
+// Run with FID_PAR=1, FID_PAR=2 and the default: all must print only the PASS line.
+use core;
+use compiler::token;
+use compiler::lexer;
+use compiler::ast;
+use compiler::parser;
+use compiler::escape;
+use compiler::borrowck;
+
+fn expect(ok: bool, message: str, failures: &mut i64) {
+    if !ok {
+        println("FAIL " + message);
+        *failures = *failures + 1;
+    }
+}
+
+fn parse_source(source: str) -> Program {
+    var lex: Lexer = Lexer::new(source);
+    var tokens: Vec<Token> = lex.tokenize();
+    if lex.errors.len() != 0 {
+        p_panic("parallel state fixture did not lex");
+    }
+    var p: Parser = Parser_new(tokens);
+    match p.parse() {
+        ParseResultProgram::Ok(program) => {
+            return program;
+        }
+        ParseResultProgram::Err(error) => {
+            p_panic("parallel state fixture did not parse: " + error);
+        }
+    }
+}
+
+fn source(second: bool) -> str {
+    var s: str = "fn explicit<'a>(x: &'a i64, y: &i64) -> &'a i64 {\n"
+        + "    return x;\n}\n"
+        + "fn explicit_tie() -> i64 {\n"
+        + "    var a: i64 = 1;\n    var b: i64 = 2;\n"
+        + "    val r = explicit(&a, &b);\n    a = 3;\n    return *r;\n}\n"
+        + "fn implicit(x: &i64, y: &i64) -> &i64 {\n";
+    if second {
+        s = s + "    return x;\n";
+    } else {
+        s = s + "    return y;\n";
+    }
+    s = s + "}\nfn implicit_tie() -> i64 {\n"
+        + "    var a: i64 = 1;\n    var b: i64 = 2;\n"
+        + "    val r = implicit(&a, &b);\n    a = 3;\n    b = 4;\n    return *r;\n}\n";
+    if !second {
+        s = s + "fn only_a(x: &i64) -> &i64 {\n    return x;\n}\n";
+    }
+    // More than 64 units makes both escape reporting and borrow checking take
+    // their FID_PAR>1 paths. These functions also populate fresh summaries.
+    var i: i64 = 0;
+    while i < 66 {
+        var n: str = int_to_str(i);
+        s = s + "fn pad_" + n + "(x: &i64) -> &i64 {\n    return x;\n}\n";
+        i = i + 1;
+    }
+    return s;
+}
+
+fn find_func(program: Program, name: str) -> Func {
+    var i: i64 = 0;
+    while i < program.funcs.len() {
+        var f: Func = program.funcs.get(i);
+        if f.name == name {
+            return f;
+        }
+        i = i + 1;
+    }
+    p_panic("missing fixture function " + name);
+}
+
+fn same_messages(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if a.get(i) != b.get(i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn expect_inferred(program: Program, key: str, wanted: i64, failures: &mut i64) {
+    expect(esc_ties_ready(), "escape summaries were not published", failures);
+    expect(esc_ties_has(key), "missing inferred summary for " + key, failures);
+    var inferred: Vec<i64> = esc_ties_get(key);
+    expect(inferred.len() == 1 && inferred.get(0) == wanted,
+        "wrong inferred escape summary for " + key, failures);
+    var from_borrow: Vec<i64> = bc_sig_ties(find_func(program, key));
+    expect(from_borrow.len() == 1 && from_borrow.get(0) == wanted,
+        "borrow checker did not consume inferred summary for " + key, failures);
+}
+
+fn run_compilation(program: Program, second: bool, failures: &mut i64) -> Vec<str> {
+    var escape_errors: Vec<str> = escape_check(program);
+    expect(escape_errors.len() == 0, "fixture unexpectedly failed escape checking", failures);
+    var bc: BorrowChecker = BorrowChecker_new(BorrowckMode::On);
+    check(&mut bc, program);
+    expect(bc.errors.len() == 2, "expected one explicit and one inferred borrow error", failures);
+    expect_inferred(program, "explicit", 0, failures);
+    if second {
+        expect_inferred(program, "implicit", 0, failures);
+        expect(!esc_ties_has("only_a"), "previous compilation's summary survived reset", failures);
+    } else {
+        expect_inferred(program, "implicit", 1, failures);
+        expect(esc_ties_has("only_a"), "current compilation's unique summary is missing", failures);
+    }
+    var saw_explicit: bool = false;
+    var saw_implicit: bool = false;
+    var i: i64 = 0;
+    while i < bc.errors.len() {
+        var message: str = bc.errors.get(i);
+        if str_contains(message, "in explicit_tie") && str_contains(message, "cannot mutate a") {
+            saw_explicit = true;
+        }
+        if str_contains(message, "in implicit_tie") {
+            if second && str_contains(message, "cannot mutate a") {
+                saw_implicit = true;
+            }
+            if !second && str_contains(message, "cannot mutate b") {
+                saw_implicit = true;
+            }
+        }
+        i = i + 1;
+    }
+    expect(saw_explicit, "explicit lifetime tie did not borrow parameter 0", failures);
+    expect(saw_implicit, "inferred summary did not select the current return parameter", failures);
+    return bc.errors;
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    var a: Program = parse_source(source(false));
+    var b: Program = parse_source(source(true));
+    // A -> B -> A exercises reused maps and vectors in both directions. The
+    // second A must reproduce the first exactly, not retain B's summary [0].
+    var a_first: Vec<str> = run_compilation(a, false, &mut failures);
+    run_compilation(b, true, &mut failures);
+    var a_repeat: Vec<str> = run_compilation(a, false, &mut failures);
+    expect(same_messages(a_first, a_repeat), "repeated compilation changed diagnostics", &mut failures);
+    if failures == 0 {
+        println("par global state reset: PASS");
+    }
+    return failures;
+}

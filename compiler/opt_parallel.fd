@@ -1,0 +1,86 @@
+// OM198: deterministic function-result merge for parallel optimization.
+// Workers own disjoint input units. They never mutate the destination module;
+// completion order is discarded and results are committed by module ordinal.
+module compiler::opt_parallel;
+use core;
+
+pub struct OptWorkResult {
+    pub ordinal: i64,
+    pub worker: i64,
+    pub payload_hash: i64,
+    pub output_bytes: str,
+    pub ok: bool,
+}
+
+pub struct OptMergeResult {
+    pub items: Vec<OptWorkResult>,
+    pub ok: bool,
+    pub error: str,
+}
+
+/// Sort by the original module ordinal, never by worker or completion order.
+/// A complete result has every ordinal exactly once. Invalid, missing and
+/// duplicate results reject the whole merge instead of silently dropping or
+/// duplicating a function in the output module.
+pub fn opt_merge_results(results: &Vec<OptWorkResult>, expected: i64) -> OptMergeResult {
+    var out: Vec<OptWorkResult> = Vec::new();
+    if expected < 0 || results.len() != expected {
+        return OptMergeResult { items: out, ok: false, error: "wrong result count" };
+    }
+    var seen: Vec<bool> = Vec::new();
+    var i: i64 = 0;
+    while i < expected {
+        seen.push(false);
+        i = i + 1;
+    }
+    i = 0;
+    while i < results.len() {
+        var item: OptWorkResult = results.get(i);
+        if item.ordinal < 0 || item.ordinal >= expected {
+            return OptMergeResult { items: out, ok: false, error: "result ordinal out of range" };
+        }
+        if seen.get(item.ordinal) {
+            return OptMergeResult { items: out, ok: false, error: "duplicate result ordinal" };
+        }
+        if !item.ok {
+            return OptMergeResult { items: out, ok: false, error: "worker reported a failed unit" };
+        }
+        seen.set(item.ordinal, true);
+        // Stable insertion sort: equal ordinals were rejected above, so the
+        // result is total and independent of scheduling.
+        var at: i64 = out.len();
+        while at > 0 && out.get(at - 1).ordinal > item.ordinal {
+            at = at - 1;
+        }
+        out.insert(at, item);
+        i = i + 1;
+    }
+    i = 0;
+    while i < expected {
+        if !seen.get(i) {
+            return OptMergeResult { items: out, ok: false, error: "missing result ordinal" };
+        }
+        i = i + 1;
+    }
+    return OptMergeResult { items: out, ok: true, error: "" };
+}
+
+/// Byte serialization happens only after the deterministic merge. Worker ids
+/// are scheduling metadata and deliberately do not enter the output stream.
+pub fn opt_merged_bytes(merge: &OptMergeResult) -> str {
+    if !merge.ok {
+        return "";
+    }
+    var out: StringBuilder = StringBuilder::new();
+    var i: i64 = 0;
+    while i < merge.items.len() {
+        out.append_str(merge.items.get(i).output_bytes);
+        i = i + 1;
+    }
+    return out.to_str();
+}
+
+pub fn opt_merge_matches_sequential(results: &Vec<OptWorkResult>, sequential: str) -> bool {
+    var merge: OptMergeResult = opt_merge_results(results, results.len());
+    return merge.ok && opt_merged_bytes(&merge) == sequential;
+}

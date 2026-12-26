@@ -144,7 +144,7 @@ subject roadmaps.
       failed. Left: the other 40 on a Linux fid (several stop in
       the C build under the runner's zig 0.16).
 
-- [ ] CN89. The formatter and the linter are clean on the tree (M).
+- [~] CN89. The formatter and the linter are clean on the tree (M).
       Finishes BG484.
       Today: CI's formatter step flags 9 to 17 files that sessions edit;
       BG484's new formatter style flags 67 existing lines; the lint gate
@@ -214,6 +214,52 @@ subject roadmaps.
       epic as EV12's general case, and they compile fine in real
       programs because instantiation is monomorphic enough for the
       checker there. They stay unchecked, which the gate accepts.
+
+      Dec 26, unused-import precision: typechecker.fd now collects marked
+      type/value references throughout declarations and expressions, records
+      generic-receiver method targets, registers trait ownership, and resolves
+      method calls by receiver owner rather than bare method name. The focused
+      regression is tests/tooling/lint-import-semantics-check.sh (methods,
+      generic methods, types, generic types, constants, static methods and enum
+      patterns must count; an actually unused import and a same-named local
+      method must still warn). A narrow run loading the current checker source
+      passed all nine fixture cases: seven semantic uses produced no
+      semantic_def import warning, and each negative produced exactly one.
+      The narrow os.fd source check also passed with zero type errors and zero
+      typed_strings import warnings (514.460 s after an initial 300 s timeout).
+      The old fid-dev control failed the six intended false-positive cases
+      (4/10 including os.fd), confirming that the fixtures distinguish the fix.
+      `release/fid-dev.exe check compiler/typechecker.fd`: no errors (5567 ms).
+      Left: run the focused shell test with a compiler rebuilt from this tree,
+      then measure `scripts/stdlib-lint-gate.py` against the unchanged baseline.
+      The pre-change gate supplied with this batch was 487 modules,
+      quadratic=814, unused=129, total=1238 against 925/92/1285: only unused was
+      red. A source-CLI os.fd lint did not finish within 900 s, and rebuilding
+      the compiler is outside this batch. Still needed after the fresh-binary
+      focused test and measured gate: baseline-free lint and fmt across the
+      tree, then three consecutive green pushes; do not re-baseline warnings.
+
+      Dec 26, SAFE formatter sweep (existing fid-dev, FID_FMT_WIDTH=0): 6,311
+      initially clean tracked files were checked; 3,420 were clean, 2,750 would
+      reformat and 141 had formatter parse/lex errors (overwhelmingly intentional
+      rejection fixtures). Retained changes are exactly 2,726 files: compiler 27,
+      stdlib 38, tools 41, tests 2,600 and examples 20. Every retained file passed
+      an immediate check and the final check, retained its verified hash and kept
+      its comments (2,726/2,726); no file changed after verification. All 17
+      tests/fmt write candidates were deliberately excluded: fixture-native
+      validation passed 15/15 without formatting fixture inputs in place. Seven
+      writes passed fmt -w but failed immediate reparse (test_i128_forms plus six
+      numeric-suffix conformance files); all seven were restored to HEAD with hash
+      guards, so they are not retained changes. Positive behavior checks passed
+      6/6. Negative diagnostic checks passed 5/6: test_ai62_method_return_fail.fd
+      unexpectedly compiled under the old binary (rc 0), while its formatter diff
+      is whitespace-only, so this is not counted as a formatter regression. The
+      current modified/untracked source set was checked read-only and never
+      written: 96 remain non-clean (30 dirty and 65 untracked would reformat; one
+      dirty parse error). No lint baseline changed. CN89 remains incomplete:
+      baseline-free lint and three consecutive green pushes are still required,
+      and the restored formatter defects and protected in-flight files remain.
+      Dec 26 dual-compiler validation: `LIMIT=0 scripts/fmt-check.sh` fails with both compilers; 43 of 593 compiler/stdlib files would reformat in each run. The known-good compiler also makes `suffix_literals.fd` non-idempotent (`2i16` becomes `2 i16`), while the rebuilt compiler passes that fixture. Baseline-free lint and three consecutive green pushes remain unmet.
 
 - [~] CN91. Every standard-library module is tested on every backend (M).
       Finishes LG3.
@@ -514,8 +560,9 @@ subject roadmaps.
       same with release/stage0/fid.exe and fid-1308). Left: the
       ccompile, emit and nat legs on a quiet machine, then the
       four counts in status.md.
+      Dec 26 validation: CI run 51953998225 on commit fce017f4 fails before the conformance stage; `windows-core` is red and 16 downstream jobs are skipped. There is still no passing four-backend run or four counts in status.md.
 
-- [ ] CN16. The backends agree on every program of the suite (M).
+- [~] CN16. The backends agree on every program of the suite (M).
       Today: each suite program is compared with its expected text on each
       backend; no run compares the backends' outputs program by program.
       MI5's whole-suite comparison (Nov 27): 1,287 same, pe_ir wrong on 6,
@@ -525,6 +572,14 @@ subject roadmaps.
       for every program, which backends disagree; on the release compiler
       the count outside `tests/conformance/known-gaps.txt` is zero; the
       table is kept with the release.
+      Dec 26: a three-program `suite-all.sh` comparison with the release
+      compiler found 3/3 `--nat` passes, 0/3 pe_ir passes and 3 disagreements
+      (`build/end-suite-smoke/report.md`); every pe_ir process exited 126.
+      `file` identified its default `emit` output as Mach-O x86_64, not PE.
+      The fid-dev control passed 3/3 on both lanes with no disagreement
+      (`build/end-suite-dev-smoke/report.md`). Left: repair/rebuild the stale
+      release compiler and run the complete suite with a fresh release
+      compiler; these smokes are not whole-suite evidence.
 
 - [~] CN18. The miscompile log has no open row (M).
       Today: `docs/verification/miscompile-log.md` lists 14 of its 22
@@ -584,6 +639,7 @@ subject roadmaps.
       128-bit value to that struct and each operator to a core call, so
       the four backends need no change). The lowering itself is not
       written; D20 stays open.
+      Dec 26 validation: the static miscompile gate passes: 100 fixed entries have tests, none lacks one, and all 10 earlier entries name tests. D20 is now marked fixed with directed four-backend evidence, but its entry still lacks full suite, leak and fixpoint runs; CN18's every-backend/every-row condition and its related goals therefore remain unclosed.
 
 - [~] CN39. Compile memory is measured and bounded (M).
       Today: no goal measures it. `fid check` about 550 MB (SP17); the
@@ -654,6 +710,13 @@ subject roadmaps.
       needs-native: yes`). Wired as the `opt` job of
       .github/workflows/verify-nightly.yml; scripts/ci-wiring-check.sh: every
       gate is wired. Left: the first nightly run after a push, then [x].
+      Dec 26 validation: nightly run 51924262212's `opt` job passes, so the scheduled execution requirement now has positive evidence. The current inventory discovers 51 tests (17 C-backend positive, 24 midend mode-matrix, 6 midend positive and 4 reach structural), but zero negative tests. The required positive/negative/mode-matrix corpus is therefore still incomplete; a green nightly alone does not satisfy Done-when.
+      Dual-compiler corpus run: known-good and rebuilt each report 88 ok and
+      1 failed; the sole failure in each is the harness timeout on
+      `om170_narrow_arithmetic.fd`. Its focused interpreter run passes with both
+      compilers (known-good 264.8 s, rebuilt 267.0 s), as recorded under OM170.
+      The corpus therefore has no demonstrated compiler-specific difference,
+      but OM91 stays partial because the required negative corpus is absent.
 
 - [~] OM92. Differential fuzzing covers optimized C output (L).
       Today: fuzzing exists elsewhere, but optimized/unoptimized C-output
@@ -676,20 +739,21 @@ subject roadmaps.
       fixed large plain/rich corpora with a C toolchain, triage and file any
       findings with their reproducing pass modes, and keep the reduced cases.
 
-- [ ] OM93. Every optimization has a proof or validator story (L).
-      Today: some native passes have translation validation, rules or SMT
-      evidence, but the C-path composition does not.
-      Done when: each enabled pass has at least one of targeted semantic tests,
-      IR verification, translation validation, rule proof or documented manual
-      reasoning; the matrix is visible in docs.
-
-- [ ] OM95. Optimization does not explode compile time or memory (M).
+- [~] OM95. Optimization does not explode compile time or memory (M).
       Today: C compilation of very large units already forces `-O0` fallbacks;
       extra analysis can make self-hosting worse.
       Done when: compile-time/memory budgets exist for the corpus and compiler
       itself; optimized small-program builds stay within 20% of baseline unless
       a measured runtime/size win justifies them; large-program fallback is
       explicit.
+      Dec 26: `scripts/end_om95_budget.py`, integrated into
+      `tests/tooling/om10-c-modes-bench.sh`, compares pruned, iropt, size and
+      all with whole, enforces the 20% compile-time/C-compiler-memory limit or
+      a measured runtime/size win or dated explanation, and checks the explicit
+      -O1/-O0 large-unit retry ladder. All 10 offline acceptance/rejection
+      tests pass. Left: the first real nine-program C-mode and weekly runs;
+      the full corpus was not run in this batch, so no real corpus result is
+      claimed.
 
 - [~] OM130. Pass-order interactions are matrix-tested (M).
       Dec 4, opt-tooling batch: tests/tooling/om130-pass-order-matrix.py runs
@@ -751,13 +815,17 @@ subject roadmaps.
       program that calls them (a HashMap or string bench long
       enough to sample).
 
-- [ ] OM195. Whole-program compile time has a hard regression budget (M).
-      Today: compile speed is measured in pieces, but optimization additions can regress end-to-end time unnoticed.
-      Done when: a fixed source corpus records parse/check/lower/optimize/codegen/link time; CI fails beyond documented percentage budgets per stage.
-
-- [ ] OM196. Optimization memory has a hard budget (M).
+- [~] OM196. Optimization memory has a hard budget (M).
       Today: memory pressure is discovered through failed self-hosted builds.
       Done when: pass-level and total peak memory are recorded on compiler-sized input; budgets protect a 16 GB runner and this machine's commit-charge constraint.
+      Dec 26: `scripts/end_om196_memory.py` records resumable JSON, TSV and
+      Markdown measurements through `bench/peakmem.py --commit`, with an 8192
+      MiB default hard cap and 25%/64 MiB attribution and regression limits.
+      On/off deltas are explicitly whole-process attribution, not literal
+      in-pass allocator high-water marks. All 8 offline tests pass. A real
+      hello/fold smoke passed with base 135364 KB, fold on 138956 KB, fold off
+      138944 KB and a 12 KB delta. Left: the compiler-sized full-pass run and
+      its first weekly hosted result.
 
 ### From target-roadmap.md
 
@@ -839,22 +907,62 @@ wording and keeps the former external roadmap's non-blocking status for stable
 
 ### From llvm-roadmap.md
 
-- [ ] CN20. Twenty-four hours of fuzzing, nothing found (M).
-      Today: VF1 to VF7, VF15, VF17 and VF18 are partly done; VF3:
-      coverage-guided fuzzing is blocked by a double free in
-      `ccompile --fuzz-cov`; RL11 has no recorded run. `fid fuzz`, `fid
-      reduce` and `fid ir-fuzz` exist.
+- [~] CN20. Twenty-four hours of fuzzing, nothing found (M).
+      Today: VF1 to VF7, VF15, VF17 and VF18 are partly done. The former VF3
+      blocker, a double free in `ccompile --fuzz-cov`, did not reproduce with
+      the Dec 25 C-built `release/fid-dev.exe` (`fid 0.8.9+dev`, source
+      `e77935f769cf+changes`). The current compiler source's existing 2g.83 fix
+      refills `program.funcs` and `program.impls` in place through
+      `fzc_refill_funcs`/`fzc_refill_impls`; no duplicate compiler change was
+      made. `tests/tooling/cn20_fuzz_cov.fd` exercises both lists: seven blocks
+      were instrumented and C generation completed before the deliberately
+      unavailable C compiler was reported, with no double free. The generated C
+      contains coverage-hit calls.
+      Dec 26: `scripts/fuzz/cn20_release.py` defaults to 86400 seconds after a
+      real preflight (fresh release compiler, `fid fuzz`, reduce/replay, three
+      IR seeds and C builds of the three Fides tools), gives every nightly/IR
+      round distinct seeds and artifacts, and fails closed on short, aborted,
+      incomplete, zero-round and finding-bearing runs. Its 9 offline acceptance
+      checks pass. `tests/tooling/cn20-fuzz-smoke.sh` also passes: reduction
+      preserved `CN20_REDUCE_KEEP` on replay, IR seeds 1..3 passed on Windows
+      x64, and all three tools built with `--nat` before a one-seed plain/rich
+      interpreter-only nightly reported zero disagreements. The nightly tools
+      now share the 180-second program timeout, sanitizer build failures are
+      findings rather than silent skips, and the native tools no longer need
+      libc `getcwd` (Git Bash cwd paths are normalized for Windows).
+      Strict release command:
+      `python3 scripts/fuzz/cn20_release.py --fid release/fid.exe --out build/fuzz/cn20-release-YYYYMMDD`.
+      `summary.json`, `report.md`, command logs and per-round artifacts record
+      the evidence; a short or local no-C smoke can never close CN20.
       Done when: `tools/fuzz_nightly` runs 24 hours against the release
       compiler on the three backends with zero crashes, zero programs whose
       output differs between backends and zero accepted programs that then
       fault; the corpus is kept under `tests/fuzz/`; a reduced case of
       every finding is a bug entry; RL11 and VF3 close.
+      Left: no release campaign has been started. A fresh release compiler
+      must complete the exact 86400-second command above with zero findings;
+      retain the accepted corpus, reduce/file every finding, and record the
+      full RL11 run. Elapsed release evidence, corpus retention and any finding
+      handling remain open.
 
 ### From optimisation-roadmap.md
 
-- [ ] OM220. Optimized Fides has public end-state evidence (L).
+- [~] OM220. Optimized Fides has public end-state evidence (L).
       Today: performance and size evidence is spread across changelogs, benchmark notes and partial measurements.
       Done when: one reproducible report compares Fides unoptimized, Fides optimized, C, Rust and Zig on fixed semantic benchmarks across tier-one targets, including binary size, runtime, compile time, memory and correctness evidence; the roadmap is updated from that report.
+      Dec 26: `scripts/end_om220_report.py` fixes and hashes the hello, fib,
+      loop and sieve corpus, records exact commands and toolchains, and compares
+      native and C-route Fides unoptimized/optimized with C, Rust and Zig. It
+      records correctness, compile time/memory, binary bytes and three-run
+      runtime/memory/spread; `scripts/end_om220_wsl_cc.sh` is the Linux-GCC
+      adapter, and native macOS ARM64/Linux ARM64 result documents can be merged.
+      The public report is `docs/verification/om220-end-state.md`; its 21 offline
+      acceptance/rejection tests pass. On Windows x64 and WSL Linux x86_64 with
+      the same fid (commit e77935f7, SHA-256 e48ca10c...), 56 lane rows contain
+      44 correct measured rows (132 runtime samples), 12 explicit unavailable
+      rows and no failed or wrong-output row. Left: Zig on both hosts, native
+      Linux Rust, and the macOS ARM64 and Linux ARM64 runs. The report therefore
+      says INCOMPLETE with 14 blockers; no end-state completion is claimed.
 
 ## Outside parties, adoption and organisation (from external-roadmap.md)
 
@@ -1338,6 +1446,7 @@ in memory. This track is where most of the speed is.
       verify-selfhost.sh (docs/archive/verification/a11-m7-lint-mixed-2026-11-18.md).
       Left: with the final compiler, `LIMIT=1200 ./verify-selfhost.sh`, then
       `--save` the baseline.
+      Dec 26 validation: the full dual-compiler gate was not run because its Windows C lane requires the unavailable zig toolchain. The latest weekly `suite-fid` jobs (run 51917622033) fail on both Linux and Windows; no final-compiler 47/47 baseline or `--save` evidence exists.
 
 ### Track D — Native performance (release)
 
@@ -1469,7 +1578,7 @@ in memory. This track is where most of the speed is.
       alias-in-a-Vec gap is moot once no seed predates it. Re-seed with
       each release from now on, so the seed is never older than the last
       release.
-- [ ] CN4. The suite completes on every lane, with the release compiler (L).
+- [~] CN4. The suite completes on every lane, with the release compiler (L).
       Today: the whole bootstrap suite (2,433 programs) has completed only
       on the interpreter: 1,897 of 1,983 on Nov 25. On `emit` and `--nat`,
       2,011 of 2,056 (Nov 27), not the whole suite; the C lane has never
@@ -1480,6 +1589,13 @@ in memory. This track is where most of the speed is.
       `emit` and `nat` with the release compiler finishes; every failure is
       fixed, filed with an ID, or expected; the four counts are in this
       entry and in status.md; A4 and EV0 close.
+      Dec 26: the release-compiler smoke ran three programs on two native
+      lanes: `--nat` 3/3, pe_ir 0/3; all pe_ir failures exited 126 and its
+      default output was Mach-O x86_64 rather than PE
+      (`build/end-suite-smoke/report.md`). The fid-dev control passed 3/3 on
+      both lanes (`build/end-suite-dev-smoke/report.md`). Left: rebuild a
+      current release compiler and complete the full run/C/emit/nat suite;
+      the C lane also needs a C toolchain. No full suite was run.
 - [~] CN5. A release says only what its artifacts show (S).
       Today: the documents (95f10537, Nov 28) say v0.8.7-unstable comes
       from a fixpoint-checked 3-stage release build and that `fid version`
@@ -1511,8 +1627,9 @@ in memory. This track is where most of the speed is.
       Dec 1 evidence: `bash scripts/release-gate.sh 0.8.8-unstable --fid release/fid.exe --tag v0.8.8-unstable` passes locally. GitHub now shows both v0.8.7-unstable and v0.8.8-unstable as public prereleases with a Windows installer and SHA256SUMS.txt, but no Linux/macOS archives; the v0.8.8 release notes name only the installer truthfully. Not done: the release workflow evidence is still bad/skipped for the missing artifacts, v0.8.7 has not been withdrawn or given its archives, and this entry cannot honestly link a complete release.
 
       Dec 1 release-run inspection: GitHub run 46606521952 for v0.8.8-unstable failed before packaging because the pinned stage 0 could not compile the tagged typechecker (`LinearVarStack` method resolution). The current worktree's one-line typechecker compatibility change fixes that input: `release/stage0/fid.exe dump-c compiler/main.fd` now exits 0 on this machine (137 MB of C in build/cn1-probe/stage0.c). That removes the observed bootstrap-compatibility failure for a future tagged tree, but it does not repair the already published v0.8.8 release: Linux and macOS artifacts are still absent, and replacing/withdrawing published assets remains a maintainer decision.
+      Dec 26 validation: the public v0.8.7 and v0.8.8 releases still contain only their Windows installer and checksums. The latest tag-triggered release run, 50932851263, failed; the successful Dec 10 dispatch did not produce a newer public release. The complete artifact/release-link condition remains unmet.
 
-- [ ] CN101. Version-chain bootstrapping: a release builds the next release (L).
+- [~] CN101. Version-chain bootstrapping: a release builds the next release (L).
       The structural answer to the frozen-bootstrap drift tax, the rustc
       model. Today's design keeps a frozen foreign compiler (src/*.rs) as
       the permanent root of trust and expects it to compile a moving tree
@@ -1545,6 +1662,20 @@ in memory. This track is where most of the speed is.
       each link naming its seed binary and its fixpoint evidence; the
       weekly lane (verify-weekly.yml bootstrap) or a sibling replays one
       link end to end; CN7 closes in one of its two directions.
+      Dec 26: `scripts/release_chain.py` records, verifies, merges and
+      replays immutable evidence binding both tags, full source commit, seed
+      URL/hash/version, compiler hash/version and fixpoint-log hash. Replay
+      uses a fresh clone, checks out that commit, downloads and checks the
+      seed, runs the release bootstrap, requires `FIXPOINT OK`, and requires
+      the rebuilt compiler hash to match. The seed and compiler version lines
+      must exactly match their previous/current tags. All 6 fixture tests pass,
+      including tampering, wrong release versions and immutable-chain conflicts.
+      Tagged release jobs now record per-target links, publish the five-link
+      package, and the weekly workflow has a replay job with full Git history;
+      `docs/verification/bootstrap-chain.md` is linked from
+      selfhost.md and honestly contains zero historical links. Left: real
+      tagged links, a successful end-to-end weekly replay, and the independent
+      fidesc/release diverse-double-compiling overlap. No real replay occurred.
 - [~] CN9. A clean clone builds `fid` with one command, in CI (M).
       On three systems.
       Today: the release bootstrap is run by hand. The local `release/`
@@ -1567,6 +1698,7 @@ in memory. This track is where most of the speed is.
       on all three (needs a push or a dispatch).
       Dec 18: clean-clone.yml ran once, on Dec 10 (run 48466240039, eadc5bce):
       the bootstrap fails on ubuntu-latest, windows-latest and macos-latest.
+      Dec 26 validation: the newer clean-clone run 50932851281 also fails all three bootstrap jobs (Ubuntu, Windows and macOS), so the one-command/three-system requirement remains unmet.
 
 ### C. Generated-code speed (CN21–CN32) (cons)
 
@@ -1600,6 +1732,7 @@ in memory. This track is where most of the speed is.
       Linux with every spread under 10% and its scoreboard written into
       the page, a first run of the scoreboard job on a tag, a
       ci-wiring-check.sh entry for it; then CN21, BM8 and BM10 close.
+      Dec 26 validation: `ci-wiring-check.sh` reports every gate wired, but no quiet-machine core/work/game run or under-10% spread evidence was produced. Recent hosted benchmark runs are pull-request failures, not a qualifying release scoreboard; the scoreboard and related goals stay open.
 
 ### J. Ecosystem and the proof that the weaknesses are gone (CN96–CN100) (cons)
 
@@ -1613,7 +1746,8 @@ in memory. This track is where most of the speed is.
       on three systems, are tested in CI, are each under 300 lines, and
       are the first five chapters of the book.
       Dec 4 (written; run on `fid run` only): five tour programs in examples/tour/ (01_cli word counter with options, 02_http a notes service and its client on 127.0.0.1 port 0 in one program, 03_convert CSV to JSON and back, 04_game 2048 with a scripted demo and `--play`, 05_effects effects, a capability grant, `sandbox`, `@crashfree` and a user effect), each under 300 lines, stdlib only, with a deterministic demo and an `// Expected output:` block; examples/tour/README.md; scripts/tour-check.sh compares output on `run` and, with EMIT=1, on `fid emit` builds. With build/r11/fid.exe all five pass `fid check` and tour-check passes 5 of 5 on `run` (02_http goes through module world's test network there: `fid run` has no sockets). Still needed: the EMIT=1 run on Windows, Linux and macOS (02_http's socket path has never run natively), then the CI step `FID=release/fid${EXE} EMIT=1 bash scripts/tour-check.sh` in the three jobs, the book's first five chapters pointing to these programs, and the lint false positives (unused parameters of functions with declared effects, 05_effects); then [x].
-- [ ] CN100. The weaknesses are measured gone (S).
+      Dec 26 validation: all five pass `run` with both compilers. The known-good compiler's initial `EMIT=1` run gives 9/10 because 02_http hits parallel pe_ir malformed-string failures; its serial retry passes, making 10/10. The rebuilt compiler gives 6/10 (01_cli, 02_http, 03_convert and 04_game fail). No three-system native CI run exists, so the local interpreter and known-good PE passes do not close this goal.
+- [~] CN100. The weaknesses are measured gone (S).
       Today: the weaknesses this file answers were found by reading and by
       hand on Nov 28. Nothing measures them again, so each can come back
       unnoticed: a red CI, a stale stage 0, a noisy `fid run`, a slower
@@ -1625,3 +1759,14 @@ in memory. This track is where most of the speed is.
       documents; it exits non-zero on any open one; it runs in
       `verify-weekly.yml` and its output is on the website. This file
       closes when it prints zero.
+      Dec 26: `scripts/cons_check.py` and `scripts/cons-check.sh` now check
+      exact-commit CI colour, release freshness, stage 0, hello run output
+      and cold emit time, all three benchmark comparisons, suite counts and
+      document placeholders. Missing evidence is OPEN, JSON/Markdown are
+      always written, weekly artifacts feed Pages, and all 7 offline tests
+      pass. The real local report is `build/end-cons-smoke/report.md`: 8 OPEN
+      / 10 checks. Hello run and placeholders are OK; hosted CI, release
+      freshness, stage-0 pin, cold emit (2718 ms versus <500 ms), all three
+      benchmark comparisons and suite evidence are OPEN. Left: a hosted run
+      whose published report prints zero; this goal remains partly done.
+      Dec 26 validation: all 7 offline report fixtures pass, and CI wiring is present. The latest weekly run 51917622033 fails and has no successful zero-OPEN published report; the live report's missing CI, freshness, benchmark and suite evidence remains blocking.

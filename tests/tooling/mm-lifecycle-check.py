@@ -53,16 +53,19 @@ def main():
 
     partial = 0
     opened = 0
+    completed = 0
     for gid in sorted(EXPECTED_ACTIVE, key=lambda x: int(x[2:])):
         status, block = active.get(gid, ("missing", ""))
         stage = int(gid[2:]) % 10
-        want = " " if stage == 0 else "~"
-        if status != want:
-            errors.append(f"{gid}: status {status!r}, expected {want!r}")
+        want = (" ", "~", "x") if stage == 0 else ("~",)
+        if status not in want:
+            errors.append(f"{gid}: status {status!r}, expected one of {want!r}")
         if status == "~":
             partial += 1
         elif status == " ":
             opened += 1
+        elif status == "x":
+            completed += 1
         if "Dec 24" not in block:
             errors.append(f"{gid}: no dated Dec 24 disposition/evidence")
         if status == " " and "open/blocked" not in block:
@@ -84,8 +87,8 @@ def main():
             print("FAIL", error)
         return 1
     print(
-        f"mm-lifecycle-check: {len(active)} active ({partial} partial, {opened} open), "
-        f"{len(archived)} archived inventories, {len(GATES)} gates on 2 platforms"
+        f"mm-lifecycle-check: {len(active)} active ({partial} partial, {opened} open, "
+        f"{completed} complete), {len(archived)} archived inventories, {len(GATES)} gates on 2 platforms"
     )
     return 0
 

@@ -1,0 +1,220 @@
+// OM63/OM66/OM68: current-source generated-C shapes. Run on/off in separate
+// processes because FID_C_OFF is read once. FID_C_OUT names the compiled C
+// fixture and FID_C_NEGATIVE_OUT names the text-only wrong-arity fixture.
+use core;
+use file;
+use compiler::ast;
+use compiler::ir;
+use compiler::codegen_c;
+
+fn vec_stub(name: str, ret_ty: IrType, n: i64) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, ret_ty);
+    var i: i64 = 0;
+    while i < n {
+        var p: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::I64));
+        f.params.push(ValueIdType_new(p, IrType::I64));
+        i = i + 1;
+    }
+    return f;
+}
+
+fn pointer_probe() -> IrFunction {
+    var f: IrFunction = IrFunction_new("om63_pointer_probe", IrType::Opaque("Vec"));
+    var x: i64 = IrFunction_new_value(&mut f,
+        ValueMeta_new(IrType::Ptr(Box::new(IrType::I64))));
+    f.params.push(ValueIdType_new(x, IrType::Ptr(Box::new(IrType::I64))));
+    var casted: i64 = IrFunction_emit(&mut f,
+        Inst::BitCast(x, IrType::Ptr(Box::new(IrType::I64)), IrType::Opaque("Vec")));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(casted)));
+    return f;
+}
+
+fn retained_cast_probes() -> IrFunction {
+    var f: IrFunction = IrFunction_new("om63_retained_casts", IrType::I64);
+    var x: i64 = IrFunction_new_value(&mut f,
+        ValueMeta_new(IrType::Ptr(Box::new(IrType::I64))));
+    f.params.push(ValueIdType_new(x, IrType::Ptr(Box::new(IrType::I64))));
+    var integer: i64 = IrFunction_emit(&mut f,
+        Inst::BitCast(x, IrType::Ptr(Box::new(IrType::I64)), IrType::I64));
+    var pointer: i64 = IrFunction_emit(&mut f,
+        Inst::BitCast(integer, IrType::I64, IrType::Ptr(Box::new(IrType::I64))));
+    var back: i64 = IrFunction_emit(&mut f,
+        Inst::BitCast(pointer, IrType::Ptr(Box::new(IrType::I64)), IrType::I64));
+    var narrowed: i64 = IrFunction_emit(&mut f,
+        Inst::IntTrunc(back, IrType::I64, IrType::I8));
+    var result: i64 = IrFunction_emit(&mut f,
+        Inst::IntExtend(narrowed, IrType::I8, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(result)));
+    return f;
+}
+
+fn float_cast_probe() -> IrFunction {
+    var f: IrFunction = IrFunction_new("om63_float_cast", IrType::F64);
+    var x: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::F32));
+    f.params.push(ValueIdType_new(x, IrType::F32));
+    var result: i64 = IrFunction_emit(&mut f,
+        Inst::BitCast(x, IrType::F32, IrType::F64));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(result)));
+    return f;
+}
+
+fn len_loop_probe() -> IrFunction {
+    var f: IrFunction = IrFunction_new("om66_len_loop", IrType::I64);
+    var vec: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::I64));
+    var n: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::I64));
+    f.params.push(ValueIdType_new(vec, IrType::I64));
+    f.params.push(ValueIdType_new(n, IrType::I64));
+    var env: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    var zero: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    var one: i64 = IrFunction_emit(&mut f, Inst::ConstInt(1, IrType::I64));
+    var sum_slot: i64 = IrFunction_emit(&mut f, Inst::Alloca(IrType::I64, Region::Stack));
+    var index_slot: i64 = IrFunction_emit(&mut f, Inst::Alloca(IrType::I64, Region::Stack));
+    IrFunction_emit(&mut f, Inst::Store(sum_slot, zero, OptIrType::None));
+    IrFunction_emit(&mut f, Inst::Store(index_slot, zero, OptIrType::None));
+    var loop_block: i64 = IrFunction_new_block(&mut f);
+    var body_block: i64 = IrFunction_new_block(&mut f);
+    var done_block: i64 = IrFunction_new_block(&mut f);
+    IrFunction_emit(&mut f, Inst::Jump(loop_block));
+    f.current_block_idx = 1;
+    var index: i64 = IrFunction_emit(&mut f, Inst::Load(index_slot, IrType::I64));
+    var more: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Lt, index, n, IrType::Bool));
+    IrFunction_emit(&mut f, Inst::Branch(more, body_block, done_block));
+    f.current_block_idx = 2;
+    var len_args: Vec<i64> = Vec::new();
+    len_args.push(env);
+    len_args.push(vec);
+    var len: i64 = IrFunction_emit(&mut f,
+        Inst::Call("Vec_len", len_args, IrType::I64, EffectSet_new()));
+    var sum: i64 = IrFunction_emit(&mut f, Inst::Load(sum_slot, IrType::I64));
+    var next_sum: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Add, sum, len, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Store(sum_slot, next_sum, OptIrType::None));
+    var body_index: i64 = IrFunction_emit(&mut f, Inst::Load(index_slot, IrType::I64));
+    var next_index: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Add, body_index, one, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Store(index_slot, next_index, OptIrType::None));
+    IrFunction_emit(&mut f, Inst::Jump(loop_block));
+    f.current_block_idx = 3;
+    var result: i64 = IrFunction_emit(&mut f, Inst::Load(sum_slot, IrType::I64));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(result)));
+    return f;
+}
+
+fn main_probe(negative: bool) -> IrFunction {
+    var f: IrFunction = IrFunction_new("main", IrType::I64);
+    var env: i64 = IrFunction_emit(&mut f, Inst::ConstInt(0, IrType::I64));
+    if negative {
+        var wrong_args: Vec<i64> = Vec::new();
+        wrong_args.push(env);
+        var wrong: i64 = IrFunction_emit(&mut f,
+            Inst::Call("Vec_len", wrong_args, IrType::I64, EffectSet_new()));
+        IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(wrong)));
+        return f;
+    }
+    // Keep the shape and benchmark probes live without executing them.
+    IrFunction_emit(&mut f, Inst::ConstFnRef("om63_pointer_probe"));
+    IrFunction_emit(&mut f, Inst::ConstFnRef("om63_retained_casts"));
+    IrFunction_emit(&mut f, Inst::ConstFnRef("om63_float_cast"));
+    IrFunction_emit(&mut f, Inst::ConstFnRef("om66_len_loop"));
+    var new_args: Vec<i64> = Vec::new();
+    new_args.push(env);
+    var vec: i64 = IrFunction_emit(&mut f,
+        Inst::Call("Vec_new", new_args, IrType::I64, EffectSet_new()));
+    var empty_args: Vec<i64> = Vec::new();
+    empty_args.push(env);
+    empty_args.push(vec);
+    IrFunction_emit(&mut f,
+        Inst::Call("Vec_is_empty", empty_args, IrType::Bool, EffectSet_new()));
+    var len_args: Vec<i64> = Vec::new();
+    len_args.push(env);
+    len_args.push(vec);
+    var len: i64 = IrFunction_emit(&mut f,
+        Inst::Call("Vec_len", len_args, IrType::I64, EffectSet_new()));
+    IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(len)));
+    return f;
+}
+
+fn fixture(negative: bool) -> IrModule {
+    var m: IrModule = IrModule_new();
+    IrModule_add_function(&mut m, pointer_probe());
+    IrModule_add_function(&mut m, retained_cast_probes());
+    IrModule_add_function(&mut m, float_cast_probe());
+    IrModule_add_function(&mut m, len_loop_probe());
+    IrModule_add_function(&mut m, vec_stub("Vec_new", IrType::I64, 1));
+    IrModule_add_function(&mut m, vec_stub("Vec_len", IrType::I64, 2));
+    IrModule_add_function(&mut m, vec_stub("Vec_is_empty", IrType::Bool, 2));
+    IrModule_add_function(&mut m, main_probe(negative));
+    return m;
+}
+
+fn live_instruction_count(module: &IrModule) -> i64 {
+    var total: i64 = 0;
+    var fi: i64 = 0;
+    while fi < module.functions.len() {
+        var f: IrFunction = module.functions.get(fi).func;
+        var bi: i64 = 0;
+        while bi < f.blocks.len() {
+            total = total + f.blocks.get(bi).instructions.len();
+            bi = bi + 1;
+        }
+        fi = fi + 1;
+    }
+    return total;
+}
+
+fn write_quality_stats(module: &IrModule) -> i64 {
+    match env_var("FID_C_STATS") {
+        Option::Some(path) => {
+            var text: str = "ir_functions " + int_to_str(module.functions.len()) + "\n";
+            text = text + "ir_instructions " + int_to_str(live_instruction_count(module)) + "\n";
+            if file::file_write(path, text) != 0 {
+                println("FAIL could not write " + path);
+                return 1;
+            }
+        }
+        Option::None => {
+        }
+    }
+    return 0;
+}
+
+fn write_fixture(module: IrModule, variable: str) -> i64 {
+    match env_var(variable) {
+        Option::Some(path) => {
+            var generator: CCodeGen = CCodeGen_new();
+            var generated: str = CCodeGen_generate(&mut generator, module);
+            if file::file_write(path, generated) != 0 {
+                println("FAIL could not write " + path);
+                return 1;
+            }
+        }
+        Option::None => {
+            println("FAIL " + variable + " is required");
+            return 1;
+        }
+    }
+    return 0;
+}
+
+fn main() -> i64 {
+    match env_var("FID_OM68_LINKAGE") {
+        Option::Some(mode) => {
+            if mode == "unit" {
+                set_c_unit_marks(true);
+            } else if mode == "lib" {
+                CGen_lib_set(true);
+            } else if mode != "ordinary" {
+                println("FAIL unknown linkage mode " + mode);
+                return 1;
+            }
+        }
+        Option::None => {
+        }
+    }
+    var positive: IrModule = fixture(false);
+    var failures: i64 = write_quality_stats(&positive);
+    failures = failures + write_fixture(positive, "FID_C_OUT");
+    failures = failures + write_fixture(fixture(true), "FID_C_NEGATIVE_OUT");
+    if failures == 0 {
+        println("om63/om66/om68 generated C fixtures: PASS");
+    }
+    return failures;
+}

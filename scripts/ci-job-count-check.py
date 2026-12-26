@@ -14,7 +14,8 @@ if len(jobs) != 24:
     errors.append(f"main.yml defines {len(jobs)} jobs, expected 24: {', '.join(jobs)}")
 if re.search(r"^    strategy:", body, re.MULTILINE):
     errors.append("main.yml must not use matrices: they multiply the executed job count")
-if "matrix." in body:
+# Match GitHub expressions only; filenames such as end_om93_matrix.py are not matrices.
+if re.search(r"\$\{\{[^}]*\bmatrix\.", body):
     errors.append("main.yml still contains a matrix expression")
 
 positions = list(re.finditer(r"^  ([A-Za-z0-9_-]+):\s*$", body, re.MULTILINE))

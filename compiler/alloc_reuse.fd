@@ -1,0 +1,224 @@
+// OM165: same-shape reuse only for a proved-dead, unique raw allocation.
+// The first pointer must have exactly one use in the whole function: its
+// p_free. The immediately following p_malloc_uninit of the same constant size
+// becomes a typed no-op cast of that pointer. No zeroed allocation, alias,
+// cross-block edge, intervening effect or dynamic size is accepted.
+module compiler::alloc_reuse;
+use core;
+use vec;
+use compiler::ir;
+
+fn ar_const(f: &IrFunction, id: i64) -> i64 {
+    match IrFunction_get_inst(f, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::ConstInt(v, _) => {
+                    return v;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return -1;
+}
+
+fn ar_uninit_size(f: &IrFunction, id: i64) -> i64 {
+    match IrFunction_get_inst(f, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::Call(name, args, _, _) => {
+                    if name == "p_malloc_uninit" && (args.len() == 1 || args.len() == 2) {
+                        // Raw builtin: (size). Core's function: (env, size).
+                        return ar_const(f, args.get(args.len() - 1));
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return -1;
+}
+
+fn ar_free_of(f: &IrFunction, id: i64, ptr: i64) -> bool {
+    match IrFunction_get_inst(f, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::Call(name, args, _, _) => {
+                    return name == "p_free" && args.len() == 1 && args.get(0) == ptr;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return false;
+}
+
+/// Unique, dead ownership: the pointer is not read, stored, cast, passed to
+/// another call or used after the free anywhere in the function.
+fn ar_only_free_uses(f: &IrFunction, ptr: i64, free_id: i64) -> bool {
+    var uses: i64 = 0;
+    var i: i64 = 0;
+    while i < f.insts.len() {
+        val e: ValueIdInst = f.insts.get(i);
+        var refs: Vec<i64> = inst_value_refs(&e.inst);
+        var r: i64 = 0;
+        while r < refs.len() {
+            if refs.get(r) == ptr {
+                if e.id != free_id {
+                    return false;
+                }
+                uses = uses + 1;
+            }
+            r = r + 1;
+        }
+        i = i + 1;
+    }
+    return uses == 1;
+}
+
+fn ar_only_constants_between(f: &IrFunction, ids: Vec<i64>, from: i64, to: i64) -> bool {
+    var k: i64 = from + 1;
+    while k < to {
+        match IrFunction_get_inst(f, ids.get(k)) {
+            OptInst::Some(inst) => {
+                match inst {
+                    Inst::ConstInt(_, _) => {
+                    }
+                    Inst::ConstFloat(_, _) => {
+                    }
+                    Inst::ConstBool(_) => {
+                    }
+                    _ => {
+                        return false;
+                    }
+                }
+            }
+            OptInst::None => {
+                return false;
+            }
+        }
+        k = k + 1;
+    }
+    return true;
+}
+
+fn ar_rewrite_pair(f: &mut IrFunction, block: i64, free_at: i64, alloc_at: i64, ptr: i64,
+        alloc_id: i64) -> bool {
+    var from_ty: IrType = IrType::I64;
+    var to_ty: IrType = IrType::I64;
+    match IrFunction_get_inst(f, ptr) {
+        OptInst::Some(inst) => {
+            from_ty = inst_result_type(inst);
+        }
+        OptInst::None => {
+            return false;
+        }
+    }
+    match IrFunction_get_inst(f, alloc_id) {
+        OptInst::Some(inst) => {
+            to_ty = inst_result_type(inst);
+        }
+        OptInst::None => {
+            return false;
+        }
+    }
+    // Keep the second value id and every one of its uses. Only its definition
+    // changes, so no broad remapping of the function is needed.
+    IrFunction_set_inst(f, alloc_id, Inst::BitCast(ptr, from_ty, to_ty));
+    var b: BasicBlock = f.blocks.get(block);
+    var fresh: Vec<i64> = Vec::new();
+    var k: i64 = 0;
+    val free_id: i64 = b.instructions.get(free_at);
+    while k < b.instructions.len() {
+        if k != free_at {
+            fresh.push(b.instructions.get(k));
+        }
+        k = k + 1;
+    }
+    b.instructions = fresh;
+    f.blocks.set(block, b);
+    return true;
+}
+
+pub fn alloc_reuse_function(f: &mut IrFunction) -> i64 {
+    var reused: i64 = 0;
+    var b: i64 = 0;
+    while b < f.blocks.len() {
+        var ids: Vec<i64> = f.blocks.get(b).instructions;
+        var k: i64 = 0;
+        while k < ids.len() {
+            val ptr: i64 = ids.get(k);
+            val first_size: i64 = ar_uninit_size(f, ptr);
+            if first_size <= 0 {
+                k = k + 1;
+                continue;
+            }
+            var free_at: i64 = k + 1;
+            while free_at < ids.len() && !ar_free_of(f, ids.get(free_at), ptr) {
+                free_at = free_at + 1;
+            }
+            if free_at >= ids.len() || !ar_only_free_uses(f, ptr, ids.get(free_at)) {
+                k = k + 1;
+                continue;
+            }
+            // Find the next allocation, but permit only pure constants in
+            // between. Any other instruction retains the original pair.
+            var alloc_at: i64 = free_at + 1;
+            while alloc_at < ids.len() && ar_uninit_size(f, ids.get(alloc_at)) < 0 {
+                match IrFunction_get_inst(f, ids.get(alloc_at)) {
+                    OptInst::Some(inst) => {
+                        match inst {
+                            Inst::ConstInt(_, _) => {
+                            }
+                            Inst::ConstFloat(_, _) => {
+                            }
+                            Inst::ConstBool(_) => {
+                            }
+                            _ => {
+                                break;
+                            }
+                        }
+                    }
+                    OptInst::None => {
+                        break;
+                    }
+                }
+                alloc_at = alloc_at + 1;
+            }
+            if alloc_at < ids.len() && ar_uninit_size(f, ids.get(alloc_at)) == first_size
+                    && ar_only_constants_between(f, ids, free_at, alloc_at)
+                    && ar_rewrite_pair(f, b, free_at, alloc_at, ptr, ids.get(alloc_at)) {
+                reused = reused + 1;
+                ids = f.blocks.get(b).instructions;
+                k = 0;
+            } else {
+                k = k + 1;
+            }
+        }
+        b = b + 1;
+    }
+    return reused;
+}
+
+pub fn alloc_reuse_module(module: &mut IrModule) -> i64 {
+    var reused: i64 = 0;
+    var i: i64 = 0;
+    while i < module.functions.len() {
+        var entry: IrFunctionEntry = module.functions.get(i);
+        var f: IrFunction = entry.func;
+        reused = reused + alloc_reuse_function(&mut f);
+        entry.func = f;
+        module.functions.set(i, entry);
+        i = i + 1;
+    }
+    return reused;
+}

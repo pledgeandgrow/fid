@@ -2592,8 +2592,9 @@ pub fn typed_expr_box_alias(expr: Box<Expr>, source: Box<Expr>) {
 
 // Separate maps keep the anchored kinds distinct even when a rewrite
 // temporarily reuses a child box or collection in a different variant.
-// Other variants use their own enum allocation when they have one; no kind
-// falls back to structural equality, which cannot distinguish occurrences.
+// Leaves and empty collections have no identity (anchor 0) and no record; no
+// kind falls back to structural equality, which cannot distinguish
+// occurrences.
 fn typed_expr_tag(expr: Expr) -> i64 {
     match expr {
         Expr::Binary(_, _, _) => { return 1; }
@@ -2645,10 +2646,10 @@ fn typed_expr_vec_anchor(v: i64) -> i64 {
         // is noted by the rewrite wrapper.
         return Vec_elem_addr(v, 0, 0, 0);
     }
-    // Empty collections have no element address. Their owner header is still
-    // preferable to structural equality; nonempty consumer nodes are stable
-    // across the by-value AST walks above.
-    return v;
+    // An empty collection has no element address, and its header is the
+    // copy's own: once that copy is freed, another list gets the address and
+    // would inherit this type. No identity, so no record.
+    return 0;
 }
 
 fn typed_expr_anchor(expr: Expr) -> i64 {
@@ -2689,19 +2690,22 @@ fn typed_expr_anchor(expr: Expr) -> i64 {
         Expr::NamedArg(_, inner) => { return typed_expr_root(inner as i64); }
         _ => { }
     }
-    return expr as i64;
+    // A leaf (a literal, a name) holds no allocation: `expr as i64` is the
+    // address of this by-value copy on the stack, which the next expression
+    // passed there shares (a float field was lowered as the str noted there).
+    return 0;
 }
 
 /// Record the type checker's result for this exact AST expression.
 pub fn typed_expr_note(expr: Expr, ty: Type) {
     typed_expr_maps_ensure();
     val tag: i64 = typed_expr_tag(expr);
-    if g_typed_expr_at.get(tag) == 0 {
-        g_typed_expr_at.set(tag, HashMap_new());
-    }
     val id: i64 = typed_expr_anchor(expr);
     if id == 0 {
         return;
+    }
+    if g_typed_expr_at.get(tag) == 0 {
+        g_typed_expr_at.set(tag, HashMap_new());
     }
     val at: i64 = HashMap_get_i(g_typed_expr_at.get(tag), id);
     if at > 0 {
@@ -2720,7 +2724,11 @@ pub fn typed_expr_type(expr: Expr) -> OptType {
     if g_typed_expr_at.get(tag) == 0 {
         return OptType::None;
     }
-    val at: i64 = HashMap_get_i(g_typed_expr_at.get(tag), typed_expr_anchor(expr));
+    val id: i64 = typed_expr_anchor(expr);
+    if id == 0 {
+        return OptType::None;
+    }
+    val at: i64 = HashMap_get_i(g_typed_expr_at.get(tag), id);
     if at > 0 {
         return OptType::Some(g_typed_expr_types.get(at - 1));
     }

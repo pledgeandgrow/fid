@@ -120,7 +120,7 @@ Read [AGENTS.md](AGENTS.md) and [architecture.md](docs/reference/architecture.md
 |------|---------------|
 | [book/](docs/book/README.md) | The Fid Book: first program to a network service (code samples checked by `tests/book/check_book.py`). |
 | [course/](docs/course/README.md) | University course: 13 weeks of notes and a lab per week. |
-| [guides/](docs/guides/) | Coming from Rust, Go, Zig, C or Python; cookbook; debugging and profiling; fuzzing; C++ interop; FFI system dependencies; shared-library ABI. |
+| [guides/](docs/guides/) | Coming from Rust, Go, Zig, C or Python; honest comparisons ([fides-vs-rust.md](docs/guides/fides-vs-rust.md), [fides-vs-zig.md](docs/guides/fides-vs-zig.md)); cookbook; debugging and profiling; fuzzing; C++ interop; FFI system dependencies; shared-library ABI; [for-ai-agents.md](docs/guides/for-ai-agents.md) — cheat-sheet for generating correct Fid. |
 | [playground/](docs/playground/README.md) | The browser playground and its embed script. |
 | [stdlib/README.md](docs/stdlib/README.md) | Curated index of the standard library ([coverage](docs/stdlib/coverage.md) is generated). |
 
@@ -173,10 +173,25 @@ ships as `fid.exe`. The Nov 9 per-module audits are archived in
 | [parser.fd](compiler/parser.fd) | Tokens → AST: f-strings, turbofish, spawn/cancel scopes, `@secret` flag, `Vec<E..>` sequential-type markers |
 | [ast.fd](compiler/ast.fd) | AST types and shared helpers |
 | [ast_ser.fd](compiler/ast_ser.fd) | Binary AST codec ("FIDA" + hash): the checked stdlib/runtime artifact in `.fidcache` so later compiles skip lexing/parsing (CS2) |
+| [ast_hash.fd](compiler/ast_hash.fd) | Semantic parsed-AST content hashing, excluding formatting and source-line metadata (EV26) |
+| [sym.fd](compiler/sym.fd) | Optional process-lifetime canonical compiler symbol strings (MM1–MM10) |
+| [ser_index.fd](compiler/ser_index.fd) | Bounded, lazy entry decoding for persistent compiler artifacts (MM53) |
+| [semantic_cache.fd](compiler/semantic_cache.fd) | Opt-in parsed-AST identity reuse across exact transitive dependencies (EV26) |
 | [comptime_eval.fd](compiler/comptime_eval.fd) | `comptime gen` and compile-time substitution |
 | [mono.fd](compiler/mono.fd) | Turbofish resolution and monomorphization |
 | **Checks** | |
 | [typechecker.fd](compiler/typechecker.fd) | Types, effects, capabilities, safety annotations, generics (bounds, inference), `&str`/`@scoped`, `@linear`, `@send`, sandbox |
+| [diagnostic.fd](compiler/diagnostic.fd) | Producer-supplied structured diagnostic codes and source locations (FC67) |
+| [abilities.fd](compiler/abilities.fd) | Concrete declared abilities over `do`/`handle`: registry, typed operations, handlers and propagation (EV25) |
+| [projection.fd](compiler/projection.fd) | Checked ephemeral projection declarations and explicit lowering plans; not yet connected to top-level parsing (EV7) |
+| [multiframe.fd](compiler/multiframe.fd) | Narrow machine-neutral multi-frame error validation and explicit cleanup lowering (EV15) |
+| [service.fd](compiler/service.fd) | Versioned unary service schemas and native Fides HTTP/JSON source generation (EV28) |
+| [independent.fd](compiler/independent.fd) | Conservative structural verification for contextual `independent for` loops (EV30) |
+| [shapecheck.fd](compiler/shapecheck.fd) | Compile-time tensor shape propagation, broadcasting and symbolic dimensions (AI60) |
+| [autograd.fd](compiler/autograd.fd) | AST-level compile-time reverse-mode autodiff and checkpoint handling (AI68) |
+| [dp_accounting.fd](compiler/dp_accounting.fd) | Annotated DP-SGD source rewriting and RDP accounting (AI61) |
+| [comptime_budget.fd](compiler/comptime_budget.fd) | Deterministic logical-memory accounting for comptime evaluation (OM201) |
+| [gas.fd](compiler/gas.fd) | Runtime gas-metering state shared by type checking and lowering (proposal 0015) |
 | [escape.fd](compiler/escape.fd) | Restricted references: lifetime-tied views, no returns of local borrows or references sent to tasks |
 | [secrecy.fd](compiler/secrecy.fd) | `@secret`/`@sensitive` information flow (runs only when a program uses them) |
 | [borrowck.fd](compiler/borrowck.fd) | Borrow checker: NLL, field borrows, `for`-loop invalidation (`--borrowck=warn` prints nothing) |
@@ -185,6 +200,8 @@ ships as `fid.exe`. The Nov 9 per-module audits are archived in
 | **IR and lowering** | |
 | [lower.fd](compiler/lower.fd) | AST → SSA IR; inserts every ownership dup/drop/move (proposal 0004, `LOWER_*` switches) and lowers the experimental `Vec<E..>` variant-stream calls |
 | [reach.fd](compiler/reach.fd) | Functions `emit` lowers: what main reaches, core and runtime, names in strings (`FID_LOWER_ALL=1` lowers everything) |
+| [reach_graph.fd](compiler/reach_graph.fd) | The reachability walk that reach.fd, ir.fd and the C path share (OM110) |
+| [prelib.fd](compiler/prelib.fd) | The precompiled standard library of `emit --quick`: its file, and linking from it |
 | [ir.fd](compiler/ir.fd) | IR types and instructions, `fn_index`/`str_index`/`inst_at`, verify, reachability, dead-function removal |
 | [checks.fd](compiler/checks.fd) | Drops proven checks: counted loops, integer ranges, `Vec::filled` bounds (C and native) |
 | [irverify.fd](compiler/irverify.fd) | `FID_VERIFY=1`: operands defined, defined before use, dominance, jump targets |
@@ -195,6 +212,14 @@ ships as `fid.exe`. The Nov 9 per-module audits are archived in
 | [ssa.fd](compiler/ssa.fd) | SSA form inside the mid-end: mem2reg with merges, dead phis/stores, exit values of counted loops (ME3/ME15/ME23) |
 | [rules.fd](compiler/rules.fd) | Rewrite rules as data (z3-proved), pure-call merging, `fid test-rules [--smt]` |
 | [egraph.fd](compiler/egraph.fd) | E-graph rewriting and store-to-load forwarding of locals (nat_ir path) |
+| [opt_semantics.fd](compiler/opt_semantics.fd) | Shared checked/wrapping/proven arithmetic-semantics lattice (OM123) |
+| [opt_policy.fd](compiler/opt_policy.fd) | Target-independent inline, switch and C-pass policy (OM22/OM129) |
+| [opt_range.fd](compiler/opt_range.fd) | Conservative integer-range lattice and propagation (OM143) |
+| [opt_memory.fd](compiler/opt_memory.fd) | Target pointer, stack-alignment and linear-memory rules (OM187/OM192) |
+| [opt_motion.fd](compiler/opt_motion.fd) | Conservative block-local store sinking (OM137) |
+| [opt_vector.fd](compiler/opt_vector.fd) | Portable SIMD plans with explicit scalar fallbacks (OM191/OM193) |
+| [opt_barriers.fd](compiler/opt_barriers.fd) | Shared security and panic-observability transform barriers (OM207/OM208/OM212) |
+| [ownership.fd](compiler/ownership.fd) | Executable ownership-transfer contract used by IR verification (OM156) |
 | [tv.fd](compiler/tv.fd) | Translation validation of the mid-end (RL5/VF6): with `--validate`/`FID_VALIDATE=1` the pass manager checks each transform preserves semantics; `.tvp` test pairs in tests/verify/tv/ |
 | **Back ends in use** | |
 | [interp.fd](compiler/interp.fd) | IR interpreter (`fid run`) over a simulated byte memory, ~270 builtins |
@@ -204,6 +229,10 @@ ships as `fid.exe`. The Nov 9 per-module audits are archived in
 | [pe_ir_stubs.fd](compiler/pe_ir_stubs.fd) | pe_ir's runtime hookup: stub generators, `pe_runtime_alias`, allocator, bare runtime, `asm!` encoder |
 | [nat_ir.fd](compiler/nat_ir.fd) | Machine layer: MIR selection, linear-scan + greedy allocators, IPRA, live-range splitting, checker; AArch64/RISC-V/x86-64 Linux ELF, macOS Mach-O and `--nat` PE |
 | [nat_enc.fd](compiler/nat_enc.fd) | Machine-layer encoders (A64, RV64, x64, Thumb-2), ELF with `.debug_line`, PE32+, Mach-O (`nat_macho`) |
+| [enc_forms.fd](compiler/enc_forms.fd) | Dependency-free fixed instruction words shared by encoders and disassembly |
+| [machine_meta.fd](compiler/machine_meta.fd) | Opt-in Windows machine-frame and call metadata sidecars (EV20) |
+| [nat_cuda.fd](compiler/nat_cuda.fd) | Experimental CUDA/PTX source generation; external CUDA tooling and device execution are not supplied |
+| [nat_opencl.fd](compiler/nat_opencl.fd) | Experimental OpenCL C/SPIR generation; requires an external OpenCL runtime/compiler |
 | [nat_obj.fd](compiler/nat_obj.fd) | Image writers of the machine layer: ELF, PE for `--nat` Windows, Mach-O with its ad-hoc code signature |
 | [nat_dwarf.fd](compiler/nat_dwarf.fd) | Debug sections of the machine layer: symbols, DWARF info/line/frame, `.eh_frame` |
 | [nat_asm.fd](compiler/nat_asm.fd) | `asm!` on the machine-layer targets: AArch64 and RISC-V template encoder, thunks |
@@ -219,6 +248,7 @@ ships as `fid.exe`. The Nov 9 per-module audits are archived in
 | [green_thread.fd](compiler/green_thread.fd) | Green-thread bookkeeping for the interpreter's `p_gt_*` |
 | [tensor.fd](compiler/tensor.fd) | Tensor / KV-cache library used by the interpreter |
 | [wasm.fd](compiler/wasm.fd) | IR → WebAssembly (`fid wasm`, `--wat`): valid WASI preview-1 modules, no C compiler; tasks switch stacks |
+| [wasm_component.fd](compiler/wasm_component.fd) | Component Model binary primitives; not yet Canonical ABI adapters or component instantiation (XT33) |
 | [gpu.fd](compiler/gpu.fd) | SPIR-V / PTX output (`fid gpu --target spirv\|ptx`) |
 | [elf64.fd](compiler/elf64.fd) | AT&T assembler + ELF `.o` writer (`--elf` path and object output) |
 | [x86.fd](compiler/x86.fd) | IR → stack-machine x86-64 (`build-x86`; MakeDyn/DynCall/TryUnwrap/asm emit a zero return — legacy path) |
@@ -439,6 +469,9 @@ The scripts you reach for first:
 | [pass-matrix.sh](scripts/pass-matrix.sh) | Every native pass off in turn: results must be identical. |
 | [crater.sh](scripts/crater.sh) | Bulk-compile a corpus (crater-style regression hunting). |
 | `bisect.sh`, `gen_golden.sh`, `test_build.sh` | **Do not exist** — older docs still reference them; bisect manually via `dump-*`/`codegen --peephole` and regenerate golden files by hand. `fid reduce` shrinks a failing program for you. |
+| [install.sh](scripts/install.sh) / [install.ps1](scripts/install.ps1) | One-line installers (`curl … \| sh`, `irm … \| iex`): download the latest release, verify SHA256SUMS, put `fid` on PATH. |
+
+Package-manager manifests (winget, scoop, Homebrew, AUR, Chocolatey) are drafts in [packaging/](packaging/README.md), not yet submitted.
 
 ---
 
@@ -475,6 +508,14 @@ The self-hosted ark, scribe and veil ship beside `fid`:
 | File | Description |
 |------|-------------|
 | [ark.fd](tools/ark.fd) | `ark` package manager — self-hosted build (`ark-fd.exe`). |
+| [apk.fd](tools/apk.fd) | Android APK packaging helper. |
+| [app_bundle.fd](tools/app_bundle.fd) | macOS application-bundle packaging helper. |
+| [audit_model.fd](tools/audit_model.fd) | Model artifact auditing command. |
+| [jupyter_kernel.fd](tools/jupyter_kernel.fd) | Jupyter kernel implementation. |
+| [onnx2fd.fd](tools/onnx2fd.fd) | ONNX-to-Fides source conversion helper. |
+| [sign_model.fd](tools/sign_model.fd) | Model signing command. |
+| [xcframework.fd](tools/xcframework.fd) | Apple XCFramework packaging helper. |
+| [fides_pyext.py](tools/fides_pyext.py) | CPython limited-API extension and canonical abi3 wheel builder (AI51). |
 | [bare_qemu_test.fd](tools/bare_qemu_test.fd) | Port of `scripts/bare-qemu-test.sh`: bare-metal tests under QEMU. |
 | [c2fd.fd](tools/c2fd.fd) | C → Fid source translator (best effort). |
 | [cas.fd](tools/cas.fd) | Remote cache server for `.fidcache` (inc-roadmap A11). |

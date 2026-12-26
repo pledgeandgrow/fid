@@ -251,3 +251,37 @@
       outgrew (it lists the parameters of the release functions too); it
       now takes the count from the record stdout prints for the same
       program.
+
+<!-- archived Dec 26 2026 by scripts/roadmap-archive.py -->
+
+## Phase 1 — small, low risk (about a month)
+
+- [x] EV4. Generators (M). From Python, C#.
+      Original idea (superseded): `yield` was a keyword, but `yield e`
+      evaluated `e` without suspending. Green tasks already switch stacks on
+      every backend, so a generator could have been a task that suspends at
+      each `yield`. The risk was ownership of values that live across a
+      `yield` point. First version: about a week. Solid: 2-3 weeks.
+      Done when (CN68, which explicitly finishes EV4): either `yield`
+      suspends a task and delivers its value to the awaiter on every backend,
+      with conformance tests; or the word leaves the language in edition 2027
+      and edition 2026 rejects it with an error that says what to write.
+      Dec 25 resolution: complete by CN68's second branch, not by a generator
+      implementation. Fides deliberately has no generators. Edition 2026
+      rejects the former `yield e` form and other expression-position uses
+      with a Vec/channel/`task_yield()` Fix; edition 2027 makes `yield` an
+      ordinary name. The rejection does not create an exception to §1.4's
+      general word-keyword rule for declaration and field names: an unused
+      `val yield`, `fn yield` or `yield` field remains valid in 2026, and
+      none is a suspension or producer. `task_yield()` only schedules another
+      task; it does not produce a generator value.
+      Focused acceptance with `release/fid.exe`: s1_4_yield_name_in_2027
+      printed `42` on run and pe_ir; s1_4_yield_declaration_names_in_2026
+      printed `42`; s1_4_yield_reserved_in_2026, s10_2_yield_rejected and
+      test_diag_yield_reserved_fail each exited 1 with E020 and the documented
+      Fix. A file without an edition attribute printed `42` under
+      `--edition=2027` and was rejected under the default 2026 edition.
+      CN68 records the earlier four-backend conformance evidence.
+      Reopening generators requires a new proposal that explicitly reverses
+      CN68 and designs ownership across suspension points; it is not an open
+      implementation task in this roadmap.

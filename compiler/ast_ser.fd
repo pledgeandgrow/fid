@@ -16,15 +16,15 @@ use compiler::ast;
 pub const CACHE_AST_PROGRAM_MAGIC: i64 = 4473414;
 pub const CACHE_AST_PROGRAM_VERSION: i64 = 4;
 pub const CACHE_STDLIB_MAGIC: i64 = 4473414;
-pub const CACHE_STDLIB_VERSION: i64 = 5;
+pub const CACHE_STDLIB_VERSION: i64 = 6;
 pub const CACHE_IMPORT_MAGIC: i64 = 4473417;
 pub const CACHE_IMPORT_VERSION: i64 = 1;
 pub const CACHE_IR_MAGIC: i64 = 5062211;
-pub const CACHE_IR_VERSION: i64 = 5;
+pub const CACHE_IR_VERSION: i64 = 6;
 pub const CACHE_MEC_MAGIC: i64 = 0x3143454D;
 pub const CACHE_MEC_VERSION: i64 = 1;
 pub const CACHE_IMC_MAGIC: i64 = 0x31434D49;
-pub const CACHE_IMC_VERSION: i64 = 2;
+pub const CACHE_IMC_VERSION: i64 = 6;
 
 /// Write the common three-word persistent-cache header. The provenance word
 /// is a content key, library hash, declaration salt, or compiler identity as
@@ -83,8 +83,15 @@ pub fn aw_u8(b: &mut AwBuf, v: i64) {
     b.bytes.push(v & 255);
 }
 
+/// `awbuf_new` uses a byte Vec (core.fd Vec_new_bytes): one byte of memory
+/// per byte written, where a plain Vec<i64> takes eight. A directly built
+/// AwBuf with an ordinary vector remains a valid bytewise writer.
 @wrapping
 pub fn aw_i64(b: &mut AwBuf, v: i64) {
+    if vec_code(b.bytes) == 1 {
+        Vec_append_word(b.bytes, v);
+        return;
+    }
     var x: i64 = v;
     var i: i64 = 0;
     while i < 8 {
@@ -103,10 +110,34 @@ pub fn aw_bool(b: &mut AwBuf, v: bool) {
 }
 
 pub fn aw_str(b: &mut AwBuf, s: str) {
-    aw_i64(b, str_len(s));
+    var n: i64 = str_len(s);
+    aw_i64(b, n);
+    if vec_code(b.bytes) == 1 {
+        // SAFETY: s holds n readable bytes; b.bytes is a byte Vec.
+        unsafe {
+            Vec_append_bytes(b.bytes, s as i64, n);
+        }
+        return;
+    }
     var i: i64 = 0;
-    while i < str_len(s) {
+    while i < n {
         aw_u8(b, str_byte_at(s, i));
+        i = i + 1;
+    }
+}
+
+/// The bytes `v[off .. off + n]` (each element a byte), as they are.
+pub fn aw_bytes(b: &mut AwBuf, v: Vec<i64>, off: i64, n: i64) {
+    if off < 0 || n < 0 || off > v.len() - n {
+        p_panic("aw_bytes: out of range");
+    }
+    var i: i64 = 0;
+    while i + 8 <= n && vec_code(b.bytes) == 1 {
+        Vec_append_word(b.bytes, Vec_word_at(v, off + i));
+        i = i + 8;
+    }
+    while i < n {
+        aw_u8(b, v.get(off + i));
         i = i + 1;
     }
 }
@@ -126,20 +157,14 @@ pub fn ar_u8(r: &mut ArBuf) -> i64 {
 }
 
 /// A little-endian two's-complement word, decoded in place (CS1/CS2: no
-/// Vec per word read; compiler/ir_ser.fd mec_rd is the same code). 0, with
-/// r.ok false, past the end; 0 once an earlier read failed, as before.
-@wrapping
+/// Vec per word read; one load from a byte Vec). 0, with r.ok false, past
+/// the end; 0 once an earlier read failed, as before.
 pub fn ar_i64(r: &mut ArBuf) -> i64 {
     if !r.ok || r.pos < 0 || r.pos > r.end || r.end - r.pos < 8 {
         r.ok = false;
         return 0;
     }
-    var v: i64 = 0;
-    var j: i64 = 7;
-    while j >= 0 {
-        v = (v << 8) | (r.v.get(r.pos + j) & 255);
-        j = j - 1;
-    }
+    var v: i64 = Vec_word_at(r.v, r.pos);
     r.pos = r.pos + 8;
     return v;
 }
@@ -156,17 +181,23 @@ pub fn ar_str(r: &mut ArBuf) -> str {
     }
     var s: i64 = p_str_buf(n);
     var i: i64 = 0;
+    while i + 8 <= n {
+        var w: *mut i64 = (s + i) as *mut i64;
+        // SAFETY: bytes i .. i + 8 of s's owned buffer, inside its n bytes.
+        unsafe {
+            *w = Vec_word_at(r.v, r.pos + i);
+        }
+        i = i + 8;
+    }
     while i < n {
         var p: *mut u8 = (s + i) as *mut u8;
         // SAFETY: p writes s's owned byte buffer at index i < its length.
         unsafe {
-            *p = ar_u8(r) as u8;
+            *p = r.v.get(r.pos + i) as u8;
         }
         i = i + 1;
     }
-    if !r.ok {
-        return "";
-    }
+    r.pos = r.pos + n;
     var out: str = "";
     // SAFETY: s is the counted string p_str_buf made above, filled byte by byte and owned by no one else.
     unsafe {
@@ -2752,7 +2783,7 @@ pub const CACHE_AST_SEMANTIC_VERSION: i64 = 1;
 // The caller writes the hash/stamp header around this payload.
 pub fn ast_ser_program(p: Program) -> Vec<i64> {
     var b: AwBuf = AwBuf {
-        bytes: Vec::new(), include_locations: true
+        bytes: Vec_new_bytes(0), include_locations: true
     };
     aw_i64(&mut b, CACHE_AST_PROGRAM_MAGIC);
     // "FID" magic (versioned below)
@@ -2767,7 +2798,7 @@ pub fn ast_ser_program(p: Program) -> Vec<i64> {
 // semantic identities, and changing semantic normalization must be explicit.
 pub fn ast_semantic_bytes(p: Program) -> Vec<i64> {
     var b: AwBuf = AwBuf {
-        bytes: Vec::new(), include_locations: false
+        bytes: Vec_new_bytes(0), include_locations: false
     };
     aw_i64(&mut b, CACHE_AST_SEMANTIC_MAGIC);
     aw_i64(&mut b, CACHE_AST_SEMANTIC_VERSION);
@@ -2800,7 +2831,7 @@ pub fn ast_deser_ok(v: Vec<i64>) -> bool {
 
 pub fn awbuf_new() -> AwBuf {
     return AwBuf {
-        bytes: Vec::new(), include_locations: true
+        bytes: Vec_new_bytes(0), include_locations: true
     };
 }
 pub fn arbuf_new(v: Vec<i64>) -> ArBuf {

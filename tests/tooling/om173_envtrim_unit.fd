@@ -1,0 +1,117 @@
+// OM173: execute the real environment-parameter elimination on every ABI
+// root class. Only direct, closed functions lose an unused synthetic env.
+use core;
+use compiler::ast;
+use compiler::ir;
+use compiler::iropt;
+
+fn unary(name: str, use_env: bool) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    var env: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::I64));
+    var x: i64 = IrFunction_new_value(&mut f, ValueMeta_new(IrType::I64));
+    f.params.push(ValueIdType_new(env, IrType::I64));
+    f.params.push(ValueIdType_new(x, IrType::I64));
+    var _r: i64 = IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(if use_env { env } else { x })));
+    return f;
+}
+
+fn caller() -> IrFunction {
+    var f: IrFunction = unary("caller", false);
+    var env: i64 = f.params.get(0).id;
+    var x: i64 = f.params.get(1).id;
+    f.insts = Vec::new();
+    f.inst_at = Vec::new();
+    f.blocks = Vec::new();
+    f.current_block_idx = 0;
+    var _b: i64 = IrFunction_new_block(&mut f);
+    var args: Vec<i64> = Vec::new();
+    args.push(env);
+    args.push(x);
+    var result: i64 = IrFunction_emit(&mut f, Inst::Call("leaf", args, IrType::I64, EffectSet_none()));
+    var _r: i64 = IrFunction_emit(&mut f, Inst::Return(OptValueId::Some(result)));
+    return f;
+}
+
+fn roots() -> IrFunction {
+    var f: IrFunction = IrFunction_new("roots", IrType::Void);
+    var _a: i64 = IrFunction_emit(&mut f, Inst::ConstFnRef("ref_target"));
+    var _s: i64 = IrFunction_emit(&mut f, Inst::ConstStr("named_target"));
+    var _r: i64 = IrFunction_emit(&mut f, Inst::Return(OptValueId::None));
+    return f;
+}
+
+fn params(module: &IrModule, name: str) -> i64 {
+    var at: i64 = IrModule_fn_pos(module, name);
+    if at < 0 { return 0 - 100; }
+    return module.functions.get(at).func.params.len();
+}
+
+fn internal(module: &IrModule, name: str) -> bool {
+    return module.functions.get(IrModule_fn_pos(module, name)).func.internal_conv;
+}
+
+fn main() -> i64 {
+    var failures: i64 = 0;
+    var module: IrModule = IrModule_new();
+    IrModule_add_function(&mut module, unary("leaf", false));
+    IrModule_add_function(&mut module, caller());
+    IrModule_add_function(&mut module, unary("env_user", true));
+    IrModule_add_function(&mut module, unary("ref_target", false));
+    IrModule_add_function(&mut module, unary("named_target", false));
+    IrModule_add_function(&mut module, unary("callback_target", false));
+    IrModule_add_function(&mut module, unary("extern_target", false));
+    IrModule_add_function(&mut module, unary("main", false));
+    IrModule_add_function(&mut module, unary("p_runtime", false));
+    var interrupt: IrFunction = unary("interrupt_target", false);
+    interrupt.is_interrupt = true;
+    IrModule_add_function(&mut module, interrupt);
+    IrModule_add_function(&mut module, roots());
+    module.c_callbacks.push("callback_target");
+    var extern_types: Vec<IrType> = Vec::new();
+    module.extern_functions.push(StringVecIrType_new("extern_target", extern_types, IrType::I64));
+    if iro_env_trim(&mut module) != 1 {
+        println("FAIL direct-call rewrite count");
+        failures = failures + 1;
+    }
+    if params(&module, "leaf") != 1 || params(&module, "caller") != 2
+            || params(&module, "roots") != 0
+            || !internal(&module, "leaf") || !internal(&module, "env_user")
+            || params(&module, "env_user") != 2 {
+        println("FAIL closed direct functions");
+        failures = failures + 1;
+    }
+    if params(&module, "ref_target") != 2 || params(&module, "named_target") != 2
+            || params(&module, "callback_target") != 2 || params(&module, "extern_target") != 2
+            || params(&module, "main") != 2 || params(&module, "p_runtime") != 2
+            || params(&module, "interrupt_target") != 2
+            || internal(&module, "ref_target") || internal(&module, "named_target")
+            || internal(&module, "callback_target") || internal(&module, "extern_target")
+            || internal(&module, "main") || internal(&module, "p_runtime")
+            || internal(&module, "interrupt_target") {
+        println("FAIL public/callback/name-registered ABI pinning");
+        failures = failures + 1;
+    }
+    var caller_at: i64 = IrModule_fn_pos(&module, "caller");
+    var call_seen: bool = false;
+    var cf: IrFunction = module.functions.get(caller_at).func;
+    var i: i64 = 0;
+    while i < cf.insts.len() {
+        match cf.insts.get(i).inst {
+            Inst::Call(name, args, _, _) => {
+                if name == "leaf" {
+                    call_seen = args.len() == 1 && args.get(0) == cf.params.get(1).id;
+                }
+            }
+            _ => {}
+        }
+        i = i + 1;
+    }
+    if !call_seen {
+        println("FAIL callsite environment removal");
+        failures = failures + 1;
+    }
+    if failures == 0 {
+        println("om173 environment trim unit: PASS");
+    }
+    return failures;
+}

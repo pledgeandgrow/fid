@@ -54,6 +54,28 @@ Completed inventory entries retain their more specific acceptance criteria below
 Without entry-specific dated evidence, a mechanism is absent, partial or not
 continuously proven; compiler-wide evidence alone does not complete an item.
 
+Dec 25/26 stage-10 evidence rule: `tests/tooling/mm-selfhost-check.sh` binds a
+before/after source manifest to the bootstrap's normalized stage-2/stage-3 C
+fixpoint and runs each selected full track gate on that fixpoint compiler. Its
+pass is self-host evidence, not permission to skip the full-track scope check.
+A one-stage `fid-dev` or passing focused units do not satisfy stage 10. The
+December 25 `release/fid-dev.exe` (SHA-256
+`e48ca10c6dde46ed85e092117c416735060bff2881bd667774435abc97dcf268`) is one-stage.
+Its then-fresh 164,212,675-byte C was not a fixpoint; on December 26 another
+session's active build had truncated `build/selfhost/fid-dev.c` to zero bytes.
+No current-main paired stage-2/stage-3 artifacts exist, so these are focused
+or incomplete artifacts only. The December 24 mm3 diagnostic pair is itself
+byte-identical (both C files SHA-256
+`0d756ba05a7fdb14b8b06d0cfb19b9a4be54976d2e4d9e978abf49a96333dde3`), but its
+`selfhost-warm-driver.log` says `selfhost warm C differs`; it predates current
+main and has no stable-source manifest, so it completes none of these goals.
+A fixpoint and track gates from different compilers or source trees must not be
+combined into one stage-10 proof. The separate December 25/26 `build/rel089`
+release run also has byte-identical `c2.c`/`c3.c` (164,464,757 bytes each;
+SHA-256 `c41188a8047bd0306b75403a46c5321636a2471dfd6d7a16692fd0a79428d8d3`).
+It belongs to that release tree, has no MM source manifest or full track-gate
+result, and is not current-main stage-10 completion evidence.
+
 ## Track and scope matrix
 
 | Track | Scope | IDs |
@@ -107,11 +129,30 @@ continuously proven; compiler-wide evidence alone does not complete an item.
       Dec 24: the symbol gate blocks Linux and Windows CI and checks retained-block delta.
       A compiler-sized memory-improvement threshold is not yet measured or enforced.
 
-- [ ] MM10. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
+- [~] MM10. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
       Dec 24 disposition: open/blocked. The pinned stage-0 check passed at 06:21, but the
       source manifest changed during the following two-minute quiet window, so no valid
       controlled main-tree bootstrap was started. The diagnostic symbol gate had 0 failures;
       it is not current-main self-host byte-identity proof.
+      Dec 25 focused smoke: `fid run tests/tooling/mm_symbol_unit.fd` passed. This used the
+      existing release compiler, not a current-main self-hosted compiler; no controlled
+      fixpoint, three-scale measurement or self-hosted byte-identity run was performed.
+      Dec 25 rebuilt-`fid-dev` evidence: interpreter unit/race and Windows `pe_ir`/`--nat`
+      unit/race checks passed; repeated and enabled/disabled hello C was byte-identical.
+      The C legs could not run (`zig` was absent, and the located Clang ran out of memory);
+      warm mono replay also ended out of memory. No fixpoint or full stage-3 track gate exists.
+      Dec 26 full focused gate on the preserved December 25 `fid-dev`: C/interpreter/
+      `pe_ir`/`--nat` units and races, leak delta and repeated/on/off hello C all passed.
+      Its sole failure was warm-cache cold compilation reporting undefined `pledge_getenv`
+      while another session edited `stdlib/os.fd`; this run is source-skew-blocked, not a
+      clean full-gate pass. Rerun on the final rebuilt fixpoint compiler.
+      Dec 26 rerun after the `os.fd` update: full focused gate 0 failures, including
+      real warm import/IR hits with on/on/off byte-identical C. Retention was 5 blocks /
+      336 bytes enabled versus 7 / 385 disabled. The before/after manifests differ, including
+      `codegen_c.fd`, `iropt.fd`, `nat_ir.fd` and `core.fd`, so this is diagnostic mixed-tree
+      evidence rather than a stable-source run. Current-main self-host fixpoint identity
+      and full identifier/function/method/literal adoption are still absent, so this is not
+      MM10 completion.
 
 ## Track 2: interned types
 
@@ -150,11 +191,42 @@ continuously proven; compiler-wide evidence alone does not complete an item.
       Dec 24: type/mono correctness and retention-delta gates block Linux and Windows CI.
       Neutral micro-retention is not a measured compiler-sized improvement, so this stays partial.
 
-- [ ] MM20. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
+- [~] MM20. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
       Dec 24 disposition: open/blocked. The pinned stage-0 check passed at 06:21, but the
       source manifest changed during the following two-minute quiet window, so no valid
       controlled main-tree bootstrap was started. The diagnostic type gate had 0 failures;
       it is not current-main self-host byte-identity proof.
+      Dec 25 focused smoke: `mm_type_unit.fd` and `mm_mono_unit.fd` passed on the
+      interpreter after the ordinary-`AwBuf` compatibility fix. `mm_type_unit.fd` and
+      `test_ast_ser_words.fd` also passed with explicit `--target x86_64-windows` native
+      emission. No current-main self-host fixpoint or self-hosted byte identity was run.
+      Dec 25 rebuilt-`fid-dev` evidence: both interpreter units passed, including all IR/AST
+      variants, structural cache replay and compact mono identities. The full C/leak/race
+      track gate and controlled stage-2/stage-3 fixpoint remain unrun.
+      Dec 26 full focused gate on that preserved binary: 25 C type-race processes and the
+      type-race interpreter/native/`--nat` paths passed, but 16 legs failed with undefined
+      `pledge_getenv` during concurrent `stdlib/os.fd` edits. The unit/mono/leak/replay result
+      is therefore invalid for the current tree and must be rerun on the final fixpoint build.
+      Dec 26 rerun after `os.fd` settled: every C, interpreter, `--nat`, race, leak, fresh/
+      warm parity leg passed; type retention was 65 blocks / 2,561 bytes in both modes and
+      mono 83 / 3,384 enabled versus 85 / 3,584 disabled. Two `pe_ir` builds failed in
+      parallel workers through `p_str_no_header` and `PeirGen_resolve_call__own1`
+      (`mm_type_unit`, `mm_mono_race`). The before/after manifests differ, including
+      `codegen_c.fd`, `iropt.fd`, `nat_ir.fd` and `core.fd`, so the rerun is diagnostic
+      mixed-tree evidence, not stable-source proof. That shared backend blocker, absent
+      current-main fixpoint identity and incomplete direct-constructor adoption keep MM20 partial.
+      Dec 26 PE lifetime follow-up: the failure required both parallel generation and early
+      release. `PeirGen_par_job` replaced its global IR slot from the worker, running the
+      shared IR graph's destructors while other workers were still reading; the allocators'
+      cross-thread owner-return path was not the defect. The worker-side replacement is
+      removed, while the existing main-thread early release after the join is unchanged.
+      `pe_par_check.sh` now always includes `mm_type_unit.fd` and `mm_mono_race.fd`. The
+      edited source passed `fid check compiler/main.fd` (no errors, 175,320 ms), and a
+      fixed-source PE unit above the 60,000-instruction parallel threshold passed `FID_VERIFY=1`
+      at `FID_PE_PAR=0` and
+      three runs at 4, with all four 389,865-byte images identical. The pre-rebuild binary
+      still failed that MM gate (2 failed), so actual-unit/full-gate validation awaits the
+      integrated rebuild; no self-host byte identity is claimed.
 
 ## Track 3: arena allocation
 
@@ -208,13 +280,43 @@ continuously proven; compiler-wide evidence alone does not complete an item.
       Dec 24: `mm-arena-check.sh` now blocks Linux and Windows CI. It preserves correctness and
       retention delta, but no measured compiler-sized memory improvement/threshold is enforced.
 
-- [ ] MM30. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
+- [~] MM30. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
       Dec 24 disposition: open/blocked. The pinned stage-0 check passed at 06:21, but the
       source manifest changed during the following two-minute quiet window (`interp.fd`,
       `nat_ir.fd`, `nat_obj.fd`, `wasm.fd` and `amp.fd`), so no valid controlled main-tree
       bootstrap was started. The diagnostic
       arena gate had 0 failures with nonzero native windows and zero missed restores, but a
       current-main fixpoint and the same gate on that new stage 3 are still required.
+      Dec 25 focused smoke: `fid run tests/tooling/fn_arena_unit.fd` passed with 120
+      functions; the expected interpreter fallback opened 0 windows. No current-main
+      self-host fixpoint, new stage-3 gate or self-hosted byte identity was run.
+      Dec 25 rebuilt-`fid-dev` retry was resource-blocked before producing output:
+      `Panic: out of memory (67108872 bytes requested)`. This is not a passing result.
+      A controlled current-main fixpoint and full track gate remain required.
+      Dec 26 full focused gate: concurrent scoped marks passed in eight C processes and the
+      interpreter; hello/Vec native allocation was byte-identical with 478/551 windows and
+      zero missed restores. Four sections failed after undefined `pledge_getenv` appeared
+      during concurrent `stdlib/os.fd` edits: runtime units, mono native allocation, warm
+      replay and the leak build. These are source-skew blockers; rerun on the fixpoint build.
+      Dec 26 rerun after the `os.fd` update: hello/Vec/mono native allocation passed with
+      478/551/1,143 windows, zero missed restores and byte-identical executables. Mono-key
+      warm import/IR replay passed with four arena windows and on/on/off byte-identical C;
+      retention was 46 blocks / 1,856 bytes in both modes, and the C leak delta passed.
+      The gate still exited 1 only because `fn_arena_unit` `pe_ir` emission panicked through
+      `p_str_no_header` in `PeirGen_par_job`. The arenas-off runtime leg itself passed with
+      the expected output and `windows: 0 opened`; the nested outer `FAIL runtime window gate`
+      prefix was previously misattributed to that passing leg. The enabled runtime case had
+      321 restored windows. The before/after manifests differ, including `codegen_c.fd`,
+      `iropt.fd`, `nat_ir.fd` and `core.fd`, so this is diagnostic mixed-tree evidence, not
+      stable-source proof. Only native allocation and mono-key integration are in scope, and
+      no current-main fixpoint exists.
+      Dec 26 correction and PE follow-up: `plain.txt` contains all eight expected lines and
+      `plain.err` is exactly `windows: 0 opened, 0 back at their mark, arena chunk 1`; no
+      arena implementation change is needed for the alleged arenas-off failure. The shared
+      PE worker-cleanup fix described under MM20 leaves parallel generation and main-thread
+      early release enabled. Its fixed-source synthetic parity checks passed, but the old
+      compiler still fails the real MM regression gate. Rerun `fn-arena-check.sh` and the
+      track gate on the integrated rebuild before treating the PE blocker as resolved.
 
 ## Track 4: compact numeric IR IDs
 
@@ -252,13 +354,23 @@ continuously proven; compiler-wide evidence alone does not complete an item.
       Dec 24: the numeric-id gate now blocks Linux and Windows CI. It checks non-regression in
       retention and correctness, not a measured three-scale memory improvement.
 
-- [ ] MM40. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
+- [~] MM40. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
       Dec 24 disposition: open/blocked. The pinned stage-0 check passed at 06:21, but the
       source manifest changed during the following two-minute quiet window (`interp.fd`,
       `nat_ir.fd`, `nat_obj.fd`, `wasm.fd` and `amp.fd`), so no valid controlled main-tree
       bootstrap was started. The diagnostic
       numeric-ID gate had 0 failures, but a current-main fixpoint and the same gate on that new
       stage 3 are still required.
+      Dec 25 focused smoke: `fid run tests/tooling/mm_ir_id_unit.fd` passed. No
+      current-main self-host fixpoint, new stage-3 gate or self-hosted byte identity was run.
+      Dec 25 rebuilt-`fid-dev` evidence: the interpreter unit passed stable/reversible ids,
+      invalid-id rejection, exact DFE and index rebuilding. This remains focused evidence;
+      no controlled stage-2/stage-3 C identity or full fixpoint-compiler track gate exists.
+      Dec 26 full focused gate on the preserved `fid-dev`: 0 failures across C, interpreter,
+      `pe_ir`, `--nat`, enabled/disabled races, verifier, leaks and warm replay. Fresh and
+      warm numeric/string-fallback C was byte-identical; retention was 27 blocks / 1,440 bytes
+      in both modes. This completes the focused track gate only, not current-main self-host
+      stage 10 or the broader compact-ID scope.
 
 ## Track 5: update-in-place passes
 
@@ -298,7 +410,7 @@ continuously proven; compiler-wide evidence alone does not complete an item.
       Dec 24: the in-place gate now blocks Linux and Windows CI. No allocation or compiler-sized
       peak-memory improvement threshold is yet established for it to preserve.
 
-- [ ] MM50. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
+- [~] MM50. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
       Dec 24 disposition: open/blocked. The pinned stage-0 check passed at 06:21, but the
       source manifest changed during the following two-minute quiet window (`interp.fd`,
       `nat_ir.fd`, `nat_obj.fd`, `wasm.fd` and `amp.fd`), so no valid controlled main-tree
@@ -307,6 +419,25 @@ continuously proven; compiler-wide evidence alone does not complete an item.
       integrated C/TV/optimized/warm sections. That used the older mm3 stage 3, not a
       current-main fixpoint; a controlled current-main fixpoint and the same fully passing
       track gate on its new stage 3 remain required.
+      Dec 25 focused smoke: `fid run tests/tooling/mm_inplace_unit.fd` passed,
+      including its 400-worker section. No current-main self-host fixpoint, new stage-3
+      track gate or self-hosted byte identity was run.
+      Dec 25 rebuilt-`fid-dev` evidence: the interpreter unit passed payload replacement,
+      id/lookup preservation, metadata retention, trap rejection and 400 workers. Full
+      track scope and current-main self-host byte identity remain unproved.
+      Dec 26 full focused gate: C, interpreter, `--nat`, leak instrumentation, enabled/
+      fallback/repeated C, translation validation, optimized executables and warm replay all
+      passed. The sole failure was Windows `pe_ir` emission: parallel workers panicked on
+      `p_str_no_header` through `PeirGen_resolve_call__own1`. That backend blocker and the
+      absent current-main fixpoint keep MM50 partial.
+      Dec 26 rerun: C and interpreter units, enabled/fallback/repeated C, translation
+      validation, optimized executables and warm replay passed. The `pe_ir`, `--nat` and
+      leak-instrumented compiler builds instead failed to parse current `compiler/main.fd`
+      at lines 7164-7166 (`expected fn but got ...`): the preserved December 25 compiler is
+      now too old for the tree, so this rerun neither clears the earlier backend blocker nor
+      supplies current-compiler evidence. The before/after manifests also differ, including
+      `codegen_c.fd`, `iropt.fd`, `nat_ir.fd` and `core.fd`; this was not a stable-source run.
+      Other pass/snapshot scope and a current-main fixpoint-plus-track-gate run remain open.
 
 ## Track 6: serialization boundaries
 
@@ -368,13 +499,24 @@ continuously proven; compiler-wide evidence alone does not complete an item.
       Dec 24: serialization and incremental gates now block Linux and Windows CI, including
       corruption fallback and bounded/copying parity. No measured memory improvement threshold exists yet.
 
-- [ ] MM60. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
+- [~] MM60. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
       Dec 24 disposition: open/blocked. The pinned stage-0 check passed at 06:21, but the
       source manifest changed during the following two-minute quiet window (`interp.fd`,
       `nat_ir.fd`, `nat_obj.fd`, `wasm.fd` and `amp.fd`), so no valid controlled main-tree
       bootstrap was started. The diagnostic
       cache-schema and incremental gates both had 0 failures, but current-main fixpoint identity
       and same-compiler warm replay with real lowered-cache hits remain unproved.
+      Dec 25 partial evidence: the new `mm_serialization_bytes_unit.fd` passed on the
+      interpreter and explicit Windows `pe_ir`/`--nat` emission with `FID_IROPT_OFF=vecdata`.
+      It checks compact and directly constructed ordinary `AwBuf` storage against legacy wire
+      bytes, binary strings, slices and truncation. Explicit Windows native
+      `mm_cache_schema_unit.fd` (including 400 workers) and `mm_ser_index_unit.fd` passed.
+      The full schema gate passed its interpreter, stdlib/import cold/warm/off parity and
+      corruption-fallback sections, but had 7 failures in unavailable C/target-environment
+      legs: no C toolchain was installed, and unqualified native `emit` produced Mach-O files
+      that failed with `Exec format error`. The old release compiler also requires `vecdata`
+      off for these compact-Vec native tests. No C/leak leg, current-main self-host fixpoint
+      or self-hosted byte identity was completed, so the lifecycle goal remains partial.
 
 ## Track 7: incremental function-level compilation
 
@@ -416,7 +558,7 @@ continuously proven; compiler-wide evidence alone does not complete an item.
       Dec 24: incremental correctness/determinism now blocks Linux and Windows CI. It does not
       enforce warm-build time or memory improvement, so the measured-improvement half remains open.
 
-- [ ] MM70. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
+- [~] MM70. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
       Dec 24 disposition: open/blocked. The pinned stage-0 check passed at 06:21, but the
       source manifest changed during the following two-minute quiet window (`interp.fd`,
       `nat_ir.fd`, `nat_obj.fd`, `wasm.fd` and `amp.fd`), so no valid controlled main-tree
@@ -424,6 +566,15 @@ continuously proven; compiler-wide evidence alone does not complete an item.
       incremental and standalone irocache gates had 0 failures with real warm hits, including
       293/293 optimizer hits on the unchanged closure replay. Current-main fixpoint identity and
       same-compiler compiler-scale cold/warm/off byte identity remain unproved.
+      Dec 25 partial evidence: `mm_imc_lifecycle_unit.fd` passed retained mode on the
+      interpreter and one-shot mode with explicit Windows native emission. It verified empty
+      one-shot memo state, IMC version 3 and an exact real file-backed reload.
+      `mm_incremental_unit.fd` passed explicit Windows native runs with
+      `FID_IRCACHE_BORROW=1` and `0`. The full incremental gate passed lowered/optimizer
+      cold/warm/repeat/off parity, edit reuse and corruption fallback, but had 10 failures
+      from the same C/target environment plus the old release compiler's spawn-name replay
+      retaining `replay_worker`. No C/leak leg, large-streaming lifecycle test, current-main
+      self-host fixpoint or compiler-scale self-hosted byte identity was completed.
 
 ## Track 8: duplicate-instance coalescing
 
@@ -461,13 +612,23 @@ continuously proven; compiler-wide evidence alone does not complete an item.
       Dec 24: exact-coalescing correctness now blocks Linux and Windows CI. There is no measured
       duplicate/memory reduction baseline or threshold for the gate to preserve.
 
-- [ ] MM80. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
+- [~] MM80. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
       Dec 24 disposition: open/blocked. The pinned stage-0 check passed at 06:21, but the
       source manifest changed during the following two-minute quiet window (`interp.fd`,
       `nat_ir.fd`, `nat_obj.fd`, `wasm.fd` and `amp.fd`), so no valid controlled main-tree
       bootstrap was started. The diagnostic
       exact-coalescing gate had 0 failures, but a current-main fixpoint and the same gate on that
       new stage 3 are still required.
+      Dec 25 focused smoke: `fid run tests/tooling/mm_coalesce_unit.fd` passed. No
+      current-main self-host fixpoint, new stage-3 gate or self-hosted byte identity was run.
+      Dec 25 rebuilt-`fid-dev` evidence: the interpreter unit passed exact-only folding,
+      call/address identity, DFE and 400 workers. Near-duplicate/full-track scope and
+      current-main self-host byte identity remain open.
+      Dec 26 full focused gate on the preserved `fid-dev`: 0 failures across C, interpreter,
+      `pe_ir`, `--nat`, leaks, four processes, translation validation, enabled/disabled
+      execution and warm lowering/optimizer replay. Enabled fresh-process C was deterministic.
+      This is a full focused-track pass, not a current-main self-host fixpoint or proof of
+      the excluded near-duplicate/cross-unit scope.
 
 ## Track 9: generated-C reduction
 
@@ -535,7 +696,7 @@ continuously proven; compiler-wide evidence alone does not complete an item.
       Dec 24: generated-C correctness now blocks Linux and Windows CI. CI supplies no baseline-fid
       or size/memory threshold, so it does not yet preserve a measured reduction automatically.
 
-- [ ] MM90. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
+- [~] MM90. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
       Dec 24 disposition: open/blocked. The pinned stage-0 check passed at 06:21, but the
       source manifest changed during the following two-minute quiet window (`interp.fd`,
       `nat_ir.fd`, `nat_obj.fd`, `wasm.fd` and `amp.fd`), so no valid controlled main-tree
@@ -553,6 +714,18 @@ continuously proven; compiler-wide evidence alone does not complete an item.
       The resumed current-source diagnostic-driver generated-C gate also passed with 0 failures;
       direct SSE2 i64 and compact-f32 runtime lanes passed normally and with `P_LEAKS`.
       The full track gate on a controlled current-main three-stage fixpoint remains required.
+      Dec 25 focused static checks: `om41-runtime-inventory.py --check` and
+      `om50-feature-gate-check.py` passed, inventorying 559 runtime functions, 153 variables
+      and 13 feature flags with no outside-gate references. No current-main self-host
+      fixpoint, full new stage-3 track gate or self-hosted byte identity was run.
+      Dec 25 rebuilt-`fid-dev` evidence: repeated hello C was byte-identical, SIMD C retained
+      its runtime, and both static inventory/feature gates passed. Larger runtime-fragment
+      reduction and controlled current-main self-host parity remain incomplete.
+      Dec 26 full focused gate on the preserved `fid-dev`: 0 failures. It passed runtime
+      inventory/gating, deterministic hello C, pruned/fallback selection, C/`pe_ir`/`--nat`
+      execution, leaks, four processes, warm hits/parity and Windows/Linux/WASI selection.
+      This does not prove current-main self-host output identity or the larger runtime,
+      metadata and unit-packing reductions outside the integrated SIMD fragment.
 
 ## Track 10: precise reachability and ownership-copy reduction
 
@@ -590,10 +763,27 @@ continuously proven; compiler-wide evidence alone does not complete an item.
       Dec 24: reachability/ownership correctness now blocks Linux and Windows CI. No compiler-sized
       retained-function, memory or surviving-copy improvement threshold is enforced.
 
-- [ ] MM100. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
+- [~] MM100. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
       Dec 24 disposition: open/blocked. The pinned stage-0 check passed at 06:21, but the
       source manifest changed during the following two-minute quiet window (`interp.fd`,
       `nat_ir.fd`, `nat_obj.fd`, `wasm.fd` and `amp.fd`), so no valid controlled main-tree
       bootstrap was started. The diagnostic
       reachability/ownership gate had 0 failures, but a current-main fixpoint and the same gate
       on that new stage 3 are still required.
+      Dec 25 focused smoke: `om105-runtime-roots-check.sh` passed both normally and with
+      `SELFTEST=1`. No current-main self-host fixpoint, new stage-3 gate or self-hosted byte
+      identity was run.
+      Dec 25 rebuilt-`fid-dev` evidence: `test_vec_builtins.fd` passed on the interpreter;
+      repeated optimized C was byte-identical, and the runtime-roots negative self-test passed.
+      Indirect/trait precision, remaining root-table scope and current-main self-host parity
+      are not complete.
+      Dec 26 full focused gate with Clang: the sole failure was `rc_cancel`, whose local
+      enabled/disabled output was contaminated by MSVC linker warnings LNK4078/LNK4254.
+      Canonical generated-body edges, generated Vec bodies, translation validation, optimized
+      C, `pe_ir`, `--nat`, leaks, concurrency and warm replay passed. The Zig rerun had 0
+      failures, including ownership-copy reduction (13 counts removed), enabled/disabled
+      output parity with every block freed, and all generated-body/backend/leak/warm legs.
+      The rerun before/after manifests differ (7,245 to 7,254 files), including changes to
+      `codegen_c.fd`, `iropt.fd`, `nat_ir.fd`, `core.fd` and reachability tests/scripts; it is
+      diagnostic mixed-tree evidence, not stable-source proof. No current-main fixpoint exists,
+      and indirect/trait precision plus the remaining root-table scope are still incomplete.

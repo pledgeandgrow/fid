@@ -22831,12 +22831,12 @@ fn Lowerer_lower_if_expr(self: &mut Lowerer, cond: Box<Expr>, then_block0: Vec<S
     return Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64));
 }
 
-fn Lowerer_lower_match_expr(self: &mut Lowerer, e: Box<Expr>, arms0: Vec<MatchArm>) -> i64 {
+fn Lowerer_lower_match_expr(self: &mut Lowerer, e: Box<Expr>, arms0: Vec<MatchArm>, checked: OptType) -> i64 {
     var arms: Vec<MatchArm> = lw_value_arms(arms0);
     var match_val: i64 = Lowerer_lower_expr(self, lw_box_expr_unbox(e));
     var scrutinee_ty: Type = Lowerer_match_subject_type(self, lw_box_expr_unbox(e));
     var merge_block: i64 = Lowerer_new_block(self);
-    var result_ty: IrType = Lowerer_infer_match_type(self, arms);
+    var result_ty: IrType = Lowerer_match_value_type(self, arms, checked);
     // Each arm stores its value into a slot allocated before branching and the
     // merge block loads it (as src/lower.rs does). The previous version jumped
     // to a merge-block parameter that no jump ever filled.
@@ -25759,7 +25759,7 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
             return alloca;
         }
         Expr::Match(e, arms) => {
-            return Lowerer_lower_match_expr(self, e, arms);
+            return Lowerer_lower_match_expr(self, e, arms, checked_expr_ty);
         }
         Expr::Try(e) => {
             return Lowerer_lower_try_expr(self, e);
@@ -30469,7 +30469,15 @@ pub fn Lowerer_infer_expr_type(self: &Lowerer, expr: Expr) -> IrType {
             return IrType::Void;
         }
         Expr::Match(_, arms) => {
-            return Lowerer_infer_match_type(self, lw_value_arms(arms));
+            return Lowerer_match_value_type(self, lw_value_arms(arms), typed_expr_type(expr));
+        }
+        Expr::Deref(inner) => {
+            // `*p` on a 128-bit integer is one (proposal 0010)
+            val dt: IrType = Lowerer_deref_ir_type(self, lw_box_expr_unbox(inner));
+            if lw_wide_kind_ir(dt) != 0 {
+                return dt;
+            }
+            return IrType::I64;
         }
         Expr::Coalesce(cl, cr) => {
             return Lowerer_coalesce_ir_type(self, lw_box_expr_unbox(cl), lw_box_expr_unbox(cr));
@@ -30951,6 +30959,40 @@ pub fn Lowerer_infer_match_type(self: &Lowerer, arms: Vec<MatchArm>) -> IrType {
         return IrType::I64;
     }
     return res;
+}
+
+/// The type a `match` used as a value has: the join of its arms, except that
+/// an arm giving a name its own pattern binds has no type yet and counts as
+/// an i64, so `match o { Some(x) => x, None => 0.0 }` was an i64 slot holding
+/// the bits of a float. The checker's type decides there.
+fn Lowerer_match_value_type(self: &Lowerer, arms: Vec<MatchArm>, checked: OptType) -> IrType {
+    val joined: IrType = Lowerer_infer_match_type(self, arms);
+    if !ir_type_eq(joined, IrType::I64) {
+        return joined;
+    }
+    match checked {
+        OptType::Some(t) => {
+            val ct: IrType = Lowerer_lower_type(self, Lowerer_resolve_type(self, t));
+            if ir_type_eq(ct, IrType::F64) || ir_type_eq(ct, IrType::F32) {
+                return ct;
+            }
+        }
+        OptType::None => {
+        }
+    }
+    return joined;
+}
+
+/// What the reference `p` points to, or i64 when `p` is not known to be one.
+fn Lowerer_deref_ir_type(self: &Lowerer, p: Expr) -> IrType {
+    match Lowerer_resolve_type(self, Lowerer_rc_expr_type(self, p)) {
+        Type::Ref(inner, _) => {
+            return Lowerer_lower_type(self, lw_box_type_unbox(inner));
+        }
+        _ => {
+        }
+    }
+    return IrType::I64;
 }
 
 fn lw_is_int_lit(e: Expr) -> bool {

@@ -47,13 +47,18 @@ profiling-only C metadata, and `aggressive` prunes and runs the mid-end.
 `--fid-opt size` does not imply the C and linker flags of `--size`; `off`
 rejects `--size` and `--iropt`. See [tool.md](tool.md#builds-and-caches).
 
---fdo-profile <file> passes `-fprofile-use=<file>` to gcc/clang on `ccompile`
-for profile-guided optimization of the generated C code. First run the
-program with `fid run <program> --profile <file>` to record branch and block
-counts, then rebuild with `--fdo-profile <file>` so the C compiler inlines
-hot paths and lays out cold code last. Requires gcc, clang or zig cc (tcc
-and cl.exe are rejected). The profile file is part of the artifact cache key
-so different profiles produce different binaries.
+`--fdo-profile <file>` passes `-fprofile-use=<file>` to gcc/clang on `ccompile`
+for profile-guided optimization of the generated C code. This file is a
+**C-toolchain profile** (for GCC, normally a `.gcda` file), not the text file
+written by `fid run --profile`. Produce it with the C compiler's
+`-fprofile-generate` workflow (`FIDES_CFLAGS` can carry those flags) and a
+representative run of the compiled program. The Fides text profile instead
+goes to `--profile-use <file>`, as described under Speed below. The two kinds
+of profile can be used together: Fides profile data changes IR and C
+generation, then GCC or Clang applies its own profile to that C.
+`--fdo-profile` requires gcc, clang or zig cc (tcc and cl.exe are rejected).
+The profile file name is part of the artifact cache key so different profile
+arguments produce different binaries.
 
 On `ccompile --inc`, `--lto` gives GCC, Clang and `zig cc` `-flto` for both
 unit compilation and the final link, allowing cross-unit optimization. The
@@ -75,7 +80,15 @@ neither what a program prints nor its panics:
   `@interrupt`, ...) are roots, property annotations (`@pure`,
   `@constant_time`, ...) are not (FC15). The C path emits only what the
   final live graph reaches: functions, prototypes, strings, globals, types
-  and externs (`cg_compute_live`, OM31–OM37).
+  and externs (`cg_compute_live`, OM31–OM37). For a closed executable, dyn
+  dispatch starts from the types of `MakeDyn` operations, so an implementation
+  never converted to a trait object does not retain its methods or layout.
+  Libraries, exported/interrupt entry points, no-main modules, disabled
+  pruning and register-all retain every implementation because an external
+  caller may supply another receiver. Extern declarations and their headers
+  use the same liveness decision; only live declarations contribute `PLINK`
+  edges. `om35-dyn-pruning-check.sh` and `om36-extern-pruning-check.sh` cover
+  the negative cases, open-entry fallbacks and live C callbacks.
 - **Shared code.** Identical functions are folded on the machine layer
   after an exact compare (FC16), and generic instances share one body when
   their code is the same (mono).
@@ -240,6 +253,17 @@ gone). A program that calls `p_prof_start`/`p_prof_stop` keeps both under
 costs 11,410 bytes of C and 3,584 of executable
 (tests/tooling/om48-size-bytes-check.sh, Dec 18).
 
+The call-site line table has a separate measurement with linker GC held on
+and GCC at `-O2` in both builds (Dec 25,
+`tests/tooling/om71-line-table-check.py`): 543 `P_L` assembly rows versus none
+add 11,387 bytes of C, 8,008 bytes of ELF and 7,056 bytes of Berkeley-`size`
+text. The raw `.text` section is 2,144 bytes smaller with the rows because the
+surrounding code lays out differently; the table itself occupies the 8,424-byte
+`__p_lt` section. There are no executable per-line stores. `--size` omits these
+call-site rows, but its basic panic correctness is not yet complete: caller
+frames are intentionally absent and the small-function panic-place failures
+described under Panics and traces remain open.
+
 Bare-metal primitives (port I/O, MSRs, page tables) are not declared in a
 hosted program's C unless it calls one (OM47).
 
@@ -263,6 +287,13 @@ no panic trace (traces name functions from the program's function table,
 not from symbols), and is not done on Mach-O, with cl, or with clang's
 MSVC driver.
 
+`tests/tooling/om57-gc-metadata-check.sh` compares GC and non-GC nested and
+spawned-thread panics, including their exit status, output and deep logical
+frames; it also exercises the stack-overflow crash handler. On Linux x86_64
+with GCC 13.3.0 (Dec 25), all comparisons passed and ELF inspection retained
+`.eh_frame`, `__p_fns` and `__p_lt`. The PE `.pdata`/`.xdata` half remains to
+be run with a Windows C toolchain.
+
 `FIDES_CFLAGS` holds extra flags for the C compiler of a whole-program
 build; they come first on its command line (the sanitizers of
 `scripts/sanitize.sh` use it, and they keep `zig cc`'s UB sanitizer on,
@@ -279,8 +310,8 @@ do not support it and are not given it. It cannot be disabled; use
 
 The default mode is the fast one. Beyond it:
 
-- **Profile-guided builds.** `fid run --profile f.fd` records which
-  branches and blocks run (compiler/pgo.fd); `fid emit f.fd --profile-use
+- **Profile-guided builds.** `fid run <program> --profile <file>` records which
+  branches and blocks run (compiler/pgo.fd); `fid emit <program> --profile-use
   <profile>` lays out the cold ones last and weighs inlining by it
   (`FID_NAT_OFF=pgolayout`, `FID_IROPT_OFF=inlinepgo` turn those off).
   The pe_ir (Windows) backend respects `pgo_apply()`'s ordering instead of
@@ -288,18 +319,46 @@ The default mode is the fast one. Beyond it:
   first in PE executables. Globals are ordered by access frequency (sum of
   PGO call counts of every function that references them) rather than
   alphabetically when a profile is active. Branch hints use
-  `__builtin_expect` for blocks the profile shows hot or cold.
+  `__builtin_expect` for blocks the profile shows hot or cold. On the C path,
+  `fid ccompile <program> --profile-use <profile>` (or `dump-c`) consumes the
+  same Fides profile before C generation. This C-side use is experimental:
+  tests/tooling/om87-profile-c-check.py checks the hints and unchanged
+  behavior, but no runtime win is claimed. It is independent of, and may be
+  combined with, the C-toolchain profile supplied by `--fdo-profile` above.
 - **The target CPU.** `--cpu x86-64-v3|x86-64-v4|x86-64-v5` lets the machine layer
   use BMI1 and wider vectors; `--cpu cortex-m3|m4|m7` on the Thumb targets.
   Thumb-2 VFP (Cortex-M4F/M7F) now emits native `VADD.F64`, `VSUB.F64`,
   `VMUL.F64`, `VDIV.F64` through `nat_enc.fd`'s `vfp_dp`/`vfp_mov` instead
   of falling back to `__aeabi_d*` EABI helpers; f64 negation flips the sign
   bit directly.
-- **IR optimizer opt-in on the C path.** By default `fid ccompile` leaves
-  the Fides mid-end off and lets the C compiler optimize. `--iropt`,
-  `FID_C_IROPT=1` or `--fid-opt aggressive` enables it; `--no-iropt` or
-  `FID_C_IROPT=0` explicitly keeps it off. The passes use
-  `FID_IROPT_ON`/`FID_IROPT_OFF` like the native paths.
+- **Default IR optimizer on the C path.** `fid ccompile` and `dump-c` run the
+  validated Fides mid-end before C generation by default. `--no-iropt` or
+  `FID_C_IROPT=0` restores the old pipeline for A/B comparison; an explicit
+  `--iropt` overrides `FID_C_IROPT=0`, while `--no-iropt` takes precedence over
+  both. The passes use `FID_IROPT_ON`/`FID_IROPT_OFF` like the native paths.
+
+- **Scalar slots and integer casts in generated C.** Without `-g`, a
+  non-escaping integer, float or bool `alloca` whose loads and stores all use
+  its declared type becomes an ordinary typed C local. A slot whose address
+  escapes, whose accesses have another type, or which participates in drop,
+  zeroization, persistence or secret handling keeps its memory representation.
+  `-g` deliberately disables this promotion so debugger frames can name and
+  address the locals. `tests/tooling/om61-scalar-slots-check.py` checks the
+  generated forms, retained memory cases, behavior, size and runtime.
+
+  Integer conversion emission has one explicit rule. For `IntExtend`,
+  `IntTrunc` and `BitCast`, `FID_C_ON=castsame` permits a plain assignment only
+  when the source and destination are integers with exactly the same C type. A
+  conversion between different C types keeps its cast: in particular,
+  narrowing and real extension are never removed by this rule. Bool, float and
+  pointer conversions are outside it. Separately, the mid-end folds an
+  extend/truncate round trip or a monotonic narrowing/extension chain only when
+  the IR types prove that the result is unchanged; a mixed-sign chain without
+  that proof stays. `tests/tooling/om64_cast_codegen_unit.fd` checks the C rule
+  on hand-built IR, and `tests/tooling/om64-cast-codegen-check.py` also runs
+  conversion-chain, narrowing, overflow and division differentials with the
+  switch off and on.
+
 - **SSE2 intrinsics on the C path.** `p_simd_add/sub/mul/div/dot/sum/scale`
   use `__builtin_ia32_addpd/subpd/mulpd/divpd` under
   `#if defined(__SSE2__) && defined(__x86_64__)`, processing two f64 lanes
@@ -349,10 +408,12 @@ The default mode is the fast one. Beyond it:
   `OperatorSetIdProto`, `StringStringEntryProto`) are defined as Fides
   structs.
 - **Stack allocation for small Vecs.** `Vec_filled_typed` with a buffer of at
-  most `LOWER_STACK_VBUF_MAX` (4096) bytes keeps its buffer on the stack next
-  to its header instead of the heap, sets `P_VEC_STACK_FLAG` in the cap word
-  so `Vec_drop` skips it, and heap-allocates above that. Applies on the C
-  path through `Vec_init_filled_at` in lowering.
+  most `SMALLVEC_STACK_MAX` (4096) bytes keeps its buffer on the stack next
+  to its header instead of the heap, and heap-allocates above that. Lowering
+  selects `Vec_init_filled_at` and rewrites the drop to `Vec_drop_stackbuf`;
+  that provenance, not a flag in `cap`, prevents the buffer from being freed.
+  The existing five-word header and its ordinary positive capacity are
+  unchanged. Applies on the C path through `Vec_init_filled_at` in lowering.
 - **Escape analysis for owned values.** `escape.fd` `escape_check_owned()`
   tracks whether a local Box, Vec, str or HashMap escapes its function
   (stored to a global, returned, passed to spawn/thread/async, or passed to
@@ -414,6 +475,30 @@ prints the resulting IR; the default is `native`. The C and Wasm entries apply
 the same ABI and pass-default choices as their real code generators. An unknown
 pipeline is rejected rather than silently running native.
 
+### C pass safety audit (OM22)
+
+`opt_c_pass_class` in `compiler/opt_policy.fd` is the single audit and
+enforcement point. It returns `safe`, `unsafe:<reason>`, or `unknown`; only
+`safe` is admitted to the C pipeline, including under `FID_IROPT_ON=all`.
+The current safe set is: `midreach`, `midend`, `irocache`, `fold`, `simplify`,
+`branchfold`, `branchfacts`, `sccp`, `promote`, `dse`, `dce`, `dalloca`,
+`tagcse`, `gvn`, `deadf`, `icf`, `inline`, `inline2`, `inlineclo`,
+`closuredevirt`, `hofspec`, `dynspec`, `fielddevirt`, `devirt`, `gconst`,
+`ipcp`, `spec`, `quietcall`, `guardcall`, `nowritecall`, `callfacts`, `lendref`,
+`paramrange`, `licm`, `iv`, `version`, `rotate`, `vsafecall`, `loops`, `sra`,
+`loadhoist`, `forward`, `storesink`, `matchfacts`, `unroll`, `linear`,
+`placefwd`, `vecdata`, `soleown`, `vecsroa`, `ssa`, `ssaexit`, `licmguard`,
+`joinfwd`, `cfgcanon`, and `jumpthread`. Classification permits a pass; it does
+not make an otherwise opt-in pass run by default.
+
+`envtrim` is `unsafe:c-abi-environment` because C retains the synthetic
+environment word in its uniform ABI. `tailcall`, `mirfold`, and `peephole` are
+`unsafe:target-specific`. Every other name—including `licmcall`, `retrange`,
+and `vecalias` until separately audited—is `unknown` and denied, not silently
+allowed. `tests/tooling/om22_c_policy_unit.fd` checks this fallback, every
+classified row in the emitted C pipeline, the unsafe exclusions, and native's
+retention of `licmcall`; both default and all-opt-in runs pass.
+
 `fid opt <file> --generics` additionally writes generic-instance provenance and
 cost rows to stderr, leaving the optimized IR on stdout unchanged. Each instance
 records the originally requested generic (including `Struct::method` origins),
@@ -436,6 +521,96 @@ implementations—native merges IR runtime functions while C links its
 handwritten runtime—so unequal final totals alone are not optimizer defects.
 `--check` fails on unexplained IR/pass differences or build/disassembly errors;
 `tests/opt/parity-notes.txt` records specific intentional differences.
+
+### Arithmetic semantics, ranges and narrow conversions (OM123/OM143/OM170)
+
+`compiler/opt_semantics.fd` is the shared arithmetic-semantics lattice. It
+classifies an operation as Checked, Wrapping, UncheckedProven or PoisonFree
+from the function's `@wrapping` contract, the shared unchecked proof and the
+operation's own traps. DCE and simplification consume this classification:
+removing dead checked arithmetic would remove a panic, while poison-free bit
+operations and unused wrapping add/sub/mul are removable. Overflow-free does
+not mean trap-free: division/remainder by zero and invalid shift amounts stay
+observable in every mode. `tests/tooling/om123_arithmetic_semantics_unit.fd`
+executes the lattice and its consumers; the four-backend differential gate is
+`tests/tooling/om123-arithmetic-backends-check.sh`.
+
+`compiler/opt_range.fd` provides conservative inclusive integer intervals.
+Constants, joins, add/sub, conversions, negation, nonnegative bit-AND and
+comparison verdicts are represented; an operation whose mathematical result
+crosses its fixed-width result boundary becomes unknown rather than assuming
+wrap or panic behavior. Loop-phi propagation and multiplication ranges are
+not implemented. Bounds proofs, comparison folding and conversion
+simplification use the same intervals.
+
+Simplification collapses same-signedness conversion chains and the pattern
+`trunc(binop(extend(x), extend(y)))` only under an explicit width and panic
+rule. Bit AND/OR/XOR are exact at the narrow width. Add/sub/mul move there in
+wrapping functions; checked add/sub additionally require the narrow operands'
+range result to fit the narrow type. A proof that only the wide operation is
+unchecked is insufficient: a checked narrow operation could introduce a new
+panic. Division, remainder, shifts and mixed-signedness patterns remain
+unchanged. `om170_narrow_arithmetic_unit.fd` covers the structural positives
+and negatives, and `tests/midend/om170_narrow_arithmetic.fd` exhausts i8/u8
+pairs and i16/u16 values against directed constants for six operations.
+
+### Join forwarding and store motion (OM136/OM137)
+
+Opt-in `joinfwd` replaces a load before any store in a join block when every
+predecessor's last store to that plain local is the same SSA value and its
+definition dominates the load. Conflicting or missing incoming stores remain
+memory-based. `tests/midend/joinfwd.fd` checks the exact IR and the positive
+and negative CFG shapes.
+
+Opt-in `storesink` moves whole-value scalar stack stores toward their reads
+within one block. It admits only slots whose uses are direct loads/stores;
+escaped or derived addresses, ownership/drop/persist operations, debug or
+secret metadata, zeroization and constant-time frames are barriers. A store
+never crosses a call, source line, region/CFG boundary or potentially trapping
+operation. `om137_store_sink_unit.fd` checks motion and its negative cases;
+`om212_panic_observability_unit.fd` compares explicit panic, checked overflow
+and division-by-zero behavior around the real pass. Stores do not yet move
+between blocks.
+
+### Closure direct calls (OM153)
+
+`closuredevirt` resolves a CallPtr through a locally known closure environment
+to a direct call, including environments reached through local slots and
+`Clos_dup`. A non-escaping environment can become stack storage only when the
+callee uses its environment for field access alone. Reassigned slots with
+multiple possible targets, returned or higher-order environments, and other
+unresolved shapes retain generic dispatch. Direct-call conversion does not
+change the capture layout or drop protocol. The focused gate
+`tests/tooling/om153-closure-devirt-check.py` checks direct and residual
+indirect IR; its runtime fixture covers captured, copied, reassigned and
+escaping closures under native leak checking.
+
+### Ownership verification and leak modes (OM156/OM167)
+
+`compiler/ownership.fd` writes the ownership transition matrix as executable
+states and transitions: Owned, Shared, Borrowed, Raw, Moved and Dropped across
+copy, share, lend, adopt, move and drop. The state returned by a transition is
+the source handle's state. `om156_ownership_transition_unit.fd` exercises the
+matrix and call classification.
+
+`FID_OWN_VERIFY=1` enables an additional, deliberately scoped IR check. For
+scalar runtime handles it checks drop arity, rejects literal/null drops, and
+reports definite use-after-drop and double-drop with function, instruction and
+SSA-value details. It does not prove the complete type-level ownership
+contract: lowered `str` and `&str` share a representation, loads do not say
+whether they borrow or move, and aggregate `__own_drop_<i>` slot state needs
+memory/alias tracking. Runtime implementation functions that manually mirror
+counted words are excluded. `test_ownverify_negative.fd` checks useful
+use-after-drop and double-drop diagnostics and a valid control.
+
+Leak bookkeeping is an explicit instrumented mode, not ordinary execution.
+Generated C activates `P_LEAKS` only for leak checking; that selects the
+recording allocator through `P_MEMCHECK`. Ordinary generated C has no active
+`P_LEAKS`, and the native runtimes select their leak allocators only under
+`--leaks`. Ordinary and instrumented program output must agree, but only the
+latter prints a report. `tests/tooling/om167-leak-modes-check.sh` checks clean
+teardown on C, pe_ir and the machine layer and exact outstanding-block
+accounting on a directed leaky program.
 
 ### Order (`iropt_native`)
 
@@ -474,6 +649,8 @@ handwritten runtime—so unequal final totals alone are not optimizer defects.
    `deadf` (functions and globals optimization made unreachable),
    `vsafecall` (functions that leave every Vec of their caller as it was,
    for the backend's counted-loop proof) and the library-facts file.
+6. **pe_ir only:** `vecguard` (a loop over lists is copied behind one test of
+   the lists' headers; the copy keeps its bounds checks).
 
 `FID_IROPT_STATS=1` prints a cost/benefit row per pass (`=order`: the order
 passes first ran). Each row contains its aggregate compile time and call count,
@@ -575,6 +752,49 @@ check disappears only through a proved fact — is
 | A place behind a `&mut` parameter is reached through no other live name; a `&` parameter's place is never written (LF1); what a parameter refers to is never one of the function's own locals (LF2); a local whose address only reaches loads, stores, field addresses or calls that lend it onward overlaps nothing else (`lendref`) | the borrow checker and the escape check; the lowering marks reference parameters (`borrow_kind`). An unmarked pointer parameter is unknown (kind 0): a raw pointer carries no borrow rule | the alias query `ime_addr` / `ime_may_alias`: `loadhoist`, `forward`, `matchfacts`, `linear`, `dse`; `vecalias` extends it to an owned `Vec<i64>`'s buffer (LF3) | `tests/tooling/lendref-check.sh`, `tests/tooling/vecalias-check.sh` |
 | In a function only direct internal calls reach, an i64 parameter starts at the join of its arguments' ranges, and its i64 result at the join of its returns' (LF10) | whole-program visibility: `checks.fd` `peir_note_param_ranges`, `peir_ret_join` (two rounds, sound for recursion); `Vec_len(v)` results are marked `[0, MAX]` (LF20) so a parameter receiving `Vec_len(x)` starts at `[0, MAX]` | range analysis as LF8 (`FID_IROPT_OFF=paramrange`, `retrange`) | `test_midend_range_args.fd`, `test_midend_param_range_fail.fd`, `tests/tooling/param-range-check.sh` |
 | A versioned loop's fast copy needs one bounds test before the loop (LF11, ME25) | `checks.fd` `peir_entry_guard`, `iropt.fd` `iro_version`; the Vec's slot must not be re-stored between its `len` and the loop | bounds checks hoisted in the fast copy (`FID_IROPT_OFF=version`) | `tests/tooling/version-default-check.sh`, `test_version_negstart_fail.fd` |
+
+### Security-annotation transform contract (OM207/OM208)
+
+The source checker, residual-IR checker and native machine checker form
+successive barriers; an earlier pass may not rewrite a forbidden shape into
+one that a later checker no longer recognizes. The shared policy entry points
+are `opt_transform_allowed` and `opt_code_copy_allowed` in
+`compiler/opt_barriers.fd`.
+
+- **Secret-dependent control flow:** do not introduce, duplicate, merge or
+  substitute a branch, switch, select, short-circuit operation or loop bound
+  whose condition depends on a secret. Source checking rejects these shapes;
+  `peir_ct_check` rejects a residual secret `Branch`, and the native machine
+  check independently rejects secret conditional branches. Public loop
+  counters and trap-only overflow/bounds checks remain legal.
+- **Secret-dependent division:** do not replace a checked division with a
+  variable-latency integer or floating-point division/remainder involving a
+  secret. The signed-constant-divisor strength reduction is allowed only in
+  the existing case where the backend emits fixed-latency multiplication.
+- **Secret-dependent memory indexing:** do not turn a secret value into a
+  memory index or hide such an index behind address arithmetic. The source
+  checker rejects it with E098; later address simplification must preserve
+  that proof obligation rather than make the value appear independent.
+- **Instruction substitution:** arithmetic, compare, conversion and call
+  rewriting must preserve the checked constant-time instruction domain.
+  Resolving a function value to a direct call is legal only when every
+  selected target is itself `@constant_time`; any residual `CallPtr` or
+  `DynCall` is rejected, not excused because its current arguments look safe.
+- **Secret/sensitive values:** dead-store removal, rematerialization and
+  memory rewriting are forbidden. Copying an annotated callee body is legal
+  only into an equally annotated caller, so validation and frame wiping
+  cannot be escaped by inlining.
+- **Zeroize values:** their clearing stores, dead-store barriers and copy
+  restrictions are mandatory. A zeroizing callee is not inlined. Register
+  allocation may spill only inside the verified/wiped annotated frame; no
+  pass may create a residual copy in an unverified caller or backend-owned
+  storage.
+
+`tests/tooling/om207_transform_barrier_unit.fd` checks the central policy,
+`om207_residual_ct_unit.fd` checks residual IR, and `scripts/pe-ct-check.sh`
+checks native output after optimization. The residual-copy validator required
+by OM208 is still separate work; this contract does not claim that validator
+exists.
 
 **Adding a fact:** the rule comes first (a check that rejects programs
 breaking it, or a lowering that makes it true by construction); then a
@@ -747,16 +967,17 @@ costs speed, never correctness). Each pass needs core's entry points in the
   keeps its header in 5 stack words; the buffer stays on the heap.
   `Vec_drop_inplace` frees the buffer and clears the header.
 - **`Vec::filled` buffers.** Also on the stack when `n` is a constant above
-  0, the elements are plain one-word values fitting in 512 bytes
-  (`LOWER_STACK_VBUF_MAX`), and every load from the slot goes to an in-place
+  0, the elements are plain non-owning values whose buffer fits in 4096 bytes
+  (`SMALLVEC_STACK_MAX`), and every load from the slot goes to an in-place
   reader (`Vec_get/set/len/is_empty/contains/first/last/capacity/reverse/
   to_str/clone`, `p_vec_get/len/is_empty`) or the drop. Such a buffer never
   grows, is never shared or freed; `Vec_drop_stackbuf` wipes it when
   sensitive.
 - **`Vec::filled_typed` buffers.** `lw_rc_stack_vbuf_rewrite` emits a stack
-  buffer of up to `LOWER_STACK_VBUF_MAX` (4096) bytes, writes the elements
-  inline, and sets `P_VEC_STACK_FLAG` in the cap word so `Vec_drop` skips
-  `p_free`. Above 4096 bytes it heap-allocates as before.
+  buffer of up to `SMALLVEC_STACK_MAX` (4096) bytes and writes the elements
+  inline. The drop selected by lowering is `Vec_drop_stackbuf`, so no flag in
+  `cap` is needed and the five-word header keeps its ordinary capacity.
+  Above 4096 bytes it heap-allocates as before.
 
 - **Strings.** `var s = a + b` is built in a 128-byte stack area by
   `Str_concat_into` with a literal's header; longer than 111 bytes, or with
