@@ -1360,12 +1360,21 @@ Proposal 0004 and the in-progress owned-call work are central to Fides. These go
       raw allocations. Each object keeps its header and allocation; only the
       region reservation changes. Dynamic sizes, nested regions, other calls,
       explicit budgets and groups over 4 MiB stay unchanged. The unit passes
-      normally and with `FID_PAR=2`; a real-lowerer fixture proved the 80-byte
-      budget, IR verification and interpreter result. Its current-source rerun
-      and regenerated C/Clang leak runs are blocked by unrelated in-flight
-      `lower.fd` type errors. Left: constructor/destructor-aware
-      batching, subsequent extents and the full accounting/leak matrix.
-      Dec 26 validation: the pure region-batch unit passes with both compilers. The known-good lowered fixture reports a zero region budget on run and on serial PE/--nat executables (FID_VERIFY=1), rather than the required 80 bytes. The rebuilt lowered fixture fails in interpreter Memory_put, its PE executable has invalid memory, and its native build fails. Constructor/destructor-aware wholesale release and the full leak matrix also remain.
+      normally and with `FID_PAR=2`; a real-lowerer fixture proves the 80-byte
+      budget, IR verification and interpreter result. `lower_finish` applies
+      batching whenever lowered arena opens exist, including a `Lowerer` with
+      `rg_on` set directly rather than only through `FID_REGION_ARENA=1`.
+      Left: constructor/destructor-aware batching, subsequent extents and the
+      full accounting/leak matrix.
+      Dec 26 validation: the lowered fixture passes run, serial PE and --nat
+      with both compilers, with `FID_VERIFY=1` on the native builds. Its
+      generated C passes 80 to `p_region_word(7, ...)`. The rebuilt large C
+      fixture compiles, links and runs; it was linked directly with Windows
+      Clang because `ccompile` separately adds an incompatible `-lm`. The
+      small generated-C fixture runs normally and with `P_LEAKS`, and the LF21
+      region runtime passes PE and --nat. These runs do not establish the full
+      region allocation/leak accounting report. Constructor/destructor-aware
+      wholesale release and the full leak matrix remain.
       Done when: size-known groups allocate in batches and release wholesale where constructors/destructors permit; allocator accounting and leak reporting remain exact.
 
 - [~] OM164. Small collection representations have written semantics (L).
@@ -1409,7 +1418,14 @@ Proposal 0004 and the in-progress owned-call work are central to Fides. These go
       freshly generated C compiles and runs normally and under `P_LEAKS`, with
       every block freed. Left: IR type hints, non-C paths and allocator
       microbenchmarks showing reduced metadata or branching.
-      Dec 26 validation: the known-good unit passes run, PE and --nat (native builds with FID_VERIFY=1). The rebuilt compiler fails run in CCodeGen_insert_runtime_sigs/Vec_push_mem, its PE executable has invalid memory, and its native build still fails after a serial retry. IR-carried hints, non-C paths and allocator microbenchmarks remain, so this is not complete.
+      Dec 26 validation: the unit passes run, serial PE and --nat with both
+      compilers, with `FID_VERIFY=1` on the native builds. The rebuilt C lane
+      links and runs after `cg_compute_bare_prims` was fixed to retain the
+      networking runtime when a live `p_net_send_file` body refers to
+      `__p_zc_send_file`. The real `tests/net/send_file.fd` fixture also passes
+      C, PE and --nat: 30000 bytes are sent and received intact, with matching
+      empty-file and missing-file results. IR-carried hints, non-C paths and
+      allocator microbenchmarks remain, so this is not complete.
       Done when: constant-size allocations carry size-class/type hints through IR; runtime fallback remains correct; allocator microbenchmarks show reduced metadata or branching.
 
 - [~] OM168. Ownership metadata in runtime objects is minimized (L).
