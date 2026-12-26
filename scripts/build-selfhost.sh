@@ -179,7 +179,10 @@ if [ "$built" = 0 ] && ! "${CC_CMD[@]}" "${CFLAGS[@]}" "$OUT/fid-dev_wrapped.c" 
 fi
 if [ "$PUBLISH_DEV" = 1 ]; then
   mkdir -p release
-  cp "$OUT/$OUT_EXE" "release/$OUT_EXE"
+  if ! cp "$OUT/$OUT_EXE" "release/$OUT_EXE"; then
+    echo "error: could not publish release/$OUT_EXE (is the old executable still running?)"
+    exit 1
+  fi
   if [ "${KEEP_BUILD_OUTPUTS:-0}" != 1 ]; then
     rm -f "$OUT/fid-dev.c" "$OUT/fid-dev_wrapped.c"
     rm -f "$OUT/fid-dev.log" "$OUT/fid-dev.cc.log"
