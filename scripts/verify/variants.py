@@ -118,8 +118,8 @@ MUTANTS = [
                       "        Inst::Call(_, _, _, _) => {\n            return true;\n        }\n"
                       "        _ => {\n            return false;\n        }"),
      ["emit"]),
-    ("inline-max-huge", ("compiler/iropt.fd", "const IRO_INLINE_MAX: i64 = 16;",
-                         "const IRO_INLINE_MAX: i64 = 0;"), ["emit"]),
+    ("inline-args-reversed", ("compiler/iropt_me.fd", "            var arg: i64 = args.get(p);",
+                              "            var arg: i64 = args.get(args.len() - 1 - p);"), ["emit"]),
     ("ranges-len-bigger", ("compiler/checks.fd",
                            "peir_rng_put(r, id, 0, 281474976710656);",
                            "peir_rng_put(r, id, 1, 281474976710656);"), ["emit", "ccompile"]),
@@ -172,8 +172,8 @@ MUTANTS = [
     # meant to kill it is named beside it.
     # iv: `L = L - d` is read as `L = L + d` (test_verify_opt_dse_sccp_iv)
     ("iv-sub-as-add", ("compiler/iropt.fd",
-                       "                    cid = b;\n                    sgn = -1;",
-                       "                    cid = b;\n                    sgn = 1;"), ["emit"]),
+                       "                        cid = b;\n                        sgn = -1;",
+                       "                        cid = b;\n                        sgn = 1;"), ["emit"]),
     # sccp: `a + 0` folds to 0 (test_verify_opt_dse_sccp_iv, test_opt_fold)
     ("sccp-add-zero-is-zero", ("compiler/iropt.fd",
                                "    if binop_eq(op, BinOp::Add) {\n        if b == 0 {\n            r = a;",
@@ -182,8 +182,8 @@ MUTANTS = [
     # dse: a load does not end a store's run, so `x = 1; read x; x = 2`
     # drops the first store (test_verify_opt_dse_sccp_iv)
     ("dse-load-not-a-read", ("compiler/iropt.fd",
-                             "HashMap_remove(pending, int_to_str(p2));",
-                             "HashMap_remove(pending, int_to_str(p2 + 1000000007));"), ["emit"]),
+                             "                        pend_at.set(p2, 0);",
+                             "                        pend_at.set(p2, pend_at.get(p2));"), ["emit"]),
     # licm: the locals a loop stores are not seen, so their loads are
     # hoisted out of it (test_opt_licm)
     ("licm-stores-unseen", ("compiler/iropt.fd",
@@ -251,8 +251,8 @@ MUTANTS = [
     # addshl: the inlined Vec element address scales the index by 4, not 8
     # (test_verify_nat_addshl, any Vec<i64> read at an index above 0)
     ("addshl-shift-off-by-one", ("compiler/nat_ir.fd",
-                                 "        ng_addshl(g, g.t2, g.t2, g.t1, 3);",
-                                 "        ng_addshl(g, g.t2, g.t2, g.t1, 2);"), ["nat"]),
+                                 "    var shift: i64 = 3;",
+                                 "    var shift: i64 = 2;"), ["nat"]),
     # egraph: a constant `a >= b` folds as `a > b` (test_verify_nat_egraph
     # `const_cmp`, built with the IR optimizer's folds off)
     ("egraph-ge-as-gt", ("compiler/egraph.fd",
