@@ -78,13 +78,14 @@ for s in range(seed, seed + 20):
 PY
     for f in "$SAN_DIR"/fuzz_*.fd; do
         name=$(basename "$f" .fd)
-        if CC=clang FIDES_NO_CACHE=1 FIDES_CFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g" \
-            "$FID" ccompile "$f" -o "$SAN_DIR/$name" > /dev/null 2>&1; then
-            if ! "$SAN_DIR/$name" > /dev/null 2> "$SAN_DIR/$name.san" \
-                || grep -q 'ERROR: AddressSanitizer\|runtime error:' "$SAN_DIR/$name.san"; then
-                echo "sanitizer finding: $f ($SAN_DIR/$name.san)"
-                status=1
-            fi
+        if ! CC=clang FIDES_NO_CACHE=1 FIDES_CFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g" \
+            "$FID" ccompile "$f" -o "$SAN_DIR/$name" > "$SAN_DIR/$name.build" 2>&1; then
+            echo "sanitizer build finding: $f ($SAN_DIR/$name.build)"
+            status=1
+        elif ! "$SAN_DIR/$name" > /dev/null 2> "$SAN_DIR/$name.san" \
+            || grep -q 'ERROR: AddressSanitizer\|runtime error:' "$SAN_DIR/$name.san"; then
+            echo "sanitizer finding: $f ($SAN_DIR/$name.san)"
+            status=1
         fi
     done
 fi

@@ -18,11 +18,12 @@ use core;
 use args;
 use fs;
 use io;
+use os;
 use process;
 
-extern "C" {
-    fn getcwd(buf: i64, n: i64) -> i64;
-}
+// No libc getcwd here: the native backends must be able to build every fuzz
+// tool without resolving a foreign C symbol. os_cwd uses the shell's PWD;
+// fl_cwd below normalizes Git Bash's /c/... form for native Windows children.
 
 // ─── The command line and the environment ───
 
@@ -178,22 +179,24 @@ pub fn fl_join(a: str, b: str) -> str {
 
 var fl_cwd_cache: str = "";
 
-/// os.getcwd()
+/// os.getcwd() for the tool drivers. Native Windows also accepts the PWD
+/// inherited from Git Bash, so turn /c/work into C:\work before path joins.
 pub fn fl_cwd() -> str {
-    if str_len(fl_cwd_cache) > 0 { return fl_cwd_cache; }
-    var buf: i64 = 0;
-    // SAFETY: a fresh 4096-byte buffer; getcwd writes at most that many
-    // bytes, NUL included, and the result is copied out before it is freed.
-    unsafe {
-        buf = p_malloc(4096);
-        if buf != 0 {
-            if getcwd(buf, 4096) != 0 {
-                fl_cwd_cache = p_str_from_ptr(buf);
-            }
-            p_free(buf);
+    if str_len(fl_cwd_cache) > 0 {
+        return fl_cwd_cache;
+    }
+    fl_cwd_cache = os_cwd();
+    if fl_win() && str_len(fl_cwd_cache) >= 3 && str_byte_at(fl_cwd_cache, 0) == 47
+            && str_byte_at(fl_cwd_cache, 2) == 47 {
+        val drive: i64 = str_byte_at(fl_cwd_cache, 1);
+        if (drive >= 65 && drive <= 90) || (drive >= 97 && drive <= 122) {
+            fl_cwd_cache = str_slice(fl_cwd_cache, 1, 2) + ":"
+                + str_replace(str_slice(fl_cwd_cache, 2, str_len(fl_cwd_cache)), "/", "\\");
         }
     }
-    if str_len(fl_cwd_cache) == 0 { fl_cwd_cache = "."; }
+    if str_len(fl_cwd_cache) == 0 {
+        fl_cwd_cache = ".";
+    }
     return fl_cwd_cache;
 }
 

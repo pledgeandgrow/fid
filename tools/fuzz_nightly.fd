@@ -11,7 +11,7 @@
 //
 // FID (default release/fid, else release/fid.exe), N (300), SEED (the
 // date, YYYYMMDD), OUT (build/fuzz/YYYY-MM-DD), BATCH (1), RETRIES (1),
-// RUN_TIMEOUT (60), CC (zig cc), FUZZ_BACKENDS and NO_NATIVE are read as
+// RUN_TIMEOUT (180), CC (zig cc), FUZZ_BACKENDS and NO_NATIVE are read as
 // the script reads them: random programs on every backend of this host
 // (gen_programs, then the same number with --rich under $OUT/rich), what
 // the kept failures have in common (triage), and on Linux and macOS with
@@ -177,7 +177,7 @@ fn main() -> i64 {
     val out: str = env_or("OUT", "build/fuzz/" + today("%Y-%m-%d"));
     val batch: str = env_or("BATCH", "1");
     val retries: str = env_or("RETRIES", "1");
-    val run_timeout: str = env_or("RUN_TIMEOUT", "60");
+    val run_timeout: str = env_or("RUN_TIMEOUT", "180");
     var env: Vec<str> = Vec::new();
     if str_len(fl_env("CC")) == 0 { env.push("CC=zig cc"); }
     var backends: str = "run,ccompile,checked";
@@ -266,7 +266,13 @@ fn main() -> i64 {
             bc.push("-o");
             bc.push(san_dir + "/" + name);
             val b: FlRun = fl_run_env(&bc, &senv, "", 0);
-            if b.code != 0 { continue; }
+            val build_log: str = san_dir + "/" + name + ".build";
+            fl_write(build_log, fl_as_text(b.out + b.err));
+            if !b.started || b.timed_out || b.code != 0 {
+                fl_print("sanitizer build finding: " + f + " (" + build_log + ")");
+                status = 1;
+                continue;
+            }
             val san: str = san_dir + "/" + name + ".san";
             val h: i64 = process_spawn_files(fl_v1(san_dir + "/" + name), Vec::new(), "", "/dev/null", san);
             var code: i64 = 1;

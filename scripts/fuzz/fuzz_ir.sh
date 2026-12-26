@@ -29,7 +29,7 @@ FID="${FID:-}"
 if [ -z "$FID" ]; then
   if [ -x release/fid.exe ]; then FID=release/fid.exe; else FID=release/fid; fi
 fi
-OUT=build/fuzz-ir
+OUT="${OUT:-build/fuzz-ir}"
 mkdir -p "$OUT"
 flags=()
 case "$TARGET" in

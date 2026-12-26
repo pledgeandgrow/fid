@@ -75,3 +75,51 @@ the magic input is found within 20000 inputs and saved, the same input on
 a second run, the saved input fails `fid test` until the bug is fixed and
 passes after, it seeds the next fuzz run, and a passing target's corpus
 grows.
+
+## CN20 release campaign
+
+`scripts/fuzz/cn20_release.py` is the strict driver for the 24-hour
+release-compiler run. Its default fuzzing interval is 86400 seconds **after
+preflight**; preflight time does not count toward the day:
+
+```bash
+python3 scripts/fuzz/cn20_release.py --fid release/fid.exe --out build/fuzz/cn20-release-YYYYMMDD
+```
+
+Use a new, empty output directory and a working C toolchain (`CC` defaults to
+`zig cc`). A full-length run first requires `scripts/release-fresh.sh` to
+accept the compiler, then really runs `fid fuzz` on a passing target,
+`fid reduce` plus a failing replay, three `fid ir-fuzz` seeds, and C builds of
+`tools/fuzz_nightly`, `tools/fuzz_gen` and `tools/fuzz_triage`. Every timed
+round runs the Fides nightly driver (plain and rich programs on the host's
+interpreter, C and native lanes, plus the checked allocator) and then the IR
+fuzzer. Rounds have distinct seeds and artifact directories; a finding stops
+the campaign.
+
+The driver records the compiler version and SHA-256, each command's log,
+per-round nightly/IR artifacts, `summary.json` and `report.md`. Only an
+uninterrupted run with at least 86400 seconds of fuzzing, at least one complete
+round and zero findings can set `cn20_complete`. A short `--duration`, an
+aborted or incomplete run, a finding, or a run with no complete round leaves
+CN20 open. A clean short smoke exits 0 but is explicitly labelled `SMOKE ONLY`;
+full-run failures and findings exit nonzero. The output directory is never
+resumed, which prevents evidence from different compilers or campaigns being
+mixed.
+
+The campaign artifacts are not themselves the roadmap's final retained corpus.
+Before closing CN20, also retain the accepted corpus under `tests/fuzz/`, and
+reduce and file every finding as a bug entry. The focused offline and dynamic
+checks are:
+
+```bash
+python3 tests/tooling/cn20-release-driver-check.py
+FID=release/fid-dev.exe OUT=build/cn20-fuzz-smoke bash tests/tooling/cn20-fuzz-smoke.sh
+```
+
+The dynamic smoke checks that `ccompile --fuzz-cov` instruments both functions
+and impl methods and finishes C generation before a deliberately missing C
+compiler is reported, preserves a panic through `fid reduce` and replay, runs
+three IR seeds, and on Windows builds the three Fides tools with `--nat` and
+runs a one-seed plain/rich interpreter-only nightly. It needs no C toolchain,
+but neither it nor any other short/local smoke closes CN20. The decisive
+evidence is still the fresh release compiler's clean 86400-second campaign.
