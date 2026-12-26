@@ -141,6 +141,14 @@ Tests: `test_frontend_lifetime_*` (`_mut`, `_multi`, `_struct`, and the
 `test_frontend_method_mut_fail`, `test_frontend_trait_lifetime` / `_fail` /
 `_undeclared_fail`, `test_frontend_ref_field_fail`.
 
+**Region lifetimes:** regions use the same lexical storage-depth relation as
+other blocks (`escape.fd`, `EscRoot`). Outer storage may be borrowed in nested
+regions; a target at a shallower depth may not retain a reference or raw
+pointer to inner storage. Returns may retain parameter roots but not local
+roots, and casts preserve the roots. These are compile-time checks, not a
+runtime use-after-free workaround (`om162_region_lifetime_unit.fd` and the
+§8.6 conformance fixtures).
+
 ## Not checked
 
 - Reads against a mutable borrow: using `m` while `r = id_mut(m)` lives is
@@ -149,5 +157,3 @@ Tests: `test_frontend_lifetime_*` (`_mut`, `_multi`, `_struct`, and the
   signature's (one lifetime each, by the parameter's position); generic
   structs with lifetimes are not instantiated by lifetime.
 - No variance or subtyping of references.
-- No region use-after-free check: a variable declared in a `region` is not
-  visible after it, and escape.fd keeps references inside it.
