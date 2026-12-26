@@ -6626,8 +6626,9 @@ fn cmd_compile(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
 }
 
 // The libraries named by `// PLINK: lib` lines of generated C, as
-// " -llib" flags (src/main.rs ccompile), except ws2_32.
-fn plink_libs(c_code: str) -> str {
+// " -llib" flags (src/main.rs ccompile), except ws2_32. Windows provides
+// math in the CRT: clang's MSVC driver rejects -lm as a missing m.lib.
+fn plink_libs(c_code: str, tgt_os: str) -> str {
     var out: str = "";
     var marker: str = "\n// PLINK: ";
     var rest: str = c_code;
@@ -6639,7 +6640,7 @@ fn plink_libs(c_code: str) -> str {
             end = str_len(rest);
         }
         var lib: str = str_trim(str_slice(rest, 0, end));
-        if str_len(lib) > 0 && lib != "ws2_32" && !str_starts_with(lib, "cpp:") && !str_contains(out, " -l" + lib + " ") {
+        if str_len(lib) > 0 && lib != "ws2_32" && !str_starts_with(lib, "cpp:") && !(tgt_os == "windows" && lib == "m") && !str_contains(out, " -l" + lib + " ") {
             out = out + " -l" + lib + " ";
         }
         rest = str_slice(rest, end, str_len(rest));
@@ -7234,7 +7235,7 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
                     extra_libs = extra_libs + " -Wl,-rpath,@loader_path";
                 }
             }
-            extra_libs = extra_libs + plink_libs(c_code);
+            extra_libs = extra_libs + plink_libs(c_code, tgt_os);
             // LG16: the C++ shims of an imported C++ header
             var cpp_link: str = plink_cpp(c_code, cc, tgt_os);
             if str_len(cpp_link) > 0 && (is_tcc || is_cl) {
@@ -11758,7 +11759,7 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                 // `extern "C" link`), the host's system set as an `--inc`
                 // build has it (-lunwind under zig cc), and libdl when the
                 // runtime opens libraries (glibc before 2.34)
-                var b_libs: str = plink_libs(c_source) + inc_system_libs(bcc, host_os(), false);
+                var b_libs: str = plink_libs(c_source, host_os()) + inc_system_libs(bcc, host_os(), false);
                 if host_os() == "linux" && str_contains(c_source, "p_dl_load(") {
                     b_libs = b_libs + " -ldl";
                 }
@@ -12862,7 +12863,7 @@ fn ccompile_lib(n: i64, start: i64, source: str, input: str, g_borrowck: str, _o
     } else {
         libs = " -lm -lpthread";
     }
-    libs = libs + zig_unwind(cc) + plink_libs(c_code) + plink_cpp(c_code, cc, os);
+    libs = libs + zig_unwind(cc) + plink_libs(c_code, os) + plink_cpp(c_code, cc, os);
     // L5E: a macOS dylib is found through the program's rpath
     // (@loader_path, cmd_ccompile): its install name is @rpath/<file>
     if os == "macos" {

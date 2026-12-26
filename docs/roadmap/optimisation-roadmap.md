@@ -1369,11 +1369,11 @@ Proposal 0004 and the in-progress owned-call work are central to Fides. These go
       Dec 26 validation: the lowered fixture passes run, serial PE and --nat
       with both compilers, with `FID_VERIFY=1` on the native builds. Its
       generated C passes 80 to `p_region_word(7, ...)`. The rebuilt large C
-      fixture compiles, links and runs; it was linked directly with Windows
-      Clang because `ccompile` separately adds an incompatible `-lm`. The
-      small generated-C fixture runs normally and with `P_LEAKS`, and the LF21
-      region runtime passes PE and --nat. These runs do not establish the full
-      region allocation/leak accounting report. Constructor/destructor-aware
+      fixture compiles, links and runs through normal `ccompile` with Windows
+      Clang; FC58 covers executable and `--lib` math linking without Windows
+      `-lm`. The small generated-C fixture runs normally and with `P_LEAKS`,
+      and the LF21 region runtime passes PE and --nat. These runs do not
+      establish the full region allocation/leak accounting report. Constructor/destructor-aware
       wholesale release and the full leak matrix remain.
       Done when: size-known groups allocate in batches and release wholesale where constructors/destructors permit; allocator accounting and leak reporting remain exact.
 

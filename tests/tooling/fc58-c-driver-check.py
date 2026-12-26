@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""FC58: ccompile and build --via-c share compiler detection and link inputs."""
+"""FC58: shared C-driver inputs, including Windows CRT math linking."""
 import argparse
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -45,6 +46,70 @@ def find_fid(value):
     return candidate if candidate.is_absolute() else ROOT / candidate
 
 
+def windows_math_check(fid):
+    """Build math through both C drivers and reject a separate Windows libm."""
+    (ROOT / 'build').mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='fc58-win-', dir=ROOT / 'build') as tmp_name:
+        tmp = Path(tmp_name)
+        source = tmp / 'main.fd'
+        source.write_text('''use math;
+
+@export
+fn fc58_root(x: i64) -> i64 {
+    return math_sqrt(x as f64) as i64;
+}
+
+fn main() -> i64 {
+    if fc58_root(25) != 5 {
+        return 1;
+    }
+    println("fc58 Windows math: PASS");
+    return 0;
+}
+''', encoding='utf-8')
+        log = tmp / 'cc.log'
+        # The CC name selects the driver's MSVC-compatible flags.
+        wrapper = tmp / 'clang-driver.sh'
+        cc = shlex.join(shlex.split(os.environ.get('CC', 'clang')))
+        wrapper.write_text('#!/usr/bin/env bash\n'
+                           'printf "%s\\n" "$*" >> "$FC58_LOG"\n' +
+                           cc + ' "$@"\n', encoding='utf-8', newline='\n')
+        env = os.environ.copy()
+        env.update({'CC': 'bash ' + shlex.quote(wrapper.as_posix()),
+                    'FC58_LOG': log.as_posix()})
+        executable = tmp / 'math.exe'
+        library = tmp / 'math.dll'
+        for label, arguments in (
+                ('ccompile', ['ccompile', source, '-o', executable]),
+                ('ccompile --lib', ['ccompile', source, '--lib', '-o', library])):
+            log.write_text('', encoding='utf-8')
+            proc = run([fid] + arguments, env=env)
+            if proc.returncode:
+                print('FAIL FC58 Windows %s:\n%s%s' %
+                      (label, proc.stdout, proc.stderr))
+                return 1
+            calls = log.read_text(encoding='utf-8').splitlines()
+            if not calls:
+                print('FAIL FC58 Windows %s: the C compiler was not called' % label)
+                return 1
+            if re.search(r'(?:^|\s)-lm(?:\s|$)', calls[-1]):
+                print('FAIL FC58 Windows %s: separate libm argument remains: %s' %
+                      (label, calls[-1]))
+                return 1
+            if label == 'ccompile --lib':
+                generated = Path(str(library) + '.c').read_text(encoding='utf-8')
+                if '// PLINK: m' not in generated:
+                    print('FAIL FC58 Windows DLL: the math link input was not exercised')
+                    return 1
+        proc = run([executable])
+        if proc.returncode or proc.stdout != 'fc58 Windows math: PASS\n':
+            print('FAIL FC58 Windows executable: rc=%r stdout=%r stderr=%r' %
+                  (proc.returncode, proc.stdout, proc.stderr))
+            return 1
+    print('fc58 C driver: PASS (Windows executable and DLL drivers omit -lm)')
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--fid')
@@ -59,8 +124,7 @@ def main():
         print('SKIP FC58: no compiler at %s' % fid)
         return 0
     if os.name == 'nt':
-        print('SKIP FC58: the two-path external-library check is POSIX-only')
-        return 0
+        return windows_math_check(fid)
     gcc, ar = shutil.which('gcc'), shutil.which('ar')
     if not gcc or not ar:
         print('FAIL FC58: gcc and ar are required')
