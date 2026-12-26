@@ -51,6 +51,24 @@ fn is_alnum_or_underscore(b: i64) -> bool {
     return char_is_alpha(b) || char_is_digit(b) || b == 95;
 }
 
+/// End of a numeric type suffix at `i`, or `i` when none starts there.
+/// Keep this list in step with the lexer's read_number_suffix: the suffix is
+/// part of the literal's source text, not a separate word that may be spaced.
+fn fmt_number_suffix_end(src: str, i: i64, len: i64) -> i64 {
+    if i >= len || !is_alpha_or_underscore(str_byte_at(src, i)) {
+        return i;
+    }
+    var end: i64 = i + 1;
+    while end < len && is_alnum_or_underscore(str_byte_at(src, end)) {
+        end = end + 1;
+    }
+    val suffix: str = str_slice(src, i, end);
+    if suffix == "i8" || suffix == "i16" || suffix == "i32" || suffix == "i64" || suffix == "i128" || suffix == "u8" || suffix == "u16" || suffix == "u32" || suffix == "u64" || suffix == "u128" || suffix == "f32" || suffix == "f64" || suffix == "usize" || suffix == "isize" {
+        return end;
+    }
+    return i;
+}
+
 fn fmt_is_hex_digit(b: i64) -> bool {
     return char_is_digit(b) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70);
 }
@@ -609,6 +627,9 @@ fn fmt_tokenize_lines(src: str, line_starts: &mut Vec<i64>) -> Vec<FTok> {
                     }
                 }
             }
+            // CN58 / proposal 0010: `42i64`, `1.5f32` and a wide `u128`
+            // literal keep their suffix attached when the line is reprinted.
+            i = fmt_number_suffix_end(src, i, len);
             var text: str = str_slice(src, start, i);
             tokens.push(FTok::Number(text));
             continue;
