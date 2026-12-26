@@ -13,10 +13,10 @@ it is dropped. roadmap.md (the index) is never touched.
 First run: Dec 4 2026 (all files). scripts/roadmap-check.py warns when a
 live file holds a finished goal.
 """
+import argparse
 import datetime
 import os
 import re
-import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "roadmap")
 DONE = os.path.join(ROOT, "done")
@@ -121,7 +121,11 @@ def drop_empty_sections(lines):
 
 
 def main():
-    dry = "--dry" in sys.argv
+    parser = argparse.ArgumentParser(
+        description="Move checked roadmap goals to their done files; no arguments performs the move.")
+    parser.add_argument("--dry", action="store_true", help="report finished goals without changing files")
+    args = parser.parse_args()
+    dry = args.dry
     today = datetime.date.today().strftime("%b %d %Y").replace(" 0", " ")
     os.makedirs(DONE, exist_ok=True)
     total = 0
