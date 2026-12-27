@@ -29088,6 +29088,29 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
                 // `s != 49 + 55`: right's literals infer to left's type.
                 lt = TypeChecker_check_expr_with_hint(self, box_expr_unbox(left), hint);
                 rt = TypeChecker_check_expr_with_hint(self, box_expr_unbox(right), TypeChecker_resolve_type(self, lt));
+            } else if !is_cmp_op && !binop_eq(op, BinOp::Shl) && !binop_eq(op, BinOp::Shr)
+                    && tc_expr_all_num_lits(box_expr_unbox(left))
+                    && !tc_expr_all_num_lits(box_expr_unbox(right)) {
+                // A literal tree nested beside a typed operand inherits that
+                // operand's type, just as a bare literal does. In particular,
+                // `(x as u32) % ((31 & 15) | 1)` keeps the whole operation u32.
+                rt = TypeChecker_check_expr_with_hint(self, box_expr_unbox(right), hint);
+                lt = TypeChecker_check_expr_with_hint(self, box_expr_unbox(left), TypeChecker_resolve_type(self, rt));
+            } else if !is_cmp_op && !binop_eq(op, BinOp::Shl) && !binop_eq(op, BinOp::Shr)
+                    && !tc_expr_all_num_lits(box_expr_unbox(left))
+                    && tc_expr_all_num_lits(box_expr_unbox(right)) {
+                lt = TypeChecker_check_expr_with_hint(self, box_expr_unbox(left), hint);
+                rt = TypeChecker_check_expr_with_hint(self, box_expr_unbox(right), TypeChecker_resolve_type(self, lt));
+            } else if (type_eq(hint, Type::Never) || type_eq(hint, Type::Infer))
+                    && tc_expr_all_num_lits(box_expr_unbox(left))
+                    && tc_expr_all_num_lits(box_expr_unbox(right)) {
+                // An expression of only literals has no narrow operand of its
+                // own.  As for an unannotated val/var, it is an i64 expression;
+                // propagate that type through the whole tree.  Otherwise each
+                // leaf picked its smallest type and `7 | (1 << 8)` became i8,
+                // truncating the result to 7 on the native backends.
+                lt = TypeChecker_check_expr_with_hint(self, box_expr_unbox(left), Type::I64);
+                rt = TypeChecker_check_expr_with_hint(self, box_expr_unbox(right), Type::I64);
             } else {
                 lt = TypeChecker_check_expr_with_hint(self, box_expr_unbox(left), hint);
                 rt = TypeChecker_check_expr_with_hint(self, box_expr_unbox(right), hint);
