@@ -4,7 +4,7 @@
 # C generation (compiler.fd c_iropt_on), so the C pruning's liveness
 # (codegen_c.fd cg_compute_live) is computed from the final mid-end output,
 # not merely from the lowered module. What this checks:
-#   - pre-mid-end pruning: without the mid-end, a dead function is out of
+#   - pre-mid-end pruning: with FID_C_IROPT=0, a dead function is out of
 #     the C and a live helper is in it;
 #   - post-mid-end pruning: with FID_C_IROPT=1 the same dead function stays
 #     out, and a helper whose only call the mid-end removes (an unused call
@@ -15,8 +15,9 @@
 #     both modes;
 #   - behavior parity: fid run, the plain C build, the --iropt build and
 #     the FID_C_IROPT=1 build all print the same thing;
-#   - the fallbacks: FID_C_REACH=0 (no mid-end, no pruning) keeps both
-#     functions; FID_C_PRUNE=0 without the mid-end keeps the helper.
+#   - the fallbacks: FID_C_REACH=0, FID_LOWER_ALL=1 and
+#     FID_C_REGISTER_ALL=1 (no mid-end, even with FID_C_IROPT=1) keep both
+#     functions; FID_C_PRUNE=0 with the mid-end explicitly off keeps the helper.
 #   FID=<compiler>   default release/fid.exe
 #   CC=<c compiler>  default zig cc; NO_CC=1 skips the ccompile runs
 # Exit status: the number of failed checks.
@@ -84,7 +85,7 @@ has_main() {
 }
 
 # --- 1. pre-mid-end pruning: dead out, live helper in, main in
-if dump_c pre "$TMP/comp.fd"; then
+if dump_c pre "$TMP/comp.fd" FID_C_IROPT=0; then
     expect_fn no "$TMP/pre.c" zz_om115_dead "pre-mid-end"
     expect_fn yes "$TMP/pre.c" zz_om115_quiet "pre-mid-end"
     if has_main "$TMP/pre.c"; then
@@ -169,14 +170,28 @@ if [ "$NO_CC" != "1" ]; then
     fi
 fi
 
-# --- 6. fallbacks: no mid-end and no pruning keeps both functions
-if dump_c reach0 "$TMP/comp.fd" FID_C_REACH=0; then
+# --- 6. fallbacks: no mid-end and no pruning keeps both functions. Request
+# the mid-end explicitly as well: the whole-module fallback must take
+# precedence instead of letting it remove the functions before C generation.
+if dump_c reach0 "$TMP/comp.fd" FID_C_REACH=0 FID_C_IROPT=1; then
     expect_fn yes "$TMP/reach0.c" zz_om115_dead "FID_C_REACH=0"
     expect_fn yes "$TMP/reach0.c" zz_om115_quiet "FID_C_REACH=0"
 else
     bad "FID_C_REACH=0: no C to check"
 fi
-if dump_c p0 "$TMP/comp.fd" FID_C_PRUNE=0; then
+if dump_c lowerall "$TMP/comp.fd" FID_LOWER_ALL=1 FID_C_IROPT=1; then
+    expect_fn yes "$TMP/lowerall.c" zz_om115_dead "FID_LOWER_ALL=1"
+    expect_fn yes "$TMP/lowerall.c" zz_om115_quiet "FID_LOWER_ALL=1"
+else
+    bad "FID_LOWER_ALL=1: no C to check"
+fi
+if dump_c registerall "$TMP/comp.fd" FID_C_REGISTER_ALL=1 FID_C_IROPT=1; then
+    expect_fn yes "$TMP/registerall.c" zz_om115_dead "FID_C_REGISTER_ALL=1"
+    expect_fn yes "$TMP/registerall.c" zz_om115_quiet "FID_C_REGISTER_ALL=1"
+else
+    bad "FID_C_REGISTER_ALL=1: no C to check"
+fi
+if dump_c p0 "$TMP/comp.fd" FID_C_PRUNE=0 FID_C_IROPT=0; then
     expect_fn yes "$TMP/p0.c" zz_om115_quiet "FID_C_PRUNE=0"
 else
     bad "FID_C_PRUNE=0: no C to check"
