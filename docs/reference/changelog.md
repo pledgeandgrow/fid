@@ -6,7 +6,9 @@ test counts are in [counts.md](counts.md); the full history is `git log`.
 `scripts/release-notes.py` prints the first section below as the release
 notes of the newest release.
 
-## v0.8.9-unstable.1, cross-platform repairs, compiler maturity and faster, smaller builds (Dec 10–25, 2026)
+## v0.8.9-unstable.1, cross-platform repairs, compiler maturity and faster, smaller builds (Dec 10–27, 2026)
+
+<!-- In preparation: not tagged or published as of Dec 27. The Packages entry says what it is to ship. -->
 
 This is a prerelease. It packages the self-hosted compiler after the December
 cross-platform correctness, CI and compiler-maturity work; it is not the stable
@@ -34,12 +36,44 @@ replaces it.
 - **The secret check runs again (Dec 26):** a change of Dec 23 returned from
   the `@secret`/`@sensitive` flow check before it looked at anything and
   counted every function as a declared release, so programs that leak a secret
-  compiled. Both are undone; every must-fail secrecy test is refused again.
+  compiled. Both are undone: all 60 must-fail secrecy tests are refused again,
+  and 131 valid programs that use secrets or cryptography still compile.
 - **Fixes (Dec 26):** a `match` used as a value whose arms give a float their
   pattern binds (`match o { Some(x) => x, None => 0.0 }`) gave the float's bits
   as an integer; `*p += 1` through a `&mut i128` crashed; on macOS the profiler
   and panic traces lost the names of functions whose unwind entries the linker
-  had merged.
+  had merged (this one is not confirmed on a Mac yet). Tests:
+  `test_match_float_value`, `test_i128_deref_assign`.
+- **Building `fid` through C takes far less memory (Dec 26):** `zig cc`
+  adds debug information by itself, and tracking it through a few giant
+  functions took clang to its 13 GB limit, so the hosted Linux builds ran out of
+  memory or time. The build scripts pass `-g0`: the three worst units
+  now take 676 to 802 MB and 25 to 75 s each at -O2. Units are no longer built
+  one at a time (`FID_HEAVY_KB` is 8000, was 500). `build-selfhost.sh` and
+  `bootstrap.sh` no longer stop on the bash 3.2 of macOS.
+- **Faults of the C backend only (Dec 27):** the first full run of the
+  suite through C since Dec 24 found four, all new since then. A `Vec`
+  of strings, boxes or structs made inline did not record what it holds, so
+  its elements were never freed. Strings that differ only after a zero byte
+  compared equal. `x % c` by the smallest value of a signed type
+  (`x % -2147483648` on `i32`) panicked with an integer overflow for some
+  `x`. A program that uses JSON but no threads or sockets was generated
+  without the task runtime its network code names. Tests:
+  `tests/leaks/vec_param_strings`, `test_str_length`, `test_frontend_str_nul`,
+  `test_fc130_div_const`, `om50-feature-gate-check.py`. Native executables were
+  not affected.
+- **Import library of a DLL (Dec 27):** `fid ccompile --lib` writes
+  `<name>.lib` beside the DLL with every C compiler, as the guide says. `zig cc`
+  named it `<name>.dll.lib` and gcc wrote none.
+- **One copy less (Dec 27):** `return f(v)` takes an owner of a borrowed `v`
+  only when `f` changes or keeps it, not when `f` just reads it.
+- **Checks (Dec 26):** `switch-check.sh` sees the switches read for one
+  backend (`iro_pass_on_for`, `ime_on_for`) and reads each group once; the
+  documented `FID_IROPT_OFF=inline` is gone, as `inline2` is the one general
+  inliner. `mm-arena-check.sh` builds without code generation workers, which
+  use no allocation windows. `om50-feature-gate-check.py` finds the end of a
+  block by its braces, not its indentation. Must-fail tests whose expected line had moved are
+  corrected.
 - **Views and borrowed strings (Dec 23):** `Slice<T>` keeps the address of its
   first element, and the new `StrRef` reads part of a string without copying
   it (proposal 0018, part 2). A reference to a temporary value is now an

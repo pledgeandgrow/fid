@@ -34,10 +34,6 @@ fi
 # `split-c` and builds 8 units at -O2) over a cold fidesc start.
 STAGE0="${STAGE0:-}"
 DUMP_TARGET="${DUMP_TARGET:-}"
-DUMP_ARGS=()
-if [ -n "$DUMP_TARGET" ]; then
-  DUMP_ARGS=(--target "$DUMP_TARGET")
-fi
 if [ -z "$STAGE0" ]; then
   for cand in "release/stage0/fid.exe" "release/stage0/fid"; do
     [ -x "$cand" ] && STAGE0="$cand" && break
@@ -71,15 +67,18 @@ else echo "error: no C compiler found (set CC)"; exit 1; fi
 CFLAGS=(-O0 -w -DP_NO_ENV_LIMITS)
 case "${CC_CMD[*]}" in
   *tcc*) ;;
-  *) CFLAGS+=(-fno-sanitize=all -Wno-error -Wno-int-conversion -Wno-incompatible-pointer-types
+  # -g0: zig cc adds debug information by itself, and tracking it through a
+  # giant function took clang over 13 GB (with -g0: under 1 GB, Dec 26)
+  *) CFLAGS+=(-g0 -fno-sanitize=all -Wno-error -Wno-int-conversion -Wno-incompatible-pointer-types
               -Wno-implicit-function-declaration -Wno-return-type) ;;
 esac
 LIBS=()
 OUT_EXE=fid-dev
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) LIBS=(-lws2_32); OUT_EXE=fid-dev.exe ;; Darwin) LIBS=(-lm -lpthread); CFLAGS+=(-D_XOPEN_SOURCE=600 -D_DARWIN_C_SOURCE) ;; *) LIBS=(-lm -lpthread -ldl); case "${CC_CMD[*]}${CC:-}" in *zig*) LIBS+=(-lunwind) ;; esac ;; esac
 
-echo "[1/3] $STAGE0 dump-c compiler/main.fd ${DUMP_ARGS[*]} > $OUT/fid-dev.c"
-if ! "$STAGE0" dump-c compiler/main.fd "${DUMP_ARGS[@]}" > "$OUT/fid-dev.c" 2> "$OUT/fid-dev.log"; then
+echo "[1/3] $STAGE0 dump-c compiler/main.fd${DUMP_TARGET:+ --target $DUMP_TARGET} > $OUT/fid-dev.c"
+# not an array: the bash 3.2 of macOS calls an empty one unbound (set -u)
+if ! "$STAGE0" dump-c compiler/main.fd ${DUMP_TARGET:+--target "$DUMP_TARGET"} > "$OUT/fid-dev.c" 2> "$OUT/fid-dev.log"; then
   echo "dump-c failed:"; grep -E "error" "$OUT/fid-dev.log" | head -20; exit 1
 fi
 echo "      ($(wc -c < "$OUT/fid-dev.c") bytes)"

@@ -51,11 +51,13 @@ fi
 
 # Native register allocation is the current phase integration. The compiler
 # process opens the windows; the emitted program itself needs no arena support.
+# FC8: code generation workers use the ordinary allocator, so the windows are
+# there only without them (FID_NAT_PAR=0).
 if [ -n "$EXT" ]; then EARGS=(--nat); else EARGS=(--target x86_64-linux); fi
 for src in tests/bootstrap/hello.fd tests/bootstrap/test_vec_builtins.fd tests/selfhost/test_mono.fd; do
     stem=$(basename "$src" .fd)
-    if FID_FN_ARENA=0 "$FID" emit "$src" "${EARGS[@]}" --time -o "$OUT/$stem-off$EXT" > "$OUT/$stem-off.out" 2> "$OUT/$stem-off.err" \
-        && FID_FN_ARENA=1 "$FID" emit "$src" "${EARGS[@]}" --time -o "$OUT/$stem-on$EXT" > "$OUT/$stem-on.out" 2> "$OUT/$stem-on.err"; then
+    if FID_NAT_PAR=0 FID_FN_ARENA=0 "$FID" emit "$src" "${EARGS[@]}" --time -o "$OUT/$stem-off$EXT" > "$OUT/$stem-off.out" 2> "$OUT/$stem-off.err" \
+        && FID_NAT_PAR=0 FID_FN_ARENA=1 "$FID" emit "$src" "${EARGS[@]}" --time -o "$OUT/$stem-on$EXT" > "$OUT/$stem-on.out" 2> "$OUT/$stem-on.err"; then
         far=$(grep -a '^\[time\] fn arenas:' "$OUT/$stem-on.err" | tr -d '\r' | head -1)
         nw=$(echo "$far" | sed -n 's/.*fn arenas: \([0-9][0-9]*\) windows.*/\1/p')
         miss=$(echo "$far" | sed -n 's/.* \([0-9][0-9]*\) not back at their mark.*/\1/p')

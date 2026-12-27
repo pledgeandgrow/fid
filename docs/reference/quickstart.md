@@ -31,7 +31,7 @@ such an install first.
 ### Linux and macOS
 
 The current release,
-[v0.8.9-unstable.1](https://github.com/pledgeandgrow/fid/releases/tag/v0.8.9-unstable.1),
+[v0.8.8-unstable](https://github.com/pledgeandgrow/fid/releases/tag/v0.8.8-unstable),
 ships the Windows installer only: build from source (below). A release that
 has archives names them `fid-<target>.tar.gz`, for `x86_64-linux`, `aarch64-linux`, `x86_64-macos` or `aarch64-macos`. Unpack the
 archive, put its `bin/` directory on `PATH`, and run `fid version`. Keep the

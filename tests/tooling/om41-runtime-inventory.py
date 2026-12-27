@@ -44,7 +44,7 @@ FEATURES = [
                      'p_try', '__p_try', 'p_recover']),
     ('checked-arith', ['p_add_', 'p_sub_', 'p_mul_', 'p_div_', 'p_rem_', 'p_neg_', 'p_shl_', 'p_shr_',
                        'p_checked', '__p_ovf', 'p_cast_', 'p_trunc']),
-    ('alloc', ['__p_rg_', '__p_aslow', '__p_chunk', '__p_cls_', '__p_os_', '__p_xfree', '__p_span', '__p_list_join', '__p_zero', '__p_pool', 'p_malloc', 'p_free', 'p_realloc', 'p_calloc', '__p_block', 'p_alloc', '__p_alloc', 'p_region',
+    ('alloc', ['__p_rg_', '__p_aslow', '__p_chunk', '__p_cls_', '__p_os_', '__p_xfree', '__p_span', '__p_list_join', '__p_zero', '__p_pool', '__p_malloc', 'p_malloc', 'p_free', 'p_realloc', 'p_calloc', '__p_block', 'p_alloc', '__p_alloc', 'p_region',
                'p_arena', '__p_arena', 'p_pool', 'p_mem', '__p_mem', 'p_leak', '__p_leak', 'p_checked_alloc',
                '__p_heap', 'p_heap', 'p_gc', 'p_rc_', '__p_rc', 'p_arc', 'p_box', '__p_box', 'p_own', 'p_drop',
                '__p_vbuf', 'p_zero', 'p_secure_zero', 'p_zeroize', 'p_send_']),

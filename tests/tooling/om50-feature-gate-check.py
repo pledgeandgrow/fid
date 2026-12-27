@@ -31,6 +31,7 @@ SRC = 'compiler/codegen_c.fd'
 # key flag whenever one of these is set)
 IMPLIES = {
     'g_c_net': ['g_c_json'],
+    'g_c_conc': ['g_c_net', 'g_c_json'],
 }
 
 # (flag, substring of the generator line): why it is written only with
@@ -49,6 +50,7 @@ ALLOWED = [
 # Checked: every call of one must itself sit inside a gate of the flag.
 GATED_FNS = {
     'g_c_ml': ['cg_emit_tp_runtime'],
+    'g_c_conc': ['cg_emit_registrations'],
 }
 
 
@@ -66,14 +68,26 @@ def fn_ranges(lines, name):
 DEF = re.compile(r'wln\(self, "(?:static )?(?:inline )?[A-Za-z_][A-Za-z0-9_ ]*?[ *]+\**([A-Za-z_][A-Za-z0-9_]*)\([^;]*\{')
 
 
+def braces(line):
+    """`{` minus `}` of a line, outside its strings, characters and comment."""
+    line = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])\'', '', line)
+    line = line.split('//', 1)[0]
+    return line.count('{') - line.count('}')
+
+
 def gates(lines, flag):
+    """(first, last) line of every `if <flag> {` block, by its braces (the
+    body of a long block is not always indented)."""
     out = []
     i = 0
     while i < len(lines):
         if lines[i].strip() == 'if %s {' % flag:
-            ind = len(lines[i]) - len(lines[i].lstrip())
+            depth = 1
             j = i + 1
-            while j < len(lines) and not (lines[j].strip() == '}' and len(lines[j]) - len(lines[j].lstrip()) == ind):
+            while j < len(lines):
+                depth += braces(lines[j])
+                if depth <= 0:
+                    break
                 j += 1
             out.append((i, j))
             i = j

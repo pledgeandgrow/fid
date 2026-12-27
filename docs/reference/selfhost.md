@@ -157,7 +157,7 @@ SPLIT=1 CC=tcc ./scripts/build-selfhost.sh              # fastest way to *a* fid
 | `DUMP_TARGET` | pass `--target <triple>` to every `dump-c` in build-selfhost.sh or bootstrap.sh. Use this when a launcher/MSYS environment makes stage 0's ambient host detection differ from the output platform |
 | `OUT` | the workspace (default `build/selfhost`) |
 | `CC` | as for bootstrap.sh |
-| `SPLIT` (16), `JOBS` (2) | units and units at once. JOBS defaults to 2 because 4 at once can kill a memory-tight runner before the retry ladder helps |
+| `SPLIT` (16), `JOBS` (2) | units and units at once. A unit takes under 1 GB with clang and under 2 GB with gcc (Dec 26, the largest ones measured), so a machine with free memory and cores can use more |
 | `SPLIT_OPT` (-O2) | the level of the first build of every unit; -O1 or -O0 where the machine cannot commit what the largest units take at -O2. The generated C is the same at every level |
 | `FID_BUILD_REQUIRE_O2=1` | CN41 strict mode: require `SPLIT_OPT=-O2`, fail rather than retry a unit at -O1/-O0, and fail rather than fall back to one -O0 unit when the split build is unavailable |
 | `KEEP_BUILD_OUTPUTS=1` | keep the generated C, logs and the temporary binary |
@@ -180,8 +180,21 @@ green step cannot hide a lower-optimization retry or fallback. This is an
 acceptance gate, not a performance claim: on Dec 25 the public GitHub API's
 latest push run (51324573424, Dec 23) showed Linux x64 at 1,843 s, macOS x64
 at 3,319 s and macOS arm64 at 4,898 s. Those older steps succeeded but were
-over budget; the strict gate and three consecutive qualifying pushes still
-need a hosted run after the build itself is made faster.
+over budget. The first strict run (51991183346, Dec 26) failed on all four
+runners. Two causes are fixed since:
+
+- **Debug information.** `zig cc` compiles with debug information unless told
+  not to, and clang's tracking of it through a giant function took more than
+  13 GB. The scripts pass `-g0`. Panic traces and the profiler do not need it:
+  they use the generated function table and the unwind tables.
+- **An empty array.** The bash 3.2 of macOS calls `"${A[@]}"` of an empty array
+  unbound under `set -u`. The scripts use `${A[@]+"${A[@]}"}` or no array.
+
+Measured on Dec 26 on the development machine (16 threads), in strict mode
+with every unit at -O2: Windows with zig cc 825 s; Linux x86-64 under WSL
+(15.6 GB, from the pinned stage 0) 435 s with gcc and 534 s with clang. These
+are not hosted times: three consecutive pushes under 20 minutes are still to
+be shown.
 
 `bash tests/tooling/build-selfhost-split-fail-check.sh` tests transient and
 persistent unit failures, the default optimization ladder and monolithic
@@ -202,16 +215,16 @@ objects; `units_summary` prints the closing line.
 | `SPLIT_OPT` (-O2) | first level of every unit (build-selfhost.sh only) |
 | `FID_BUILD_TIGHT` (auto) | tight mode: `auto` turns it on when the machine has under 24 GB of memory (a hosted runner); `1` or `0` forces it |
 | `FID_BUILD_MEM_MB` | the memory to assume instead of the machine's, e.g. a 16 GB runner's path on a big machine |
-| `FID_HEAVY_KB` (500) | a unit with a single function of more KB of C than this is heavy |
+| `FID_HEAVY_KB` (8000) | a unit with a single function of more KB of C than this is heavy |
 | `FID_UNIT_MEM_MB` | a memory limit in MB for every compile, tight or not |
 
-In tight mode the heavy units are compiled one at a time (LLVM's memory at
--O2 grows faster than a function's size; two heavy units at once take a
-16 GB runner down, exit 143). On Linux each compile also gets a memory limit
+In tight mode the heavy units are compiled one at a time. Until Dec 26 that
+was every unit with a function over 500 KB, because two at once took a 16 GB
+runner down (exit 143). Most of that memory was debug information; with `-g0`
+no unit is heavy by default. On Linux each compile also gets a memory limit
 (`ulimit -v`, the memory less 2.5 GB for heavy units, a `JOBS` share for the
 others) so a unit over it fails and goes down the ladder instead of the
-runner dying; macOS and Windows get the order only. About 30 minutes a
-stage on a 16 GB runner.
+runner dying; macOS and Windows get the order only.
 
 The ladder: a unit that fails is built again alone at the first level, then
 at -O1, then at -O0, with the same flags otherwise. A unit that builds at no

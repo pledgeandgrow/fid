@@ -98,7 +98,7 @@ echo "[4/4] ${CC_CMD[*]} (JOBS=$JOBS, the ladder of scripts/build-units.sh)"
 # As build-selfhost.sh: the units within the machine's memory, a unit that
 # fails (exit 5 when the commit charge runs out) again alone, then lower
 SPLIT_OPT="${SPLIT_OPT:--O1}"
-SPLIT_CFLAGS=("$SPLIT_OPT" -w -DP_NO_ENV_LIMITS -fno-strict-aliasing -fwrapv -fno-sanitize=all -Wno-error
+SPLIT_CFLAGS=("$SPLIT_OPT" -g0 -w -DP_NO_ENV_LIMITS -fno-strict-aliasing -fwrapv -fno-sanitize=all -Wno-error
               -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -Wno-return-type)
 . scripts/build-units.sh
 units_compile "$base" "$OUT/census-cc.log" || { echo "unit failed: see $OUT/census-cc.log"; exit 1; }

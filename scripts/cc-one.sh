@@ -7,7 +7,7 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 export ZIG_GLOBAL_CACHE_DIR="${ZIG_CACHE:-/tmp/zigcache-mine}"
-CFLAGS=(-O0 -w -DP_NO_ENV_LIMITS -fno-sanitize=all -Wno-error -Wno-int-conversion
+CFLAGS=(-O0 -w -DP_NO_ENV_LIMITS -g0 -fno-sanitize=all -Wno-error -Wno-int-conversion
         -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -Wno-return-type)
 try() {
   for i in 1 2 3 4 5; do

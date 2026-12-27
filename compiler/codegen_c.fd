@@ -8761,7 +8761,8 @@ fn cg_compute_bare_prims(module: IrModule) {
     g_c_simd = simd;
     g_c_prof_called = prof;
     g_c_threads = threads;
-    g_c_conc = threads || net;
+    // (JSON brings the network code, which waits through the tasks)
+    g_c_conc = threads || net || json;
 }
 
 /// OM114: the pruning mistakes found before any C is written, one line
@@ -10476,14 +10477,6 @@ fn fast_core_vec_body(self: &mut CCodeGen, name: str, func: IrFunction, c_ret: s
         out.push("    if (" + p.get(3) + " <= 0) return 1;");
         out.push("    return memcmp((const void*)(intptr_t)" + p.get(1)
             + ", (const void*)(intptr_t)" + p.get(2) + ", (size_t)" + p.get(3) + ") == 0;");
-    } else if name == "p_str_equal" && n == 3 && c_ret == "bool" {
-        // OM177: the runtime's NUL-terminated equality, including its null and
-        // pointer-alias rules. strcmp stops at NUL just as core's byte loop does.
-        out.push("    const char* __a = (const char*)(intptr_t)" + p.get(1) + ";");
-        out.push("    const char* __b = (const char*)(intptr_t)" + p.get(2) + ";");
-        out.push("    if (__a == __b) return 1;");
-        out.push("    if (!__a || !__b) return 0;");
-        out.push("    return strcmp(__a, __b) == 0;");
     } else if name == "p_mem_copy" && n == 4 && c_ret == "void" {
         // OP23: core's word loop as the C library's vectorized copy
         // (memmove: the same result as the forward loop where the areas
@@ -12322,6 +12315,15 @@ fn cg_sole_zero(f: &IrFunction, v: i64) -> bool {
     return false;
 }
 
+/// Word 4 of a Vec header for element type `tid`: core's P_TID_TAG + tid,
+/// 0 for no type (stdlib/core.fd Vec_new_typed).
+fn cg_vec_tid_word(tid: i64) -> i64 {
+    if tid == 0 {
+        return 0;
+    }
+    return 0x4649445449440000 + tid;
+}
+
 /// OM175: an integer constant visible at a runtime-wrapper call site.
 fn cg_int_constant(f: &IrFunction, v: i64) -> OptI64 {
     match IrFunction_get_inst(f, v) {
@@ -13007,6 +13009,8 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
             // constants builds its complete 40-byte header at the call site.
             // The allocation macro retains debug/embed recording and the
             // ordinary allocator's limit, region and failure behavior.
+            // Words 3 and 4 are tagged as core's Vec_new_typed tags them: an
+            // untagged one reads as "none", and the elements never drop.
             if fname == "Vec_new_typed" && args.len() == 3 {
                 match cg_int_constant(&func, args.get(1)) {
                     OptI64::Some(code) => {
@@ -13014,7 +13018,7 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
                             OptI64::Some(tid) => {
                                 wln(self, "    { int64_t* __vh = (int64_t*)__p_malloc_uninit40();");
                                 wln(self, "      __vh[0] = 0; __vh[1] = 0; __vh[2] = 0; __vh[3] = "
-                                    + int_to_str(code) + "LL; __vh[4] = " + int_to_str(tid) + "LL;");
+                                    + int_to_str(vec_code_word(code)) + "LL; __vh[4] = " + int_to_str(cg_vec_tid_word(tid)) + "LL;");
                                 wln(self, "      " + dst + " = (" + c_type(ret_ty) + ")(intptr_t)__vh; }");
                                 return;
                             }

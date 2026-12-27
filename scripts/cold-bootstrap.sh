@@ -44,7 +44,7 @@ fi
 
 # -O0 on generated C: no strict aliasing (it reads memory through casts)
 # and wrapping signed arithmetic (@wrapping code relies on it).
-CFLAGS=(-std=gnu99 -O0 -w -DP_NO_ENV_LIMITS -fno-sanitize=all
+CFLAGS=(-std=gnu99 -O0 -w -DP_NO_ENV_LIMITS -g0 -fno-sanitize=all
         -Wno-error -Wno-int-conversion -Wno-incompatible-pointer-types
         -Wno-implicit-function-declaration -Wno-return-type)
 

@@ -15,6 +15,17 @@ dereference non-reference type". The Dec 22 `release/fid.exe` rejects both too,
 so `scripts/leak-check.sh` fails on them. Not fixed; the commit that began it
 is not known.
 
+**2g.125 — a `str` through an associated type prints as its address.** In
+native Windows executables, `test_gat.fd` prints a number where the text is
+expected: a value typed `T::Item` loses its `str` type. Older compilers do the
+same. Seen Dec 26, not fixed.
+
+**2g.126 — `comptime embed()` of a file is one store per byte.** The 3,557
+bytes of `runtime/c/collections.c` become a 1.7 MB C function
+(`fc70_collections_source`), and clang spent about 80% of its optimization
+time for that unit in one pass (SROA). The result is right; it costs compile
+time. Seen Dec 26, not fixed: emit the bytes as a constant.
+
 **Stdlib quadratic string builders — Dec 21, 2026, no goal ID yet (the
 roadmap files were under edit by another session).** `fid lint --perf`
 flags loop-concat accumulation across the 468 modules; the ratchet

@@ -107,7 +107,8 @@ else echo "error: no C compiler found (set CC)"; exit 1; fi
 CFLAGS=(-O0 -w -DP_NO_ENV_LIMITS)
 case "${CC_CMD[*]}" in
   *tcc*) ;;
-  *) CFLAGS+=(-fno-sanitize=all -Wno-error -Wno-int-conversion -Wno-incompatible-pointer-types
+  # -g0: see scripts/build-selfhost.sh
+  *) CFLAGS+=(-g0 -fno-sanitize=all -Wno-error -Wno-int-conversion -Wno-incompatible-pointer-types
               -Wno-implicit-function-declaration -Wno-return-type) ;;
 esac
 SPLIT="${SPLIT:-8}"
@@ -225,9 +226,9 @@ dump_stage() {
     dump_args=(--target "$DUMP_TARGET")
   fi
   if [ "$1" -eq 1 ]; then
-    env -u FID_IRCACHE -u FID_IROCACHE -u FID_MECACHE "$prev" dump-c compiler/main.fd "${dump_args[@]}"
+    env -u FID_IRCACHE -u FID_IROCACHE -u FID_MECACHE "$prev" dump-c compiler/main.fd ${dump_args[@]+"${dump_args[@]}"}
   else
-    "$prev" dump-c compiler/main.fd "${dump_args[@]}"
+    "$prev" dump-c compiler/main.fd ${dump_args[@]+"${dump_args[@]}"}
   fi
 }
 for n in $(seq 1 "$STAGES"); do

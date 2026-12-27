@@ -1492,8 +1492,11 @@ Generated C still uses generic word representations in many places because the r
       Dec 26: the core `p_str_equal` body has a typed pointer-alias/null fast
       path followed by `strcmp`, preserving its NUL-terminated semantics. The
       combined unit and generated C exercise equal UTF-8 bytes from distinct
-      allocations and pass, including leak accounting. Left: length, concat,
-      byte-copy and other string specializations, plus measured microbenchmark
+      allocations and pass, including leak accounting.
+      Dec 27: that `strcmp` body is removed. A string carries its length and may
+      hold zero bytes, so two strings that differ after one compared equal
+      through C (test_str_length, test_frontend_str_nul). Core's own body checks
+      the length first and then uses `memcmp`. Left: length, concat, byte-copy and other string specializations, plus measured microbenchmark
       improvements.
 
 - [~] OM178. Printing lowers without generic dispatch where typed (M).

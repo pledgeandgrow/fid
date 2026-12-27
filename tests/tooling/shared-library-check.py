@@ -117,8 +117,8 @@ def main() -> int:
     link_env = dict(os.environ)
     if os.name == "nt":
         link_env["LIB"] = str(out) + (os.pathsep + link_env["LIB"] if link_env.get("LIB") else "")
-    else:
-        link_env["FID_LIB_PATH"] = str(out) + (os.pathsep + link_env["FID_LIB_PATH"] if link_env.get("FID_LIB_PATH") else "")
+    # zig cc reads no LIB: FID_LIB_PATH is the -L<dir> of every C compiler
+    link_env["FID_LIB_PATH"] = str(out) + (os.pathsep + link_env["FID_LIB_PATH"] if link_env.get("FID_LIB_PATH") else "")
     run([fid, "ccompile", str(ROOT / "tests" / "tooling" / "shared_library_consumer.fd"),
          "--target", host_target(), "-o", str(consumer)], cwd=ROOT, env=link_env)
     completed = run([str(consumer)], cwd=ROOT,

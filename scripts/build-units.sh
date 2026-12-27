@@ -15,7 +15,7 @@
 #                               of memory (a hosted runner); 1 or 0 forces it
 #   FID_BUILD_MEM_MB            the memory to assume instead of the machine's
 #                               (16 GB of a hosted runner, to try its path)
-#   FID_HEAVY_KB (default 500)  a unit with one function of more KB of C than
+#   FID_HEAVY_KB (default 8000) a unit with one function of more KB of C than
 #                               this is heavy
 #   FID_UNIT_MEM_MB             (tight or not) every compile gets this many MB
 #   FID_BUILD_REQUIRE_O2=1      fail instead of using the -O1/-O0 ladder (CN41)
@@ -34,6 +34,9 @@
 # were the ones that failed first under memory pressure; unit 0, the largest
 # file (13.7 MB), has a 4 MB function and is cheap, but counts as heavy: it
 # costs its turn alone, no more.
+# Dec 26: most of that memory was debug information zig cc adds by itself. The
+# callers now pass -g0, and the worst units take under 1 GB with clang and
+# under 2 GB with gcc, so the default leaves no unit heavy (it was 500 KB).
 # A unit that fails is built again alone at SPLIT_OPT, then at -O1, then at
 # -O0, with the same flags otherwise: the generated C is the same at every
 # level, only the compiler's speed differs.
@@ -103,7 +106,7 @@ units_compile() {
     UNITS_OBJS=()
     UNITS_RETRIED=()
     SPLIT_OPT="${SPLIT_OPT:--O2}"
-    local total tight=0 heavy_kb=500 cap_heavy=0 cap_light=0 k rc can_cap=0
+    local total tight=0 heavy_kb=8000 cap_heavy=0 cap_light=0 k rc can_cap=0
     local require_o2="${FID_BUILD_REQUIRE_O2:-0}"
     if [ "$require_o2" = 1 ] && [ "$SPLIT_OPT" != "-O2" ]; then
         echo "error: FID_BUILD_REQUIRE_O2=1 needs SPLIT_OPT=-O2 (got $SPLIT_OPT)"

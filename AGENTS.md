@@ -50,6 +50,10 @@ RELEASE=1 CC="zig cc" ./scripts/bootstrap.sh
 #   Smoke test only: SPLIT=1 CC=tcc.
 #   Scheduling lives in scripts/build-units.sh (FID_BUILD_MEM_MB,
 #   FID_HEAVY_KB, FID_UNIT_MEM_MB, FID_BUILD_TIGHT).
+#   Keep -g0 in the C flags: zig cc adds debug information by itself, and
+#   clang then takes over 13 GB for a giant function instead of under 1 GB.
+#   The scripts also run on the bash 3.2 of macOS: no "${A[@]}" of an array
+#   that may be empty (write ${A[@]+"${A[@]}"}).
 #   STAGE0=release/fid.exe is the fast path (an -O2 fid).
 #   Windows: tracked .sh files may check out CRLF (core.autocrlf) and
 #   bash then dies with `$'\r'` errors (seen in stage0-check.sh and

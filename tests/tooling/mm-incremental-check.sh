@@ -249,7 +249,7 @@ else
     bad "function-environment warm C build: $(tail -c 500 "$WARM/fnenv-build.log")"
 fi
 
-sed -i 's/return x \* 3; \/\/ MM-INCREMENTAL-EDIT/return x * 4; \/\/ MM-INCREMENTAL-EDIT/' "$PROG"
+sed -i 's/return x \* 3; *\/\/ MM-INCREMENTAL-EDIT/return x * 4;  \/\/ MM-INCREMENTAL-EDIT/' "$PROG"
 if FID_IRCACHE="$CACHE" FID_IRCACHE_STATS=1 "$FID" dump-c "$PROG" > "$WARM/edit.c" 2> "$WARM/edit.err" \
     && FID_IRCACHE=off "$FID" dump-c "$PROG" > "$WARM/edit-off.c" 2> "$WARM/edit-off.err"; then
     if cmp -s "$WARM/edit.c" "$WARM/edit-off.c" && ! cmp -s "$WARM/off.c" "$WARM/edit.c" \

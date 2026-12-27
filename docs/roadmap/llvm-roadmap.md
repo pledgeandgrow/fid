@@ -2004,6 +2004,16 @@ it replaces that file's lowering.
       compile time with every unit at -O2, then obtain three consecutive
       pushes whose newly strict Linux and macOS steps finish under 20
       minutes. Keep partly done.
+      Dec 26: the main cost found and removed. The first strict run
+      (51991183346, 5edac635) failed on Linux x64 (20 minutes), Linux arm64
+      (clang exit 134 under its memory limit) and both Macs (an empty array
+      under `set -u` in the bash 3.2 of macOS). `zig cc` adds debug
+      information by itself; with it units 1, 3 and 4 each passed 5.5 GB
+      here and did not finish, with `-g0` they take 802, 676 and 792 MB and
+      75, 25 and 63 s. The build scripts pass -g0, and no unit is heavy by
+      default (FID_HEAVY_KB 8000). Whole strict builds, 16 units at -O2:
+      Windows zig cc 825 s, WSL gcc 435 s, WSL clang 534 s. Left: three
+      consecutive hosted pushes under 20 minutes; the Macs are unmeasured.
 - [~] CN42. Diagnostics after an edit in under 200 ms at 100k lines (M).
       Today: the language server publishes diagnostics after a save. At
       100k lines `fid check` took 70 s on the Nov 16 build (BM6); after an

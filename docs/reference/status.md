@@ -4,13 +4,15 @@ The one page for where the project stands. Counts of files, lines and tests
 are generated in [counts.md](counts.md); benchmark results are in
 [benchmarks.md](../benchmarks.md); history is in [changelog.md](changelog.md);
 open goals are in the [roadmap index](../roadmap/roadmap.md). Other pages link
-here instead of repeating it. Updated Dec 25, 2026.
+here instead of repeating it. Updated Dec 27, 2026.
 
 ## Release
 
-- **Latest release: v0.8.9-unstable.1** (December 2026; `fid version` prints
-  `fid 0.8.9-unstable.1`): the Windows x64 installer, built and published by
-  hand. The earlier tag v0.8.9-unstable was never released: its workflow
+- **Latest release: v0.8.8-unstable** (Dec 1, 2026): the Windows x64
+  installer and its checksums.
+- **In preparation: v0.8.9-unstable.1.** It is neither tagged nor published
+  (checked Dec 27); it is to ship the Windows x64 installer. The earlier tag
+  v0.8.9-unstable was never released: its workflow
   ([50932851263](https://github.com/pledgeandgrow/fid/actions/runs/50932851263))
   failed its macOS x64 archive job; macOS ARM64 was cancelled and the
   checksums/provenance/release job was skipped. Windows and both Linux package
@@ -51,8 +53,13 @@ here instead of repeating it. Updated Dec 25, 2026.
 
 | What | Compiler | Result |
 |---|---|---|
+| Suite, Windows, native backend, against stored results | Dec 27 tree (`cf12ffa3` with the fixes of [changelog](changelog.md)), native Windows | 1,844 of 1,873 the same. 28 build with neither compiler; `test_gat` is wrong ([known-bugs](known-bugs.md) 2g.125) |
+| Suite, Windows, C backend (gcc), against the same results | the same | 1,824 the same. 24 build with neither backend. 15 build only natively: 11 need a library this machine lacks or test the native backend, 4 use `task_panicked`, which the C backend does not have. Of the 10 outputs that differ, 8 are right, `test_async_caller_before_resume` is a test of the native scheduler only, and `test_gat` is wrong in both |
+| Must-fail programs (`scripts/diag-tests-check.py`) | the same | 896 of 896 refused or stopped with the expected message |
+| Native self-build, byte for byte (`fid emit compiler/main.fd`) | Dec 26 tree (`5edac635`), native Windows | the compiler and the one it builds are identical |
+| One-stage build through C, every unit at -O2 | Dec 26 tree with the `-g0` fix | Windows (zig cc) 825 s (Dec 27: 1,365 s with other jobs running); Linux x86-64 in WSL from the pinned stage 0: gcc 435 s, clang 534 s |
 | Conformance (one program per rule of [reference.md](reference.md)) | 0.8.9 candidate, C-built Windows | 1,892 of 1,893 on each of `run`, `ccompile`, `emit` and `nat`; the one exception is documented FC39 |
-| Leak gate (`scripts/leak-check.sh`) | Dec 7 tree, C-built Windows | 23 of 23 |
+| Leak gate (`scripts/leak-check.sh`) | the same | 52 of 54; `box_of_str` and `rc_sharing` do not compile (2g.124) |
 | Broad C-to-WASI comparison | 0.8.9 candidate, batched local run | 1,626 passed; no build or runtime failures |
 | Suite, Windows, native backend | 0.8.9 candidate | 1,600 passed; the one failure, `test_bg374_ct_ok`'s constant-time indirect-call rejection, passes on the Dec 20 tree (`run`, `ccompile`, `emit`, `nat`) |
 | Suite, Windows, through C | 0.8.9 candidate | 1,637 passed; only local SDL2 and SQLite missing-library builds excluded |
@@ -79,13 +86,27 @@ For the Dec 1 Windows suites above, most of the remaining failures fall into thr
 
 RISC-V was not run on v0.8.8.
 
-**CI.** Checked Dec 25: the latest public push CI run
-([51324573424](https://github.com/pledgeandgrow/fid/actions/runs/51324573424),
-Dec 23, `14cb274f`) and nightly Verify run
+**CI is red.** Checked Dec 27: the newest push run
+([52017495390](https://github.com/pledgeandgrow/fid/actions/runs/52017495390),
+`9276cc31`) fails in the same jobs as the one before, and in the check that
+counts.md is current. In the push run of `5edac635`
+([51991183346](https://github.com/pledgeandgrow/fid/actions/runs/51991183346))
+the static checks passed, four builds of `fid` failed, `windows-core` built both
+its stages and failed later, and the other jobs were skipped. The causes:
+- Linux x64 ran into the 20-minute limit of its build step, and Linux ARM64
+  into its memory limit: `zig cc` adds debug information by itself, and clang
+  needed over 13 GB for a few giant functions;
+- both macOS builds stopped in `build-selfhost.sh`: the bash 3.2 of macOS
+  calls an empty array unbound under `set -u`;
+- `windows-core` failed `mm-arena-check.sh`, which expected allocation windows
+  in a build with code generation workers, where they are off by design. The
+  steps after it did not run.
+
+The first two are fixed in the build scripts and tested on Windows and Linux
+x86-64, the third in the check (it now builds without workers); no hosted run has confirmed them yet, and the time on the macOS runners is
+not known. The nightly Verify run
 ([51761466922](https://github.com/pledgeandgrow/fid/actions/runs/51761466922),
-Dec 25, `14cb274f`) both completed with failure. The local integration tree
-has additional uncommitted changes and has not had a hosted run. The historical
-local results above are not a claim that the current tree passes a full suite.
+Dec 25, `14cb274f`) failed too, and its failures are not fixed.
 Nothing is confirmed on a Mac: the v0.8.9 release's macOS x64 package job
 failed, its macOS ARM64 job was cancelled, and the macOS lanes have never gone
 green.
