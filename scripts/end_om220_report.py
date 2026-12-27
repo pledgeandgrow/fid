@@ -293,7 +293,13 @@ def run_simple(argv: list[str], *, cwd: Path = ROOT, env: dict[str, str] | None 
 def find_tool(name: str, candidates: list[Path] | None = None) -> Path | None:
     found = shutil.which(name)
     if found:
-        return Path(found).resolve()
+        # Do NOT .resolve() here: on Linux a rustup install makes
+        # ~/.cargo/bin/rustc a symlink to rustup, so resolving hands back
+        # `rustup`, which rejects rustc's -C flags (the OM220 rust leg then
+        # build-fails). The as-found shim path invokes correctly because the
+        # rustup proxy dispatches on argv[0]. shutil.which already returns an
+        # absolute path, so nothing else needs the symlink resolved.
+        return Path(found)
     for candidate in candidates or []:
         if candidate.is_file():
             return candidate.resolve()
