@@ -108,10 +108,37 @@ fn main() -> i64 {
     val second: i64 = raw_alloc(&mut destructor, 40, false);
     other_call(&mut destructor, second);
     region_call(&mut destructor, 8, 0);
-    expect(region_batch_function(&mut destructor) == 0, "group with a call was accepted",
-        &mut failures);
-    expect(region_budget(&destructor, destructor_open) == 0, "destructor group gained a budget",
-        &mut failures);
+    // The allocation prefix is complete before arbitrary destructor behavior.
+    // The destructor itself still runs; only the two preceding allocations
+    // contribute to the reservation.
+    expect(region_batch_function(&mut destructor) == 1,
+        "complete allocation prefix before a destructor was rejected", &mut failures);
+    expect(region_budget(&destructor, destructor_open) == 80,
+        "destructor-boundary group size is not 80", &mut failures);
+
+    var interleaved: IrFunction = IrFunction_new("om163_interleaved", IrType::I64);
+    val interleaved_open: i64 = region_call(&mut interleaved, 7, 0);
+    raw_alloc(&mut interleaved, 24, false);
+    other_call(&mut interleaved, 0);
+    raw_alloc(&mut interleaved, 40, false);
+    region_call(&mut interleaved, 8, 0);
+    expect(region_batch_function(&mut interleaved) == 0,
+        "an unknown call between allocations was accepted", &mut failures);
+    expect(region_budget(&interleaved, interleaved_open) == 0,
+        "interleaved group gained a budget", &mut failures);
+
+    var later_extent: IrFunction = IrFunction_new("om163_later_extent", IrType::I64);
+    val later_open: i64 = region_call(&mut later_extent, 7, 0);
+    raw_alloc(&mut later_extent, 24, false);
+    raw_alloc(&mut later_extent, 40, true);
+    dynamic_alloc(&mut later_extent, 4096);
+    region_call(&mut later_extent, 8, 0);
+    // Only the known prefix is batched. The dynamic allocation retains the
+    // ordinary subsequent-extent policy and its original OOM behavior.
+    expect(region_batch_function(&mut later_extent) == 1,
+        "known prefix before a later extent was rejected", &mut failures);
+    expect(region_budget(&later_extent, later_open) == 80,
+        "later extent was folded into the first reservation", &mut failures);
 
     var single: IrFunction = IrFunction_new("om163_single", IrType::I64);
     region_call(&mut single, 7, 0);
@@ -119,6 +146,16 @@ fn main() -> i64 {
     region_call(&mut single, 8, 0);
     expect(region_batch_function(&mut single) == 0, "single allocation became a group",
         &mut failures);
+
+    var unclosed: IrFunction = IrFunction_new("om163_unclosed", IrType::I64);
+    val unclosed_open: i64 = region_call(&mut unclosed, 7, 0);
+    raw_alloc(&mut unclosed, 24, false);
+    raw_alloc(&mut unclosed, 40, false);
+    other_call(&mut unclosed, 0);
+    expect(region_batch_function(&mut unclosed) == 0,
+        "an unclosed region became an allocation group", &mut failures);
+    expect(region_budget(&unclosed, unclosed_open) == 0,
+        "an unclosed region gained a budget", &mut failures);
 
     var budgeted: IrFunction = IrFunction_new("om163_budgeted", IrType::I64);
     val budgeted_open: i64 = region_call(&mut budgeted, 7, 128);

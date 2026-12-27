@@ -1,8 +1,10 @@
-// OM163: exact-size, destructor-free region allocation groups share the
-// first arena extent. This changes reservation only: every p_malloc keeps its
-// own arena header, ownership and release semantics. Regions with a source
-// budget, dynamic sizes, calls other than raw allocation, nested regions or
-// non-local control flow retain the existing growth policy.
+// OM163: exact-size allocation prefixes share the first arena extent. This
+// changes reservation only: every p_malloc keeps its own arena header,
+// ownership and release semantics. Planning stops before the first dynamic
+// allocation, destructor or other unknown call; that call and everything after
+// it retain the existing growth policy. Regions with a source budget, an
+// incomplete prefix, non-local control flow before the boundary or no close
+// remain unchanged.
 module compiler::region_batch;
 use core;
 use vec;
@@ -64,7 +66,8 @@ fn rb_open_without_budget(f: &IrFunction, id: i64) -> bool {
 }
 
 /// The arena bytes of one raw constant allocation, including its existing
-/// eight-byte header and alignment. -1 disqualifies the group.
+/// eight-byte header and alignment. -1 ends the constant-size prefix (or
+/// disqualifies it when rb_prefix_boundary does not permit a boundary here).
 fn rb_alloc_bytes(f: &IrFunction, id: i64) -> i64 {
     match IrFunction_get_inst(f, id) {
         OptInst::Some(inst) => {
@@ -153,8 +156,40 @@ fn rb_alloc_bytes(f: &IrFunction, id: i64) -> i64 {
         }
     }
     // A non-call instruction that is not an allocation is harmless to the
-    // reservation. Calls (apart from p_malloc above) were rejected.
+    // reservation. Calls (apart from p_malloc above) end the prefix when at
+    // least two allocations already precede them.
     return 0;
+}
+
+/// A boundary after a complete prefix: the unknown operation itself is not
+/// moved or rewritten. Control flow and nested regions are not boundaries;
+/// they still disqualify the group. Once a boundary is found, rb_plan_group
+/// scans only for the original region's close so malformed/unclosed regions
+/// cannot acquire a reservation.
+fn rb_prefix_boundary(f: &IrFunction, id: i64) -> bool {
+    match IrFunction_get_inst(f, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::Call(name, _, _, _) => {
+                    return name != "p_region_word";
+                }
+                Inst::CallPtr(_, _, _, _, _) => {
+                    return true;
+                }
+                Inst::DynCall(_, _, _, _, _) => {
+                    return true;
+                }
+                Inst::Print(_, _) => {
+                    return true;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return false;
 }
 
 fn rb_emit_detached_const(f: &mut IrFunction, block: i64, at: i64, value: i64) -> i64 {
@@ -170,9 +205,10 @@ fn rb_emit_detached_const(f: &mut IrFunction, block: i64, at: i64, value: i64) -
     return id;
 }
 
-/// Reserve the first extent for one straight-line region whose only calls
-/// are two or more exact-size raw allocations. Returns the payload-plus-
-/// header bytes reserved, or 0 when the group is not eligible.
+/// Reserve the first extent for a straight-line prefix of two or more
+/// exact-size raw allocations. Returns the payload-plus-header bytes reserved,
+/// or 0 when the prefix is not eligible. A dynamic allocation, destructor or
+/// unknown call after the prefix remains in place and is not included.
 fn rb_plan_group(f: &mut IrFunction, block: i64, at: i64) -> i64 {
     val open_id: i64 = f.blocks.get(block).instructions.get(at);
     if !rb_open_without_budget(f, open_id) {
@@ -182,6 +218,7 @@ fn rb_plan_group(f: &mut IrFunction, block: i64, at: i64) -> i64 {
     var count: i64 = 0;
     var k: i64 = at + 1;
     var close_id: i64 = -1;
+    var stopped: bool = false;
     var ids: Vec<i64> = f.blocks.get(block).instructions;
     while k < ids.len() {
         val id: i64 = ids.get(k);
@@ -189,9 +226,24 @@ fn rb_plan_group(f: &mut IrFunction, block: i64, at: i64) -> i64 {
             close_id = id;
             break;
         }
+        if stopped {
+            // Do not mistake a nested region's close for the source region's.
+            if rb_region_op(f, id, 7) {
+                return 0;
+            }
+            k = k + 1;
+            continue;
+        }
         val bytes: i64 = rb_alloc_bytes(f, id);
         if bytes < 0 {
-            return 0;
+            if count < 2 || !rb_prefix_boundary(f, id) {
+                return 0;
+            }
+            // The prefix is complete. Nothing at or after this boundary is
+            // included, but the source region must still have its own close.
+            stopped = true;
+            k = k + 1;
+            continue;
         }
         if bytes > 0 {
             count = count + 1;

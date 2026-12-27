@@ -1,0 +1,45 @@
+// OM163: exact-size raw/constructor allocation prefixes, destructor calls and
+// a later allocation share normal region ownership and wholesale release.
+// Run with FID_REGION_ARENA=1 and through the ordinary C/native leak modes.
+
+fn raw_group() {
+    region r {
+        unsafe {
+            var a: i64 = p_malloc(24);
+            var b: i64 = p_malloc(40);
+            // The unknown destructor boundary must not cancel the completed
+            // two-allocation prefix, and must still execute normally.
+            p_free(a);
+            p_free(b);
+            // This remains outside the planned prefix and uses the ordinary
+            // later-extent path rather than changing its size to a constant.
+            var n: i64 = 8192;
+            var c: i64 = p_malloc(n);
+            p_free(c);
+        }
+    }
+    println("raw ok");
+}
+
+fn constructor_group() {
+    region r {
+        val a = Box::new(20);
+        val b = Box::new(22);
+        // Printing and compiler-generated Box destructors stay in place.
+        println(*a + *b);
+    }
+}
+
+fn main() {
+    raw_group();
+    constructor_group();
+    // Keep one ordinary heap allocation in the fixture so the debug allocator
+    // report itself is exercised alongside the arena's wholesale release.
+    // This local Box may be stack allocated, so also cross the raw allocator.
+    val outside = Box::new(9);
+    println(*outside);
+    unsafe {
+        val raw: i64 = p_malloc(8);
+        p_free(raw);
+    }
+}
