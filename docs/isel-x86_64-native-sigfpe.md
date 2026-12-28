@@ -1,43 +1,38 @@
-# BG518 (proposed) — x86_64 native backend SIGFPE miscompile: instruction-selection table (`isel`)
+# BG518 (proposed) — x86_64 native backend SIGFPE miscompile: same root cause as BG517 (dirty FC26 `lower.fd`), not an `isel` table bug
 
-- **Status:** narrowed to `isel`; workaround `FID_NAT_OFF=isel`; root cause (the exact bad table row / operation) not yet pinned.
-- **Severity:** High — blocks the tier-1 Linux-native x86_64 lane. 240 native x86_64 suite failures + the CN20 fuzz finding.
-- **NOT from `07eac406`:** `ng_isel_on` (the isel switch) dates to `49fb2b984` "1.0 release preparation" (Nov 19 2026), and `07eac406` (Dec 24) made **zero** `isel` changes in `nat_ir.fd`. This is a separate, older, narrower bug than the AArch64 `enc_forms` SIGILL (BG517).
+- **Status:** root-caused; resolved on `main` by `c92311ec` ("Fix literal operator tree type propagation"). The symptom only reproduces on `/root/fid` = `9276cc31` + uncommitted FC26 `compiler/lower.fd` edits (other session's dirty tree); clean `9276cc31` and `main` (`64b2e530`) are unaffected even with `isel` on (default).
+- **Severity:** High — blocked the tier-1 Linux-native x86_64 lane. 240 native x86_64 suite failures + the CN20 fuzz finding.
+- **NOT from `07eac406` or `isel`:** `ng_isel_on` dates to `49fb2b984` "1.0 release preparation" (Nov 19 2026), and `07eac406` made **zero** `isel` changes in `nat_ir.fd`. The x86_64 isel table is correct on clean HEAD; the dirty lower's narrow-typed IR triggers a divide error only through the isel emission path.
 - **Found:** Dec 27 2026, VPS validation (CN20 fuzz round 1 + the native x86_64 suite lane).
 
 ## Symptom
 
-`fid emit --target x86_64-linux` builds programs that die with **SIGFPE** (signal 8, divide error) or panic on integer overflow where the interpreter succeeds. CN20 fuzz round 1: 14/25 programs disagreed. The `native:x86_64-linux` suite lane: 240 failures — including `test_async*`, `real_threads`, `test_alloc_thread_heaps`, which had been read as "async/thread" problems. They are not: they are `isel` arithmetic miscompiles (SIGFPE) that happen to occur inside async tests.
+`fid emit --target x86_64-linux` builds programs that die with **SIGFPE** (signal 8, divide error) where the interpreter succeeds. CN20 fuzz round 1: 14/25 programs disagreed. The `native:x86_64-linux` suite lane: 240 failures — including `test_async*`, `real_threads`, `test_alloc_thread_heaps`, which had been read as "async/thread" problems. They are not: they are arithmetic miscompiles (SIGFPE) that happen to occur inside async tests.
 
 ## Reproduction
 
 ```sh
-release/fid emit --target x86_64-linux repro.fd -o r && ./r   # SIGFPE; interpreter prints the right answer
+release/fid emit --target x86_64-linux repro.fd -o r && ./r   # SIGFPE on dirty tree; interpreter prints the right answer
 ```
 
-Repros kept at `build/fuzz/cn20-release-20261227/round-000001/nightly/20261228.fd` (fuzz) and `tests/bootstrap/test_async.fd` (interpreter `result = 42 / task1 = 100`, rc 0; default native SIGFPE).
+Repros kept at `build/fuzz/cn20-release-20261227/round-000001/nightly/20261228.fd` (fuzz), `tests/bootstrap/test_async.fd` (interpreter `result = 42 / task1 = 100`, rc 0; default native SIGFPE only on the dirty tree), and the reduced 29-line repro at `/tmp/repro-min.fd`.
 
-## Root cause (narrowed to one switch)
+## Root cause
 
-The instruction-selection table — `isel` (`ng_isel_on`, `compiler/nat_ir.fd`; "rows by target and operation in cost order") — mis-selects an operation. Switch-bisection on both repros:
+The symptom is **not** an `isel` table bug. On clean `9276cc31` (and on `main`) the same repros pass with `isel` **on** (default) — `repro142` → `98496` rc 0, `test_async` → `OK` rc 0, reduced repro → rc 0.
 
-| switch | `20261228.fd` | `test_async.fd` |
-|--------|----------------|------------------|
-| default (`emit --target x86_64-linux`) | SIGFPE (rc 1) | SIGFPE (rc 1) |
-| `FID_IROPT_OFF=promote / ssa / gvn / licm` | SIGFPE | — |
-| `FID_NAT_OFF=divmagic / unchecked / peep / shi / addshl` | SIGFPE | — |
-| **`FID_NAT_OFF=isel`** | **rc 0 → `98496`** | **rc 0 → `result = 42 / task1 = 100`** |
+The bug reproduces only on `/root/fid` = `9276cc31` + uncommitted FC26 `compiler/lower.fd` edits. Those changes narrow literal/const expression trees to i8/i16 where i64 is required (fixed on `main` by `c92311ec`). The narrow-typed IR produces an x86_64 divide whose result/operand is truncated or mis-sized through the isel emission path, raising SIGFPE (divide error). Turning `isel` off (`FID_NAT_OFF=isel`) uses the hand-written selection, which handles the narrow types correctly, so the crash disappears — but that masks the symptom rather than fixing the cause.
 
-Turning `isel` off (hand-written selection) makes both correct. SIGFPE (divide error) points at the isel table mis-selecting **division / remainder** for x86_64 — or an op whose wrong selection yields a division by zero. The hand-written selection is correct, so the table row (or its cost ordering) is at fault.
+A reduced 29-line repro confirms the pattern: on the dirty tree it SIGFPEs with `isel` on and runs clean with `isel` off; on clean `9276cc31` it runs clean either way.
 
 ## Workaround
 
-`FID_NAT_OFF=isel` — disables the table, uses the hand-written selection. Correct output; the cost is whatever the hand-written selection gives up (speed).
+`FID_NAT_OFF=isel` — disables the table, uses the hand-written selection. Correct output on the dirty tree; the cost is whatever the hand-written selection gives up (speed). Unnecessary on clean `9276cc31` or `main`.
 
 ## Fix direction
 
-Find the bad x86_64 `isel` table row for division/remainder (the SIGFPE candidate) in `compiler/nat_ir.fd` (`ng_isel_on` / the selection table), or the rule that selects it. Then bisect the isel-table history to find the introducing commit: `isel` has existed since Nov 19, and there is no recorded green native-x86_64 suite run, so this may be a long-standing narrow bug (only specific ops/programs hit it) rather than a recent regression.
+The proper fix is `c92311ec` "Fix literal operator tree type propagation" (typechecker.fd, already on `main`): literal-only operator trees propagate i64, so the narrow-typed IR that triggers the x86_64 divide error is never produced. No `nat_ir.fd` / isel-table change is needed on clean HEAD.
 
 ## Relation to BG517
 
-BG517 (AArch64/RISC-V SIGILL, `enc_forms` shift constants → 0) is a **different** bug: different backend (AArch64 vs x86_64), different mechanism (constant resolution vs instruction selection), different signal (SIGILL vs SIGFPE). Both surfaced from the Dec-24 native-backend work, but BG518 (`isel`) predates `07eac406` and is not caused by it. The C backend (`ccompile`) is unaffected by both.
+BG517 (AArch64/RISC-V SIGILL) and BG518 (x86_64 SIGFPE) share the **same root cause**: the FC26 `compiler/lower.fd` dirty edits narrow literal/const trees to i8/i16. BG517 manifests as a zeroed AArch64 base opcode (`BASE | (63 << 16)` typed i8 → C truncates → `udf` → SIGILL); BG518 manifests as an x86_64 divide error through the isel path. Both are fixed by `c92311ec` and are absent on clean `9276cc31` and `main`. The C backend (`ccompile`) is unaffected by both.
