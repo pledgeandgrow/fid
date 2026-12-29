@@ -56,7 +56,8 @@ FD
 
 build() {
     local gc=$1 src=$2 out=$3 log=$4
-    FID_C_GC=$gc "$FID" ccompile "$src" "${target_flags[@]}" --no-cache -o "$out" > "$log" 2>&1
+    # ${a[@]+"${a[@]}"}: bash 3.2 (macOS) calls an empty array unbound under set -u
+    FID_C_GC=$gc "$FID" ccompile "$src" ${target_flags[@]+"${target_flags[@]}"} --no-cache -o "$out" > "$log" 2>&1
 }
 
 compare_panic() {
@@ -71,7 +72,10 @@ compare_panic() {
     local grc=$?
     run_exe "$D/$label-nogc$X" > "$D/$label-nogc.out" 2> "$D/$label-nogc.err"
     local nrc=$?
-    sed -i 's/0x[0-9a-fA-F]\+/0xADDR/g' "$D/$label-gc.out" "$D/$label-gc.err" "$D/$label-nogc.out" "$D/$label-nogc.err"
+    # addresses differ between the two builds; -i.bak and no \+ for BSD sed
+    for f in "$D/$label-gc.out" "$D/$label-gc.err" "$D/$label-nogc.out" "$D/$label-nogc.err"; do
+        sed -i.bak 's/0x[0-9a-fA-F][0-9a-fA-F]*/0xADDR/g' "$f" && rm -f "$f.bak"
+    done
     if [ $grc -eq 0 ] || [ $grc -ne $nrc ]; then
         bad "$label: exit status differs ($grc GC, $nrc non-GC)"
     elif ! cmp -s "$D/$label-gc.out" "$D/$label-nogc.out" || ! cmp -s "$D/$label-gc.err" "$D/$label-nogc.err"; then

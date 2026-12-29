@@ -79,7 +79,7 @@ same_output() {
     fi
     "$FID" run "$f" > "$TMP/$tag.run" 2>&1
     local rs=$?
-    if ! "$FID" ccompile "$f" "${target_flags[@]}" -o "$TMP/$tag$X" > "$TMP/$tag.cc" 2>&1; then
+    if ! "$FID" ccompile "$f" ${target_flags[@]+"${target_flags[@]}"} -o "$TMP/$tag$X" > "$TMP/$tag.cc" 2>&1; then
         bad "$tag: ccompile failed (pruned)"; head -5 "$TMP/$tag.cc"
         return 1
     fi
@@ -362,7 +362,7 @@ else
 fi
 if [ "$NO_CC" != "1" ]; then
     "$FID" run "$TMP/built.fd" > "$TMP/built.run" 2>&1
-    if FID_C_REGISTER_ALL=1 "$FID" ccompile "$TMP/built.fd" "${target_flags[@]}" -o "$TMP/built$X" > "$TMP/built.cc" 2>&1 \
+    if FID_C_REGISTER_ALL=1 "$FID" ccompile "$TMP/built.fd" ${target_flags[@]+"${target_flags[@]}"} -o "$TMP/built$X" > "$TMP/built.cc" 2>&1 \
         && run_exe "$TMP/built$X" > "$TMP/built.out" 2>&1 && cmp -s "$TMP/built.run" "$TMP/built.out"; then
         ok "escape hatch: the register-all C build prints what fid run prints"
     else

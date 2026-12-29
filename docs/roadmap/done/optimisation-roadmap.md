@@ -2104,6 +2104,20 @@
       memory-maturity step, and both macOS C lanes), so a failure is
       diagnosed before a release. Not run anywhere yet: the two macOS
       lanes (no result from CI so far), Linux aarch64 and riscv64.
+      Dec 30: the two macOS steps are out of main.yml again. In CI run
+      52635353730 (main at 30a664e5) the gate stopped at its first
+      build in the macOS arm64 C lane: macOS has bash 3.2, where an
+      empty array under `set -u` is `target_flags[@]: unbound
+      variable`, and the script had two more forms for GNU tools only
+      (`sed -i` without a suffix, `\+` in a regex). The script has the
+      portable forms now (the other lane did not get that far). With
+      the C-built compiler of 1f29f594 (build/cbuild/out/fid-dev.exe)
+      it passes again: Windows x64 with zig cc, 0 failed; x86_64-linux
+      static musl with zig cc from Windows, 0 failed. What the macOS
+      linker's dead stripping does to the traces, the crash handler
+      and the unwind data is not known: no macOS was at hand. The gate
+      is wired where it was run, linux-core and windows-core. Left: a
+      run of the gate on a Mac, then its two steps back.
 
 ## K. Pruning validation and hardening (OM101–OM120)
 
