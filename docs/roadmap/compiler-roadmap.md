@@ -1625,43 +1625,6 @@ While closing small goals with a compiler built from the working tree
   Related: RA1 and RA9 (the allocator's ranges and segments in
   llvm-roadmap.md), AI31 (its runner reads its inputs from a file
   since Dec 29, so it no longer meets this).
-- [ ] BG520. A library build emits none of its `@export` functions
-  (S, bug, a regression of Dec 26). Found Dec 29 by running
-  tests/tooling/om9-dynamic-reach-check.sh with a compiler built
-  from the tree: its `export` case fails (`zz_om9_exported` is not
-  in the C) where the Dec 24 release and the pinned stage 0 keep
-  it. Since the validated mid-end runs by default on the C path
-  (5edac635, the first bad commit that builds from a clean
-  checkout; bd656f96 of Dec 26 07:12 is good),
-  `IrModule_dead_function_elimination` (compiler/ir.fd) removes
-  every function that only `@export` keeps: its roots are main,
-  the interrupt and kernel entries, runtime names, C callbacks,
-  externs and the functions the module's data names. reach.fd
-  still roots the export (`[reach] root zz_om9_exported`) and
-  lowering still records it in `g_ir_exports`; the pass runs
-  before codegen's own export root rule sees either. So
-  `fid ccompile <f> --lib` on a program with one uncalled `@export`
-  function writes a library whose C does not define it (0
-  occurrences; 16 with the Dec 24 release) and a header that does
-  not declare it. tests/verify/bugs/bg520_export_dropped.py prints
-  FAIL. FID_C_IROPT=0 is the workaround: 14 occurrences and
-  `FIDES_API int64_t zz_bg520_exported(int64_t a);` in the header.
-  The same gate's `global-init` case fails for a second reason
-  that is not a miscompile: the mid-end folds the call in the
-  global's initializer, the function no longer exists, `explain
-  --reach` says so, and the program prints the right value.
-  Done when: a `--lib` build defines and declares every `@export`
-  function with the mid-end on and with it off, the repro prints
-  PASS, and om9-dynamic-reach-check.sh passes with the default
-  pipeline (its `global-init` case then names what it expects).
-  Fix, one of two: give IrFunction an `is_export` flag set beside
-  `g_ir_exports` in lower.fd and root it as REACH_ROOT_EXPORT (the
-  flag must survive IR serialization, or a warm cache prunes
-  differently from a cold one); or have the mid-end keep every
-  name in `g_ir_exports`. A `--lib` build should then be checked
-  in CI for exporting what its header declares.
-  Related: OM9 (its gate), OM30 (the mid-end by default), CI7
-  (`@export` names), XT69 and XT70 (library and JNI exports).
 - [ ] BG521. The default (parallel) Windows self-emit panics in the
   PE generator (S, bug). `release/fid-dev.exe emit compiler/main.fd
   --no-cache` (the Windows x64 backend, its parallel workers on)
@@ -1685,30 +1648,6 @@ While closing small goals with a compiler built from the working tree
   release/fid-dev.exe` (and `--serial` for the working path).
   Related: MI14 (pe_ir through MIR), BG519 (the other backend's
   allocator).
-- [ ] BG522. A Linux cross build linked by zig cc reports a stack
-  overflow without a frame (S, bug). `fid ccompile <f> --target
-  x86_64-linux` from Windows links a static musl executable; when
-  it overflows its stack the guard-page handler prints "Panic:
-  Stack overflow" and nothing else (one line, exit 1), so the
-  report does not name the recursion. The same C linked against
-  glibc prints "stack trace:" and "deep at overflow.fd:2 (60
-  times)": with gcc 13.3.0 in WSL, and with zig cc -target
-  x86_64-linux-gnu -pie. Both walkers lose the frames in the
-  static build, the signal-context one (-DP_HAVE_LIBUNWIND=1,
-  unw_init_local) and the `_Unwind_Backtrace` fallback;
-  -Wl,--eh-frame-hdr does not help. Not section GC (FID_C_GC=0 is
-  the same) and not new (the Dec 24 release builds the same), but
-  tests/tooling/om57-gc-metadata-check.sh's Linux leg needs
-  `deep` in that report and fails on it with zig cc, where it
-  passed with GCC on Dec 25.
-  Done when: the static cross build names the recursive function
-  in its stack-overflow report, the repro prints PASS, and
-  om57-gc-metadata-check.sh passes for x86_64-linux from Windows
-  with the default CC.
-  Repro: `python tests/verify/bugs/
-  bg522_static_musl_overflow_frames.py --fid release/fid-dev.exe`
-  (`--gcc-control` shows the frames glibc gives).
-  Related: OM57 (its gate).
 - [ ] BG523. The interpreter of an emit-built fid panics on
   test_task_interleave, and then does not exit (S, bug). `fid run
   tests/bootstrap/test_task_interleave.fd` under a compiler built

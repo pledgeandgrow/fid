@@ -9,6 +9,10 @@ stdout and stderr equal the checked-in behavior. Binary size is not consulted.
 The self-test uses a fake in-memory compiler and mutations of its output. It
 validates the contract and its failure modes without running Fides or a target
 executable, and is not cross-platform runtime evidence.
+
+--record rewrites each case's live set from what this compiler's C defines
+(the behavior is still checked). Record on one target, then run the other
+target without --record: it passes only if it produces the same set.
 """
 from __future__ import annotations
 
@@ -175,7 +179,7 @@ def resolve_c_sidecar(executable: Path) -> Path:
 
 
 def run_real(fid: Path, target: str, out: Path,
-             cases: list[dict[str, Any]]) -> int:
+             cases: list[dict[str, Any]], record: bool = False) -> int:
     host_target = native_target()
     if host_target != target:
         print("FAIL OM118 requires native execution: host is %s, requested %s" %
@@ -226,6 +230,13 @@ def run_real(fid: Path, target: str, out: Path,
             failure_count += 1
             continue
         actual_functions = extract_live_functions(c_file.read_text(encoding="utf-8"))
+        if record:
+            # this compiler's live set becomes the shared expectation; the
+            # other target's lane has to produce the same one afterwards
+            case["live_path"].write_text(
+                "".join(name + "\n" for name in sorted(actual_functions)),
+                encoding="utf-8", newline="\n")
+            case["expected_functions"] = set(actual_functions)
         failures = compare_live_functions(case["expected_functions"], actual_functions)
         try:
             ran = subprocess.run(
@@ -251,8 +262,8 @@ def run_real(fid: Path, target: str, out: Path,
             for failure in failures:
                 print("FAIL %s: %s" % (name, failure), file=sys.stderr)
         else:
-            print("ok   %s: %d live functions; exact behavior" %
-                  (name, len(actual_functions)))
+            print("ok   %s: %d live functions%s; exact behavior" %
+                  (name, len(actual_functions), " recorded" if record else ""))
     result = {
         "schema": "fides-om118-observation/1",
         "target": target,
@@ -370,6 +381,9 @@ def main() -> int:
     parser.add_argument("--out", help="artifact directory (default build/om118/<target>)")
     parser.add_argument("--self-test", action="store_true",
                         help="fast fake-compiler checks; does not execute corpus programs")
+    parser.add_argument("--record", action="store_true",
+                        help="rewrite each case's live set from this compiler's C (behavior is "
+                             "still checked); the other target's lane must then match it")
     args = parser.parse_args()
     try:
         cases = load_corpus()
@@ -386,7 +400,7 @@ def main() -> int:
     out = Path(args.out) if args.out else ROOT / "build" / "om118" / args.target
     if not out.is_absolute():
         out = ROOT / out
-    return run_real(fid.resolve(), args.target, out.resolve(), cases)
+    return run_real(fid.resolve(), args.target, out.resolve(), cases, args.record)
 
 
 if __name__ == "__main__":

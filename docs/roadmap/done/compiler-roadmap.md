@@ -1323,3 +1323,94 @@
   on (the default there) and off. The fix is 7d7442f7 "Fix vecdata
   calls after environment trimming"; cf63ae4d "Fix the hosted builds
   and four C backend faults" repairs the match_float_value fault.
+
+<!-- archived Dec 29 2026 by scripts/roadmap-archive.py -->
+
+## Found by the Dec 18 pass on the small roadmap goals
+
+- [x] BG520. A library build emits none of its `@export` functions
+  (S, bug, a regression of Dec 26). Found Dec 29 by running
+  tests/tooling/om9-dynamic-reach-check.sh with a compiler built
+  from the tree: its `export` case fails (`zz_om9_exported` is not
+  in the C) where the Dec 24 release and the pinned stage 0 keep
+  it. Since the validated mid-end runs by default on the C path
+  (5edac635, the first bad commit that builds from a clean
+  checkout; bd656f96 of Dec 26 07:12 is good),
+  `IrModule_dead_function_elimination` (compiler/ir.fd) removes
+  every function that only `@export` keeps: its roots are main,
+  the interrupt and kernel entries, runtime names, C callbacks,
+  externs and the functions the module's data names. reach.fd
+  still roots the export (`[reach] root zz_om9_exported`) and
+  lowering still records it in `g_ir_exports`; the pass runs
+  before codegen's own export root rule sees either. So
+  `fid ccompile <f> --lib` on a program with one uncalled `@export`
+  function writes a library whose C does not define it (0
+  occurrences; 16 with the Dec 24 release) and a header that does
+  not declare it. tests/verify/bugs/bg520_export_dropped.py prints
+  FAIL. FID_C_IROPT=0 is the workaround: 14 occurrences and
+  `FIDES_API int64_t zz_bg520_exported(int64_t a);` in the header.
+  The same gate's `global-init` case fails for a second reason
+  that is not a miscompile: the mid-end folds the call in the
+  global's initializer, the function no longer exists, `explain
+  --reach` says so, and the program prints the right value.
+  Done when: a `--lib` build defines and declares every `@export`
+  function with the mid-end on and with it off, the repro prints
+  PASS, and om9-dynamic-reach-check.sh passes with the default
+  pipeline (its `global-init` case then names what it expects).
+  Fix, one of two: give IrFunction an `is_export` flag set beside
+  `g_ir_exports` in lower.fd and root it as REACH_ROOT_EXPORT (the
+  flag must survive IR serialization, or a warm cache prunes
+  differently from a cold one); or have the mid-end keep every
+  name in `g_ir_exports`. A `--lib` build should then be checked
+  in CI for exporting what its header declares.
+  Related: OM9 (its gate), OM30 (the mid-end by default), CI7
+  (`@export` names), XT69 and XT70 (library and JNI exports).
+  Fixed Dec 29: `IrModule_dead_function_elimination` roots every name in
+  `g_ir_exports` (REACH_ROOT_EXPORT, beside main and the interrupt and
+  kernel entries; compiler/ir.fd). No new IR state, so nothing to
+  serialize. The repro prints PASS with the mid-end on (14 occurrences
+  in the library's C and the declaration in its header) and with
+  FID_C_IROPT=0, and a `--lib` build with a warm cache keeps its export
+  too (8 occurrences, cold and warm). om9-dynamic-reach-check.sh
+  passes with the default pipeline, and runs in CI since Dec 29
+  (main.yml, linux-core and windows-core, before the OM132 step).
+- [x] BG522. A Linux cross build linked by zig cc reports a stack
+  overflow without a frame (S, bug). `fid ccompile <f> --target
+  x86_64-linux` from Windows links a static musl executable; when
+  it overflows its stack the guard-page handler prints "Panic:
+  Stack overflow" and nothing else (one line, exit 1), so the
+  report does not name the recursion. The same C linked against
+  glibc prints "stack trace:" and "deep at overflow.fd:2 (60
+  times)": with gcc 13.3.0 in WSL, and with zig cc -target
+  x86_64-linux-gnu -pie. Both walkers lose the frames in the
+  static build, the signal-context one (-DP_HAVE_LIBUNWIND=1,
+  unw_init_local) and the `_Unwind_Backtrace` fallback;
+  -Wl,--eh-frame-hdr does not help. Not section GC (FID_C_GC=0 is
+  the same) and not new (the Dec 24 release builds the same), but
+  tests/tooling/om57-gc-metadata-check.sh's Linux leg needs
+  `deep` in that report and fails on it with zig cc, where it
+  passed with GCC on Dec 25.
+  Done when: the static cross build names the recursive function
+  in its stack-overflow report, the repro prints PASS, and
+  om57-gc-metadata-check.sh passes for x86_64-linux from Windows
+  with the default CC.
+  Repro: `python tests/verify/bugs/
+  bg522_static_musl_overflow_frames.py --fid release/fid-dev.exe`
+  (`--gcc-control` shows the frames glibc gives).
+  Related: OM57 (its gate).
+  Fixed Dec 29 (compiler/codegen_c.fd; no link flag changed). Cause:
+  the crash handler ran on its alternate stack and walked from its own
+  context, and musl's signal-return trampoline in the static build has
+  no FDE, so the walk stopped at the handler and named no Fides
+  function (glibc's trampoline has one, which is why only the static
+  build lost the trace). The handler now hands the interrupted
+  `ucontext` to the trace, and when the plain `_Unwind_Backtrace` walk
+  names no program function it walks again from the interrupted
+  registers, through the `unw_init_local` path the profiler already
+  used. The repro prints PASS: `deep (overflow.fd) (64 times)`; the
+  gcc control prints `deep at overflow.fd:2 (59 times)`.
+  om57-gc-metadata-check.sh: 0 failed on Windows x64 and for
+  x86_64-linux from Windows, with zig cc and with gcc 13.3.0. macOS
+  and FreeBSD keep the old walk (the fallback is `#if defined(__linux__)`).
+  A finite deep recursion (test_cn80_deep_recursion.fd) and
+  tests/tooling/om8/thread.fd print what they printed before.
