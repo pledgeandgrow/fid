@@ -127,7 +127,17 @@ if m:
        f"the string reads as the regexp {s!r}: x.fd {'matches' if good else 'does not match'}"
        + (", and x.fdx or xfd matches" if wrong else "")
        + ("; write \"\\\\.fd\\\\'\"" if not good or wrong else ""))
-ok('("fid" "lsp")' in el.replace("'", ""), "emacs: eglot-server-programs entry runs `fid lsp`")
+# the eglot entry is built from two user options, fides-lsp-program and
+# fides-lsp-arguments; together they must run `fid lsp`
+prog = re.search(r'\(defcustom\s+fides-lsp-program\s+"([^"]*)"', el)
+args = re.search(r"\(defcustom\s+fides-lsp-arguments\s+'\(([^)]*)\)", el)
+entry = re.search(r"add-to-list\s+'eglot-server-programs\s+`\s*\(fides-mode\s+\.\s*\(,fides-lsp-program\s+,@fides-lsp-arguments\)\)", el)
+ok(prog is not None and prog.group(1) == "fid" and args is not None
+   and args.group(1).replace('"', "").split() == ["lsp"] and entry is not None,
+   "emacs: eglot-server-programs entry runs `fid lsp`",
+   f"program {prog.group(1) if prog else '-'} with arguments {args.group(1) if args else '-'}; "
+   + ("the entry is added to eglot-server-programs" if entry else
+      "no `(fides-mode . (,fides-lsp-program ,@fides-lsp-arguments)) is added to eglot-server-programs"))
 
 # neovim
 lua = open("editors/neovim/fides.lua", encoding="utf-8").read()
