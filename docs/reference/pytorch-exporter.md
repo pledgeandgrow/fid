@@ -151,8 +151,12 @@ is green on Ubuntu with Python 3.12.16 and torch 2.16.0+cpu:
 fides-export 0.1.0 installs with its dependencies, the 11 unit tests pass
 against the installed package, and the four families pass on the compiler
 the job built (7.68e-08, 1.42e-08, 4.49e-07 and 2.73e-07; 10.5 minutes
-for the job). The macOS job has not run: four times GitHub assigned no
-ARM64 macOS runner within its 15 minutes in the queue.
+for the job). The macOS job has not run: five times GitHub assigned no
+ARM64 macOS runner within its 15 minutes in the queue ("Due to capacity
+constraints, jobs targeting macOS arm64 runners may experience longer
+queue times"). An Intel Mac runner is no substitute: the newest x86_64
+macOS wheel on PyTorch's CPU index is torch 2.2.2, and the exporter needs
+a current release.
 
 ## What is not done
 

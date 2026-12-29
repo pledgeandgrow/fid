@@ -707,7 +707,11 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       comparisons). python-export-macos was cancelled a fourth time: no
       ARM64 macOS runner in its 15 minutes in the queue ("The job was not
       acquired by Runner of type hosted even after multiple attempts"),
-      the run's macos-arm64-c having got the one GitHub assigned. Not yet
+      the run's macos-arm64-c having got the one GitHub assigned; a fifth
+      run (52582650086), the same. An Intel Mac is no substitute: the
+      newest x86_64 macOS wheel on PyTorch's CPU index is torch 2.2.2, and
+      the exporter needs the `torch.export` and dynamo ONNX exporter of a
+      current release (CI has 2.16). Not yet
       met: a green run of python-export-macos, and
       `pip install fides-export` by name, which needs publication to PyPI
       under the owner's account.
