@@ -60,7 +60,7 @@ run_fid() {
         FID_NAT_OFF="$all" FID_NAT_DWARF="${NAT_DWARF:-}" FID_NAT_ON="${NAT_ON:-}" WSLENV="$wenv" "$FID" "${args[@]}"
     fi
 }
-expected() { sed -n '/^\/\/ Expected output:/,/^[^/]/p' "$1" | grep '^// ' | grep -v 'Expected output' | sed 's#^// ##'; }
+expected() { sed -n '/^\/\/ Expected output:/,$p' "$1" | sed '/^\/\//!q' | grep '^// ' | grep -v 'Expected output' | sed 's#^// ##'; }
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fail=1; }
 qemu_of() {

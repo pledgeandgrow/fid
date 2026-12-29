@@ -1,0 +1,161 @@
+// OM166: carry a proved allocator size class in the IR instead of repeating
+// its lookup in every backend's generated code. Hints describe only raw
+// constant-size allocations; every runtime retains its ordinary fallback.
+module compiler::alloc_hint;
+use core;
+use vec;
+use compiler::ir;
+
+/// The C/PE allocator's class for a payload of 0..1016 bytes: __P_CLASS(size+8).
+/// -1 means that the ordinary dynamic/oversized allocation path is required.
+pub fn alloc_hint_class(size: i64) -> i64 {
+    if size < 0 || size > 1016 {
+        return -1;
+    }
+    val total: i64 = size + 8;
+    var power: i64 = 4;
+    if total > 16 {
+        while (1 << power) < total {
+            power = power + 1;
+        }
+    }
+    var class: i64 = power * 2;
+    if class > 8 && total <= (1 << power) - (1 << power) / 4 {
+        class = class - 1;
+    }
+    return class;
+}
+
+/// The native runtime has power-of-two free lists. Convert the shared C/PE
+/// class to the native class whose block holds the same size+header request.
+pub fn alloc_hint_native_class(size: i64, class: i64) -> i64 {
+    if alloc_hint_class(size) != class || class < 8 {
+        return -1;
+    }
+    var bytes: i64 = 0;
+    if (class & 1) == 0 {
+        bytes = 1 << (class / 2);
+    } else {
+        bytes = 3 << (class / 2 - 1);
+    }
+    var k: i64 = 4;
+    while (1 << k) < bytes {
+        k = k + 1;
+    }
+    // Reject a wrong but in-range hint: native blocks must hold size+8 too.
+    var required: i64 = 4;
+    while (1 << required) < size + 8 {
+        required = required + 1;
+    }
+    if k != required || k < 4 || k > 10 {
+        return -1;
+    }
+    return k;
+}
+
+fn ah_const(f: &IrFunction, id: i64) -> i64 {
+    match IrFunction_get_inst(f, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::ConstInt(value, _) => {
+                    return value;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return -1;
+}
+
+/// Accept only a two-constant hint whose class exactly matches its size.
+/// Malformed, dynamic, wrong-class and oversized hints use the raw allocator.
+pub fn alloc_hint_valid(f: &IrFunction, name: str, args: Vec<i64>) -> bool {
+    if (name != "p_malloc_known" && name != "p_malloc_uninit_known") || args.len() != 2 {
+        return false;
+    }
+    val size: i64 = ah_const(f, args.get(0));
+    val class: i64 = ah_const(f, args.get(1));
+    return class >= 0 && alloc_hint_class(size) == class;
+}
+
+/// Insert the class constant in the call's own block, immediately before its
+/// use. This preserves def-before-use and dominance without changing ValueMeta.
+fn ah_class_const(f: &mut IrFunction, block: i64, at: i64, class: i64) -> i64 {
+    var id: i64 = IrFunction_new_value(f, ValueMeta_new(IrType::I64));
+    while f.inst_at.len() <= id {
+        f.inst_at.push(0);
+    }
+    f.inst_at.set(id, f.insts.len() + 1);
+    f.insts.push(ValueIdInst_new(id, Inst::ConstInt(class, IrType::I64)));
+    var b: BasicBlock = f.blocks.get(block);
+    b.instructions.insert(at, id);
+    f.blocks.set(block, b);
+    return id;
+}
+
+pub fn alloc_hint_function(f: &mut IrFunction) -> i64 {
+    var rewritten: i64 = 0;
+    var b: i64 = 0;
+    while b < f.blocks.len() {
+        var k: i64 = 0;
+        while k < f.blocks.get(b).instructions.len() {
+            val id: i64 = f.blocks.get(b).instructions.get(k);
+            match IrFunction_get_inst(f, id) {
+                OptInst::Some(inst) => {
+                    match inst {
+                        Inst::Call(name, args, ret, effects) => {
+                            val raw_uninit: bool = name == "p_malloc_uninit" && args.len() == 1;
+                            val core_uninit: bool = name == "p_malloc_uninit" && args.len() == 2;
+                            if (name == "p_malloc" && args.len() == 1) || raw_uninit || core_uninit {
+                                val size_id: i64 = args.get(args.len() - 1);
+                                val size: i64 = ah_const(f, size_id);
+                                val class: i64 = alloc_hint_class(size);
+                                if class >= 0 {
+                                    val class_id: i64 = ah_class_const(f, b, k, class);
+                                    var hinted_args: Vec<i64> = Vec::new();
+                                    hinted_args.push(size_id);
+                                    hinted_args.push(class_id);
+                                    var hinted_name: str = "p_malloc_known";
+                                    if raw_uninit || core_uninit {
+                                        hinted_name = "p_malloc_uninit_known";
+                                    }
+                                    IrFunction_set_inst(f, id,
+                                        Inst::Call(hinted_name, hinted_args, ret, effects));
+                                    rewritten = rewritten + 1;
+                                    k = k + 1;
+                                }
+                            }
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptInst::None => {
+                }
+            }
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    return rewritten;
+}
+
+pub fn alloc_hint_module(module: &mut IrModule) -> i64 {
+    if p_getenv("FID_ALLOC_HINT") == "0" {
+        return 0;
+    }
+    var rewritten: i64 = 0;
+    var i: i64 = 0;
+    while i < module.functions.len() {
+        var entry: IrFunctionEntry = module.functions.get(i);
+        var f: IrFunction = entry.func;
+        rewritten = rewritten + alloc_hint_function(&mut f);
+        entry.func = f;
+        module.functions.set(i, entry);
+        i = i + 1;
+    }
+    return rewritten;
+}

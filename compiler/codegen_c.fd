@@ -28,6 +28,7 @@ use compiler::build_info;
 use compiler::pgo;
 use compiler::opt_memory;
 use compiler::opt_barriers;
+use compiler::alloc_hint;
 // --- Vec-based map entry structs ------------------------------------------
 // Replace HashMap with Vec<Entry> + linear search.
 
@@ -12339,25 +12340,9 @@ fn cg_int_constant(f: &IrFunction, v: i64) -> OptI64 {
     return OptI64::None;
 }
 
-/// OM166: the existing small-block class for a compile-time payload size.
-/// This is exactly __P_CLASS(size + 8), for sizes covered by __p_cls_small.
-/// -1 keeps the ordinary dynamic/oversized allocator call.
+/// OM166: compatibility wrapper for tooling; all backends share this proof.
 pub fn cg_small_alloc_class(size: i64) -> i64 {
-    if size < 0 || size > 1016 {
-        return -1;
-    }
-    val total: i64 = size + 8;
-    var power: i64 = 4;
-    if total > 16 {
-        while (1 << power) < total {
-            power = power + 1;
-        }
-    }
-    var class: i64 = power * 2;
-    if class > 8 && total <= (1 << power) - (1 << power) / 4 {
-        class = class - 1;
-    }
-    return class;
+    return alloc_hint_class(size);
 }
 
 /// FC65: a 32-bit FNV-1a type-name hash, kept in an i64 without overflow.
@@ -13028,31 +13013,43 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
                     OptI64::None => {}
                 }
             }
-            // OM166: constant raw small allocations carry the allocator's
-            // existing class into the C fast path. Other sizes and backends
-            // keep the ordinary call; the helper retains every runtime guard.
-            if (fname == "p_malloc" || fname == "p_malloc_uninit") && args.len() == 1 {
-                match cg_int_constant(&func, args.get(0)) {
-                    OptI64::Some(size) => {
-                        val class: i64 = cg_small_alloc_class(size);
-                        if class >= 0 {
-                            var zero: i64 = 0;
-                            if fname == "p_malloc" {
-                                zero = 1;
-                            }
-                            cg_lt_row(self, cg_src_line(&func, id));
-                            var result_cast: str = "(int64_t)(intptr_t)";
-                            if is_ptr_type(ret_ty) {
-                                result_cast = "(void*)";
-                            }
-                            wln(self, "    " + dst + " = " + result_cast + "__p_malloc_known("
-                                + int_to_str(size) + "LL, " + int_to_str(class) + ", "
-                                + int_to_str(zero) + ");");
-                            return;
-                        }
-                    }
-                    OptI64::None => {}
+            // OM166: the IR pass has already proved the size/class pair.
+            // Malformed hand-written IR still crosses the ordinary recording
+            // allocator, with the original result representation.
+            if (fname == "p_malloc_known" || fname == "p_malloc_uninit_known") && args.len() == 2 {
+                var result_cast: str = "(int64_t)(intptr_t)";
+                if is_ptr_type(ret_ty) {
+                    result_cast = "(void*)";
                 }
+                if alloc_hint_valid(&func, fname, args) {
+                    match cg_int_constant(&func, args.get(0)) {
+                        OptI64::Some(size) => {
+                            match cg_int_constant(&func, args.get(1)) {
+                                OptI64::Some(class) => {
+                                    var zero: i64 = 0;
+                                    if fname == "p_malloc_known" {
+                                        zero = 1;
+                                    }
+                                    cg_lt_row(self, cg_src_line(&func, id));
+                                    wln(self, "    " + dst + " = " + result_cast + "__p_malloc_known("
+                                        + int_to_str(size) + "LL, " + int_to_str(class) + ", "
+                                        + int_to_str(zero) + ");");
+                                    return;
+                                }
+                                OptI64::None => {}
+                            }
+                        }
+                        OptI64::None => {}
+                    }
+                }
+                var ordinary: str = "p_malloc";
+                if fname == "p_malloc_uninit_known" {
+                    ordinary = "__p_malloc_uninit";
+                }
+                cg_lt_row(self, cg_src_line(&func, id));
+                wln(self, "    " + dst + " = " + result_cast + ordinary + "("
+                    + val_name(self, args.get(0)) + ");");
+                return;
             }
             // OM66: the direct two-word Vec_len wrapper is exactly header word
             // one. Other arities and every other Vec operation keep their call.
@@ -20412,10 +20409,10 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "static char* p_read_line__raw(void);");
     wln(self, "char* p_read_line(void) { return p_str_copy_c(p_read_line__raw()); }");
     wln(self, "static char* p_read_line__raw(void) {");
-    wln(self, "    static char* __p_line_buf = NULL;");
+    wln(self, "    static P_THREAD_LOCAL char* __p_line_buf = NULL;");
     // BG41: a line longer than the buffer was returned in pieces (one per
     // 4095 bytes): the buffer grows until the line's end (or the input's)
-    wln(self, "    static size_t __p_line_cap = 0;");
+    wln(self, "    static P_THREAD_LOCAL size_t __p_line_cap = 0;");
     wln(self,
         "    if (!__p_line_buf) { __p_line_cap = 4096; __p_line_buf = (char*)p_malloc_persistent((int64_t)__p_line_cap); if (!__p_line_buf) return NULL; }");
     wln(self, "    size_t len = 0;");
@@ -20462,11 +20459,13 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
         wln(self, "static char* p_getenv__raw(const char* name);");
         wln(self, "char* p_getenv(const char* name) { return p_str_copy_c(p_getenv__raw(name)); }");
         // BG429: on Windows the value is read wide and given as UTF-8 (getenv's
-        // is code-page text); a static buffer as getenv's, copied at once
+        // is code-page text); a buffer kept as getenv's is, copied at once.
+        // One for each thread: a shared one was freed by a second thread
+        // while the first still copied it (test_env_threads).
         wln(self, "static char* p_getenv__raw(const char* name) {");
         wln(self, "    if (P_CAP_DENIED(P_CAP_ENV)) return NULL;");
         wln(self, "#ifdef _WIN32");
-        wln(self, "    { static char* __p_env_last = NULL; wchar_t* wn = __p_w_of_utf8(name);");
+        wln(self, "    { static P_THREAD_LOCAL char* __p_env_last = NULL; wchar_t* wn = __p_w_of_utf8(name);");
         wln(self, "      if (wn) {");
         wln(self, "        DWORD n = GetEnvironmentVariableW(wn, NULL, 0);");
         wln(self,

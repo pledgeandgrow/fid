@@ -32,7 +32,7 @@ FID="${FID:-release/fid.exe}"
 PY="$(command -v python3 || command -v python)"
 OUT="$(mktemp -d)"
 fail=0
-expected() { sed -n '/^\/\/ Expected output:/,/^[^/]/p' "$1" | grep '^// ' | grep -v 'Expected output' | sed 's#^// ##'; }
+expected() { sed -n '/^\/\/ Expected output:/,$p' "$1" | sed '/^\/\//!q' | grep '^// ' | grep -v 'Expected output' | sed 's#^// ##'; }
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fail=1; }
 

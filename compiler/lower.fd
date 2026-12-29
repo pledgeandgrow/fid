@@ -41,6 +41,7 @@ use compiler::reach;
 use compiler::prelib;
 use compiler::gas;
 use compiler::region_batch;
+use compiler::alloc_hint;
 use compiler::smallvec;
 use compiler::alloc_reuse;
 // --- Box unbox helpers ---------------------------------------------------
@@ -4831,8 +4832,8 @@ pub fn Lowerer_lower_program(self: &mut Lowerer, program_in: Program) -> IrModul
             g_lw_tl_names.push(g.name);
             g_lw_tl_inits.push(init);
         }
-        // BG506: its declared type for Lowerer_infer_expr_ast_type (the first
-        // of a name, as IrModule_get_global finds it)
+        // BG506: its declared type for checked reconstruction of assignment
+        // targets (the first of a name, as IrModule_get_global finds it)
         if HashMap_get(self.global_ast_ix, g.name) == 0 {
             self.global_ast_types.push(StringTypeEntry_new(g.name, g.ty));
             HashMap_insert(self.global_ast_ix, g.name, self.global_ast_types.len());
@@ -6088,6 +6089,9 @@ pub fn lower_finish(module: &mut IrModule) {
     // enables Lowerer.rg_on directly instead of through the environment.
     // Modules without arena opens are unchanged.
     region_batch_module(module);
+    // OM166: prove constant allocation classes once, after all raw-buffer
+    // rewrites, and let each backend retain its ordinary checked fallback.
+    alloc_hint_module(module);
     // regions freed in one step (proposal 0005)
     if lw_rg_env_on() {
         lw_rg_finish(module);
@@ -10035,7 +10039,7 @@ fn Lowerer_map_has_int_keys(self: &Lowerer, receiver: Box<Expr>, recv_ty: IrType
         _ => {
         }
     }
-    var at: Type = Lowerer_infer_expr_ast_type(self, lw_box_expr_unbox(receiver));
+    var at: Type = Lowerer_checked_resolved_type(self, lw_box_expr_unbox(receiver));
     match at {
         Type::Ref(inner, _) => {
             at = lw_box_type_unbox(inner);
@@ -12460,16 +12464,322 @@ fn lw_rc_strip_ref(t: Type) -> Type {
     return t;
 }
 
+/// FC26: the checker's type for this exact expression. `None` means that the
+/// expression was synthesized without a checked type; callers must not turn
+/// that into an implicit i64.
+fn Lowerer_checked_expr_type(self: &Lowerer, e: Expr) -> OptType {
+    // Enum-box identity is not stable for a freshly copied Ident. Its local,
+    // parameter, capture or global declaration is the exact type in this
+    // lowering scope; checked metadata remains the source for other forms.
+    match e {
+        Expr::Ident(name) => {
+            match Lowerer_checked_ident_type(self, name) {
+                OptType::Some(ty) => {
+                    match ty {
+                        Type::Infer => { }
+                        _ => { return OptType::Some(ty); }
+                    }
+                }
+                OptType::None => { }
+            }
+        }
+        _ => { }
+    }
+    match typed_expr_type(e) {
+        OptType::Some(ty) => {
+            match ty {
+                Type::Infer => { }
+                _ => { return OptType::Some(ty); }
+            }
+        }
+        OptType::None => { }
+    }
+    // Literals have an intrinsic type even when a rewrite creates a fresh
+    // node that has no checked allocation identity. This is not general
+    // expression re-inference and does not guess from surrounding context.
+    match e {
+        Expr::IntLit(_) => { return OptType::Some(Type::I64); }
+        Expr::FloatLit(_) => { return OptType::Some(Type::F64); }
+        Expr::BoolLit(_) => { return OptType::Some(Type::Bool); }
+        Expr::StringLit(_) => { return OptType::Some(Type::Str); }
+        // A variant literal names its enum even when a rewrite created a fresh
+        // node without checked metadata. In particular, CN67's direct
+        // `E::Variant as i64` must not fall through to a pointer-to-integer
+        // cast of the temporary enum allocation.
+        Expr::EnumLit(enum_name, _, _) => { return OptType::Some(Type::Named(enum_name)); }
+        _ => { }
+    }
+    return OptType::None;
+}
+
+fn Lowerer_checked_resolved_type(self: &Lowerer, e: Expr) -> Type {
+    match Lowerer_checked_expr_type(self, e) {
+        OptType::Some(t) => {
+            return Lowerer_resolve_type(self, t);
+        }
+        OptType::None => {
+        }
+    }
+    return Type::Infer;
+}
+
+/// Assignment statements contain place paths rather than their original
+/// target Expr nodes.  When lowering has to reconstruct one of those nodes,
+/// give it the declaration type the checker used for the same place.  This is
+/// deliberately limited to locals, parameters, captures and globals; it is
+/// not a second general-purpose expression type inference implementation.
+fn Lowerer_checked_ident_type(self: &Lowerer, name: str) -> OptType {
+    var ty: OptType = Lowerer_lookup_var_ast_type(self, name);
+    match ty {
+        OptType::Some(_) => { }
+        OptType::None => { ty = Lowerer_lookup_param_type(self, name); }
+    }
+    match ty {
+        OptType::Some(_) => { }
+        OptType::None => {
+            var ci: i64 = 0;
+            while ci < self.current_captures.len() {
+                if self.current_captures.get(ci).name == name {
+                    ty = OptType::Some(self.current_captures.get(ci).ty);
+                }
+                ci = ci + 1;
+            }
+        }
+    }
+    match ty {
+        OptType::Some(_) => { }
+        OptType::None => { ty = Lowerer_global_ast_type(self, name); }
+    }
+    return ty;
+}
+
+fn Lowerer_checked_ident(self: &Lowerer, name: str) -> Expr {
+    var target: Expr = Expr::Ident(name);
+    match Lowerer_checked_ident_type(self, name) {
+        OptType::Some(t) => {
+            match t {
+                Type::Infer => { }
+                _ => { typed_expr_note(target, t); }
+            }
+        }
+        OptType::None => { }
+    }
+    return target;
+}
+
+/// Reconstruct a field place and recover its checked identity when possible.
+/// Otherwise its type comes only from the checked object and the struct's
+/// declaration (with generic arguments substituted), never from syntax-based
+/// expression inference or an i64 default.
+fn Lowerer_checked_field_target(self: &Lowerer, object: Expr, field: str) -> Expr {
+    var target: Expr = Expr::FieldAccess(Box::new(object), field);
+    match Lowerer_checked_expr_type(self, target) {
+        OptType::Some(_) => {
+            return target;
+        }
+        OptType::None => {
+        }
+    }
+    var ot: Type = lw_rc_strip_ref(Lowerer_checked_resolved_type(self, object));
+    var sn: str = lw_rc_type_name(ot);
+    if sn == "" {
+        return target;
+    }
+    match Lowerer_lookup_struct(self, sn) {
+        OptStructDef::Some(sd) => {
+            var i: i64 = 0;
+            while i < sd.fields.len() {
+                if sd.fields.get(i).name == field {
+                    var ft: Type = lw_rc_subst(sd.fields.get(i).ty, sd.type_params, lw_rc_type_args(ot));
+                    match ft {
+                        Type::Infer => {
+                        }
+                        _ => {
+                            typed_expr_note(target, ft);
+                        }
+                    }
+                    return target;
+                }
+                i = i + 1;
+            }
+        }
+        OptStructDef::None => {
+        }
+    }
+    return target;
+}
+
+fn Lowerer_checked_index_target(self: &Lowerer, name: str, index: Expr) -> Expr {
+    var array: Expr = Lowerer_checked_ident(self, name);
+    var target: Expr = Expr::Index(Box::new(array), Box::new(index));
+    match Lowerer_checked_expr_type(self, target) {
+        OptType::Some(_) => {
+            return target;
+        }
+        OptType::None => {
+        }
+    }
+    var at: Type = lw_rc_strip_ref(Lowerer_checked_resolved_type(self, array));
+    var et: Type = Type::Infer;
+    match at {
+        Type::Generic(an, args) => {
+            if an == "Vec" && args.len() == 1 {
+                et = args.get(0);
+            }
+        }
+        Type::Array(elem, _) => {
+            et = lw_box_type_unbox(elem);
+        }
+        Type::ArrayConst(elem, _) => {
+            et = lw_box_type_unbox(elem);
+        }
+        _ => {
+        }
+    }
+    match et {
+        Type::Infer => {
+        }
+        _ => {
+            typed_expr_note(target, et);
+        }
+    }
+    return target;
+}
+
+fn Lowerer_checked_deref_target(self: &Lowerer, pointer: Expr) -> Expr {
+    var target: Expr = Expr::Deref(Box::new(pointer));
+    match Lowerer_checked_expr_type(self, target) {
+        OptType::Some(_) => {
+            return target;
+        }
+        OptType::None => {
+        }
+    }
+    match Lowerer_checked_resolved_type(self, pointer) {
+        Type::Ref(inner, _) => {
+            typed_expr_note(target, lw_box_type_unbox(inner));
+        }
+        _ => {
+        }
+    }
+    return target;
+}
+
+fn lw_checked_wide_kind(t: OptIrType) -> i64 {
+    match t {
+        OptIrType::Some(it) => {
+            return lw_wide_kind_ir(it);
+        }
+        OptIrType::None => {
+        }
+    }
+    return 0;
+}
+
+fn lw_checked_struct_name(t: OptIrType) -> str {
+    match t {
+        OptIrType::Some(it) => {
+            return lw_ir_struct_name(it);
+        }
+        OptIrType::None => {
+        }
+    }
+    return "";
+}
+
+fn lw_checked_op_owner(t: OptIrType) -> str {
+    match t {
+        OptIrType::Some(it) => {
+            return lw_op_owner(it);
+        }
+        OptIrType::None => {
+        }
+    }
+    return "";
+}
+
+fn lw_checked_ir_eq(t: OptIrType, want: IrType) -> bool {
+    match t {
+        OptIrType::Some(it) => {
+            return ir_type_eq(it, want);
+        }
+        OptIrType::None => {
+        }
+    }
+    return false;
+}
+
+fn lw_checked_struct_or_ptr(t: OptIrType) -> bool {
+    match t {
+        OptIrType::Some(it) => {
+            return lw_ir_struct_or_ptr(it);
+        }
+        OptIrType::None => {
+        }
+    }
+    return false;
+}
+
+fn lw_checked_vec_name(t: OptIrType) -> OptStringLower {
+    match t {
+        OptIrType::Some(it) => {
+            return get_vec_type_name(it);
+        }
+        OptIrType::None => {
+        }
+    }
+    return OptStringLower::None;
+}
+
+fn Lowerer_checked_enum_name(self: &Lowerer, t: OptIrType) -> str {
+    match t {
+        OptIrType::Some(it) => {
+            return enum_name_of_ir_type(self, it);
+        }
+        OptIrType::None => {
+        }
+    }
+    return "";
+}
+
+fn lw_checked_ir_or(t: OptIrType, actual: IrType) -> IrType {
+    match t {
+        OptIrType::Some(it) => {
+            return it;
+        }
+        OptIrType::None => {
+            return actual;
+        }
+    }
+    return actual;
+}
+
+fn Lowerer_checked_expr_ir_type(self: &Lowerer, e: Expr) -> OptIrType {
+    match Lowerer_checked_expr_type(self, e) {
+        OptType::Some(t) => {
+            match t {
+                Type::Infer => {
+                    return OptIrType::None;
+                }
+                _ => {
+                    return OptIrType::Some(Lowerer_lower_type(self, t));
+                }
+            }
+        }
+        OptType::None => { }
+    }
+    return OptIrType::None;
+}
+
 /// The AST type of `e` as far as ownership needs it: the checked type first,
 /// then fields, indexing and the methods of Vec, HashMap, Option, Result,
 /// str and user structs for expressions outside the typed handoff.
 fn Lowerer_rc_expr_type(self: &Lowerer, e: Expr) -> Type {
-    match typed_expr_type(e) {
+    match Lowerer_checked_expr_type(self, e) {
         OptType::Some(t) => {
             return t;
         }
-        OptType::None => {
-        }
+        OptType::None => { }
     }
     match e {
         Expr::FieldAccess(obj, f) => {
@@ -12562,7 +12872,7 @@ fn Lowerer_rc_expr_type(self: &Lowerer, e: Expr) -> Type {
                     }
                 }
             }
-            return Lowerer_infer_expr_ast_type(self, e);
+            return Type::Infer;
         }
         // CL10: `a op b` on a struct is `a.op(b)` (or `b.rop(a)` with a
         // struct only on the right): the method's type, as above. Without
@@ -12602,7 +12912,7 @@ fn Lowerer_rc_expr_type(self: &Lowerer, e: Expr) -> Type {
         _ => {
         }
     }
-    return Lowerer_infer_expr_ast_type(self, e);
+    return Type::Infer;
 }
 
 /// CL10: the return type of operator method `m` of the struct `t` names
@@ -13119,7 +13429,7 @@ fn Lowerer_is_str_borrow(self: &Lowerer, e: Expr) -> bool {
                 return false;
             }
             val x: Expr = lw_box_expr_unbox(inner);
-            if lw_is_str_type(Lowerer_infer_expr_ast_type(self, x)) {
+            if lw_is_str_type(Lowerer_checked_resolved_type(self, x)) {
                 return true;
             }
             return lw_is_str_place(x) && lw_is_str_type(Lowerer_resolve_type(self, Lowerer_rc_expr_type(self, x)));
@@ -13261,7 +13571,7 @@ fn Lowerer_lower_let_stmt(self: &mut Lowerer, name: str, ty: OptType, expr: Expr
                 match expr {
                     Expr::StructLit(_, _, _) => {
                         if Lowerer_rc_kind(self, own_ty) == RC_NONE {
-                            match Lowerer_infer_expr_ast_type(self, expr) {
+                            match Lowerer_checked_resolved_type(self, expr) {
                                 Type::Generic(gsn, gsa) => {
                                     own_ty = Type::Generic(gsn, gsa);
                                 }
@@ -13384,13 +13694,19 @@ fn Lowerer_lower_let_stmt(self: &mut Lowerer, name: str, ty: OptType, expr: Expr
                     ir_ty = val_ty;
                     match expr {
                         Expr::MethodCall(_, _, _) => {
-                            match Lowerer_infer_expr_type(self, expr) {
-                                IrType::Generic(gn, gargs) => {
-                                    if gn == "Vec" || gn == "HashMap" {
-                                        ir_ty = IrType::Generic(gn, gargs);
+                            match Lowerer_checked_expr_ir_type(self, expr) {
+                                OptIrType::Some(checked_ir) => {
+                                    match checked_ir {
+                                        IrType::Generic(gn, gargs) => {
+                                            if gn == "Vec" || gn == "HashMap" {
+                                                ir_ty = IrType::Generic(gn, gargs);
+                                            }
+                                        }
+                                        _ => {
+                                        }
                                     }
                                 }
-                                _ => {
+                                OptIrType::None => {
                                 }
                             }
                         }
@@ -13530,7 +13846,7 @@ fn Lowerer_lower_let_stmt(self: &mut Lowerer, name: str, ty: OptType, expr: Expr
                 known_own = true;
             }
             if !known_own {
-                var inferred: Type = Lowerer_infer_expr_ast_type(self, expr);
+                var inferred: Type = Lowerer_checked_resolved_type(self, expr);
                 // `val r = &s;` of a string: a borrowed string, so `*r` is the
                 // string (Expr::Deref)
                 if Lowerer_is_str_borrow(self, expr) {
@@ -13582,7 +13898,7 @@ fn Lowerer_lower_let_stmt(self: &mut Lowerer, name: str, ty: OptType, expr: Expr
                 }
             }
             if fresh_val && !borrow_copy {
-                match Lowerer_type_struct_name(self, Lowerer_infer_expr_ast_type(self, expr)) {
+                match Lowerer_type_struct_name(self, Lowerer_checked_resolved_type(self, expr)) {
                     OptStringLower::Some(name3) => {
                         if Lowerer_has_drop_impl(self, name3) {
                             drop_struct = OptStringLower::Some(name3);
@@ -16568,7 +16884,7 @@ fn Lowerer_lower_stmt_inner(self: &mut Lowerer, stmt: Stmt) {
                                     // word is the number's bits
                                     var f_bits: bool = false;
                                     if f_tparam {
-                                        match Lowerer_lower_type(self, Lowerer_infer_expr_ast_type(self, Expr::FieldAccess(Box::new(object), field))) {
+                                        match lw_checked_ir_or(Lowerer_checked_expr_ir_type(self, Lowerer_checked_field_target(self, object, field)), field_ty) {
                                             IrType::F64 => {
                                                 f_bits = true;
                                                 current = Lowerer_emit_inst(self, lw_rt_call("p_f64_from_bits", lw_c_vec1_i64(current), IrType::F64, EffectSet_new()));
@@ -17210,13 +17526,13 @@ fn Lowerer_lower_rc_new(self: &mut Lowerer, name: str, arg_expr: Expr) -> i64 {
     return Lowerer_lower_rc_new_t(self, name, arg_expr, arg_ast, tid);
 }
 
-/// What `Rc::new(x)` holds. The AST inference types a plain struct literal
-/// (and an untyped variable holding one) i64, which made the block hold
-/// one word, the struct's stack address: `fn f(..) -> Rc<Node> { return
-/// Rc::new(Node { .. }); }` gave a handle to a dead frame (the rc_auto
-/// leak program: "P" for "n" with release/fid.exe, "a str without a
-/// string header" later). A struct literal is its struct; a variable whose
-/// slot holds a struct is that struct (Dec 3).
+/// What `Rc::new(x)` holds. The checked type normally answers directly; a
+/// synthesized plain struct literal (or an untyped variable holding one) uses
+/// its declaration/layout instead of the former i64 default. Treating either
+/// as one word, the struct's stack address, made `fn f(..) -> Rc<Node> {
+/// return Rc::new(Node { .. }); }` produce a handle to a dead frame (the
+/// rc_auto leak program: "P" for "n" with release/fid.exe, "a str without a
+/// string header" later).
 fn Lowerer_rc_arg_ast_type(self: &Lowerer, e: Expr) -> Type {
     match typed_expr_type(e) {
         OptType::Some(checked) => {
@@ -17225,7 +17541,7 @@ fn Lowerer_rc_arg_ast_type(self: &Lowerer, e: Expr) -> Type {
         OptType::None => {
         }
     }
-    val t: Type = Lowerer_infer_expr_ast_type(self, e);
+    val t: Type = Lowerer_checked_resolved_type(self, e);
     match t {
         Type::I64 => {
         }
@@ -17410,10 +17726,9 @@ fn Lowerer_lower_rc_method(self: &mut Lowerer, name: str, receiver: Expr, method
 }
 
 /// The declared type of a field read `o.f` (with a generic struct's type
-/// arguments put in), or Type::Infer. The AST inference answers a plain
-/// struct's field only for function and generic fields (other lowering
-/// decisions rely on that, AGENTS.md trap 27), so the two places below ask
-/// this instead (Dec 3):
+/// arguments put in), or Type::Infer. This declaration query also covers
+/// synthesized nodes outside the checked handoff; the two places below need
+/// it even when a generic field's layout alone is not enough (Dec 3):
 /// - a method of a str field (`p.s.len()`) went to the Vec fallback and
 ///   read the string as a Vec header: garbage on run, 0 on C;
 /// - `match q.b { Some(w) => w.y }` on an `Option<Point>` field bound `w`
@@ -17422,9 +17737,9 @@ fn Lowerer_field_decl_type(self: &Lowerer, e: Expr) -> Type {
     match e {
         Expr::FieldAccess(fobj, ffield) => {
             var inner_e: Expr = lw_box_expr_unbox(fobj);
-            var ot: Type = Lowerer_resolve_type(self, Lowerer_infer_expr_ast_type(self, inner_e));
-            // a field of a field (`a.b.c`): the inference gives up on a
-            // plain struct's field with i64
+            var ot: Type = Lowerer_checked_resolved_type(self, inner_e);
+            // a field of a field (`a.b.c`): recover the outer declaration
+            // when the checked intermediate object type is unavailable
             if lw_field_read_left_open(inner_e, ot) {
                 val deeper: Type = Lowerer_field_decl_type(self, inner_e);
                 match deeper {
@@ -17435,9 +17750,9 @@ fn Lowerer_field_decl_type(self: &Lowerer, e: Expr) -> Type {
                     }
                 }
             }
-            // a local whose type was not written (`val q = Q { .. }`): the
-            // inference gives i64 for a struct literal (AGENTS.md trap 27),
-            // its slot says which struct it holds
+            // a local whose type was not written (`val q = Q { .. }`): if
+            // its checked type is unavailable, its slot says which struct
+            // it holds rather than defaulting the value to i64
             if type_eq(ot, Type::I64) || type_eq(ot, Type::Infer) {
                 match inner_e {
                     Expr::Ident(_) => {
@@ -17508,7 +17823,7 @@ fn Lowerer_field_is_str(self: &Lowerer, e: Expr) -> bool {
 /// The match subject's AST type; a field read the inference leaves open
 /// takes the field's declared type (Lowerer_field_decl_type).
 fn Lowerer_match_subject_type(self: &Lowerer, e: Expr) -> Type {
-    val t: Type = Lowerer_infer_expr_ast_type(self, e);
+    val t: Type = Lowerer_checked_resolved_type(self, e);
     if lw_field_read_left_open(e, t) {
         val d: Type = Lowerer_field_decl_type(self, e);
         match d {
@@ -17627,7 +17942,7 @@ pub fn Lowerer_lower_method_call(self: &mut Lowerer, receiver: Box<Expr>, method
     // handle. Before, nothing lowered them: the call went to a function that
     // does not exist (`Unknown function 'Rc_clone'`)
     if method == "clone" || method == "get" || method == "count" || method == "drop" {
-        match Lowerer_resolve_type(self, Lowerer_infer_expr_ast_type(self, lw_box_expr_unbox(receiver))) {
+        match Lowerer_checked_resolved_type(self, lw_box_expr_unbox(receiver)) {
             Type::Generic(rcn, rcg) => {
                 if rcn == "Rc" || rcn == "Arc" {
                     return Lowerer_lower_rc_method(self, rcn, lw_box_expr_unbox(receiver), method, rcg);
@@ -17641,7 +17956,7 @@ pub fn Lowerer_lower_method_call(self: &mut Lowerer, receiver: Box<Expr>, method
     // CN60: a method of a str is core's `str_<method>` with the str first
     // (`s.find(x)` is `str_find(s, x)`; TypeChecker_check_method_call
     // checks it the same way)
-    if Lowerer_has_function(self, "str_" + method) && (lw_is_str_or_ref(Lowerer_resolve_type(self, Lowerer_infer_expr_ast_type(self, lw_box_expr_unbox(receiver)))) || Lowerer_field_is_str(self, lw_box_expr_unbox(receiver))) {
+    if Lowerer_has_function(self, "str_" + method) && (lw_is_str_or_ref(Lowerer_checked_resolved_type(self, lw_box_expr_unbox(receiver))) || Lowerer_field_is_str(self, lw_box_expr_unbox(receiver))) {
         var str_args: Vec<Expr> = Vec::new();
         str_args.push(lw_box_expr_unbox(receiver));
         var sai: i64 = 0;
@@ -19472,7 +19787,7 @@ fn Lowerer_ref_index_addr(self: &mut Lowerer, target: Expr, arr: Box<Expr>, idx:
             et = checked;
         }
         OptType::None => {
-            et = Lowerer_infer_expr_ast_type(self, target);
+            et = Type::Infer;
         }
     }
     var arr_val: i64 = Lowerer_lower_expr(self, lw_box_expr_unbox(arr));
@@ -21106,30 +21421,10 @@ fn Lowerer_lower_gensym_rt(self: &mut Lowerer, prefix: Expr) -> i64 {
 }
 
 /// roadmap L8F: the source name of `e`'s type (`i64`, `str`, `Vec<f64>`,
-/// a struct's or enum's name). Arithmetic, which the AST inference calls
-/// i64, takes the float or bool type the IR inference sees.
+/// a struct's or enum's name). The checker's exact expression type is the
+/// source of truth, including arithmetic and generic field reads.
 fn Lowerer_type_name_of(self: &Lowerer, e: Expr) -> str {
-    var t: Type = Lowerer_resolve_type(self, Lowerer_infer_expr_ast_type(self, e));
-    match t {
-        Type::I64 => {
-            match Lowerer_infer_expr_type(self, e) {
-                IrType::F64 => {
-                    return "f64";
-                }
-                IrType::F32 => {
-                    return "f32";
-                }
-                IrType::Bool => {
-                    return "bool";
-                }
-                _ => {
-                }
-            }
-        }
-        _ => {
-        }
-    }
-    return type_to_str(t);
+    return type_to_str(Lowerer_checked_resolved_type(self, e));
 }
 
 /// L8E: the key of a variadic function in `func_info_at` (its parameter
@@ -22288,21 +22583,26 @@ fn Lowerer_lower_field_access_expr(self: &mut Lowerer, obj: Box<Expr>, field: st
         }
     }
     if str_len(struct_name) == 0 {
-        var inferred_ty: IrType = Lowerer_infer_expr_type(self, obj_expr);
-        match inferred_ty {
-            IrType::Struct(n) => {
-                struct_name = n;
-            }
-            IrType::Ptr(inner) => {
-                match box_ir_type_unbox(inner) {
-                    IrType::Struct(n2) => {
-                        struct_name = n2;
+        match Lowerer_checked_expr_ir_type(self, obj_expr) {
+            OptIrType::Some(inferred_ty) => {
+                match inferred_ty {
+                    IrType::Struct(n) => {
+                        struct_name = n;
+                    }
+                    IrType::Ptr(inner) => {
+                        match box_ir_type_unbox(inner) {
+                            IrType::Struct(n2) => {
+                                struct_name = n2;
+                            }
+                            _ => {
+                            }
+                        }
                     }
                     _ => {
                     }
                 }
             }
-            _ => {
+            OptIrType::None => {
             }
         }
     }
@@ -22325,7 +22625,7 @@ fn Lowerer_lower_field_access_expr(self: &mut Lowerer, obj: Box<Expr>, field: st
     // parameter or variable): the word is the struct's address, as its AST
     // type says. Without this every field read field 0 (2f.11).
     if str_len(struct_name) == 0 {
-        var gat: Type = Lowerer_infer_expr_ast_type(self, obj_expr);
+        var gat: Type = Lowerer_checked_resolved_type(self, obj_expr);
         match gat {
             Type::Ref(rin, _) => {
                 gat = lw_box_type_unbox(rin);
@@ -22389,7 +22689,7 @@ fn Lowerer_lower_field_access_expr(self: &mut Lowerer, obj: Box<Expr>, field: st
     // instance's type (Pair<f64, str>: an f64 from its bits, a string as
     // the pointer it is)
     if Lowerer_field_is_type_param(self, struct_name, field) {
-        var want: IrType = Lowerer_lower_type(self, Lowerer_infer_expr_ast_type(self, Expr::FieldAccess(obj, field)));
+        var want: IrType = lw_checked_ir_or(Lowerer_checked_expr_ir_type(self, Expr::FieldAccess(obj, field)), field_ty);
         match want {
             IrType::F64 => {
                 var bits: i64 = Lowerer_emit_inst(self, Inst::Load(field_ptr, IrType::I64));
@@ -22461,21 +22761,26 @@ fn Lowerer_try_field_addr(self: &mut Lowerer, obj: Box<Expr>, field: str) -> Opt
         }
     }
     if str_len(struct_name) == 0 {
-        var inferred_ty: IrType = Lowerer_infer_expr_type(self, obj_expr);
-        match inferred_ty {
-            IrType::Struct(n) => {
-                struct_name = n;
-            }
-            IrType::Ptr(inner) => {
-                match box_ir_type_unbox(inner) {
-                    IrType::Struct(n2) => {
-                        struct_name = n2;
+        match Lowerer_checked_expr_ir_type(self, obj_expr) {
+            OptIrType::Some(inferred_ty) => {
+                match inferred_ty {
+                    IrType::Struct(n) => {
+                        struct_name = n;
+                    }
+                    IrType::Ptr(inner) => {
+                        match box_ir_type_unbox(inner) {
+                            IrType::Struct(n2) => {
+                                struct_name = n2;
+                            }
+                            _ => {
+                            }
+                        }
                     }
                     _ => {
                     }
                 }
             }
-            _ => {
+            OptIrType::None => {
             }
         }
     }
@@ -22653,7 +22958,7 @@ fn Lowerer_lower_result_coll_new(self: &mut Lowerer, e: Expr, t: Type) -> i64 {
     return -1;
 }
 
-fn Lowerer_lower_if_expr(self: &mut Lowerer, cond: Box<Expr>, then_block0: Vec<Stmt>, else_block0: OptStmts) -> i64 {
+fn Lowerer_lower_if_expr(self: &mut Lowerer, cond: Box<Expr>, then_block0: Vec<Stmt>, else_block0: OptStmts, checked_expr_ty: OptType) -> i64 {
     // A branch ending in `if .. else ..` or `match` (an else-if chain, a
     // nested if) has that expression's value
     var then_block: Vec<Stmt> = lw_value_tail(then_block0);
@@ -22670,7 +22975,7 @@ fn Lowerer_lower_if_expr(self: &mut Lowerer, cond: Box<Expr>, then_block0: Vec<S
     var then_has: bool = false;
     match if_branch_tail_expr(then_block) {
         OptExpr::Some(te) => {
-            result_ty = Lowerer_infer_expr_type(self, te);
+            result_ty = lw_checked_ir_or(Lowerer_checked_expr_ir_type(self, te), IrType::Void);
             then_lit = lw_is_int_lit(te);
             then_has = true;
         }
@@ -22683,7 +22988,7 @@ fn Lowerer_lower_if_expr(self: &mut Lowerer, cond: Box<Expr>, then_block0: Vec<S
         OptStmts::Some(es) => {
             match if_branch_tail_expr(es) {
                 OptExpr::Some(ee) => {
-                    var else_ty: IrType = Lowerer_infer_expr_type(self, ee);
+                    var else_ty: IrType = lw_checked_ir_or(Lowerer_checked_expr_ir_type(self, ee), IrType::Void);
                     if then_has {
                         result_ty = lw_join_value_ty(result_ty, then_lit, else_ty, lw_is_int_lit(ee));
                     } else {
@@ -22698,6 +23003,14 @@ fn Lowerer_lower_if_expr(self: &mut Lowerer, cond: Box<Expr>, then_block0: Vec<S
         }
     }
     var has_value: bool = !ir_type_eq(result_ty, IrType::Void) && !ir_type_eq(result_ty, IrType::Never);
+    match checked_expr_ty {
+        OptType::Some(checked) => {
+            result_ty = Lowerer_lower_type(self, checked);
+            has_value = !ir_type_eq(result_ty, IrType::Void) && !ir_type_eq(result_ty, IrType::Never);
+        }
+        OptType::None => {
+        }
+    }
     var result_slot: i64 = 0;
     if has_value {
         result_slot = Lowerer_emit_inst(self, Inst::Alloca(result_ty, Lowerer_current_region(self)));
@@ -22837,12 +23150,19 @@ fn Lowerer_lower_if_expr(self: &mut Lowerer, cond: Box<Expr>, then_block0: Vec<S
     return Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64));
 }
 
-fn Lowerer_lower_match_expr(self: &mut Lowerer, e: Box<Expr>, arms0: Vec<MatchArm>, checked: OptType) -> i64 {
+fn Lowerer_lower_match_expr(self: &mut Lowerer, e: Box<Expr>, arms0: Vec<MatchArm>, checked_expr_ty: OptType) -> i64 {
     var arms: Vec<MatchArm> = lw_value_arms(arms0);
     var match_val: i64 = Lowerer_lower_expr(self, lw_box_expr_unbox(e));
     var scrutinee_ty: Type = Lowerer_match_subject_type(self, lw_box_expr_unbox(e));
     var merge_block: i64 = Lowerer_new_block(self);
-    var result_ty: IrType = Lowerer_match_value_type(self, arms, checked);
+    var result_ty: IrType = Lowerer_infer_match_type(self, arms);
+    match checked_expr_ty {
+        OptType::Some(checked) => {
+            result_ty = Lowerer_lower_type(self, checked);
+        }
+        OptType::None => {
+        }
+    }
     // Each arm stores its value into a slot allocated before branching and the
     // merge block loads it (as src/lower.rs does). The previous version jumped
     // to a merge-block parameter that no jump ever filled.
@@ -23267,7 +23587,7 @@ fn lw_match_needs_no_arm_panic(arms: Vec<MatchArm>) -> bool {
     return literal;
 }
 
-fn Lowerer_lower_try_expr(self: &mut Lowerer, e: Box<Expr>) -> i64 {
+fn Lowerer_lower_try_expr(self: &mut Lowerer, e: Box<Expr>, checked_expr_ty: OptType) -> i64 {
     var tval: i64 = Lowerer_lower_expr(self, lw_box_expr_unbox(e));
 
     var tag_ptr: i64 = Lowerer_emit_inst(self, Inst::GetFieldPtr(tval, 0, IrType::I64));
@@ -23371,23 +23691,27 @@ fn Lowerer_lower_try_expr(self: &mut Lowerer, e: Box<Expr>) -> i64 {
     // The unwrapped value, as the float it is for a Result<f64, E> (an i64
     // load would be converted, not reread; as src/lower.rs)
     Lowerer_set_current_block(self, merge_block);
-    var ok_ty: IrType = IrType::I64;
-    match Lowerer_infer_expr_ast_type(self, lw_box_expr_unbox(e)) {
-        Type::Generic(gname, gargs) => {
-            if (gname == "Result" || gname == "Option") && gargs.len() > 0 {
-                var first_ir: IrType = Lowerer_lower_type(self, gargs.get(0));
-                if ir_type_is_float(first_ir) {
-                    ok_ty = first_ir;
-                }
-                // BG277: a narrow integer or bool as its type (the word's
-                // low bytes): `Some(-3i8)?` was 253, junk on native
-                if lw_narrow_word(first_ir) {
-                    ok_ty = first_ir;
+    var ok_ty: IrType = IrType::Void;
+    match checked_expr_ty {
+        OptType::Some(checked) => {
+            ok_ty = Lowerer_lower_type(self, checked);
+        }
+        OptType::None => {
+        }
+    }
+    if ir_type_eq(ok_ty, IrType::Void) {
+        match Lowerer_checked_resolved_type(self, lw_box_expr_unbox(e)) {
+            Type::Generic(gname, gargs) => {
+                if (gname == "Result" || gname == "Option") && gargs.len() > 0 {
+                    ok_ty = Lowerer_lower_type(self, gargs.get(0));
                 }
             }
+            _ => {
+            }
         }
-        _ => {
-        }
+    }
+    if ir_type_eq(ok_ty, IrType::Void) {
+        p_panic("FC26: missing checked payload type for ? expression");
     }
     var val_ptr: i64 = Lowerer_emit_inst(self, Inst::GetFieldPtr(tval, 1, ok_ty));
     return Lowerer_emit_inst(self, Inst::Load(val_ptr, ok_ty));
@@ -24355,8 +24679,8 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
             if g_lw_wide_on {
                 var wd_l: Expr = lw_box_expr_unbox(left);
                 var wd_r: Expr = lw_box_expr_unbox(right);
-                var wd_lk: i64 = lw_wide_kind_ir(Lowerer_infer_expr_type(self, wd_l));
-                var wd_rk: i64 = lw_wide_kind_ir(Lowerer_infer_expr_type(self, wd_r));
+                var wd_lk: i64 = lw_checked_wide_kind(Lowerer_checked_expr_ir_type(self, wd_l));
+                var wd_rk: i64 = lw_checked_wide_kind(Lowerer_checked_expr_ir_type(self, wd_r));
                 if wd_lk != 0 || wd_rk != 0 {
                     return Lowerer_lower_expr(self, Lowerer_wide_binop(self, op, wd_l, wd_r, wd_lk, wd_rk));
                 }
@@ -24369,7 +24693,7 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                 var v1a_l: Expr = lw_box_expr_unbox(left);
                 var v1a_r: Expr = lw_box_expr_unbox(right);
                 if lw_has_lit_shift(v1a_l) && !lw_lit_like(v1a_r) {
-                    var v1a_rt: IrType = Lowerer_infer_expr_type(self, v1a_r);
+                    var v1a_rt: IrType = lw_checked_ir_or(Lowerer_checked_expr_ir_type(self, v1a_r), IrType::Void);
                     var v1a_ra: Type = lw_narrow_int_ast(v1a_rt);
                     if lw_ast_narrow_int(v1a_ra) {
                         var v1a_nl: Expr = lw_ctx_type_literals(v1a_l, v1a_ra, v1a_rt);
@@ -24379,7 +24703,7 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                     }
                 }
                 if lw_has_lit_shift(v1a_r) && !lw_lit_like(v1a_l) {
-                    var v1a_lt: IrType = Lowerer_infer_expr_type(self, v1a_l);
+                    var v1a_lt: IrType = lw_checked_ir_or(Lowerer_checked_expr_ir_type(self, v1a_l), IrType::Void);
                     var v1a_la: Type = lw_narrow_int_ast(v1a_lt);
                     if lw_ast_narrow_int(v1a_la) {
                         var v1a_nr: Expr = lw_ctx_type_literals(v1a_r, v1a_la, v1a_lt);
@@ -24392,7 +24716,7 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
             // CL10: `a < b` on a unit compares the f64 each holds (a number
             // literal on the right is never a unit: no inference then)
             if lw_binop_is_order(op) && !lw_expr_is_num_lit(lw_box_expr_unbox(right)) {
-                var cmp_un: str = lw_ir_struct_name(Lowerer_infer_expr_type(self, lw_box_expr_unbox(left)));
+                var cmp_un: str = lw_checked_struct_name(Lowerer_checked_expr_ir_type(self, lw_box_expr_unbox(left)));
                 if str_len(cmp_un) > 0 && Lowerer_struct_dim(self, cmp_un) != 0 {
                     var cmp_l: Expr = Lowerer_dim_operand(self, lw_box_expr_unbox(left), cmp_un);
                     var cmp_r: Expr = Lowerer_dim_operand(self, lw_box_expr_unbox(right), cmp_un);
@@ -24408,7 +24732,7 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
             // `gt` / `ge` is that method (typechecker.fd tc_cmp_method)
             var cmp_m: str = lw_cmp_method(op);
             if str_len(cmp_m) > 0 {
-                var cmp_o: str = lw_op_owner(Lowerer_infer_expr_type(self, lw_box_expr_unbox(left)));
+                var cmp_o: str = lw_checked_op_owner(Lowerer_checked_expr_ir_type(self, lw_box_expr_unbox(left)));
                 if str_len(cmp_o) > 0 && !is_vec_type_name(cmp_o) && Lowerer_struct_dim(self, cmp_o) == 0 && Lowerer_has_function(self, cmp_o + "_" + cmp_m) {
                     var cmp_args: Vec<Expr> = Vec::new();
                     cmp_args.push(lw_box_expr_unbox(right));
@@ -24416,7 +24740,7 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                 }
             }
             if str_len(sop) > 0 {
-                var sop_lt: IrType = Lowerer_infer_expr_type(self, lw_box_expr_unbox(left));
+                var sop_lt: IrType = lw_checked_ir_or(Lowerer_checked_expr_ir_type(self, lw_box_expr_unbox(left)), IrType::Void);
                 var sop_plan: i64 = Lowerer_binop_plan_exprs(self, op, sop_lt, lw_box_expr_unbox(right));
                 if sop_plan == 1 {
                     var sop_args: Vec<Expr> = Vec::new();
@@ -24435,16 +24759,16 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                     return Lowerer_lower_expr(self, Expr::MethodCall(left, sop + "_scalar", scl_args));
                 }
                 if sop_plan == 3 {
-                    return Lowerer_lower_dim_operator(self, op, lw_box_expr_unbox(left), lw_box_expr_unbox(right), sop_lt, Lowerer_infer_expr_type(self, lw_box_expr_unbox(right)));
+                    return Lowerer_lower_dim_operator(self, op, lw_box_expr_unbox(left), lw_box_expr_unbox(right), sop_lt, lw_checked_ir_or(Lowerer_checked_expr_ir_type(self, lw_box_expr_unbox(right)), IrType::Void));
                 }
             }
             // Operator overloading for vec types (Phase 8A): vec +/- vec
             // calls vecN_add/vecN_sub, vec * scalar and scalar * vec call
             // vecN_scale, vec / scalar scales by 1/scalar.
-            match get_vec_type_name(Lowerer_infer_expr_type(self, lw_box_expr_unbox(left))) {
+            match lw_checked_vec_name(Lowerer_checked_expr_ir_type(self, lw_box_expr_unbox(left))) {
                 OptStringLower::Some(vn) => {
                     var same: bool = false;
-                    match get_vec_type_name(Lowerer_infer_expr_type(self, lw_box_expr_unbox(right))) {
+                    match lw_checked_vec_name(Lowerer_checked_expr_ir_type(self, lw_box_expr_unbox(right))) {
                         OptStringLower::Some(rvn) => {
                             same = rvn == vn;
                         }
@@ -24469,7 +24793,7 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                     }
                 }
                 OptStringLower::None => {
-                    match get_vec_type_name(Lowerer_infer_expr_type(self, lw_box_expr_unbox(right))) {
+                    match lw_checked_vec_name(Lowerer_checked_expr_ir_type(self, lw_box_expr_unbox(right))) {
                         OptStringLower::Some(rvn2) => {
                             if binop_eq(op, BinOp::Mul) {
                                 return Lowerer_lower_vec_method_call(self, rvn2, "scale", lw_box_expr_unbox(right), lw_box_expr_unbox(left));
@@ -24507,6 +24831,9 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
             // String concatenation: str + str - p_str_concat
             var left_ir_ty: IrType = Lowerer_get_value_type(self, left_val);
             var right_ir_ty: IrType = Lowerer_get_value_type(self, right_val);
+            if ir_type_eq(result_ty, IrType::Void) {
+                result_ty = left_ir_ty;
+            }
 
             // An integer operand next to a float one is converted to that
             // float type (C's usual arithmetic conversion): `f < 0`, `2 * f`.
@@ -24551,7 +24878,7 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
             // AST-level inference. p_str_equal checks identity and null first.
             var is_str_cmp: bool = false;
             if binop_eq(op, BinOp::Eq) || binop_eq(op, BinOp::Neq) {
-                is_str_cmp = ir_type_eq(left_ir_ty, ptr_u8()) || ir_type_eq(right_ir_ty, ptr_u8()) || ir_type_eq(Lowerer_infer_expr_type(self, box_expr_unbox(left)), ptr_u8()) || ir_type_eq(Lowerer_infer_expr_type(self, box_expr_unbox(right)), ptr_u8());
+                is_str_cmp = ir_type_eq(left_ir_ty, ptr_u8()) || ir_type_eq(right_ir_ty, ptr_u8()) || lw_checked_ir_eq(Lowerer_checked_expr_ir_type(self, box_expr_unbox(left)), ptr_u8()) || lw_checked_ir_eq(Lowerer_checked_expr_ir_type(self, box_expr_unbox(right)), ptr_u8());
             }
             // `==` / `!=` on Vecs compare element by element (proposal 0001)
             if !is_str_cmp && (binop_eq(op, BinOp::Eq) || binop_eq(op, BinOp::Neq)) {
@@ -24580,10 +24907,10 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                     eq_enum = enum_name_of_ir_type(self, right_ir_ty);
                 }
                 if eq_enum == "" {
-                    eq_enum = enum_name_of_ir_type(self, Lowerer_infer_expr_type(self, box_expr_unbox(left)));
+                    eq_enum = Lowerer_checked_enum_name(self, Lowerer_checked_expr_ir_type(self, box_expr_unbox(left)));
                 }
                 if eq_enum == "" {
-                    eq_enum = enum_name_of_ir_type(self, Lowerer_infer_expr_type(self, box_expr_unbox(right)));
+                    eq_enum = Lowerer_checked_enum_name(self, Lowerer_checked_expr_ir_type(self, box_expr_unbox(right)));
                 }
                 if eq_enum != "" {
                     var eq_fn: str = "__eq_" + eq_enum;
@@ -24619,7 +24946,7 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
         Expr::Unary(op, e) => {
             // Proposal 0010: `-a` and `~a` on a 128-bit integer
             if g_lw_wide_on {
-                var wu_k: i64 = lw_wide_kind_ir(Lowerer_infer_expr_type(self, lw_box_expr_unbox(e)));
+                var wu_k: i64 = lw_checked_wide_kind(Lowerer_checked_expr_ir_type(self, lw_box_expr_unbox(e)));
                 if wu_k != 0 {
                     var wu_args: Vec<Expr> = Vec::new();
                     wu_args.push(lw_box_expr_unbox(e));
@@ -24650,7 +24977,7 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                         }
                         _ => {
                             // CL10: `-d` on a unit: the unit holding its f64 negated
-                            var neg_un: str = lw_op_owner(Lowerer_infer_expr_type(self, inner));
+                            var neg_un: str = lw_checked_op_owner(Lowerer_checked_expr_ir_type(self, inner));
                             // AI9: `-a` on a type with a method `neg(self)`
                             if str_len(neg_un) > 0 && !is_vec_type_name(neg_un) && Lowerer_struct_dim(self, neg_un) == 0 && Lowerer_has_function(self, neg_un + "_neg") {
                                 var neg_args: Vec<Expr> = Vec::new();
@@ -24667,6 +24994,9 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                     var neg_ty: IrType = Lowerer_get_value_type(self, neg_operand);
                     if !ir_type_is_float(neg_ty) {
                         neg_ty = Lowerer_infer_unary_type(self, op, inner);
+                        if ir_type_eq(neg_ty, IrType::Void) {
+                            neg_ty = Lowerer_get_value_type(self, neg_operand);
+                        }
                     }
                     if lw_plain_int(neg_ty) {
                         var zero: i64 = Lowerer_emit_inst(self, Inst::ConstInt(0, neg_ty));
@@ -24679,6 +25009,9 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
             }
             var operand: i64 = Lowerer_lower_expr(self, lw_box_expr_unbox(e));
             var result_ty: IrType = Lowerer_infer_unary_type(self, op, lw_box_expr_unbox(e));
+            if ir_type_eq(result_ty, IrType::Void) {
+                result_ty = Lowerer_get_value_type(self, operand);
+            }
             // BG156: `!` of a value lowered as a bool is a bool
             match op {
                 UnaryOp::Not => {
@@ -24912,7 +25245,7 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
             return Lowerer_lower_struct_lit_expr(self, name, fields, spread);
         }
         Expr::If(cond, then_block, else_block) => {
-            return Lowerer_lower_if_expr(self, cond, then_block, else_block);
+            return Lowerer_lower_if_expr(self, cond, then_block, else_block, checked_expr_ty);
         }
         Expr::Block(stmts) => {
             // CF19 (§5.1): a block is a scope. Its declarations end with it,
@@ -25392,7 +25725,7 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                         _ => {
                         }
                     }
-                    if raw && lw_ir_struct_or_ptr(Lowerer_infer_expr_type(self, lw_box_expr_unbox(ce))) {
+                    if raw && lw_checked_struct_or_ptr(Lowerer_checked_expr_ir_type(self, lw_box_expr_unbox(ce))) {
                         return Lowerer_lower_expr(self, Expr::Cast(ce, cty));
                     }
                     // CN59: `&mut a as *mut i64` of a number local: the
@@ -25459,19 +25792,39 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
             return ptr;
         }
         Expr::Deref(e) => {
-            var ptr_val: i64 = Lowerer_lower_expr(self, lw_box_expr_unbox(e));
+            val pointer_expr: Expr = lw_box_expr_unbox(e);
+            val pointer_type: Type = Lowerer_resolve_type(self, Lowerer_rc_expr_type(self, pointer_expr));
+            // Rc/Arc handles point at [count, tid, words, payload], not at a
+            // machine pointer to T.  Reading *r is the same owned payload read
+            // as r.get(); a plain Load here returned the reference count.
+            match pointer_type {
+                Type::Generic(rcn, rcargs) => {
+                    if (rcn == "Rc" || rcn == "Arc") && rcargs.len() == 1 {
+                        return Lowerer_lower_rc_method(self, rcn, pointer_expr, "get", rcargs);
+                    }
+                }
+                _ => {
+                }
+            }
+            var ptr_val: i64 = Lowerer_lower_expr(self, pointer_expr);
             // `*r` of a borrowed string is the string (M11), not its first byte
             // (a local may be recorded as the str it borrows)
-            val pointee: Type = Lowerer_resolve_type(self, Lowerer_rc_expr_type(self, lw_box_expr_unbox(e)));
-            if lw_is_borrowed_str(pointee) || lw_is_str_type(pointee) {
+            if lw_is_borrowed_str(pointer_type) || lw_is_str_type(pointer_type) {
                 return ptr_val;
             }
             var ptr_ty: IrType = Lowerer_get_value_type(self, ptr_val);
-            // Load through the pointer
+            // Load through the pointer. A Box field retains its checked
+            // Generic("Box", [T]) IR type; using the i64 fallback for it read
+            // the counted box header instead of the payload.
             var load_ty: IrType = IrType::I64;
             match ptr_ty {
                 IrType::Ptr(inner) => {
                     load_ty = box_ir_type_unbox(inner);
+                }
+                IrType::Generic(gn, gargs) => {
+                    if gn == "Box" && gargs.len() == 1 {
+                        load_ty = gargs.get(0);
+                    }
                 }
                 _ => {
                 }
@@ -25768,7 +26121,7 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
             return Lowerer_lower_match_expr(self, e, arms, checked_expr_ty);
         }
         Expr::Try(e) => {
-            return Lowerer_lower_try_expr(self, e);
+            return Lowerer_lower_try_expr(self, e, checked_expr_ty);
         }
         Expr::Coalesce(left, right) => {
             // `opt ?? default` (src/lower.rs): Option is { tag, value } with
@@ -25777,6 +26130,16 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
             // float (known-bugs 2g.54: an i64 word printed a pointer and
             // broke `"a" + (o ?? "b")`; an f64 printed its bits)
             var cty: IrType = Lowerer_coalesce_ir_type(self, lw_box_expr_unbox(left), lw_box_expr_unbox(right));
+            match checked_expr_ty {
+                OptType::Some(checked) => {
+                    cty = Lowerer_lower_type(self, checked);
+                }
+                OptType::None => {
+                }
+            }
+            if ir_type_eq(cty, IrType::Void) {
+                p_panic("FC26: missing checked result type for ?? expression");
+            }
             var c_is_str: bool = ir_type_eq(cty, lw_ptr_u8());
             var c_is_float: bool = ir_type_is_float(cty);
             // BG230: a payload that owns something (str, Vec, map): the
@@ -25866,7 +26229,7 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
             // `expr is <primitive>` is a compile-time check on the inferred
             // type (src/lower.rs).
             if variant == "i8" || variant == "i16" || variant == "i32" || variant == "i64" || variant == "i128" || variant == "u8" || variant == "u16" || variant == "u32" || variant == "u64" || variant == "u128" || variant == "f32" || variant == "f64" || variant == "bool" || variant == "str" || variant == "void" {
-                var ety: IrType = Lowerer_infer_expr_type(self, lw_box_expr_unbox(e));
+                var ety: IrType = lw_checked_ir_or(Lowerer_checked_expr_ir_type(self, lw_box_expr_unbox(e)), Lowerer_get_value_type(self, val));
                 var is_match: bool = false;
                 match ety {
                     IrType::I64 => {
@@ -25923,9 +26286,9 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
             // (as a match pattern's, BG11); the last enum declaring the name
             // was taken (`Light::Red is Red` false beside `enum Flag { Green,
             // Red }`). An enum without the variant, or a literal that is no
-            // enum, is not that variant: no tag is loaded from it. (An i64
-            // is not told apart here: Lowerer_infer_expr_ast_type says i64
-            // for what it does not know; the type checker rejects it.)
+            // enum, is not that variant: no tag is loaded from it. (The
+            // checker rejects primitive operands; an unchecked expression has
+            // no inferred enum identity here.)
             var is_ty: Type = lw_rc_strip_ref(Lowerer_resolve_type(self, Lowerer_rc_expr_type(self, lw_box_expr_unbox(e))));
             var is_none: bool = false;
             match lw_box_expr_unbox(e) {
@@ -29262,7 +29625,13 @@ fn Lowerer_wide_binop(self: &Lowerer, op: BinOp, l: Expr, r: Expr, lk: i64, rk: 
 fn Lowerer_wide_cast(self: &Lowerer, inner: Expr, ty: Type) -> OptExpr {
     var rty: Type = Lowerer_resolve_type(self, ty);
     var dk: i64 = lw_wide_kind_ast(rty);
-    var st: IrType = Lowerer_infer_expr_type(self, inner);
+    var st: IrType = lw_checked_ir_or(Lowerer_checked_expr_ir_type(self, inner), IrType::Void);
+    if ir_type_eq(st, IrType::Void) {
+        if dk != 0 {
+            p_panic("FC26: missing checked source type for wide cast");
+        }
+        return OptExpr::None;
+    }
     var sk: i64 = lw_wide_kind_ir(st);
     if dk == 0 && sk == 0 {
         return OptExpr::None;
@@ -29427,15 +29796,22 @@ fn lw_wide_assign_plain(op: AssignOp) -> bool {
 /// op= value`: `target op value` for a compound assignment; for a plain
 /// one, `value` as a 128-bit integer when it is a narrower one.
 fn Lowerer_wide_assigned(self: &Lowerer, target: Expr, k: i64, op: AssignOp, value: Expr) -> Expr {
+    var out: Expr = value;
     if !lw_wide_assign_plain(op) {
-        return Expr::Binary(lw_wide_assign_binop(op), Box::new(target), Box::new(value));
+        out = Expr::Binary(lw_wide_assign_binop(op), Box::new(target), Box::new(value));
+    } else {
+        var args: Vec<Expr> = Vec::new();
+        args.push(value);
+        if lw_checked_ir_eq(Lowerer_checked_expr_ir_type(self, value), IrType::U64) {
+            out = Expr::Call(lw_wide_prefix(k) + "from_u64", args);
+        } else {
+            out = Expr::Call(lw_wide_prefix(k) + "from_i64", args);
+        }
     }
-    var args: Vec<Expr> = Vec::new();
-    args.push(value);
-    if ir_type_eq(Lowerer_infer_expr_type(self, value), IrType::U64) {
-        return Expr::Call(lw_wide_prefix(k) + "from_u64", args);
-    }
-    return Expr::Call(lw_wide_prefix(k) + "from_i64", args);
+    // The recursive statement lowering must recognize this synthesized value
+    // as already wide instead of rewriting the plain assignment again.
+    typed_expr_note(out, Type::Named(lw_wide_struct(k)));
+    return out;
 }
 
 /// An assignment to a 128-bit place rewritten so that what is stored is a
@@ -29450,29 +29826,30 @@ fn Lowerer_wide_stmt(self: &Lowerer, stmt: Stmt) -> Vec<Stmt> {
             if lw_wide_assign_plain(op) {
                 return out;
             }
-            var ak: i64 = lw_wide_kind_ir(Lowerer_infer_expr_type(self, Expr::Ident(name)));
+            var target: Expr = Lowerer_checked_ident(self, name);
+            var ak: i64 = lw_checked_wide_kind(Lowerer_checked_expr_ir_type(self, target));
             if ak != 0 {
-                out.push(Stmt::Assign(name, AssignOp::Assign, Lowerer_wide_assigned(self, Expr::Ident(name), ak, op, value), line));
+                out.push(Stmt::Assign(name, AssignOp::Assign, Lowerer_wide_assigned(self, target, ak, op, value), line));
             }
         }
         Stmt::FieldAssign(obj, field, op, value, line) => {
-            var ftarget: Expr = Expr::FieldAccess(Box::new(obj), field);
-            var fk: i64 = lw_wide_kind_ir(Lowerer_infer_expr_type(self, ftarget));
-            if fk != 0 && (!lw_wide_assign_plain(op) || lw_wide_kind_ir(Lowerer_infer_expr_type(self, value)) == 0) {
+            var ftarget: Expr = Lowerer_checked_field_target(self, obj, field);
+            var fk: i64 = lw_checked_wide_kind(Lowerer_checked_expr_ir_type(self, ftarget));
+            if fk != 0 && (!lw_wide_assign_plain(op) || lw_checked_wide_kind(Lowerer_checked_expr_ir_type(self, value)) == 0) {
                 out.push(Stmt::FieldAssign(obj, field, AssignOp::Assign, Lowerer_wide_assigned(self, ftarget, fk, op, value), line));
             }
         }
         Stmt::IndexAssign(name, idx, op, value, line) => {
-            var itarget: Expr = Expr::Index(Box::new(Expr::Ident(name)), Box::new(idx));
-            var ik: i64 = lw_wide_kind_ir(Lowerer_infer_expr_type(self, itarget));
-            if ik != 0 && (!lw_wide_assign_plain(op) || lw_wide_kind_ir(Lowerer_infer_expr_type(self, value)) == 0) {
+            var itarget: Expr = Lowerer_checked_index_target(self, name, idx);
+            var ik: i64 = lw_checked_wide_kind(Lowerer_checked_expr_ir_type(self, itarget));
+            if ik != 0 && (!lw_wide_assign_plain(op) || lw_checked_wide_kind(Lowerer_checked_expr_ir_type(self, value)) == 0) {
                 out.push(Stmt::IndexAssign(name, idx, AssignOp::Assign, Lowerer_wide_assigned(self, itarget, ik, op, value), line));
             }
         }
         Stmt::DerefAssign(target, op, value, line) => {
-            var dtarget: Expr = Expr::Deref(Box::new(target));
-            var dk: i64 = lw_wide_kind_ir(Lowerer_infer_expr_type(self, dtarget));
-            if dk != 0 && (!lw_wide_assign_plain(op) || lw_wide_kind_ir(Lowerer_infer_expr_type(self, value)) == 0) {
+            var dtarget: Expr = Lowerer_checked_deref_target(self, target);
+            var dk: i64 = lw_checked_wide_kind(Lowerer_checked_expr_ir_type(self, dtarget));
+            if dk != 0 && (!lw_wide_assign_plain(op) || lw_checked_wide_kind(Lowerer_checked_expr_ir_type(self, value)) == 0) {
                 out.push(Stmt::DerefAssign(target, AssignOp::Assign, Lowerer_wide_assigned(self, dtarget, dk, op, value), line));
             }
         }
@@ -29494,7 +29871,7 @@ pub fn Lowerer_infer_binop_type(self: &Lowerer, op: BinOp, left: Expr, right: Ex
                 Expr::FloatLit(_) => {
                 }
                 _ => {
-                    var cmp_o: str = lw_op_owner(Lowerer_infer_expr_type(self, left));
+                    var cmp_o: str = lw_checked_op_owner(Lowerer_checked_expr_ir_type(self, left));
                     if str_len(cmp_o) > 0 && !is_vec_type_name(cmp_o) && Lowerer_struct_dim(self, cmp_o) == 0 && Lowerer_has_function(self, cmp_o + "_" + cmp_m) {
                         return Lowerer_lookup_func_ret_ty_ir(self, cmp_o + "_" + cmp_m);
                     }
@@ -29509,7 +29886,7 @@ pub fn Lowerer_infer_binop_type(self: &Lowerer, op: BinOp, left: Expr, right: Ex
     }
     // Arithmetic operators: infer from left operand. Inferred once: inferring
     // it again for CL10 below made nested `((1 + 2) + 3) + ...` exponential
-    var left_ty: IrType = Lowerer_infer_expr_type(self, left);
+    var left_ty: IrType = lw_checked_ir_or(Lowerer_checked_expr_ir_type(self, left), IrType::Void);
     // Proposal 0010: an operator on a 128-bit integer gives one (a shift
     // has its left operand's type)
     if g_lw_wide_on && lw_wide_kind_ir(left_ty) != 0 {
@@ -29520,7 +29897,7 @@ pub fn Lowerer_infer_binop_type(self: &Lowerer, op: BinOp, left: Expr, right: Ex
     if str_len(sop) > 0 {
         return Lowerer_lookup_func_ret_ty_ir(self, lw_op_owner(left_ty) + "_" + sop);
     }
-    var right_ty: IrType = Lowerer_infer_expr_type(self, right);
+    var right_ty: IrType = lw_checked_ir_or(Lowerer_checked_expr_ir_type(self, right), IrType::Void);
     if g_lw_wide_on && lw_wide_kind_ir(right_ty) != 0 && !binop_eq(op, BinOp::Shl) && !binop_eq(op, BinOp::Shr) {
         return IrType::Struct(lw_wide_struct(lw_wide_kind_ir(right_ty)));
     }
@@ -29541,7 +29918,10 @@ pub fn Lowerer_infer_binop_type(self: &Lowerer, op: BinOp, left: Expr, right: Ex
     if lw_plain_int(left_ty) && lw_plain_int(right_ty) {
         return lw_int_op_type(op, left, right, left_ty, right_ty);
     }
-    if ir_type_eq(left_ty, IrType::Void) || ir_type_eq(left_ty, IrType::I64) {
+    if ir_type_eq(left_ty, IrType::Void) {
+        return right_ty;
+    }
+    if ir_type_eq(left_ty, IrType::I64) {
         if ir_type_eq(right_ty, IrType::F64) {
             return IrType::F64;
         }
@@ -30043,7 +30423,7 @@ fn Lowerer_emit_print(self: &mut Lowerer, value: i64, ty: IrType) -> i64 {
 pub fn Lowerer_infer_unary_type(self: &Lowerer, op: UnaryOp, expr: Expr) -> IrType {
     // As src/lower.rs: a float operand keeps its type, anything else
     // (including `!bool`) is i64.
-    var t: IrType = Lowerer_infer_expr_type(self, expr);
+    var t: IrType = lw_checked_ir_or(Lowerer_checked_expr_ir_type(self, expr), IrType::Void);
     if ir_type_is_float(t) || lw_plain_int(t) {
         return t;
     }
@@ -30077,434 +30457,7 @@ pub fn Lowerer_infer_unary_type(self: &Lowerer, op: UnaryOp, expr: Expr) -> IrTy
         _ => {
         }
     }
-    return IrType::I64;
-}
-
-pub fn Lowerer_infer_expr_type(self: &Lowerer, expr: Expr) -> IrType {
-    match expr {
-        Expr::IntLit(_) => {
-            return IrType::I64;
-        }
-        Expr::FloatLit(_) => {
-            return IrType::F64;
-        }
-        Expr::BoolLit(_) => {
-            return IrType::Bool;
-        }
-        Expr::StringLit(_) => {
-            return lw_ptr_u8();
-        }
-        Expr::Ident(name) => {
-            match Lowerer_lookup_alloca(self, name) {
-                OptValueId::Some(alloca) => {
-                    match Lowerer_lookup_alloca_type(self, alloca) {
-                        OptIrType::Some(t) => {
-                            return t;
-                        }
-                        OptIrType::None => {
-                        }
-                    }
-                }
-                OptValueId::None => {
-                }
-            }
-            // Fall back to AST type (e.g. for function parameters)
-            match Lowerer_lookup_var_ast_type(self, name) {
-                OptType::Some(ast_ty) => {
-                    return Lowerer_lower_type(self, ast_ty);
-                }
-                OptType::None => {
-                }
-            }
-            // Check parameter AST types (for f64 params, Vec element type inference, etc.)
-            match Lowerer_lookup_param_type(self, name) {
-                OptType::Some(ast_ty) => {
-                    return Lowerer_lower_type(self, ast_ty);
-                }
-                OptType::None => {
-                }
-            }
-            // A module-level global: its declared type (known-bugs 2g.72:
-            // `g >> 60` on a global u64 was an i64 shift, filling with the
-            // sign bit; 2g.74: `g[i]` on a global Vec). A local of that
-            // name hides it (typed as before), a local with a slot as
-            // well (M26: an assignment to it writes the local)
-            match Lowerer_lookup_local(self, name) {
-                OptValueId::Some(_) => {
-                    return IrType::I64;
-                }
-                OptValueId::None => {
-                }
-            }
-            match Lowerer_lookup_alloca(self, name) {
-                OptValueId::Some(_) => {
-                    return IrType::I64;
-                }
-                OptValueId::None => {
-                }
-            }
-            match IrModule_get_global(&self.module, name) {
-                OptGlobalLookup::Some(gty, _) => {
-                    return gty;
-                }
-                OptGlobalLookup::None => {
-                }
-            }
-            // BG276: a typed numeric const (registered as `Cast(expr, T)`)
-            // has its declared type, so `CB / 2` on a u64 const is a u64
-            // division and `CU + CU` on a u8 const a u8 add (was i64)
-            match Lowerer_lookup_constant(self, name) {
-                OptExpr::Some(cx) => {
-                    match cx {
-                        Expr::Cast(_, cty) => {
-                            return Lowerer_lower_type(self, cty);
-                        }
-                        _ => {
-                        }
-                    }
-                }
-                OptExpr::None => {
-                }
-            }
-            return IrType::I64;
-        }
-        Expr::Index(iarr, _iidx) => {
-            // As src/lower.rs: String slicing gives a String, Vec indexing
-            // the element type, array indexing the array's element type.
-            var iarr_ty: IrType = Lowerer_infer_expr_type(self, lw_box_expr_unbox(iarr));
-            if ir_type_is_opaque_named(iarr_ty, "String") {
-                return IrType::Opaque("String");
-            }
-            if ir_type_is_opaque_named(iarr_ty, "Vec") {
-                match ir_type_generic_elem(iarr_ty) {
-                    OptIrType::Some(et) => {
-                        return et;
-                    }
-                    OptIrType::None => {
-                        return IrType::I64;
-                    }
-                }
-            }
-            match iarr_ty {
-                IrType::Ptr(pinner) => {
-                    match box_ir_type_unbox(pinner) {
-                        IrType::Array(aelem, _) => {
-                            return box_ir_type_unbox(aelem);
-                        }
-                        _ => {
-                        }
-                    }
-                }
-                IrType::Array(aelem2, _) => {
-                    return box_ir_type_unbox(aelem2);
-                }
-                _ => {
-                }
-            }
-            return IrType::I64;
-        }
-        Expr::Binary(op, left, right) => {
-            return Lowerer_infer_binop_type(self, op, lw_box_expr_unbox(left), lw_box_expr_unbox(right));
-        }
-        Expr::Unary(op, e) => {
-            return Lowerer_infer_unary_type(self, op, lw_box_expr_unbox(e));
-        }
-        Expr::Call(callee, _) => {
-            return Lowerer_lookup_func_ret_ty_ir(self, callee);
-        }
-        Expr::FieldAccess(obj, field) => {
-            var obj_ty: IrType = Lowerer_infer_expr_type(self, lw_box_expr_unbox(obj));
-            match obj_ty {
-                IrType::Struct(name) => {
-                    match IrModule_get_struct(&self.module, name) {
-                        OptStructLayout::Some(layout) => {
-                            var fi: i64 = 0;
-                            while fi < layout.fields.len() {
-                                if layout.fields.get(fi).name == field {
-                                    return layout.fields.get(fi).ty;
-                                }
-                                fi = fi + 1;
-                            }
-                        }
-                        OptStructLayout::None => {
-                        }
-                    }
-                }
-                IrType::Ptr(inner) => {
-                    match box_ir_type_unbox(inner) {
-                        IrType::Struct(name2) => {
-                            match IrModule_get_struct(&self.module, name2) {
-                                OptStructLayout::Some(layout) => {
-                                    var fi: i64 = 0;
-                                    while fi < layout.fields.len() {
-                                        if layout.fields.get(fi).name == field {
-                                            return layout.fields.get(fi).ty;
-                                        }
-                                        fi = fi + 1;
-                                    }
-                                }
-                                OptStructLayout::None => {
-                                }
-                            }
-                        }
-                        _ => {
-                        }
-                    }
-                }
-                _ => {
-                }
-            }
-            return IrType::I64;
-        }
-        Expr::Cast(_, ty) => {
-            return Lowerer_lower_type(self, ty);
-        }
-        Expr::StructLit(name, _, _) => {
-            return IrType::Struct(name);
-        }
-        Expr::EnumLit(enum_name, _, _) => {
-            return IrType::Struct(enum_name);
-        }
-        Expr::TupleLit(_) => {
-            return IrType::Opaque("tuple");
-        }
-        Expr::MethodCall(recv, method, _) => {
-            // Check if this is Box::new(x), Vec::new(), etc.
-            match lw_box_expr_unbox(recv) {
-                Expr::Ident(name) => {
-                    if name == "Box" && method == "new" {
-                        return IrType::Ptr(Box::new(IrType::U8));
-                    }
-                    if name == "Vec" && method == "new" {
-                        return IrType::Opaque("Vec");
-                    }
-                    if name == "HashMap" && method == "new" {
-                        return IrType::Opaque("HashMap");
-                    }
-                    if name == "String" && method == "from" {
-                        return IrType::Opaque("String");
-                    }
-                    // Check if it's an enum constructor
-                    match Lowerer_lookup_enum(self, name) {
-                        OptEnumDef::Some(_) => {
-                            return IrType::Struct(name);
-                        }
-                        OptEnumDef::None => {
-                        }
-                    }
-                }
-                _ => {
-                }
-            }
-            // Builtin Vec methods - infer from receiver type
-            // First try IR type, then fall back to AST type
-            var recv_ty: IrType = Lowerer_infer_expr_type(self, lw_box_expr_unbox(recv));
-            // Through a `&mut Vec` / `&Vec` reference, as the dispatch does
-            match recv_ty {
-                IrType::Ptr(rin) => {
-                    match box_ir_type_unbox(rin) {
-                        IrType::Generic(rn, rargs) => {
-                            if rn == "Vec" || rn == "HashMap" {
-                                recv_ty = IrType::Generic(rn, rargs);
-                            }
-                        }
-                        _ => {
-                        }
-                    }
-                }
-                _ => {
-                }
-            }
-            // If IR type is I64 or Opaque, try AST type for generic info
-            var use_ast_elem: bool = false;
-            var ast_elem_ty: IrType = IrType::I64;
-            match recv_ty {
-                IrType::Generic(name, gargs) => {
-                    if name == "Vec" {
-                        var elem_ty: IrType = IrType::I64;
-                        if gargs.len() > 0 {
-                            elem_ty = gargs.get(0);
-                        }
-                        if method == "push" || method == "set" || method == "clear" || method == "insert" || method == "reverse" || method == "extend" || method == "truncate" || method == "sort" || method == "for_each" {
-                            return IrType::Void;
-                        }
-                        if method == "pop" || method == "get" || method == "remove" || method == "first" || method == "last" {
-                            return word_repr(elem_ty);
-                        }
-                        if method == "len" || method == "find" || method == "position" {
-                            return IrType::I64;
-                        }
-                        if method == "is_empty" || method == "contains" || method == "any" || method == "all" {
-                            return IrType::Bool;
-                        }
-                        if method == "capacity" {
-                            return IrType::I64;
-                        }
-                        if method == "clone" || method == "map" || method == "filter" {
-                            var clone_args: Vec<IrType> = Vec::new();
-                            clone_args.push(elem_ty);
-                            return IrType::Generic("Vec", clone_args);
-                        }
-                        if method == "fold" {
-                            return IrType::I64;
-                        }
-                    }
-                }
-                IrType::Opaque(oname) => {
-                    if oname == "Vec" {
-                        // Try to get element type from AST type annotation
-                        match lw_box_expr_unbox(recv) {
-                            Expr::Ident(vname) => {
-                                match Lowerer_lookup_var_ast_type(self, vname) {
-                                    OptType::Some(at) => {
-                                        match at {
-                                            Type::Generic(gname, gargs) => {
-                                                if gname == "Vec" && gargs.len() > 0 {
-                                                    ast_elem_ty = Lowerer_lower_type(self, gargs.get(0));
-                                                    use_ast_elem = true;
-                                                }
-                                            }
-                                            _ => {
-                                            }
-                                        }
-                                    }
-                                    OptType::None => {
-                                    }
-                                }
-                            }
-                            _ => {
-                                // a field (of a generic instance too), an
-                                // index, a call: its AST type
-                                // (Lowerer_vec_elem_ir_of)
-                                var fet: Type = Lowerer_rc_vec_elem_ast(self, lw_box_expr_unbox(recv));
-                                match fet {
-                                    Type::Infer => {
-                                    }
-                                    _ => {
-                                        ast_elem_ty = Lowerer_lower_type(self, fet);
-                                        use_ast_elem = true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {
-                }
-            }
-            // a receiver lowered as a plain word (a type-parameter field):
-            // its AST type (Lowerer_rc_vec_elem_ast answers only for a Vec)
-            if !use_ast_elem {
-                var wet: Type = Lowerer_rc_vec_elem_ast(self, lw_box_expr_unbox(recv));
-                match wet {
-                    Type::Infer => {
-                    }
-                    _ => {
-                        ast_elem_ty = Lowerer_lower_type(self, wet);
-                        use_ast_elem = true;
-                    }
-                }
-            }
-            if use_ast_elem {
-                if method == "pop" || method == "get" || method == "remove" || method == "first" || method == "last" {
-                    return word_repr(ast_elem_ty);
-                }
-                if method == "clone" || method == "map" || method == "filter" {
-                    var clone_args: Vec<IrType> = Vec::new();
-                    clone_args.push(ast_elem_ty);
-                    return IrType::Generic("Vec", clone_args);
-                }
-            }
-            // Fallback: look up mangled function name
-            var struct_name: str = "";
-            match recv_ty {
-                IrType::Ptr(inner) => {
-                    match box_ir_type_unbox(inner) {
-                        IrType::Struct(n) => {
-                            struct_name = n;
-                        }
-                        _ => {
-                        }
-                    }
-                }
-                IrType::Struct(n) => {
-                    struct_name = n;
-                }
-                IrType::Generic(n, _) => {
-                    struct_name = n;
-                }
-                IrType::Opaque(n) => {
-                    struct_name = n;
-                }
-                _ => {
-                }
-            }
-            if struct_name == "String" {
-                var string_ret: IrType = lw_string_method_ret_ty(method);
-                if !ir_type_eq(string_ret, IrType::I64) {
-                    return string_ret;
-                }
-            }
-            if struct_name == "HashMap" {
-                var map_ret: IrType = lw_map_method_ret_ty(method, recv_ty);
-                if !ir_type_eq(map_ret, IrType::I64) {
-                    return map_ret;
-                }
-            }
-            if str_len(struct_name) > 0 {
-                return Lowerer_lookup_func_ret_ty_ir(self, struct_name + "_" + method);
-            }
-            return Lowerer_lookup_func_ret_ty_ir(self, method);
-        }
-        Expr::Yield(e) => {
-            return Lowerer_infer_expr_type(self, lw_box_expr_unbox(e));
-        }
-        Expr::NamedArg(name, e) => {
-            return Lowerer_infer_expr_type(self, lw_box_expr_unbox(e));
-        }
-        // An if-expression has its first branch's value type, a match its arms'
-        Expr::If(_, then_block, else_block) => {
-            match if_branch_tail_expr(lw_value_tail(then_block)) {
-                OptExpr::Some(te) => {
-                    return Lowerer_infer_expr_type(self, te);
-                }
-                OptExpr::None => {
-                }
-            }
-            match else_block {
-                OptStmts::Some(es) => {
-                    match if_branch_tail_expr(lw_value_tail(es)) {
-                        OptExpr::Some(ee) => {
-                            return Lowerer_infer_expr_type(self, ee);
-                        }
-                        OptExpr::None => {
-                        }
-                    }
-                }
-                OptStmts::None => {
-                }
-            }
-            return IrType::Void;
-        }
-        Expr::Match(_, arms) => {
-            return Lowerer_match_value_type(self, lw_value_arms(arms), typed_expr_type(expr));
-        }
-        Expr::Deref(inner) => {
-            // `*p` on a 128-bit integer is one (proposal 0010)
-            val dt: IrType = Lowerer_deref_ir_type(self, lw_box_expr_unbox(inner));
-            if lw_wide_kind_ir(dt) != 0 {
-                return dt;
-            }
-            return IrType::I64;
-        }
-        Expr::Coalesce(cl, cr) => {
-            return Lowerer_coalesce_ir_type(self, lw_box_expr_unbox(cl), lw_box_expr_unbox(cr));
-        }
-        _ => {
-            return IrType::I64;
-        }
-    }
-    return IrType::I64;
+    return IrType::Void;
 }
 
 /// BG230: the payload type of the Option `left` when it is a str, a Vec or
@@ -30531,7 +30484,7 @@ fn Lowerer_coalesce_own_type(self: &mut Lowerer, left: Expr) -> Type {
 /// before). An Option whose type is unknown here takes the type of a
 /// string or float default.
 pub fn Lowerer_coalesce_ir_type(self: &Lowerer, left: Expr, right: Expr) -> IrType {
-    match Lowerer_infer_expr_ast_type(self, left) {
+    match Lowerer_checked_resolved_type(self, left) {
         Type::Generic(gname, gargs) => {
             if gname == "Option" && gargs.len() == 1 {
                 var pt: IrType = Lowerer_lower_type(self, gargs.get(0));
@@ -30550,9 +30503,12 @@ pub fn Lowerer_coalesce_ir_type(self: &Lowerer, left: Expr, right: Expr) -> IrTy
         _ => {
         }
     }
-    var dt: IrType = Lowerer_infer_expr_type(self, right);
+    var dt: IrType = lw_checked_ir_or(Lowerer_checked_expr_ir_type(self, right), IrType::Void);
     if ir_type_is_float(dt) || ir_type_eq(dt, lw_ptr_u8()) {
         return dt;
+    }
+    if ir_type_eq(dt, IrType::Void) {
+        return IrType::Void;
     }
     return IrType::I64;
 }
@@ -30957,15 +30913,17 @@ pub fn Lowerer_infer_match_type(self: &Lowerer, arms: Vec<MatchArm>) -> IrType {
     while i < arms.len() {
         match if_branch_tail_expr(arms.get(i).body) {
             OptExpr::Some(te) => {
-                var tt: IrType = Lowerer_infer_expr_type(self, te);
+                var tt: IrType = lw_checked_ir_or(Lowerer_checked_expr_ir_type(self, te), IrType::Void);
                 var tl: bool = lw_is_int_lit(te);
-                if !any {
-                    res = tt;
-                    res_lit = tl;
-                    any = true;
-                } else {
-                    res = lw_join_value_ty(res, res_lit, tt, tl);
-                    res_lit = res_lit && tl;
+                if !ir_type_eq(tt, IrType::Void) {
+                    if !any {
+                        res = tt;
+                        res_lit = tl;
+                        any = true;
+                    } else {
+                        res = lw_join_value_ty(res, res_lit, tt, tl);
+                        res_lit = res_lit && tl;
+                    }
                 }
             }
             OptExpr::None => {
@@ -30974,43 +30932,9 @@ pub fn Lowerer_infer_match_type(self: &Lowerer, arms: Vec<MatchArm>) -> IrType {
         i = i + 1;
     }
     if !any {
-        return IrType::I64;
+        return IrType::Void;
     }
     return res;
-}
-
-/// The type a `match` used as a value has: the join of its arms, except that
-/// an arm giving a name its own pattern binds has no type yet and counts as
-/// an i64, so `match o { Some(x) => x, None => 0.0 }` was an i64 slot holding
-/// the bits of a float. The checker's type decides there.
-fn Lowerer_match_value_type(self: &Lowerer, arms: Vec<MatchArm>, checked: OptType) -> IrType {
-    val joined: IrType = Lowerer_infer_match_type(self, arms);
-    if !ir_type_eq(joined, IrType::I64) {
-        return joined;
-    }
-    match checked {
-        OptType::Some(t) => {
-            val ct: IrType = Lowerer_lower_type(self, Lowerer_resolve_type(self, t));
-            if ir_type_eq(ct, IrType::F64) || ir_type_eq(ct, IrType::F32) {
-                return ct;
-            }
-        }
-        OptType::None => {
-        }
-    }
-    return joined;
-}
-
-/// What the reference `p` points to, or i64 when `p` is not known to be one.
-fn Lowerer_deref_ir_type(self: &Lowerer, p: Expr) -> IrType {
-    match Lowerer_resolve_type(self, Lowerer_rc_expr_type(self, p)) {
-        Type::Ref(inner, _) => {
-            return Lowerer_lower_type(self, lw_box_type_unbox(inner));
-        }
-        _ => {
-        }
-    }
-    return IrType::I64;
 }
 
 fn lw_is_int_lit(e: Expr) -> bool {
@@ -31649,7 +31573,7 @@ pub fn Lowerer_infer_closure_ret_ty(self: &Lowerer, body: Vec<Stmt>) -> Type {
             Stmt::Return(expr, _) => {
                 match expr {
                     OptBoxExpr::Some(e) => {
-                        return Lowerer_infer_expr_ast_type(self, lw_box_expr_unbox(e));
+                        return Lowerer_checked_resolved_type(self, lw_box_expr_unbox(e));
                     }
                     OptBoxExpr::None => {
                         return Type::Void;
@@ -31658,14 +31582,14 @@ pub fn Lowerer_infer_closure_ret_ty(self: &Lowerer, body: Vec<Stmt>) -> Type {
             }
             Stmt::Expr(e, _) => {
                 // Last expression in block (implicit return)
-                return Lowerer_infer_expr_ast_type(self, e);
+                return Lowerer_checked_resolved_type(self, e);
             }
             _ => {
             }
         }
         i = i + 1;
     }
-    return Type::I64;
+    return Type::Void;
 }
 
 /// Infer the AST type of an expression (for closure return type inference).
@@ -31676,7 +31600,7 @@ fn lw_array_lit_elem(self: &Lowerer, t: Type, elements: Vec<Expr>) -> Type {
     match t {
         Type::Infer => {
             if elements.len() > 0 {
-                val ft: Type = Lowerer_infer_expr_ast_type(self, elements.get(0));
+                val ft: Type = Lowerer_checked_resolved_type(self, elements.get(0));
                 match ft {
                     Type::Infer => {
                     }
@@ -31685,7 +31609,7 @@ fn lw_array_lit_elem(self: &Lowerer, t: Type, elements: Vec<Expr>) -> Type {
                     }
                 }
             }
-            return Type::I64;
+            return Type::Infer;
         }
         _ => {
         }
@@ -31730,412 +31654,6 @@ fn Lowerer_global_ast_type(self: &Lowerer, name: str) -> OptType {
         }
     }
     return OptType::Some(self.global_ast_types.get(gpos - 1).val);
-}
-
-pub fn Lowerer_infer_expr_ast_type(self: &Lowerer, expr: Expr) -> Type {
-    match expr {
-        Expr::ArrayLit(alt, aels) => {
-            return Type::Array(Box::new(lw_array_lit_elem(self, lw_box_type_unbox(alt), aels)), aels.len());
-        }
-        Expr::IntLit(_) => {
-            return Type::I64;
-        }
-        Expr::FloatLit(_) => {
-            return Type::F64;
-        }
-        Expr::BoolLit(_) => {
-            return Type::Bool;
-        }
-        Expr::StringLit(_) => {
-            return Type::Str;
-        }
-        Expr::Cast(_, ty) => {
-            return ty;
-        }
-        // As src/lower.rs infer_expr_ast_type: comparisons and logic are
-        // bool, other binary ops and negation i64, a variable its recorded
-        // AST type.
-        Expr::Binary(op, bl, br) => {
-            if binop_eq(op, BinOp::Lt) || binop_eq(op, BinOp::LtEq) || binop_eq(op, BinOp::Gt) || binop_eq(op, BinOp::GtEq) || binop_eq(op, BinOp::Eq) || binop_eq(op, BinOp::Neq) || binop_eq(op, BinOp::And) || binop_eq(op, BinOp::Or) {
-                return Type::Bool;
-            }
-            // CF35: the value of `+` and its kin has its operands' type:
-            // `"hi " + n` is a str (an unannotated closure returning one
-            // was typed i64 and a native backend printed the address),
-            // arithmetic on floats a float.
-            var cfl: Type = Lowerer_infer_expr_ast_type(self, lw_box_expr_unbox(bl));
-            var cfr: Type = Lowerer_infer_expr_ast_type(self, lw_box_expr_unbox(br));
-            // Proposal 0010: on a 128-bit integer, that type
-            if g_lw_wide_on {
-                if lw_wide_kind_ast(cfl) != 0 {
-                    return cfl;
-                }
-                if lw_wide_kind_ast(cfr) != 0 && !binop_eq(op, BinOp::Shl) && !binop_eq(op, BinOp::Shr) {
-                    return cfr;
-                }
-            }
-            match cfl {
-                Type::Str => {
-                    return Type::Str;
-                }
-                Type::F64 => {
-                    return Type::F64;
-                }
-                Type::F32 => {
-                    return Type::F32;
-                }
-                _ => {
-                }
-            }
-            match cfr {
-                Type::Str => {
-                    return Type::Str;
-                }
-                Type::F64 => {
-                    return Type::F64;
-                }
-                Type::F32 => {
-                    return Type::F32;
-                }
-                _ => {
-                }
-            }
-            return Type::I64;
-        }
-        Expr::Ident(name) => {
-            match Lowerer_lookup_var_ast_type(self, name) {
-                OptType::Some(vt) => {
-                    return vt;
-                }
-                OptType::None => {
-                }
-            }
-            // or the parameter's (as src/lower.rs)
-            match Lowerer_lookup_param_type(self, name) {
-                OptType::Some(pt) => {
-                    return pt;
-                }
-                OptType::None => {
-                }
-            }
-            // or, in a closure, the type of what it captured
-            var ici: i64 = 0;
-            while ici < self.current_captures.len() {
-                if self.current_captures.get(ici).name == name {
-                    match self.current_captures.get(ici).ty {
-                        Type::I64 => {
-                        }
-                        _ => {
-                            return self.current_captures.get(ici).ty;
-                        }
-                    }
-                }
-                ici = ici + 1;
-            }
-            // BG506: or a module-level global's declared type (`g.len()` on a
-            // global str was typed i64 and lowered as Vec_len of the string)
-            match Lowerer_global_ast_type(self, name) {
-                OptType::Some(gat) => {
-                    return gat;
-                }
-                OptType::None => {
-                }
-            }
-            // A function's name used as a value: its signature, so a
-            // variable holding it (`val g = cntr;`) calls it with the right
-            // result type (stdlib-agent-bugs 22)
-            var fat: i64 = HashMap_get(self.func_info_at, name);
-            if fat > 0 && fat <= self.func_param_asts.len() {
-                match Lowerer_lookup_func_ret_type(self, name) {
-                    OptType::Some(frt) => {
-                        return Type::Func(self.func_param_asts.get(fat - 1), Box::new(frt));
-                    }
-                    OptType::None => {
-                    }
-                }
-            }
-            return Type::I64;
-        }
-        Expr::Call(callee, _) => {
-            // a call through a function value: the value's result type (a
-            // variable or parameter is called before a function of that
-            // name, as Lowerer_lower_call_expr_resolved does)
-            match Lowerer_resolve_type(self, Lowerer_fn_value_type(self, callee)) {
-                Type::Func(_, cfret) => {
-                    return lw_box_type_unbox(cfret);
-                }
-                _ => {
-                }
-            }
-            match Lowerer_lookup_func_ret_type(self, callee) {
-                OptType::Some(ty) => {
-                    return ty;
-                }
-                OptType::None => {
-                    return Type::I64;
-                }
-            }
-        }
-        // A generic enum value knows its type arguments from its payload
-        // (proposal 0002): `Option::Some(2.5)` is an Option<f64>, so a
-        // match on it reads the payload as an f64.
-        Expr::EnumLit(en, variant, args) => {
-            return Lowerer_enum_lit_ast_type(self, en, variant, args);
-        }
-        Expr::StructLit(sln, slf, _) => {
-            return Lowerer_struct_lit_ast_type(self, sln, slf);
-        }
-        // A tuple literal: the tuple of its elements' types (a
-        // concatenation a string), so a variable holding it destructures
-        // with its element types (its strings read as strings)
-        Expr::TupleLit(tes) => {
-            var tts: Vec<Type> = Vec::new();
-            var tei: i64 = 0;
-            while tei < tes.len() {
-                tts.push(Lowerer_enum_arg_ast_type(self, tes.get(tei)));
-                tei = tei + 1;
-            }
-            return Type::Tuple(tts);
-        }
-        // A field of a generic struct instance: its declared type with the
-        // instance's type arguments
-        Expr::FieldAccess(fobj, ffield) => {
-            var ot: Type = Lowerer_infer_expr_ast_type(self, lw_box_expr_unbox(fobj));
-            match ot {
-                Type::Ref(inner, _) => {
-                    ot = lw_box_type_unbox(inner);
-                }
-                _ => {
-                }
-            }
-            match ot {
-                Type::Generic(gn, gargs) => {
-                    match Lowerer_lookup_struct(self, gn) {
-                        OptStructDef::Some(sd) => {
-                            var i: i64 = 0;
-                            while i < sd.fields.len() {
-                                if sd.fields.get(i).name == ffield {
-                                    return lw_rc_subst(sd.fields.get(i).ty, sd.type_params, gargs);
-                                }
-                                i = i + 1;
-                            }
-                        }
-                        OptStructDef::None => {
-                        }
-                    }
-                }
-                // A function-typed field of a plain struct: its signature
-                // (stdlib-agent-bugs 30: `val f = c.h;` called f as an i64
-                // function, and its str results were lost)
-                Type::Named(pn) => {
-                    match Lowerer_lookup_struct(self, pn) {
-                        OptStructDef::Some(psd) => {
-                            var pi: i64 = 0;
-                            while pi < psd.fields.len() {
-                                if psd.fields.get(pi).name == ffield {
-                                    match Lowerer_resolve_type(self, psd.fields.get(pi).ty) {
-                                        Type::Func(_, _) => {
-                                            return psd.fields.get(pi).ty;
-                                        }
-                                        // a generic struct's instance (held
-                                        // inline, Lowerer_held_ir): its
-                                        // fields read with its type
-                                        // arguments (`o.h.a` a string)
-                                        Type::Generic(pgn, _) => {
-                                            var pgk: bool = pgn != "Vec" && pgn != "HashMap" && pgn != "Box" && pgn != "Rc" && pgn != "Arc";
-                                            match Lowerer_lookup_struct(self, pgn) {
-                                                OptStructDef::Some(pgsd) => {
-                                                    if pgk && pgsd.type_params.len() > 0 {
-                                                        return psd.fields.get(pi).ty;
-                                                    }
-                                                }
-                                                OptStructDef::None => {
-                                                }
-                                            }
-                                        }
-                                        _ => {
-                                        }
-                                    }
-                                }
-                                pi = pi + 1;
-                            }
-                        }
-                        OptStructDef::None => {
-                        }
-                    }
-                }
-                _ => {
-                }
-            }
-            return Type::I64;
-        }
-        // `spawn f(..)` is a Future of what f returns; `await` gives it
-        Expr::Spawn(sp) => {
-            match lw_box_expr_unbox(sp) {
-                Expr::Call(scallee, _) => {
-                    match Lowerer_lookup_func_ret_type(self, scallee) {
-                        OptType::Some(srt) => {
-                            match srt {
-                                Type::Generic(sgn, _) => {
-                                    if sgn == "Future" {
-                                        return srt;
-                                    }
-                                }
-                                _ => {
-                                }
-                            }
-                            var fa: Vec<Type> = Vec::new();
-                            fa.push(srt);
-                            return Type::Generic("Future", fa);
-                        }
-                        OptType::None => {
-                        }
-                    }
-                }
-                _ => {
-                }
-            }
-            return Type::I64;
-        }
-        Expr::Await(aw) => {
-            match Lowerer_infer_expr_ast_type(self, lw_box_expr_unbox(aw)) {
-                Type::Generic(agn, aga) => {
-                    if agn == "Future" && aga.len() == 1 {
-                        return aga.get(0);
-                    }
-                }
-                _ => {
-                }
-            }
-            return Type::I64;
-        }
-        // What `unwrap` or `get` returns: the type argument of the receiver
-        Expr::MethodCall(recv, m, margs) => {
-            // `Rc::new(x)` and `Arc::new(x)` give an `Rc<T>` / `Arc<T>`
-            // (BG275: T is x's type, so `get` on a variable bound without an
-            // annotation reads the payload as Lowerer_lower_rc_new stored it)
-            match lw_box_expr_unbox(recv) {
-                Expr::Ident(rn) => {
-                    if (rn == "Rc" || rn == "Arc") && m == "new" {
-                        var ra: Vec<Type> = Vec::new();
-                        var rpt: Type = Type::I64;
-                        if margs.len() == 1 {
-                            rpt = Lowerer_infer_expr_ast_type(self, margs.get(0));
-                            match rpt {
-                                Type::Infer => {
-                                    rpt = Type::I64;
-                                }
-                                _ => {
-                                }
-                            }
-                        }
-                        ra.push(rpt);
-                        return Type::Generic(rn, ra);
-                    }
-                }
-                _ => {
-                }
-            }
-            match Lowerer_infer_expr_ast_type(self, lw_box_expr_unbox(recv)) {
-                Type::Generic(gn, gargs) => {
-                    // BG275: `r.clone()` of an Rc/Arc is another handle of
-                    // the same type, `r.get()` its payload, `r.count()` a
-                    // number: a variable bound to one without an annotation
-                    // (`val r2 = r.clone();`) keeps the Rc type, so its
-                    // methods are lowered as Rc methods (Lowerer_lower_rc_method)
-                    // instead of falling through to Vec_get / `count`
-                    if (gn == "Rc" || gn == "Arc") && gargs.len() == 1 {
-                        if m == "clone" {
-                            return Type::Generic(gn, gargs);
-                        }
-                        if m == "get" {
-                            return gargs.get(0);
-                        }
-                        if m == "count" {
-                            return Type::I64;
-                        }
-                    }
-                    if gargs.len() > 0 {
-                        if (gn == "Option" || gn == "Result") && (m == "unwrap" || m == "unwrap_or" || m == "expect") {
-                            return gargs.get(0);
-                        }
-                        // core's map/and_then/... keep the receiver's type
-                        if (gn == "Option" || gn == "Result") && (m == "map" || m == "map_err" || m == "and_then" || m == "or" || m == "or_else" || m == "filter") {
-                            return Type::Generic(gn, gargs);
-                        }
-                        // core's `ok`/`err` give an Option of that payload;
-                        // `context`/`with_context` a Result whose error is a str
-                        if gn == "Result" && gargs.len() > 1 && (m == "ok" || m == "err") {
-                            var oargs: Vec<Type> = Vec::new();
-                            if m == "err" {
-                                oargs.push(gargs.get(1));
-                            } else {
-                                oargs.push(gargs.get(0));
-                            }
-                            return Type::Generic("Option", oargs);
-                        }
-                        if (gn == "Result" || gn == "Option") && (m == "context" || m == "with_context") {
-                            var cargs: Vec<Type> = Vec::new();
-                            cargs.push(gargs.get(0));
-                            cargs.push(Type::Str);
-                            return Type::Generic("Result", cargs);
-                        }
-                        if gn == "Vec" && (m == "get" || m == "pop" || m == "first" || m == "last") {
-                            return gargs.get(0);
-                        }
-                    }
-                }
-                _ => {
-                }
-            }
-            return Type::I64;
-        }
-        // `opt ?? default` is the Option's payload type (known-bugs 2g.54)
-        Expr::Coalesce(cl, cr) => {
-            match Lowerer_infer_expr_ast_type(self, lw_box_expr_unbox(cl)) {
-                Type::Generic(cgn, cga) => {
-                    if cgn == "Option" && cga.len() == 1 {
-                        return cga.get(0);
-                    }
-                }
-                _ => {
-                }
-            }
-            return Lowerer_infer_expr_ast_type(self, lw_box_expr_unbox(cr));
-        }
-        // A closure: its signature (the result type as
-        // Lowerer_lower_closure_expr gives the closure), so a variable
-        // holding it calls it with the right result type
-        Expr::Closure(clps, clbody, clret) => {
-            var clpts: Vec<Type> = Vec::new();
-            var clpi: i64 = 0;
-            while clpi < clps.len() {
-                clpts.push(clps.get(clpi).ty);
-                clpi = clpi + 1;
-            }
-            match clret {
-                OptType::Some(clrt) => {
-                    return Type::Func(clpts, Box::new(clrt));
-                }
-                OptType::None => {
-                    return Type::Func(clpts, Box::new(Lowerer_infer_closure_ret_ty(self, clbody)));
-                }
-            }
-        }
-        // `try { stmts; expr }` is a Result<T, i64>, T the type of its last
-        // expression statement (reference §4.9). Before, it was typed i64:
-        // `try { "a" + "b" }` gave `unwrap()` a string's address as a number
-        Expr::TryBlock(tbs) => {
-            var targs: Vec<Type> = Vec::new();
-            targs.push(Lowerer_try_value_type(self, tbs));
-            targs.push(Type::I64);
-            return Type::Generic("Result", targs);
-        }
-        _ => {
-            return Type::I64;
-        }
-    }
-    return Type::I64;
 }
 
 /// BG183: the dyn type name of a generic instance (`Slot<i64> as dyn
@@ -32495,10 +32013,10 @@ fn Lowerer_eq_ir_struct_type(self: &Lowerer, e: Expr) -> Type {
     match e {
         Expr::FieldAccess(eqfo, eqfn) => {
             fname = eqfn;
-            on = lw_ir_struct_name(Lowerer_infer_expr_type(self, lw_box_expr_unbox(eqfo)));
+            on = lw_checked_struct_name(Lowerer_checked_expr_ir_type(self, lw_box_expr_unbox(eqfo)));
         }
         _ => {
-            on = lw_ir_struct_name(Lowerer_infer_expr_type(self, e));
+            on = lw_checked_struct_name(Lowerer_checked_expr_ir_type(self, e));
         }
     }
     if str_len(on) == 0 || str_starts_with(on, "__") || is_vec_type_name(on) {
@@ -32541,11 +32059,15 @@ fn lw_eq_and(acc: Expr, first: bool, x: Expr) -> Expr {
     if first {
         return x;
     }
-    return Expr::Binary(BinOp::And, Box::new(acc), Box::new(x));
+    var result: Expr = Expr::Binary(BinOp::And, Box::new(acc), Box::new(x));
+    typed_expr_note(result, Type::Bool);
+    return result;
 }
 
 fn lw_eq_of(a: Expr, b: Expr) -> Expr {
-    return Expr::Binary(BinOp::Eq, Box::new(a), Box::new(b));
+    var result: Expr = Expr::Binary(BinOp::Eq, Box::new(a), Box::new(b));
+    typed_expr_note(result, Type::Bool);
+    return result;
 }
 
 /// BG181: `match la { V(a..) => match ra { V(b..) => a0 == b0 && .., _ =>
@@ -32586,11 +32108,15 @@ fn lw_eq_enum_match(ed: EnumDef, la: Expr, ra: Expr, tag: str) -> Expr {
             inner.push(MatchArm_new(Pattern::Wildcard, OptBoxExpr::None, differ_body));
         }
         var outer_body: Vec<Stmt> = Vec::new();
-        outer_body.push(Stmt::Expr(Expr::Match(Box::new(ra), inner), 0));
+        var inner_match: Expr = Expr::Match(Box::new(ra), inner);
+        typed_expr_note(inner_match, Type::Bool);
+        outer_body.push(Stmt::Expr(inner_match, 0));
         arms.push(MatchArm_new(Pattern::EnumVariant(ed.name, v.name, abinds), OptBoxExpr::None, outer_body));
         vi = vi + 1;
     }
-    return Expr::Match(Box::new(la), arms);
+    var result: Expr = Expr::Match(Box::new(la), arms);
+    typed_expr_note(result, Type::Bool);
+    return result;
 }
 
 /// BG181: `l == r` on values neither a word comparison nor a core function
@@ -32660,7 +32186,7 @@ fn Lowerer_eq_rewrite(self: &Lowerer, l: Expr, r: Expr) -> OptExpr {
                 }
                 // a scrutinee whose own type names the enum is matched in
                 // place; any other (a field) is bound with the type found
-                match lw_rc_strip_ref(Lowerer_resolve_type(self, Lowerer_infer_expr_ast_type(self, l))) {
+                match lw_rc_strip_ref(Lowerer_checked_resolved_type(self, l)) {
                     Type::Generic(lgn, _) => {
                         if lgn != tname {
                             pre.push(Stmt::Let(tag + "_l", OptType::Some(t), l, false, false, Vec::new(), 0));
@@ -32672,7 +32198,7 @@ fn Lowerer_eq_rewrite(self: &Lowerer, l: Expr, r: Expr) -> OptExpr {
                         la = Expr::Ident(tag + "_l");
                     }
                 }
-                match lw_rc_strip_ref(Lowerer_resolve_type(self, Lowerer_infer_expr_ast_type(self, r))) {
+                match lw_rc_strip_ref(Lowerer_checked_resolved_type(self, r)) {
                     Type::Generic(rgn, _) => {
                         if rgn != tname {
                             pre.push(Stmt::Let(tag + "_r", OptType::Some(t), r, false, false, Vec::new(), 0));
@@ -32848,10 +32374,10 @@ pub fn vec_eq_fn_for(t: Type) -> str {
 
 /// The type of `En::Variant(args)`: for a generic enum, its type parameters
 /// bound from the payload arguments (i64 where none gives one).
-/// The type an enum literal's argument binds its type parameter to: as
-/// Lowerer_infer_expr_ast_type, except that `a + b` with a string on either
-/// side is a string (that inference types every `+` as i64). Typed as an
-/// integer, `Result::Err("bad: " + s)` was no temporary: a `return` then
+/// The type an enum literal's argument binds its type parameter to. A string
+/// concatenation is handled explicitly; ordinary arguments use the checked
+/// expression type. Typed as an integer, `Result::Err("bad: " + s)` was no
+/// temporary: a `return` then
 /// took a second owner of its string and the literal was never dropped
 /// (tests/leaks/regions.fd, Nov 16).
 fn Lowerer_enum_arg_ast_type(self: &Lowerer, e: Expr) -> Type {
@@ -32885,7 +32411,7 @@ fn Lowerer_enum_arg_ast_type(self: &Lowerer, e: Expr) -> Type {
         _ => {
         }
     }
-    return Lowerer_infer_expr_ast_type(self, e);
+    return Lowerer_checked_resolved_type(self, e);
 }
 
 fn Lowerer_enum_lit_ast_type(self: &Lowerer, en: str, variant: str, args: Vec<Expr>) -> Type {
@@ -33119,7 +32645,15 @@ pub fn Lowerer_struct_operator(self: &Lowerer, op: BinOp, left: Expr) -> str {
     if str_len(binop_operator_method(op)) == 0 {
         return "";
     }
-    return Lowerer_struct_operator_ty(self, op, Lowerer_infer_expr_type(self, left));
+    match Lowerer_checked_expr_ir_type(self, left) {
+        OptIrType::Some(left_ty) => {
+            return Lowerer_struct_operator_ty(self, op, left_ty);
+        }
+        OptIrType::None => {
+            return "";
+        }
+    }
+    return "";
 }
 
 /// Lowerer_struct_operator for a left operand whose type is known. A unit
@@ -33301,7 +32835,15 @@ pub fn Lowerer_binop_plan_exprs(self: &Lowerer, op: BinOp, left_ty: IrType, righ
             }
         }
     }
-    return Lowerer_binop_plan(self, op, left_ty, Lowerer_infer_expr_type(self, right));
+    match Lowerer_checked_expr_ir_type(self, right) {
+        OptIrType::Some(right_ty) => {
+            return Lowerer_binop_plan(self, op, left_ty, right_ty);
+        }
+        OptIrType::None => {
+            return 0;
+        }
+    }
+    return 0;
 }
 
 /// The struct name of a dimension-rule result ("" for an f64).
@@ -33522,8 +33064,8 @@ fn Lowerer_compound_struct_assign(self: &mut Lowerer, name: str, op: AssignOp, e
     if !assign_op_is_arith(op) {
         return false;
     }
-    var target: Expr = Expr::Ident(name);
-    if str_len(lw_op_owner(Lowerer_infer_expr_type(self, target))) == 0 {
+    var target: Expr = Lowerer_checked_ident(self, name);
+    if str_len(lw_checked_op_owner(Lowerer_checked_expr_ir_type(self, target))) == 0 {
         return false;
     }
     var value: Expr = Expr::Binary(assign_op_binop(op), Box::new(target), Box::new(expr));
@@ -33538,8 +33080,8 @@ fn Lowerer_compound_field_assign(self: &mut Lowerer, object: Expr, field: str, o
     if !assign_op_is_arith(op) || !expr_is_place_path(object) {
         return false;
     }
-    var place: Expr = Expr::FieldAccess(Box::new(object), field);
-    if str_len(lw_ir_struct_name(Lowerer_infer_expr_type(self, place))) == 0 {
+    var place: Expr = Lowerer_checked_field_target(self, object, field);
+    if str_len(lw_checked_struct_name(Lowerer_checked_expr_ir_type(self, place))) == 0 {
         return false;
     }
     var value: Expr = Expr::Binary(assign_op_binop(op), Box::new(place), Box::new(expr));
@@ -33746,7 +33288,7 @@ fn Lowerer_generic_field_ir_type(self: &Lowerer, sn: str, field: str, obj: Expr,
                     return layout_ty;
                 }
             }
-            var ot: Type = Lowerer_infer_expr_ast_type(self, obj);
+            var ot: Type = Lowerer_checked_resolved_type(self, obj);
             match ot {
                 Type::Ref(rin, _) => {
                     ot = lw_box_type_unbox(rin);

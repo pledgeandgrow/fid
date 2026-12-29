@@ -56,6 +56,7 @@ use compiler::mir;
 use compiler::irverify;
 use compiler::opt_memory;
 use compiler::opt_vector;
+use compiler::alloc_hint;
 // MI1: the machine IR itself (MInst, the MO_* operations, the compare,
 // extension and panic kinds NCC_* / NEXT_* / NP_*, NG_VBASE, the blocks,
 // liveness, the printer and the structural verifier) is compiler/mir.fd.
@@ -33437,6 +33438,61 @@ fn ng_zero_words_inline(g: &mut NatGen, call_name: str, args: Vec<i64>, func: &I
 }
 
 fn ng_gen_call_std(g: &mut NatGen, id: i64, call_name: str, args: Vec<i64>, func: &IrFunction) {
+    // OM166: the native runtime has power-of-two lists. Convert the proved
+    // C/PE class once here; bad hints and absent runtime wrappers retain the
+    // ordinary allocator and all of its accounting.
+    if (call_name == "p_malloc_known" || call_name == "p_malloc_uninit_known")
+            && args.len() == 2 {
+        var native_target: str = "pert_malloc_known";
+        if call_name == "p_malloc_uninit_known" {
+            native_target = "pert_malloc_uninit_known";
+        }
+        if alloc_hint_valid(func, call_name, args) && ng_has_fn(g, native_target) {
+            match IrFunction_get_inst(func, args.get(0)) {
+                OptInst::Some(size_inst) => {
+                    match size_inst {
+                        Inst::ConstInt(size, _) => {
+                            match IrFunction_get_inst(func, args.get(1)) {
+                                OptInst::Some(class_inst) => {
+                                    match class_inst {
+                                        Inst::ConstInt(class, _) => {
+                                            val native_class: i64 = alloc_hint_native_class(size, class);
+                                            if native_class >= 0 {
+                                                ng_li(g, ng_argreg(g, 0), 0);
+                                                ng_ld_val(g, ng_argreg(g, 1), args.get(0));
+                                                ng_li(g, ng_argreg(g, 2), native_class);
+                                                ng_emit_call(g, native_target);
+                                                ng_st_val(g, id, ng_argreg(g, 0));
+                                                return;
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                OptInst::None => {}
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                OptInst::None => {}
+            }
+        }
+        var ordinary: str = "pert_malloc";
+        if call_name == "p_malloc_uninit_known" {
+            ordinary = "pert_malloc_uninit";
+        }
+        // Both source forms are runtime builtins here: core's two-word
+        // (env, size) call and the IR unit's raw one-word call. The hinted
+        // IR has only (size, class), so call the ordinary runtime directly
+        // with a null environment instead of recursively treating size as
+        // core's environment.
+        ng_li(g, ng_argreg(g, 0), 0);
+        ng_ld_val(g, ng_argreg(g, 1), args.get(0));
+        ng_emit_call(g, ordinary);
+        ng_st_val(g, id, ng_argreg(g, 0));
+        return;
+    }
     // An f64 lives in its slot as its bits: these copy the word
     if (call_name == "p_f64_to_bits" || call_name == "p_f64_from_bits") && args.len() == 1 {
         ng_ld_val(g, g.t0, args.get(0));

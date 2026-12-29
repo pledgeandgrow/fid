@@ -37,7 +37,7 @@ ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fails=$((fails + 1)); }
 skip() { echo "skip $1"; }
 
-expected() { sed -n '/^\/\/ Expected output:/,/^[^/]/p' "$1" | sed -n 's|^// \(.*\)|\1|p' | sed '1d' | tr -d '\r'; }
+expected() { sed -n '/^\/\/ Expected output:/,$p' "$1" | sed '/^\/\//!q' | sed -n 's|^// \(.*\)|\1|p' | sed '1d' | tr -d '\r'; }
 
 wslpath_of() {
     local p d

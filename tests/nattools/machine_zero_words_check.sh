@@ -21,7 +21,7 @@ cd "$(dirname "$0")/../.." || exit 1
 fails=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fails=$((fails + 1)); }
-expected() { sed -n '/^\/\/ Expected output:/,/^[^/]/p' "$1" | sed -n 's|^// \(.*\)|\1|p' | sed '1d'; }
+expected() { sed -n '/^\/\/ Expected output:/,$p' "$1" | sed '/^\/\//!q' | sed -n 's|^// \(.*\)|\1|p' | sed '1d'; }
 
 WIN=0
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WIN=1 ;; esac

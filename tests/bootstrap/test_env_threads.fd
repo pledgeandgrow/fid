@@ -1,0 +1,33 @@
+// Threads that read environment variables at once each get the whole value.
+// The C runtime on Windows kept the last value in one buffer for the process
+// and freed it at the next read, so a thread could copy freed memory (a wrong
+// value, or a crash).
+//
+// Expected output:
+// 4 threads: 8000 right reads
+
+/// Read a set and an unset variable `n` times; how often both were right.
+fn reader(want: str, n: i64) -> i64 {
+    var good: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        val set: str = env_var("PATH") ?? "";
+        val unset: str = env_var("FID_TEST_NOT_SET_ANYWHERE") ?? "none";
+        if set == want && unset == "none" {
+            good = good + 1;
+        }
+        i = i + 1;
+    }
+    return good;
+}
+
+fn main() -> i64 {
+    val want: str = env_var("PATH") ?? "";
+    val a = spawn reader(want, 2000);
+    val b = spawn reader(want, 2000);
+    val c = spawn reader(want, 2000);
+    val d = spawn reader(want, 2000);
+    val good: i64 = (await a) + (await b) + (await c) + (await d);
+    println("4 threads: " + int_to_str(good) + " right reads");
+    return 0;
+}

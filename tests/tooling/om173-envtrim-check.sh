@@ -36,7 +36,7 @@ for mode in default off; do
 done
 
 expected() {
-    sed -n '/^\/\/ Expected output:/,/^[^/]/p' "$1" | sed -n 's|^// \(.*\)|\1|p' | sed '1d'
+    sed -n '/^\/\/ Expected output:/,$p' "$1" | sed '/^\/\//!q' | sed -n 's|^// \(.*\)|\1|p' | sed '1d'
 }
 
 check_program() {

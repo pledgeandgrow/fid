@@ -74,7 +74,7 @@ run_exe() {
 }
 
 REF="$("$FID" run "$SRC" 2>&1 | tr -d '\r')"
-WANT="$(sed -n '/^\/\/ Expected output:/,/^[^/]/p' "$SRC" | sed -n 's|^// \(.*\)|\1|p' | sed '1d')"
+WANT="$(sed -n '/^\/\/ Expected output:/,$p' "$SRC" | sed '/^\/\//!q' | sed -n 's|^// \(.*\)|\1|p' | sed '1d')"
 if [ "$REF" = "$WANT" ]; then ok "fid run prints the expected lines"; else bad "fid run differs from the file's expected lines"; fi
 
 # stats <log>: "known narrowed masked" from the [cloclobber] line ("" when

@@ -40,6 +40,9 @@ pub struct EscVar {
     // struct): calling it gives no reference back, whatever it was passed
     // or captured (bugs 15/33/39/48).
     pub fn_noref: bool,
+    // The value is (or refers to) a struct whose fields hold no reference:
+    // none of its fields gives one back, whatever the field is called.
+    pub plain: bool,
 }
 
 pub enum OptEscVar {
@@ -222,11 +225,20 @@ fn esc_is_transparent(name: str) -> bool {
 // parallel workers only read them.
 var g_esc_lt_structs: i64 = 0;
 var g_esc_lt_fields: i64 = 0;
+// The names of the program's other structs: no field of theirs holds one.
+var g_esc_plain_structs: i64 = 0;
 
 fn esc_is_lt_struct(name: str) -> bool {
     // SAFETY: g_esc_lt_structs is written before the workers spawn and read-only after.
     unsafe {
         return g_esc_lt_structs != 0 && HashMap_get(g_esc_lt_structs, name) != 0;
+    }
+}
+
+fn esc_is_plain_struct(name: str) -> bool {
+    // SAFETY: g_esc_plain_structs is written before the workers spawn and read-only after.
+    unsafe {
+        return g_esc_plain_structs != 0 && HashMap_get(g_esc_plain_structs, name) != 0;
     }
 }
 
@@ -269,9 +281,11 @@ fn esc_collect_lt_structs(program: Program) {
     if g_esc_lt_structs == 0 {
         g_esc_lt_structs = HashMap_new();
         g_esc_lt_fields = HashMap_new();
+        g_esc_plain_structs = HashMap_new();
     } else {
         HashMap_clear(g_esc_lt_structs);
         HashMap_clear(g_esc_lt_fields);
+        HashMap_clear(g_esc_plain_structs);
     }
     // declared first: `struct View<'a>` stays a view struct whatever its
     // fields say, as before
@@ -321,6 +335,8 @@ fn esc_collect_lt_structs(program: Program) {
                 }
                 fj = fj + 1;
             }
+        } else {
+            HashMap_insert(g_esc_plain_structs, s3.name, 1);
         }
         sk = sk + 1;
     }
@@ -1253,14 +1269,14 @@ fn esc_declare_fn(self: &mut EscapeChecker, name: str, roots: Vec<EscRoot>, is_r
     while i < self.scopes.get(last).len() {
         if self.scopes.get(last).get(i).name == name {
             self.scopes.get(last).set(i, EscVar {
-                name: name, depth: self.scopes.len(), roots: roots, is_ref: is_ref, fn_noref: fn_noref
+                name: name, depth: self.scopes.len(), roots: roots, is_ref: is_ref, fn_noref: fn_noref, plain: false
             });
             return;
         }
         i = i + 1;
     }
     self.scopes.get(last).push(EscVar {
-        name: name, depth: self.scopes.len(), roots: roots, is_ref: is_ref, fn_noref: fn_noref
+        name: name, depth: self.scopes.len(), roots: roots, is_ref: is_ref, fn_noref: fn_noref, plain: false
     });
 }
 
@@ -1278,6 +1294,79 @@ fn esc_is_ref_type(t: Type) -> bool {
         }
     }
     return false;
+}
+
+/// Whether `t` is a struct of the program that holds no reference, or a
+/// reference to one (EscVar.plain).
+fn esc_plain_type(t: Type) -> bool {
+    match t {
+        Type::Ref(inner, _) => {
+            return esc_plain_type(box_type_unbox(inner));
+        }
+        Type::Named(n) => {
+            return esc_is_plain_struct(n);
+        }
+        Type::Generic(gn, args) => {
+            return esc_is_plain_struct(gn) && !esc_any_ref(args);
+        }
+        _ => {
+            return false;
+        }
+    }
+    return false;
+}
+
+/// EscVar.plain of a local with no declared type, from its initializer.
+fn esc_plain_init(self: &EscapeChecker, e: Expr) -> bool {
+    match e {
+        Expr::Ident(n) => {
+            match esc_lookup(self, n) {
+                OptEscVar::Some(v) => {
+                    return v.plain;
+                }
+                OptEscVar::None => {
+                    return false;
+                }
+            }
+        }
+        Expr::Ref(inner, _) => {
+            return esc_plain_init(self, box_expr_deref(inner));
+        }
+        Expr::StructLit(sn, _, _) => {
+            return esc_is_plain_struct(sn);
+        }
+        Expr::Call(callee, _) => {
+            // a closure held in a local of that name is not that function
+            match esc_lookup(self, callee) {
+                OptEscVar::Some(_) => {
+                    return false;
+                }
+                OptEscVar::None => {
+                }
+            }
+            var slot: i64 = HashMap_get(self.func_index, callee);
+            return slot != 0 && self.ret_noref.get(slot - 1);
+        }
+        _ => {
+            return false;
+        }
+    }
+    return false;
+}
+
+/// Record that `name`, just declared in the innermost block, is plain.
+fn esc_mark_plain(self: &mut EscapeChecker, name: str) {
+    var last: i64 = self.scopes.len() - 1;
+    var i: i64 = self.scopes.get(last).len() - 1;
+    while i >= 0 {
+        if self.scopes.get(last).get(i).name == name {
+            var v: EscVar = self.scopes.get(last).get(i);
+            v.plain = true;
+            self.scopes.get(last).set(i, v);
+            return;
+        }
+        i = i - 1;
+    }
 }
 
 /// Whether `e` evaluates to a reference itself (so a `match` on it binds
@@ -1383,7 +1472,7 @@ fn esc_add_roots(self: &mut EscapeChecker, name: str, extra: Vec<EscRoot>) {
             if self.scopes.get(s).get(i).name == name {
                 var v: EscVar = self.scopes.get(s).get(i);
                 self.scopes.get(s).set(i, EscVar {
-                    name: v.name, depth: v.depth, roots: esc_union(v.roots, extra), is_ref: v.is_ref, fn_noref: v.fn_noref
+                    name: v.name, depth: v.depth, roots: esc_union(v.roots, extra), is_ref: v.is_ref, fn_noref: v.fn_noref, plain: v.plain
                 });
                 return;
             }
@@ -1434,6 +1523,9 @@ fn esc_analyze_func(self: &mut EscapeChecker, key: str, f: Func) {
             esc_declare(self, p.name, esc_one(esc_param(i)), esc_is_ref_type(p.ty));
         } else {
             esc_declare_fn(self, p.name, esc_none(), false, esc_fn_ret_noref(self, p.ty));
+        }
+        if esc_plain_type(p.ty) {
+            esc_mark_plain(self, p.name);
         }
         i = i + 1;
     }
@@ -1699,8 +1791,11 @@ fn esc_stmt(self: &mut EscapeChecker, s: Stmt) {
             var r: Vec<EscRoot> = esc_expr(self, expr);
             var is_ref: bool = false;
             var fn_noref: bool = false;
+            // read before the declaration: `val b = &b` names the outer b
+            var plain: bool = false;
             match ty {
                 OptType::Some(t2) => {
+                    plain = esc_plain_type(t2);
                     is_ref = esc_is_ref_type(t2);
                     fn_noref = esc_fn_ret_noref(self, t2);
                     // A local of a type no reference can be in (i64, bool,
@@ -1713,10 +1808,14 @@ fn esc_stmt(self: &mut EscapeChecker, s: Stmt) {
                 OptType::None => {
                     is_ref = esc_is_reference(self, expr);
                     fn_noref = esc_expr_fn_noref(self, expr);
+                    plain = esc_plain_init(self, expr);
                 }
             }
             esc_check_temp(self, name, &r);
             esc_declare_fn(self, name, r, is_ref, fn_noref);
+            if plain {
+                esc_mark_plain(self, name);
+            }
         }
         Stmt::LetTuple(names, expr, _, _) => {
             var tr: Vec<EscRoot> = esc_expr(self, expr);
@@ -1987,7 +2086,9 @@ fn esc_expr(self: &mut EscapeChecker, e: Expr) -> Vec<EscRoot> {
             }
             // LG3: a field of a struct with lifetime parameters holding a
             // reference points where that struct's references do
-            if esc_is_lt_field(field) {
+            // (the field is known by its name alone: a variable whose
+            // struct holds no reference has none in a field called the same)
+            if esc_is_lt_field(field) && !esc_plain_init(self, box_expr_deref(inner)) {
                 return fr;
             }
             return esc_none();

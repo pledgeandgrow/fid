@@ -38,6 +38,7 @@ use compiler::parser;
 use compiler::pdb;
 use compiler::cparser;
 use compiler::pgo;
+use compiler::alloc_hint;
 // BG243: the inlined calls a debug build describes (g_iro_inl_sites)
 use compiler::iropt;
 // ===========================================================================
@@ -860,6 +861,7 @@ fn pe_runtime_stub_names() -> Vec<str> {
     v.push("p_print_float");
     v.push("p_panic");
     v.push("p_malloc");
+    v.push("p_malloc_known");
     v.push("p_free");
     v.push("p_memset");
     v.push("p_str_concat");
@@ -955,6 +957,7 @@ fn pe_runtime_stub_names() -> Vec<str> {
     // that is core's function (stdlib/core.fd), whose calls
     // PeirGen_resolve_call routes here
     v.push("__p_malloc_uninit");
+    v.push("p_malloc_uninit_known");
     return v;
 }
 
@@ -5752,7 +5755,21 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
         }
 
         // --- Function Calls ---
-        Inst::Call(call_name, args, _, _) => {
+        Inst::Call(call_name, args, call_ret, call_effects) => {
+            // OM166: malformed hand-written hints never reach the two-arg
+            // stub. Retry as the ordinary one-arg allocator call instead.
+            if (call_name == "p_malloc_known" || call_name == "p_malloc_uninit_known")
+                    && args.len() == 2 && !alloc_hint_valid(func, call_name, args) {
+                var ordinary: str = "p_malloc";
+                if call_name == "p_malloc_uninit_known" {
+                    ordinary = "p_malloc_uninit";
+                }
+                var fallback_args: Vec<i64> = Vec::new();
+                fallback_args.push(args.get(0));
+                PeirGen_gen_inst(self, id, Inst::Call(ordinary, fallback_args, call_ret, call_effects),
+                    next_cond, frame, func, module, func_name);
+                return;
+            }
             // BG7: an f32 element (a Vec_get typed f32, a Vec_push/Vec_set of
             // an f32) takes the call path below, which converts between the
             // 4-byte single in the slot and the word holding its f64 bits

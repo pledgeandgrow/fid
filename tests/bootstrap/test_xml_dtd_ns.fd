@@ -9,7 +9,97 @@
 // external subset with INCLUDE/IGNORE). Each case prints its tree, or the
 // error a rejected document gets; a wrong result panics. A tree prints as
 // tag[name=value,...]{text}(children...); nstree prints names as
-// {namespace}local.
+// {namespace}local. (The entity bomb passes the interpreter's heap limit: run it
+// compiled.)
+//
+// Expected output:
+// -- Namespaces
+// scoping: {urn:a}r({urn:a}x {urn:b}y[{urn:b}k=1,k=2] z(w) {urn:c}v {urn:b}u)
+// child by namespace: b:y
+// attribute by namespace: 1 2
+// children by namespace: 1 1
+// xml prefix: en
+// unbound, option off: [] a p:a
+// prefixes resolved by xml_parse too: a({urn:n}b)
+// unbound element prefix: rejected (line 1, column 1: the prefix 'p' of <p:a> is not bound (declare xmlns:p))
+// unbound attribute prefix: rejected (line 1, column 1: the prefix 'p' of attribute 'p:x' is not bound (declare xmlns:p))
+// prefix out of scope: rejected (line 1, column 24: the prefix 'p' of <p:c> is not bound (declare xmlns:p))
+// two colons: rejected (line 1, column 1: 'a:b:c' is not a qualified name (prefix:local))
+// empty local name: rejected (line 1, column 1: 'a:' is not a qualified name (prefix:local))
+// undeclaring a prefix: rejected (line 1, column 1: xmlns:p="" cannot undeclare a prefix in XML Namespaces 1.0)
+// declaring xmlns: rejected (line 1, column 1: the prefix xmlns cannot be declared)
+// xml bound elsewhere: rejected (line 1, column 1: the prefix xml can only be bound to http://www.w3.org/XML/1998/namespace)
+// another prefix for the xml namespace: rejected (line 1, column 1: only the prefix xml can be bound to http://www.w3.org/XML/1998/namespace)
+// default namespace to xmlns: rejected (line 1, column 1: the default namespace cannot be http://www.w3.org/2000/xmlns/)
+// element prefixed xmlns: rejected (line 1, column 1: an element cannot have the prefix xmlns)
+// one expanded attribute name twice: rejected (line 1, column 1: attributes 'p:x' and 'q:x' are one name in the namespace urn:u)
+// same attribute name, option off: a[xmlns:p=urn:u,xmlns:q=urn:u,p:x=1,q:x=2]
+// -- DTD read by every parse
+// attribute defaults and normalization: a[z=on,w= s  t ,x=dx,y=p q,f=fx]
+// first attribute declaration wins: a[x=1,y=3]
+// first entity declaration wins: a{one}
+// entity text with elements: a{1[ & y]2}(b{x})
+// XML 1.0 4.6 example: r(p{An ampersand (&) may be escaped numerically (&#38;) or with a general entity (&amp;).})
+// entity in an attribute: r[v=[x y]]
+// internal parameter entity: r{from pe}
+// entity loop: rejected (line 1, column 2 in entity &a; in entity &b;: entity &a; refers to itself)
+// entity loop in an attribute: rejected (line 1, column 56: entity &a; refers to itself)
+// < from an entity in an attribute: rejected (line 1, column 40: '<' in the replacement text of &e; used in an attribute value)
+// entity text not balanced: rejected (line 1, column 4 in entity &e;: element <b> is not closed)
+// bare & in an entity value: rejected (line 1, column 28: a bare '&' in an entity value (write &amp;))
+// parameter entity in an internal entity value: rejected (line 1, column 43: a parameter entity reference (%) in an entity value is not supported)
+// unknown parameter entity: rejected (line 1, column 14: unknown parameter entity %nope;)
+// malformed ELEMENT: rejected (line 1, column 26: malformed content model of <r>)
+// malformed ATTLIST: rejected (line 1, column 33: unknown attribute type 'BOGUS')
+// unterminated internal subset: rejected (line 1, column 30: unterminated DTD (internal subset or conditional section))
+// content model nested 300 deep: rejected (line 1, column 26: malformed content model of <r>)
+// lenient past a broken DTD: r{t}
+// entity bomb: rejected (line 1, column 21 in entity &l6; in entity &l5; in entity &l4; in entity &l3; in entity &l2; in entity &l1;: entity expansion passed 8 MB (an entity bomb?))
+// -- Validation
+// valid document: lib{\n\n}(book[id=b1,lang=en,kind=paper](title{One} author{A} editor[name=E]) book[id=b2,ref=b1 b2,kind=cloth](title{Two}) note{any }(title{t}))
+// element not declared: rejected (line 12, column 36: element <chapter> is not declared in the DTD)
+// children out of order: rejected (line 12, column 6: the content of <book> (author, title) does not match its model (title, (author | editor)*))
+// required child missing: rejected (line 12, column 1: the content of <lib> (note) does not match its model (book+, note?))
+// too many of a ? child: rejected (line 12, column 1: the content of <lib> (book, note, note) does not match its model (book+, note?))
+// text in element content: rejected (line 12, column 1: <lib> holds text, but its content model (book+, note?) allows elements only)
+// EMPTY with content: rejected (line 12, column 36: <editor> is declared EMPTY but has content)
+// element in #PCDATA: rejected (line 12, column 20: <author> is not allowed in <title>, whose content is (#PCDATA))
+// attribute not declared: rejected (line 12, column 6: attribute 'year' of <book> is not declared)
+// required attribute missing: rejected (line 12, column 6: <book> needs the attribute 'id' (#REQUIRED))
+// value not in the list: rejected (line 12, column 6: attribute 'kind' of <book> is 'wood', not one of (paper|cloth))
+// ID used twice: rejected (line 12, column 43: ID 'b1' is used twice)
+// ID not a name: rejected (line 12, column 6: attribute 'id' of <book>: '1b' is not a name (ID))
+// IDREF to no ID: rejected (line 12, column 6: IDREF 'b9' matches no ID)
+// NMTOKEN with a space: rejected (line 12, column 6: attribute 'lang' of <book>: 'e n' is not a name token)
+// root not the DOCTYPE's: rejected (line 1, column 1: the root element <a> is not <b>, which the DOCTYPE names)
+// no DOCTYPE: rejected (line 1, column 1: element <a> is not declared in the DTD)
+// #FIXED value differs: rejected (line 1, column 65: attribute 'v' of <a> must be "1" (#FIXED))
+// element declared twice: rejected (line 1, column 32: element type <a> is declared twice)
+// two ID attributes: rejected (line 1, column 32: element <a> has more than one ID attribute)
+// ID with a default: rejected (line 1, column 32: the ID attribute 'i' needs #IMPLIED or #REQUIRED)
+// ENTITY attribute: a[src=pic]
+// ENTITY attribute, no such entity: rejected (line 1, column 131: attribute 'src' of <a>: 'nope' is not an unparsed entity)
+// unparsed entity in text: rejected (line 1, column 57: &pic; is an unparsed entity: only an ENTITY attribute can name it)
+// repeated sequence: r(a b a b)
+// other branch: r(c)
+// half a repetition: rejected (line 1, column 96: the content of <r> (a, b, a) does not match its model ((a, b)+ | c))
+// both branches: rejected (line 1, column 96: the content of <r> (a, b, c) does not match its model ((a, b)+ | c))
+// not validated by default: lib(chapter)
+// -- External entities
+// off by default: skipped, nothing fetched: d{[]}
+// resolver calls with external off: 0
+// loaded through the resolver: d{[\n]}(p{One & }(b{bold}))
+// resolver calls: 1
+// external subset, validated: doc(p[n=1]{t}(b{x}))
+// external subset, invalid: rejected (line 1, column 32: the content of <doc> (b) does not match its model (p+))
+// external parameter entity: r{World}
+// parameter entity not read: its entities skipped: r{[]}
+// INCLUDE and IGNORE: r{included}
+// resolver has nothing: rejected (line 1, column 51: external entity &m; (missing.xml) could not be loaded: the resolver gave no text)
+// external entity in an attribute: rejected (line 1, column 53: the external entity &c1; cannot be used in an attribute value)
+// unknown entity without an external DTD: rejected (line 1, column 35: unknown entity &nope;)
+// xml dtd ns ok
+
 use xml;
 
 var resolver_calls: i64 = 0;

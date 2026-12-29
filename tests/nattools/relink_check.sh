@@ -50,7 +50,7 @@ A=tests/bootstrap/test_machine_relink.fd
 B=tests/nattools/relink_edit_b.fd
 C=tests/nattools/relink_edit_c.fd
 
-expected() { sed -n '/^\/\/ Expected output:/,/^[^/]/p' "$1" | sed -n 's|^// \(.*\)|\1|p' | sed '1d'; }
+expected() { sed -n '/^\/\/ Expected output:/,$p' "$1" | sed '/^\/\//!q' | sed -n 's|^// \(.*\)|\1|p' | sed '1d'; }
 
 # runner <target>: the command prefix that runs its images here, or fail
 runner() {

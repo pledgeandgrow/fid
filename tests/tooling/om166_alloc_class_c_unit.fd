@@ -1,8 +1,9 @@
-// OM166: current-source C generation for constant allocation size classes.
+// OM166: explicit IR allocation hints and their current-source C lowering.
 // Set FID_OM166_C to save the generated semantic/leak fixture.
 use core;
 use file;
 use compiler::ir;
+use compiler::alloc_hint;
 use compiler::codegen_c;
 
 fn expect(ok: bool, message: str, failures: &mut i64) {
@@ -22,6 +23,14 @@ fn raw_free(f: &mut IrFunction, ptr: i64) {
     var args: Vec<i64> = Vec::new();
     args.push(ptr);
     IrFunction_emit(f, Inst::Call("p_free", args, IrType::Void, EffectSet_new()));
+}
+
+fn core_uninit_alloc(f: &mut IrFunction, size: i64) -> i64 {
+    var args: Vec<i64> = Vec::new();
+    args.push(IrFunction_emit(f, Inst::ConstInt(0, IrType::I64)));
+    args.push(IrFunction_emit(f, Inst::ConstInt(size, IrType::I64)));
+    return IrFunction_emit(f,
+        Inst::Call("p_malloc_uninit", args, IrType::I64, EffectSet_new()));
 }
 
 fn dynamic_probe() -> IrFunction {
@@ -44,6 +53,8 @@ fn main_probe() -> IrFunction {
     raw_free(&mut f, zeroed);
     var uninit: i64 = raw_alloc(&mut f, "p_malloc_uninit", 40);
     raw_free(&mut f, uninit);
+    var core_uninit: i64 = core_uninit_alloc(&mut f, 56);
+    raw_free(&mut f, core_uninit);
     var oversized: i64 = raw_alloc(&mut f, "p_malloc", 1017);
     raw_free(&mut f, oversized);
     var pointer_args: Vec<i64> = Vec::new();
@@ -70,16 +81,52 @@ fn main() -> i64 {
     expect(cg_small_alloc_class(40) == 11 && cg_small_alloc_class(41) == 12,
         "48/64-byte class boundary differs", &mut failures);
     expect(cg_small_alloc_class(1016) == 20, "last small class differs", &mut failures);
+    expect(alloc_hint_native_class(24, 10) == 5 && alloc_hint_native_class(40, 11) == 6,
+        "native power-of-two class conversion differs", &mut failures);
+    expect(alloc_hint_native_class(56, 12) == 6 && alloc_hint_native_class(1016, 20) == 10,
+        "native class upper boundaries differ", &mut failures);
+    expect(alloc_hint_native_class(40, 12) == -1 && alloc_hint_native_class(1017, 20) == -1,
+        "native accepted a wrong-class or oversized hint", &mut failures);
 
     var module: IrModule = IrModule_new();
     IrModule_add_function(&mut module, dynamic_probe());
     IrModule_add_function(&mut module, main_probe());
+    expect(alloc_hint_module(&mut module) == 4,
+        "the IR pass did not annotate exactly the four eligible allocations", &mut failures);
+    var hinted: i64 = 0;
+    var fi: i64 = 0;
+    while fi < module.functions.len() {
+        var f: IrFunction = module.functions.get(fi).func;
+        var ii: i64 = 0;
+        while ii < f.insts.len() {
+            match f.insts.get(ii).inst {
+                Inst::Call(name, args, _, _) => {
+                    if name == "p_malloc_known" || name == "p_malloc_uninit_known" {
+                        hinted = hinted + 1;
+                        expect(args.len() == 2, "an IR allocation hint has the wrong arity",
+                            &mut failures);
+                    }
+                    if name == "p_malloc" || name == "p_malloc_uninit" {
+                        expect(args.len() == 1 || (name == "p_malloc_uninit" && args.len() == 2),
+                            "an ordinary allocation changed arity", &mut failures);
+                    }
+                }
+                _ => {}
+            }
+            ii = ii + 1;
+        }
+        fi = fi + 1;
+    }
+    expect(hinted == 4, "the rewritten IR does not contain four hinted calls", &mut failures);
     var generator: CCodeGen = CCodeGen_new();
     var generated: str = CCodeGen_generate(&mut generator, module);
     expect(str_contains(generated, "(int64_t)(intptr_t)__p_malloc_known(24LL, 10, 1)"),
         "integer constant allocation did not carry its class and result cast", &mut failures);
     expect(str_contains(generated, "__p_malloc_known(40LL, 11, 0)"),
         "uninitialized constant allocation did not carry its class", &mut failures);
+    expect(str_contains(generated, "__p_malloc_known(56LL, 12, 0)"),
+        "core-style uninitialized allocation did not drop its environment and carry its class",
+        &mut failures);
     expect(str_contains(generated, "(void*)__p_malloc_known(64LL, 13, 0)"),
         "pointer allocation did not retain its pointer result type", &mut failures);
     expect(!str_contains(generated, "__p_malloc_known(1017LL"),

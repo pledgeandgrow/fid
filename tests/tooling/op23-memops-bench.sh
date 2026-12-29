@@ -31,7 +31,7 @@ case "$(uname -s)" in
 esac
 
 expected() {
-    sed -n '/Expected output/,/^[^/]/p' "$1" | grep '^// ' | grep -v 'Expected output' | sed 's|^// ||'
+    sed -n '/Expected output/,$p' "$1" | sed '/^\/\//!q' | grep '^// ' | grep -v 'Expected output' | sed 's|^// ||'
 }
 
 # run <label> <binary> [runner]

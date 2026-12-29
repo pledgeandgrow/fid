@@ -57,7 +57,7 @@ done
 check() {  # file backend
   local f="$1" b="$2" got want exe
   want=$(grep '^//> ' "$f" | sed 's#^//> ##')
-  [ -n "$want" ] || want=$(sed -n '/^\/\/ Expected output:/,/^[^/]/p' "$f" | grep '^// ' | sed 's#^// ##' | grep -v '^Expected output:$')
+  [ -n "$want" ] || want=$(sed -n '/^\/\/ Expected output:/,$p' "$f" | sed '/^\/\//!q' | grep '^// ' | sed 's#^// ##' | grep -v '^Expected output:$')
   if [ "$b" = run ]; then
     got=$(timeout 300 "$FID" run "$f" 2> /dev/null | tr -d '\r')
   else

@@ -2119,6 +2119,8 @@ pub fn PeirGen_gen_bare_runtime(self: &mut PeirGen) -> void {
     PeirGen_gen_serial_stubs(self);
     PeirGen_gen_malloc(self);
     PeirGen_gen_malloc_uninit(self);
+    PeirGen_gen_malloc_known(self);
+    PeirGen_gen_malloc_uninit_known(self);
     PeirGen_gen_free(self);
     PeirGen_gen_memset(self);
 
@@ -2328,6 +2330,8 @@ pub fn PeirGen_gen_runtime_stubs(self: &mut PeirGen) -> void {
     PeirGen_gen_panic(self);
     PeirGen_gen_malloc(self);
     PeirGen_gen_malloc_uninit(self);
+    PeirGen_gen_malloc_known(self);
+    PeirGen_gen_malloc_uninit_known(self);
     PeirGen_gen_free(self);
     PeirGen_gen_memset(self);
     PeirGen_gen_str_concat(self);
@@ -4940,8 +4944,8 @@ fn PeirGen_gen_zero_ret(self: &mut PeirGen) -> void {
 /// LF21: give the Fides region runtime the first chance to allocate. A zero
 /// result means no arena is current and the ordinary allocator continues.
 /// This entry hook runs before the --leaks thunk, so arena blocks are never
-/// put on the individual-block leak list. The saved size is restored on that
-/// fallback; an arena result returns directly.
+/// put on the individual-block leak list. The saved size and any known class
+/// are restored on that fallback; an arena result returns directly.
 fn PeirGen_gen_region_malloc_entry(self: &mut PeirGen) -> void {
     if !HashMap_contains(self.func_labels, "pert_region_alloc") {
         return;
@@ -4951,6 +4955,7 @@ fn PeirGen_gen_region_malloc_entry(self: &mut PeirGen) -> void {
     PeirEnc_push(&mut self.enc, PEIR_RBP);
     PeirEnc_mov_rr(&mut self.enc, PEIR_RBP, PEIR_RSP);
     PeirEnc_push(&mut self.enc, PEIR_RCX);
+    PeirEnc_push(&mut self.enc, PEIR_RDX);
     pe_emit4(&mut self.enc, 0x48, 0x83, 0xE4, 0xF0);  // and rsp, -16
     PeirEnc_sub_rsp_i32(&mut self.enc, 32);
     PeirEnc_mov_rr(&mut self.enc, PEIR_RDX, PEIR_RCX);
@@ -4963,6 +4968,7 @@ fn PeirGen_gen_region_malloc_entry(self: &mut PeirGen) -> void {
     PeirEnc_ret(&mut self.enc);
     PeirEnc_place_label(&mut self.enc, fallback);
     PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_RCX, PEIR_RBP, -8);
+    PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_RDX, PEIR_RBP, -16);
     PeirEnc_mov_rr(&mut self.enc, PEIR_RSP, PEIR_RBP);
     PeirEnc_pop(&mut self.enc, PEIR_RBP);
     PeirEnc_place_label(&mut self.enc, done);
@@ -4977,7 +4983,7 @@ fn PeirGen_gen_region_malloc_entry(self: &mut PeirGen) -> void {
 /// PEIR_SMALL_MAX; bsr past them), the list array from the TEB, a pop of
 /// the class's list or a bump in the thread's chunk. Registers: rcx the
 /// size, r8 the class, r11 its bytes, r9 the list array.
-fn PeirGen_gen_malloc_body(self: &mut PeirGen, zero: bool) -> void {
+fn PeirGen_gen_malloc_body(self: &mut PeirGen, zero: bool, known: bool) -> void {
     var abase: i64 = self.alloc_rdata_off;
     var mid: i64 = PeirEnc_alloc_label(&mut self.enc);
     var whole: i64 = PeirEnc_alloc_label(&mut self.enc);
@@ -4995,6 +5001,15 @@ fn PeirGen_gen_malloc_body(self: &mut PeirGen, zero: bool) -> void {
     var large: i64 = PeirEnc_alloc_label(&mut self.enc);
     var lout: i64 = PeirEnc_alloc_label(&mut self.enc);
     var lfail: i64 = PeirEnc_alloc_label(&mut self.enc);
+
+    // OM166: a valid hinted call supplies rdx = class. Load its block bytes
+    // directly and skip only the request-to-class calculation below.
+    if known {
+        PeirEnc_mov_rr(&mut self.enc, PEIR_R8, PEIR_RDX);
+        PeirEnc_lea_rip(&mut self.enc, PEIR_R10, abase + PEIR_ALLOC_BYTES);
+        PeirEnc_mem_op(&mut self.enc, 0x8B, PEIR_R11, true, PEIR_R10, PEIR_R8, 0);
+        PeirEnc_jmp_label(&mut self.enc, have_cls);
+    }
 
     // --- r8 = class, r11 = its block bytes: from the tables up to
     // PEIR_SMALL_MAX bytes (a negative size is a huge unsigned one: the
@@ -5392,7 +5407,35 @@ pub fn PeirGen_gen_malloc_uninit(self: &mut PeirGen) -> void {
         PeirEnc_jmp_label(&mut self.enc, HashMap_get(self.func_labels, "p_malloc"));
         return;
     }
-    PeirGen_gen_malloc_body(self, false);
+    PeirGen_gen_malloc_body(self, false, false);
+}
+
+/// OM166: rcx = size, rdx = the class proved by alloc_hint_valid. Diagnostic
+/// modes cross the ordinary allocator so recording and guard pages stay exact.
+pub fn PeirGen_gen_malloc_known(self: &mut PeirGen) -> void {
+    if !HashMap_contains(self.func_labels, "p_malloc_known") {
+        return;
+    }
+    PeirGen_place_fn(self, "p_malloc_known");
+    if self.bare_mode || g_pe_checked_alloc || (g_pe_leaks && !g_pe_uefi) {
+        PeirEnc_jmp_label(&mut self.enc, HashMap_get(self.func_labels, "p_malloc"));
+        return;
+    }
+    PeirGen_gen_region_malloc_entry(self);
+    PeirGen_gen_malloc_body(self, true, true);
+}
+
+pub fn PeirGen_gen_malloc_uninit_known(self: &mut PeirGen) -> void {
+    if !HashMap_contains(self.func_labels, "p_malloc_uninit_known") {
+        return;
+    }
+    PeirGen_place_fn(self, "p_malloc_uninit_known");
+    if self.bare_mode || g_pe_checked_alloc || (g_pe_leaks && !g_pe_uefi) {
+        PeirEnc_jmp_label(&mut self.enc, HashMap_get(self.func_labels, "__p_malloc_uninit"));
+        return;
+    }
+    PeirGen_gen_region_malloc_entry(self);
+    PeirGen_gen_malloc_body(self, false, true);
 }
 
 /// p_malloc(rcx = size) -> rax = ptr. Power-of-two blocks up to 1 MB (and
@@ -5465,7 +5508,7 @@ pub fn PeirGen_gen_malloc(self: &mut PeirGen) -> void {
     } else if g_pe_checked_alloc {
         PeirGen_gen_checked_malloc(self);
     } else {
-        PeirGen_gen_malloc_body(self, true);
+        PeirGen_gen_malloc_body(self, true, false);
     }
 }
 

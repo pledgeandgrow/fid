@@ -36,7 +36,7 @@ check_race() {
         && grep -q '^static results: checked$' "$OUT/$1.out"; then
         ok "$1: four workers and exact atomic counters"
     else
-        bad "$1: $(tr '\n' ' ' < "$OUT/$1.out") $(tail -c 200 "$OUT/$1.err")"
+        bad "$1: exit $(cat "$OUT/$1.rc"), $(tr '\n' ' ' < "$OUT/$1.out") $(tail -c 200 "$OUT/$1.err")"
     fi
 }
 build_c() {

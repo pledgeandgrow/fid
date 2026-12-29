@@ -33,7 +33,7 @@ bad() { echo "FAIL $1"; fails=$((fails + 1)); }
 T=tests/bootstrap/test_machine_isel_tg1b.fd
 PROGS="$T tests/bootstrap/test_machine_bits.fd tests/bootstrap/test_machine_select.fd tests/bootstrap/test_machine_ldop.fd tests/bootstrap/test_machine_rules_random.fd tests/bootstrap/test_machine_isel_tg1.fd tests/bootstrap/test_machine_isel.fd tests/bootstrap/hello.fd"
 
-expected() { sed -n '/^\/\/ Expected output:/,/^[^/]/p' "$1" | sed -n 's|^// \(.*\)|\1|p' | sed '1d'; }
+expected() { sed -n '/^\/\/ Expected output:/,$p' "$1" | sed '/^\/\//!q' | sed -n 's|^// \(.*\)|\1|p' | sed '1d'; }
 
 WIN=0
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WIN=1 ;; esac

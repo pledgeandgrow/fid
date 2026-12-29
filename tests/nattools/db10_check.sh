@@ -27,7 +27,7 @@ command -v python3 >/dev/null 2>&1 || PY=python
 fails=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fails=$((fails + 1)); }
-expected() { sed -n '/^\/\/ Expected output:/,/^[^/]/p' "$1" | sed -n 's|^// \(.*\)|\1|p' | sed '1d'; }
+expected() { sed -n '/^\/\/ Expected output:/,$p' "$1" | sed '/^\/\//!q' | sed -n 's|^// \(.*\)|\1|p' | sed '1d'; }
 
 # --- wasm: the name section -------------------------------------------------
 for src in tests/bootstrap/hello.fd tests/bootstrap/test_machine_cfi_saves.fd; do

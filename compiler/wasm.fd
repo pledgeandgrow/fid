@@ -1885,6 +1885,22 @@ fn wg_is_process_call(g: &WasmGen, name: str) -> bool {
 var g_wg_f32_args: i64 = 0;
 
 fn wg_gen_call(g: &mut WasmGen, id: i64, call_name: str, args: Vec<i64>, func: &IrFunction) {
+    // OM166: WebAssembly uses the ordinary allocator. The class is only a
+    // native/C/PE free-list hint; core's uninitialized wrapper takes __env.
+    if (call_name == "p_malloc_known" || call_name == "p_malloc_uninit_known")
+            && args.len() == 2 {
+        if call_name == "p_malloc_uninit_known" {
+            wi64(g, 0);
+            wget(g, args.get(0));
+            wg_call_named(g, wg_resolve(g, "p_malloc_uninit"), 2);
+        } else {
+            var ordinary_args: Vec<i64> = Vec::new();
+            ordinary_args.push(args.get(0));
+            wg_call_builtin(g, "p_malloc", &ordinary_args);
+        }
+        wset(g, id);
+        return;
+    }
     // An f64 lives in its local as its bits: these copy the word
     if (call_name == "p_f64_to_bits" || call_name == "p_f64_from_bits") && args.len() == 1 {
         wget(g, args.get(0));

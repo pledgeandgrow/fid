@@ -14,7 +14,7 @@ set -u
 FID="${FID:-release/fid.exe}"
 OUT="$(mktemp -d)"
 fail=0
-expected() { sed -n '/^\/\/ Expected output:/,/^[^/]/p' "$1" | grep '^// ' | grep -v 'Expected output' | sed 's#^// ##'; }
+expected() { sed -n '/^\/\/ Expected output:/,$p' "$1" | sed '/^\/\//!q' | grep '^// ' | grep -v 'Expected output' | sed 's#^// ##'; }
 for t in x86_64-linux aarch64-linux riscv64-linux; do
   "$FID" emit tests/bootstrap/test_machine_dbg_vars.fd --target "$t" -o "$OUT/dv-$t" > "$OUT/dv-$t.log" 2>&1 || { echo "FAIL: build dbg_vars $t"; tail -3 "$OUT/dv-$t.log"; fail=1; continue; }
   echo "== dbg_vars $t"

@@ -36,7 +36,7 @@ MIXED=tests/bootstrap/test_verify_abi_c_mixed.fd
 MSG="error: link: the C function 'fides_cb9_not_in_libm' is not in any library the program links"
 LOC="--> $SRC:20: declared in extern \"C\" link \"m\""
 
-expected() { sed -n '/^\/\/ Expected output:/,/^[^/]/p' "$1" | sed -n 's|^// \(.*\)|\1|p' | sed '1d'; }
+expected() { sed -n '/^\/\/ Expected output:/,$p' "$1" | sed '/^\/\//!q' | sed -n 's|^// \(.*\)|\1|p' | sed '1d'; }
 
 # want_error <name> <log>: the build failed with the message and the place
 want_error() {

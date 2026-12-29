@@ -43,7 +43,7 @@ run_fid() {
         "$FID" "${args[@]}"
     fi
 }
-expected() { sed -n '/^\/\/ Expected output:/,/^[^/]/p' "$1" | grep '^// ' | grep -v 'Expected output' | sed 's#^// ##'; }
+expected() { sed -n '/^\/\/ Expected output:/,$p' "$1" | sed '/^\/\//!q' | grep '^// ' | grep -v 'Expected output' | sed 's#^// ##'; }
 for t in x86_64-linux aarch64-linux riscv64-linux; do
     runner=qemu-x86_64
     case "$t" in aarch64-linux) runner=qemu-aarch64 ;; riscv64-linux) runner=qemu-riscv64 ;; esac

@@ -1270,6 +1270,121 @@ pub fn pert_malloc(size: i64) -> i64 {
     return pe_alloc_slow(size, true);
 }
 
+/// OM166: validate the native power-of-two class produced by alloc_hint.
+/// A wrong hint never selects a smaller block.
+fn pert_malloc_hint_class(size: i64, native_class: i64) -> i64 {
+    if size < 0 || size > 1016 || native_class < 4 || native_class > 10 {
+        return -1;
+    }
+    var required: i64 = 4;
+    while (1 << required) < size + 8 {
+        required = required + 1;
+    }
+    if native_class != required {
+        return -1;
+    }
+    return native_class;
+}
+
+/// p_malloc with a native class proved in the IR. Region and debug allocation keep
+/// precedence; only the heap's PE_H_CLS byte lookup is skipped.
+pub fn pert_malloc_known(size: i64, class: i64) -> i64 {
+    val k: i64 = pert_malloc_hint_class(size, class);
+    if k < 0 {
+        return pert_malloc(size);
+    }
+    if pe_rg_current_fast() != 0 {
+        return pe_rg_alloc(size);
+    }
+    if lrt_mem_mode != 0 {
+        return pe_dbg_malloc(size, nat_frame_fp());
+    }
+    var h: i64 = pe_h0;
+    if pe_mt != 0 {
+        h = 0;
+        val t: i64 = nat_tls_get();
+        if t != 0 {
+            val tp: *mut i64 = t + PE_TLS_HEAP;
+            // SAFETY: NOT checked here: as in pert_malloc.
+            unsafe {
+                h = *tp;
+            }
+        }
+    }
+    if h != 0 {
+        if lrt_lim_mem == 0 {
+            if size >= 0 {
+                if size <= PE_FAST_MAX {
+                    val lp: *mut i64 = h + (k << 3);
+                    var b: i64 = 0;
+                    // SAFETY: NOT checked here: the head word of h's list
+                    // of the validated class k (4..10).
+                    unsafe {
+                        b = *lp;
+                    }
+                    if b != 0 {
+                        val hp: *mut i64 = b - 8;
+                        val bp: *mut i64 = b;
+                        val livep: *mut i64 = h + PE_H_LIVE;
+                        var was: i64 = 0;
+                        // SAFETY: NOT checked here: b is a free block of
+                        // h's list: its header and link word are its own.
+                        unsafe {
+                            was = *hp;
+                            *lp = *bp;
+                            *hp = *livep + k;
+                        }
+                        if (was & PE_ZERO) != 0 {
+                            // SAFETY: NOT checked here: b's link word.
+                            unsafe {
+                                *bp = 0;
+                            }
+                            return b;
+                        }
+                        val bs: i64 = 1 << k;
+                        val flp: *mut i64 = h + PE_H_FL;
+                        // SAFETY: NOT checked here: a word of heap h.
+                        unsafe {
+                            *flp = *flp - bs;
+                        }
+                        var zn: i64 = (size + 15) & (0 - 16);
+                        if zn > bs - 8 {
+                            zn = bs - 8;
+                        }
+                        val ze: i64 = b + zn;
+                        var z: i64 = b;
+                        while z + 32 <= ze {
+                            var w0: *mut i64 = z;
+                            var w1: *mut i64 = z + 8;
+                            var w2: *mut i64 = z + 16;
+                            var w3: *mut i64 = z + 24;
+                            // SAFETY: NOT checked here: z + 32 <= b + zn,
+                            // within the validated block's payload.
+                            unsafe {
+                                *w0 = 0;
+                                *w1 = 0;
+                                *w2 = 0;
+                                *w3 = 0;
+                            }
+                            z = z + 32;
+                        }
+                        while z < ze {
+                            var w: *mut i64 = z;
+                            // SAFETY: NOT checked here: as above, z < b + zn.
+                            unsafe {
+                                *w = 0;
+                            }
+                            z = z + 8;
+                        }
+                        return b;
+                    }
+                }
+            }
+        }
+    }
+    return pe_alloc_slow(size, true);
+}
+
 /// p_malloc_uninit (RT8): a block exactly as pert_malloc's (the same kind,
 /// freed by pert_free, the same --leaks / --checked-alloc / FID_MEM_LIMIT
 /// treatment) whose bytes are unspecified: for core's producers that write
@@ -1317,6 +1432,69 @@ pub fn pert_malloc_uninit(size: i64) -> i64 {
                         val livep: *mut i64 = h + PE_H_LIVE;
                         var was: i64 = 0;
                         // SAFETY: NOT checked here: as in pert_malloc.
+                        unsafe {
+                            was = *hp;
+                            *lp = *bp;
+                            *hp = *livep + k;
+                        }
+                        if (was & PE_ZERO) == 0 {
+                            val flp: *mut i64 = h + PE_H_FL;
+                            // SAFETY: NOT checked here: a word of heap h.
+                            unsafe {
+                                *flp = *flp - (1 << k);
+                            }
+                        }
+                        return b;
+                    }
+                }
+            }
+        }
+    }
+    return pe_alloc_slow(size, false);
+}
+
+/// p_malloc_uninit with an IR-proved native class, including the ordinary region,
+/// debug-accounting, heap/TLS, limit and free-list behavior.
+pub fn pert_malloc_uninit_known(size: i64, class: i64) -> i64 {
+    val k: i64 = pert_malloc_hint_class(size, class);
+    if k < 0 {
+        return pert_malloc_uninit(size);
+    }
+    if pe_rg_current_fast() != 0 {
+        return pe_rg_alloc(size);
+    }
+    if lrt_mem_mode != 0 {
+        return pe_dbg_malloc(size, nat_frame_fp());
+    }
+    var h: i64 = pe_h0;
+    if pe_mt != 0 {
+        h = 0;
+        val t: i64 = nat_tls_get();
+        if t != 0 {
+            val tp: *mut i64 = t + PE_TLS_HEAP;
+            // SAFETY: NOT checked here: as in pert_malloc.
+            unsafe {
+                h = *tp;
+            }
+        }
+    }
+    if h != 0 {
+        if lrt_lim_mem == 0 {
+            if size >= 0 {
+                if size <= PE_FAST_MAX {
+                    val lp: *mut i64 = h + (k << 3);
+                    var b: i64 = 0;
+                    // SAFETY: NOT checked here: the validated class's head.
+                    unsafe {
+                        b = *lp;
+                    }
+                    if b != 0 {
+                        val hp: *mut i64 = b - 8;
+                        val bp: *mut i64 = b;
+                        val livep: *mut i64 = h + PE_H_LIVE;
+                        var was: i64 = 0;
+                        // SAFETY: NOT checked here: b is a free block of
+                        // h's list: its header and link word are its own.
                         unsafe {
                             was = *hp;
                             *lp = *bp;

@@ -31,7 +31,7 @@ case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WIN=1 ;; esac
 WSL=""
 if [ "$WIN" = 1 ] && command -v wsl.exe >/dev/null 2>&1; then WSL="wsl.exe -e"; fi
 
-expected() { sed -n '/^\/\/ Expected output:/,/^[^/]/p' "$1" | sed -n 's|^// \(.*\)|\1|p' | sed '1d'; }
+expected() { sed -n '/^\/\/ Expected output:/,$p' "$1" | sed '/^\/\//!q' | sed -n 's|^// \(.*\)|\1|p' | sed '1d'; }
 VALUES=(
     "    total = 10"
     "    parts = 0"

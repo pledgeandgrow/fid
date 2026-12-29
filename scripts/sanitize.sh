@@ -4,7 +4,9 @@
 #
 # Each tests/bootstrap/test_*.fd that is not an expected-fail test is built
 # with `fid ccompile` and FIDES_CFLAGS="-fsanitize=..." and run; its output
-# must match `fid run` and the sanitizers must stay quiet. Under ASan the C
+# must match `fid run` (or the test's own `// Expected output:` block, where
+# the interpreter cannot run the program) and the sanitizers must stay quiet.
+# Under ASan the C
 # runtime takes every block from calloc (P_SAN_ALLOC in
 # compiler/codegen_c.fd), so a use after free or an overrun of a Fides
 # allocation is reported, not hidden in the block pools.
@@ -72,7 +74,10 @@ case ",$SAN," in *,undefined,*) RECOVER="-fno-sanitize-recover=undefined" ;; esa
 export CC
 export FIDES_CFLAGS="-fsanitize=$SAN $RECOVER $NO_PIE -fno-omit-frame-pointer -g"
 export FIDES_NO_CACHE=1
-export ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0:abort_on_error=0:halt_on_error=1}"
+# allocator_may_return_null: a refused allocation is the program's to report
+# (test_alloc_oom_panic); hard_rss_limit_mb: a program that takes all memory
+# fails by name instead of taking the CI runner with it
+export ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0:abort_on_error=0:halt_on_error=1:allocator_may_return_null=1:hard_rss_limit_mb=8000}"
 export UBSAN_OPTIONS="${UBSAN_OPTIONS:-print_stacktrace=1:halt_on_error=1}"
 # second_deadlock_stack: both stacks of a lock-order report
 export TSAN_OPTIONS="${TSAN_OPTIONS:-halt_on_error=1:second_deadlock_stack=1}"
@@ -169,20 +174,65 @@ if [ -n "${COMPILER:-}" ]; then
     exit
 fi
 
+# The test's `// Expected output:` block, as scripts/cross-test.sh reads it:
+# lines without their leading and trailing blanks, a line ending in `...`
+# matching any line that starts with the rest.
+has_block() { tr -d '\r' < "$1" | grep -q '^// Expected output:'; }
+as_block() {   # $1 = test file, $2 = what the program printed
+    printf '%s\n' "$2" | tr -d '\r' | awk -v src="$1" '
+        BEGIN {
+            while ((getline l < src) > 0) {
+                sub(/\r$/, "", l)
+                if (l ~ /^\/\/ Expected output:/) { on = 1; continue }
+                if (!on) continue
+                if (l ~ /^\/\/ Expected exit:/) continue
+                if (l !~ /^\/\//) break
+                sub(/^\/\/ ?/, "", l); sub(/^[ \t]+/, "", l); sub(/[ \t]+$/, "", l)
+                e[++n] = l
+            }
+        }
+        { sub(/^[ \t]+/, ""); sub(/[ \t]+$/, ""); a[++m] = $0 }
+        END {
+            while (m > 0 && a[m] == "") m--
+            while (n > 0 && e[n] == "") n--
+            if (m != n) exit 1
+            for (i = 1; i <= n; i++) {
+                if (e[i] ~ /\.\.\.$/) {
+                    k = length(e[i]) - 3
+                    if (substr(a[i], 1, k) != substr(e[i], 1, k)) exit 1
+                } else if (a[i] != e[i]) exit 1
+            }
+        }'
+}
+
 for f in "${tests[@]}"; do
     name=$(basename "$f" .fd)
+    # The last test's executables and C: with debug information a shard's
+    # hundreds of them fill the disk of a CI runner. The .san reports stay.
+    [ -n "${last:-}" ] && rm -f "$OUT/$last" "$OUT/$last.c" "$OUT/$last.plain" "$OUT/$last.plain.c"
+    last="$name"
     case "$name" in
         *_fail) skip=$((skip + 1)); continue ;;
         test_sqlite|test_gpu*|test_sdl*) skip=$((skip + 1)); continue ;;
+        # frees one block twice on purpose: ASan stops it before the runtime can
+        test_span_double_free) skip=$((skip + 1)); continue ;;
+        # prints an address, wrong on every backend (known-bugs.md 2g.125)
+        test_gat) skip=$((skip + 1)); continue ;;
     esac
+    # these measure that freed memory is used again; ASan holds 256 MB of
+    # freed blocks back unless told otherwise
+    asan="$ASAN_OPTIONS"
+    case "$name" in test_alloc_thread_heaps|test_pe_alloc_owner_return) asan="$asan:quarantine_size_mb=1" ;; esac
     want=$(run_quiet "$FID" run "$f" 2>/dev/null)
     if ! "$FID" ccompile "$f" -o "$OUT/$name" > "$OUT/$name.build" 2>&1; then
         skip=$((skip + 1))   # does not build through C at all: not a sanitizer finding
         continue
     fi
-    got=$(run_quiet "$OUT/$name" 2> "$OUT/$name.san")
+    got=$(ASAN_OPTIONS="$asan" run_quiet "$OUT/$name" 2> "$OUT/$name.san")
     if san_hit "$OUT/$name.san"; then
         fail=$((fail + 1)); failed+=("$name (sanitizer: $OUT/$name.san)")
+    elif [ "$got" != "$want" ] && has_block "$f" && as_block "$f" "$got"; then
+        pass=$((pass + 1))   # the interpreter is no reference for it
     elif [ "$got" != "$want" ]; then
         # Which difference is it? A program that prints times, addresses or
         # random values differs from itself: then only the sanitizers count.
