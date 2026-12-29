@@ -683,7 +683,10 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       (no family on the command line raised TypeError under 3.12; fixed and
       checked under 3.12.3), and that job had started 80 minutes after the
       push because it waited for linux-build's suite lanes, so the two jobs
-      build their own compiler now. The macOS job was cancelled: GitHub
+      build their own compiler now. A second run (52568503725) passed the
+      CNN comparison on the compiler the job built (6.65e-08) and lost its
+      Linux runner to a shutdown signal in the ResNet-18 comparison. In the
+      first run the macOS job was cancelled: GitHub
       assigned no ARM64 macOS runner ("The job was not acquired by Runner
       of type hosted even after multiple attempts"), as in that morning's
       run. Not yet met: a green run of the two jobs, and

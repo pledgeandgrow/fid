@@ -9,7 +9,7 @@ stages four files that are published together or not at all:
 `model.fd` (Fides source), `model.safetensors` (the weights), the
 intermediate `model.onnx`, and a `config.json` describing all of it. The
 guide "Train in PyTorch, run and serve in Fides" in
-[docs/guides/migrating.md](../guides/migrating.md#coming-from-python) is written around it.
+[docs/guides/from-python.md](../guides/from-python.md) is written around it.
 
 ## The API
 
@@ -136,10 +136,12 @@ job and started 80 minutes after the push. `scripts/ci-job-count-check.py`
 pins `main.yml` at exactly 26 jobs and rejects matrices.
 
 Dec 29: on Ubuntu the build, the install, the import and the unit tests
-have passed in CI; the comparisons stopped before the first model on a bug
-of the test's argument parsing (no family given raised `TypeError` under
-3.12; fixed), so a green run is still open. The macOS job has not run:
-GitHub assigned no ARM64 macOS runner that day.
+have passed in CI, and in a second run the CNN comparison passed there too
+(20 inputs, max error 6.65e-08) on the compiler the job built; that run
+lost its runner to a shutdown signal in the middle of the ResNet-18
+comparison, so a green run is still open. The macOS job has not completed:
+GitHub assigned no ARM64 macOS runner that day (cancelled after 15 minutes
+in the queue).
 
 ## What is not done
 
