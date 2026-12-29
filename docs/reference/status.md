@@ -86,27 +86,32 @@ For the Dec 1 Windows suites above, most of the remaining failures fall into thr
 
 RISC-V was not run on v0.8.8.
 
-**CI is red.** Checked Dec 27: the newest push run
-([52017495390](https://github.com/pledgeandgrow/fid/actions/runs/52017495390),
-`9276cc31`) fails in the same jobs as the one before, and in the check that
-counts.md is current. In the push run of `5edac635`
-([51991183346](https://github.com/pledgeandgrow/fid/actions/runs/51991183346))
-the static checks passed, four builds of `fid` failed, `windows-core` built both
-its stages and failed later, and the other jobs were skipped. The causes:
-- Linux x64 ran into the 20-minute limit of its build step, and Linux ARM64
-  into its memory limit: `zig cc` adds debug information by itself, and clang
-  needed over 13 GB for a few giant functions;
-- both macOS builds stopped in `build-selfhost.sh`: the bash 3.2 of macOS
-  calls an empty array unbound under `set -u`;
-- `windows-core` failed `mm-arena-check.sh`, which expected allocation windows
-  in a build with code generation workers, where they are off by design. The
-  steps after it did not run.
+**CI is red, but every compiler build now succeeds.** The push run of
+`cf63ae4d` ([52056369470](https://github.com/pledgeandgrow/fid/actions/runs/52056369470),
+Dec 27) built `fid` on Linux, macOS and Windows; the earlier runs did not. Six
+things failed after the builds, and 18 jobs were skipped because of them:
+- `test_std_power_flow` was refused by mistake (E058), on every lane;
+- `mm-symbol-check.sh` crashed at random on Windows: a real memory error of the
+  C runtime, and a second, rarer one of the check itself, whose threads shared a
+  lexer table;
+- `test_ev10_supervise` and `test_std_android_ndk` cannot be built through C and
+  did not say so;
+- `test_alloc_thread_heaps` and `test_xml_dtd_ns` pass the interpreter's limits,
+  so its output is no reference for them.
 
-The first two are fixed in the build scripts and tested on Windows and Linux
-x86-64, the third in the check (it now builds without workers); no hosted run has confirmed them yet, and the time on the macOS runners is
-not known. The nightly Verify run
-([51761466922](https://github.com/pledgeandgrow/fid/actions/runs/51761466922),
-Dec 25, `14cb274f`) failed too, and its failures are not fixed.
+The nightly Verify run of the same commit
+([52085436782](https://github.com/pledgeandgrow/fid/actions/runs/52085436782))
+failed in 6 of 9 jobs. The random-program fuzzers found nothing. Two sanitizer
+jobs ended with no memory error found: their failures were comparisons with an
+interpreter that cannot run the program, and two tests that misuse memory on
+purpose. The other two lost their runner; the cause is not known. The lint job
+counted 24 unused names more than allowed.
+
+All of these are repaired in the tree and tested locally; no hosted run has
+confirmed them yet. Not repaired: most of the 48 gate scripts that fail in the
+nightly `gates` job. 35 of them share a fault in how they read the expected
+output, which is fixed; what remains after that has not been measured on Linux.
+
 Nothing is confirmed on a Mac: the v0.8.9 release's macOS x64 package job
 failed, its macOS ARM64 job was cancelled, and the macOS lanes have never gone
 green.

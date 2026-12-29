@@ -62,6 +62,22 @@ replaces it.
   `tests/leaks/vec_param_strings`, `test_str_length`, `test_frontend_str_nul`,
   `test_fc130_div_const`, `om50-feature-gate-check.py`. Native executables were
   not affected.
+- **Environment variables read by several threads (Dec 27):** a program built
+  through C for Windows kept the last value read in one buffer for the whole
+  process, and freed it at the next read. Two threads that called `env_var` at
+  once could read freed memory or free it twice: a silent crash. The compiler's
+  own thread check met it; that check also shared one lexer table between its
+  threads, which the compiler never does, and now lexes as the compiler does. Each thread now has its own buffer, and so
+  has `read_line`. Native executables were not affected.
+- **A plain field named as a reference field (Dec 27):** since `StrRef` was
+  added on Dec 23, a program that imports `string` and passed a field called
+  `r` of its own struct through a reference (`f(b.r)` with `b: &Branch`) was
+  refused with E058, `power_flow` among them. The check now looks at the
+  variable's struct, not only at the field's name.
+- **Test scripts (Dec 27):** the nightly sanitizer script judges a program the
+  interpreter cannot run by the test's own expected output, and deletes each
+  program after its run. 67 gate scripts read comments after a blank line as
+  expected output; they stop at the blank line now.
 - **Import library of a DLL (Dec 27):** `fid ccompile --lib` writes
   `<name>.lib` beside the DLL with every C compiler, as the guide says. `zig cc`
   named it `<name>.dll.lib` and gcc wrote none.
@@ -135,8 +151,6 @@ replaces it.
   names, so a float could be taken for a `str`; a compiler built by itself
   crashed. Such expressions keep no record now. Test:
   `tests/selfhost/test_fc26_typed_expr.fd`.
-- **Known issue:** the standard library's `power_flow` module does not
-  compile.
 - **Threads that hold one string (Dec 25):** the C backend counted a
   string's owners with plain adds, so real threads that copied one string
   lost counts and it was freed while in use. The count is atomic once a

@@ -1052,7 +1052,7 @@ OpenAI-compatible API.
 Proof at the end: `pip install` a wheel, import it, hand it a NumPy array,
 get the result without a copy.
 
-- [~] AI50. Shared libraries (M).
+- [x] AI50. Shared libraries (M).
       `fid emit --dll`, `--so` and `--dylib`: the `extern "C"` functions of
       a module exported, with a C header the compiler writes; the runtime
       starts when the library loads.
@@ -1071,8 +1071,11 @@ get the result without a copy.
       C-ABI call all pass. The Linux C host runs from `tests/projects/embed`,
       as its capability check requires. The FC58 DLL fixture also exports and
       calls `fc58_root(25) == 5`. Both routes are wired into the existing
-      Linux, Windows and two macOS CI jobs without adding jobs. macOS has not
-      run locally and its CI evidence is still pending, so AI50 stays partial.
+      Linux, Windows and two macOS CI jobs without adding jobs. GitHub Actions
+      run 52056369470 passed the complete AI50 step in both `macos-x64-c` and
+      `macos-arm64-c`, covering `ccompile --lib` and the format alias on each
+      architecture. Together with the Windows and Linux results above, the
+      three-consumer requirement now holds on all three desktop platforms.
 
 - [~] AI51. A CPython extension (L).
       `fid build --pyext module.fd`: a module against the stable ABI

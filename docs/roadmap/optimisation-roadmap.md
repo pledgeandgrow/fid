@@ -272,6 +272,32 @@ without a documented reason is also not done.
       filed). Left: the suite run on ccompile with it on once the two are
       built, and OM22's audit.
       Dec 26 validation: with the known-good compiler, two default hello dump-c runs and `FID_C_IROPT=0` are byte-identical (611,124 bytes), while `--iropt` and `FID_C_IROPT=1` are byte-identical (610,707 bytes) and report per-pass timings/statistics under `FID_VERIFY=1`. The rebuilt compiler fails the default/off byte comparison (613,648 versus 614,065 bytes), so this remains partial; the suite and OM22 audit also remain.
+      Dec 27 (release/fid.exe, fid 0.8.9+dev built Dec 24 from
+      7eb193be+changes): hello dump-c default twice and FID_C_IROPT=0
+      byte-identical (608,799 bytes, sha256 equal); --iropt differs
+      (608,382) and FID_IROPT_STATS=1 prints one statistics row per
+      pass; `ccompile --iropt --time` reports the iropt row. The
+      done-when mechanism holds on this binary. The suite subset the
+      Dec 18 note named — the 121 opt/midend/vec/struct/generic/match/
+      closure tests — on the x86_64-windows C lane with FID_C_IROPT=1:
+      119 pass, 2 fail. test_match_float_value fails without iropt too
+      (pre-existing C-backend difference). test_midend_vec_data fails
+      only with iropt on: the `vecdata` pass miscompiles it — filed
+      BG518 with the kill-switch bisect. Left: BG518, the full suite
+      on ccompile with iropt, and OM22's audit.
+      Dec 27, latest build (build/selfhost-om166-v3/fid-dev.exe, fid
+      0.8.9+dev built Dec 27 from 29fd839e+changes): the state moved on
+      — iropt is on by default on the C path now (hello dump-c default,
+      twice, and --iropt are byte-identical, 614,882 bytes; the
+      FID_C_IROPT=0 build differs, 615,299), so the switch works in
+      both directions as the done-when describes. The 46-test subset
+      on the x86_64-windows C lane (iropt default-on): 12 passed, 0
+      failed, 34 expected-rejection did-not-build. The two failures of
+      the Dec 27 run do not reproduce: test_midend_vec_data prints the
+      reference 256/-6 with iropt on and off (BG518's fix is
+      7d7442f7), and test_match_float_value matches `fid run` (the
+      C-backend fault is fixed by cf63ae4d). Left: the full suite on
+      ccompile (iropt default) and OM22's audit.
 
 - [~] OM23. Checked-arithmetic semantics survive optimization (M).
       Today: known narrow-overflow and NaN hazards exist in parts of the
