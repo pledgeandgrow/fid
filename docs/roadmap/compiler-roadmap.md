@@ -569,30 +569,6 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
 
 ## Tools: ark, lsp, debugger, scribe, veil, cparser
 
-- [~] FC137. Run the LSP, debugger and coverage checks in CI (S, test).
-      Dec 4: editors.yml runs lsp_tl4_features, lsp_tl4_gaps (inlay hints), lsp_bug_fixes, lsp_fc134_dependents, fid-debug-session-check, test-coverage-check and scribe-annotations-check, each its own step; all 7 pass locally. Left: a CI run, and a deliberate break in handle_inlay_hints turning it red.
-      scripts/tl/lsp_tl4_features.py, lsp_tl4_gaps.py, lsp_bug_fixes.py, tests/tooling/fid-debug-session-check.sh and test-coverage-check.sh are in no workflow and neither tier script; only lsp_probe.py runs (editors.yml).
-      Done when: a deliberate regression in `handle_inlay_hints` fails a CI job.
-      Dec 7: editors.yml now runs all 7 FC137 checks as separate CI steps (editors.yml:96-122) on a built release/fid-dev — the CI run exists. The deliberate-regression confirmation (modify handle_inlay_hints, confirm the job goes red, revert) needs a compiler build and is deferred so it does not share the commit limit with the other session's build.
-      Dec 29: the regression half is proved; the job still cannot run
-      it. Two compilers emitted from a clean worktree of b3933302
-      (--memory=low, into build/fc137): fid-head.exe (98 s) passes
-      scripts/tl/lsp_tl4_gaps.py with 5 ok and exit 0; the same tree
-      with one token of `handle_inlay_hints` regressed (its type-hint
-      call gets an empty statement list; in the scratch copy only, the
-      working tree untouched) gives fid-reg.exe (105 s), and the CI
-      step's own command prints 2 FAIL and exits 1, which fails a step
-      that has no continue-on-error. The job: editors.yml runs on
-      workflow_dispatch only and had not run since Dec 20. Dispatched
-      twice: 52605320080 stopped at the static step, on a check stale
-      since Dec 26 (the Emacs eglot entry; fixed in cba3d75c);
-      52608188584, on cba3d75c, stopped at the Zed check: the
-      committed grammar src is tree-sitter 0.25.10's (3acf7ebf, Dec
-      20) and the workflow pins tree-sitter-cli 0.27.2, which
-      zed-check.sh diffs it against. No FC137 step has run in CI
-      since Dec 20. Left: regenerate editors/tree-sitter-fides/src
-      with 0.27.2 and commit it, a dispatched run that is green
-      through the seven steps, and a trigger for the job.
 - [~] FC144. Sign and verify the ark registry index (M, feature).
       `ark_update_index` (ark.fd:1474-1486) trusts whatever git returns; index lines (`ark_index_line`, :1510) carry no signature.
       Done when: a fixture with one tampered line is rejected with a clear error and a signed fixture passes. Related: N6, CD6.
