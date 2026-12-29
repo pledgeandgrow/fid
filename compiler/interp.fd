@@ -3089,7 +3089,12 @@ fn ip_place(file: str, line: i64) -> str {
 pub fn Interpreter_run(self: &mut Interpreter) -> RunResult {
     match Interpreter_get_function(self, "main") {
         OptIrFunction::Some(main_fn) => {
-            return Interpreter_run_function(self, main_fn, Vec::new());
+            var rr: RunResult = Interpreter_run_function(self, main_fn, Vec::new());
+            // BG523: main's chain held the interpreter's turn since its
+            // first task (itask_mode); the run is over, whoever runs next
+            // in this process starts from a free word
+            itask_turn_drop();
+            return rr;
         }
         OptIrFunction::None => {
             return RunResult::Panic("No main function found");
@@ -12972,6 +12977,75 @@ var g_itask_interp: i64 = 0;
 var g_itask_budget: i64 = 0;
 var g_itask_top: i64 = 0;
 
+// BG523: one interpreted chain at a time, on whichever thread the host runs
+// it. The C runtime's tasks share the thread that asked: its switches run
+// them inside our host calls, so main's chain and a task's never overlap.
+// A fid whose runtime is the machine code of the native backends queues
+// each task to a worker thread that starts it at once, beside the chain
+// that is still running: two threads then share the one Interpreter (its
+// memory free lists, its channels, its task table) and corrupt it -- the
+// "Vec index out of bounds in Memory_alloc_in" of BG523, and runs that
+// never end. Every chain therefore holds this word while it interprets and
+// gives it up only inside the host switches, where the others take their
+// turns: what runs is one chain at a time, as the shared state needs.
+// Under the C runtime nothing ever contends (one thread): take and give
+// are two uncontended host atomics. A chain that died holding the word (a
+// panic of fid's own code inside a task ends the task and skips its give)
+// is reported after a grace period instead of spinning forever.
+var g_itask_turn: i64 = 0;  // the lock word, p_malloc'd once tasks interleave
+
+/// Arm the turn lock: once, on the thread that spawns the first task
+/// (itask_mode's decision, before any task can exist).
+fn itask_turn_arm() {
+    if g_itask_turn == 0 {
+        // SAFETY: the word's block is raw memory by design (a lock word the
+        // host's atomics work on); it is stored zeroed and freed never, one
+        // 8-byte block for the whole run.
+        unsafe {
+            var w: i64 = p_malloc(8);
+            if w != 0 {
+                p_atomic_store(w, 0);
+                g_itask_turn = w;
+            }
+        }
+    }
+}
+
+/// Hold the interpreter while this chain runs. A holder gives the word up
+/// at its next host switch or when its chain ends, so the waits are short;
+/// the spin is bounded anyway, because a holder that died (see above) would
+/// spin us forever: past the grace period the run stops with a message,
+/// as a panic of main's own chain does.
+fn itask_turn_take() {
+    var w: i64 = g_itask_turn;
+    if w == 0 {
+        return;
+    }
+    val t0: i64 = p_clock_now_ms();
+    var spins: i64 = 0;
+    while p_atomic_cas(w, 0, 1) == false {
+        spins = spins + 1;
+        if (spins & 1048575) == 0 && p_clock_now_ms() - t0 > 30000 {
+            p_panic("fid run: a task died holding the interpreter's turn (a panic of fid's own code inside a task); the chains share one interpreter, so the run stops here");
+        }
+    }
+}
+
+/// Give the interpreter to the chain that waits for it (a host switch), or
+/// up for good when the run ends (itask_turn_drop).
+fn itask_turn_give() {
+    var w: i64 = g_itask_turn;
+    if w == 0 {
+        return;
+    }
+    p_atomic_store(w, 0);
+}
+
+/// The run is over: main's chain held the turn since its first task.
+pub fn itask_turn_drop() {
+    itask_turn_give();
+}
+
 /// An interpreted task: its function and arguments, its result once done.
 pub struct ITask {
     pub func: str,
@@ -13034,6 +13108,13 @@ fn itask_mode() -> i64 {
                     g_itask_mode = 1;
                     g_itask_budget = b;
                 }
+            }
+            if g_itask_mode == 1 {
+                // BG523: this chain (the first task's spawner, main) holds
+                // the interpreter from here on; the task it queues next
+                // waits for the word until this chain's first switch
+                itask_turn_arm();
+                itask_turn_take();
             }
             if g_itask_mode == 2 {
                 // FC74: the native runtimes (pe_ir, nat_ir) answer -2: no
@@ -13163,6 +13244,12 @@ pub fn Interpreter_host_switch(self: &mut Interpreter, op: i64, a: i64, b: i64, 
     val before: i64 = g_itask_detach_later.len();
     var saved: InterpCtx = Interpreter_ctx_take(self);
     var r: i64 = 0;
+    // BG523: this chain waits now, so the chain that runs while it waits
+    // takes the interpreter (on a natively built fid that is a worker
+    // thread; under the C runtime the same thread carries on and the two
+    // atomics are uncontended). Taken back before the state is put in
+    // place again, so this chain holds the interpreter as it goes on.
+    itask_turn_give();
     if op == 0 {
         p_co_yield();
     }
@@ -13175,6 +13262,7 @@ pub fn Interpreter_host_switch(self: &mut Interpreter, op: i64, a: i64, b: i64, 
     if op == 3 {
         r = p_co_wait_fd(a, b, c);
     }
+    itask_turn_take();
     Interpreter_ctx_put(self, saved);
     if from_main && before > 0 {
         itask_detach_flush(before);
@@ -13318,7 +13406,12 @@ fn Interpreter_itask_launch(self: &mut Interpreter, idx: i64, now: bool) {
     var entry: str = "interp_task_entry";
     if now {
         var saved: InterpCtx = Interpreter_ctx_take(self);
+        // BG523: p_co_async enters the task on this very thread (under
+        // either runtime), so the interpreter goes to it until its first
+        // wait and comes back to us
+        itask_turn_give();
         var h: i64 = p_co_async(entry, 1, idx);
+        itask_turn_take();
         Interpreter_ctx_put(self, saved);
         // its result is kept in self.itasks: the runtime frees its block
         // when it ends. A task that already ended (it never waited) is
@@ -13371,6 +13464,12 @@ fn interp_task_entry(idx: i64) -> i64 {
 /// Task `idx` from its start to its end, then the next one waiting for a
 /// stack starts.
 pub fn Interpreter_itask_body(self: &mut Interpreter, idx: i64) {
+    // BG523: the chain that queued us may still be running (a natively
+    // built fid starts the task on a worker thread as soon as it is
+    // queued): wait here for the interpreter to become ours. Under the C
+    // runtime the scheduler starts us only from the switch that already
+    // gave the word up, so the take succeeds at once.
+    itask_turn_take();
     // the chain that ran before set its state aside: this one starts afresh
     var _before: InterpCtx = Interpreter_ctx_take(self);
     self.itask_cur = idx;
@@ -13397,6 +13496,10 @@ pub fn Interpreter_itask_body(self: &mut Interpreter, idx: i64) {
         // counted in itask_open when it was queued
         Interpreter_itask_launch(self, nx, false);
     }
+    // BG523: the chain's last word. A panic of fid's own code below here
+    // skips it; the next take's grace period reports that instead of
+    // spinning (itask_turn_take).
+    itask_turn_give();
 }
 
 /// The task a handle names, or -1: a tagged future (p_co_async,

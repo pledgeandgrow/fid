@@ -861,6 +861,31 @@ subject roadmaps.
       on aarch64 (cargo check --target aarch64-unknown-linux-gnu PASS,
       in the worktree). Left: green full runs
       on all four; macos-arm64 has no machine here (CI's macos-15).
+      Dec 29, triage: tier1.yml no longer exists (merged into main.yml
+      on Dec 5, 7e707bac); the tier-one runs are its jobs, and no tier
+      has a green full run. On main at d7df3543 (run 52610193191):
+      windows-core stops at its 14th step, the mid-end corpus (OM132):
+      209 ok, 12 failed, every failure an exact-IR assertion whose
+      block and instruction counts moved since Dec 26 (dce, devirt,
+      dse, fold, gvn, inline, licm, paramrange, and two `alloca` lines
+      of sra) while every program prints its expected output; the 22
+      steps after it, the suite among them, have not run since.
+      linux-build stops at its aarch64-windows lane (4 programs did
+      not build), and that skips linux-core and the lanes that need
+      it. linux-arm64 runs the whole suite: on the native backend 8
+      programs fail (test_bg228_task_arg_owners,
+      test_bg386_fnvalue_array, test_bg418_c_global_array,
+      test_bg421_wasm_callptr_array, test_fix_fnval_result,
+      test_i128_basic, test_isel_fnval_sret,
+      test_midend_inline_closure) and on the C lane 3 more
+      (test_bg354_ws_handshake_reply, test_lib_ws, test_ws), which
+      pass on the native backend. The two macOS C lanes were
+      cancelled by the next push each time, before they finished.
+      First items, in order: judge and re-record the 12 IR
+      assertions, then see what the rest of windows-core does; the 4
+      aarch64-windows build failures; the eight aarch64-linux native
+      failures (five are function-value and i128 code generation);
+      then one uninterrupted run for the macOS lanes.
 
 ### From external-roadmap.md
 

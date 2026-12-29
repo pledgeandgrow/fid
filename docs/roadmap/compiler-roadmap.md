@@ -125,6 +125,41 @@ programs today. Fix them first.
       each other, so the order of parallel lowering leaks into the
       names. Left: a naming rule that does not depend on that order
       (or a per-function sort before codegen), then compare again.
+      Dec 29, night: the migration is in the tree; the comparison still
+      fails, for a reason outside lowering. First, two sentences of the
+      note above were wrong. `Lowerer_lower_func`'s own body wrote no
+      `g_lw_`, but the functions it calls wrote about 60 of them
+      (`lw_own_move_on`, `Lowerer_lower_stmts_in`, the `hx_inl_*` stack,
+      `Lowerer_make_fn_env`, `Lowerer_rc_note_closure_var`, ...), and
+      the C did not differ through the order of a parallel lowering:
+      lowering is sequential in every mode. What `FID_PAR` switches on
+      is SP9's parallel body type-check. Its checked expression types
+      (FC26's handoff) are keyed by AST addresses in the worker
+      processes and never reach the parent, so the parent lowers with
+      an empty store and infers other types
+      (`FID_PAR=4 FID_TC_PAR_TEST_CORRUPT=1`, which forces the parent
+      to re-check the bodies itself, gives the default C byte for
+      byte). The migration: every global the per-function path wrote
+      now lives in one `LwState` held by the `Lowerer` (`self.st.*`),
+      and the 15 free helpers that wrote them became methods; 11 stay
+      at module level, each written once per program before or after
+      the function pass (the `tq_*` tables, `tl_names`, `tl_inits`,
+      `sequential_vars`, `wide_on`, `own_type_keys`).
+      tests/tooling/fc33_lower_state_unit.fd now also asserts the
+      nested-closure names (`__closure_4`, `__closure_4_1`; two
+      lowerers at different depths name differently) and passes under
+      both compilers. A pure refactor: `dump-c` is byte-identical to
+      the compiler before it, the build version line aside, on the
+      programs compared (61 in the migration's own comparison, one of
+      them differing only by a runtime change newer than that
+      reference; 42 against the compiler of cdbc15ed). Left: the
+      second clause. Its fix is one function,
+      `tc_par_command_allowed` (compiler/typechecker.fd): a compile
+      command skips the parallel round until the handoff survives the
+      process boundary, `check` keeps it; with it FID_PAR=4 and
+      FID_PAR=8 give the default C byte for byte on 61 programs. That
+      file carries another session's uncommitted edit, so the function
+      is not in the tree; the patch is build/fc33/fix.patch.
 
 ## The checkers (typechecker, borrowck, escape, secrecy, cowcheck, lockcheck, mono, checks)
 
@@ -205,6 +240,19 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       compiler/interp.fd:898 in Memory_alloc_in", and stays alive; the
       C-built one (release/fid-dev.exe of 14:07) prints the 11 lines
       and exits 0. That is BG523. Left: BG523, then this comparison.
+      Dec 29, night: BG523 is fixed (a turn lock in interp.fd) and the
+      comparison holds for test_task_interleave (the same 11 lines,
+      exit 0, five runs of five) and for 44 of 45 task programs under
+      `fid run`; the goal is not met yet. Under the emit-built fid
+      (build/int2/fid.exe) the order of the 100 panicking tasks of
+      test_task_panic_many.fd differs from the C-built fid's order and
+      from run to run, because the worker threads race for the
+      interpreter's turn. The eager fallback warns by construction
+      (`itask_mode` has two ways to choose "each task to its end" and
+      both call `itask_eager_warn`, which FID_ITASK_QUIET=1 silences);
+      no runtime built today makes it happen, so the note was not seen
+      at run time. Left: a first-in-first-out turn (tickets in task
+      creation order), then this comparison again, stderr included.
 - [~] FC78. Call `extern "C"` functions under `fid run` through the host loader (L, feature).
       Any extern without a stub is the FFI panic (interp.fd:9680-9700); `p_dl_call` (:13430) takes one integer argument while `p_dl_load`/`p_dl_find` already reach the host loader (:13446-13470).
       Done when: `sys_cpu_count()` and a libm call give native results under `fid run`, the panic left only for by-value struct signatures.
@@ -1488,6 +1536,32 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       (the first at compiler/parser.fd:13958, `val ev: str =
       p_getenv("FID_ENSURE_OFF")`), so the relaxation cannot go and
       the count above was not taken again. Left: (1).
+      Dec 29, night: (1) is done in a patch that is not in the tree.
+      `FID_UNSAFE_COMPILER=2` listed 212 sites in 29 compiler files
+      (119 `p_getenv`, 53 `p_argv`, 33 `HashMap_get` on str-valued
+      maps, 2 raw reads, 5 helper signatures). Each now takes the word
+      through `p_str_take` (a counted str gets an owner, a C string is
+      copied, null becomes ""), with the null tests that depended on
+      the word rewritten; no site needed an `unsafe` cast. The
+      relaxation is an error by default in compiler modules (E044;
+      tests/bootstrap/test_unsafe_word_as_str_fail.fd), and
+      FID_UNSAFE_COMPILER=0 restores it (kill-switches.md). A stdlib
+      module outside the trusted base (core.fd, pe_runtime,
+      linux_runtime, vec) never had the conversion: a probe module
+      that calls p_malloc outside `unsafe` is rejected (E044) with and
+      without the switch. Checked with a compiler of that patch:
+      `check compiler/main.fd` clean with the rule on and
+      `FID_UNSAFE_COMPILER=2` finds nothing; 45 varied programs agree
+      with the reference; the 22 existing unsafe tests keep their
+      check and ccompile verdicts; cn55-safety-lint-check.sh passes.
+      The count above was taken again: `unsafe { }` blocks in code,
+      compiler/*.fd 275 in 20 files; stdlib outside the base 760 in 67
+      files; the trusted base 499 (core.fd 403, pe_runtime 40,
+      linux_runtime 56); tools/*.fd 50 in 12. Not in the tree:
+      compiler/typechecker.fd (the switch) and compiler/wasm.fd carry
+      another session's uncommitted edits. The patch is
+      build/cn55/fix.patch (32 files, with the new test). Left: land
+      it, then the count and this note go with it.
 
 ### H. Developer experience (CN81–CN90) (cons)
 
@@ -1648,24 +1722,3 @@ While closing small goals with a compiler built from the working tree
   release/fid-dev.exe` (and `--serial` for the working path).
   Related: MI14 (pe_ir through MIR), BG519 (the other backend's
   allocator).
-- [ ] BG523. The interpreter of an emit-built fid panics on
-  test_task_interleave, and then does not exit (S, bug). `fid run
-  tests/bootstrap/test_task_interleave.fd` under a compiler built
-  with `fid emit compiler/main.fd` prints `a1`, `b1`, `a2` and then
-  "Panic: Vec index out of bounds at compiler/interp.fd:898 in
-  Memory_alloc_in" (Interpreter_execute_inst at interp.fd:4041,
-  Interpreter_run_function at interp.fd:3410), and the process
-  stays alive after its trace. The C-built fid of the same tree
-  prints the 11 interleaved lines and exits 0. Dec 29 with two
-  compilers of b3933302: emit-built in 98 s with --memory=low
-  (build/fc137/fid-head.exe), and release/fid-dev.exe, C-built from
-  the tree at 14:07; the same panic with an emit of the tree at
-  19:00. FC74 is built on this comparison and cannot close while
-  it holds, and AGENTS.md's rule that the suite's reference must be
-  a C-built fid rests on it.
-  Done when: the emit-built fid runs the test to the end with the
-  C-built fid's 11 lines, the repro prints "not reproduced", and a
-  panicking interpreter exits with status 1.
-  Repro: `bash tests/verify/bugs/bg523_emit_fid_interp_oob.sh
-  <emit-built fid> release/fid-dev.exe`.
-  Related: FC74 (task interleaving under `fid run`).

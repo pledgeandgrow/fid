@@ -14,6 +14,11 @@
       (princ (format "ok   emacs: %s\n" what))
     (setq ec-fails (1+ ec-fails))
     (princ (format "FAIL emacs: %s%s\n" what (if detail (format " (%s)" detail) "")))))
+(defun ec-mentions (form symbol)
+  "Is SYMBOL a part of FORM, at any depth?"
+  (if (atom form)
+      (eq form symbol)
+    (or (ec-mentions (car form) symbol) (ec-mentions (cdr form) symbol))))
 
 (let* ((config (nth 0 command-line-args-left))
        (file (nth 1 command-line-args-left)))
@@ -28,7 +33,15 @@
   (ec-check (equal (alist-get 'fides-mode eglot-server-programs) '("fid" "lsp"))
             "eglot-server-programs runs `fid lsp' for fides-mode"
             (format "%S" (alist-get 'fides-mode eglot-server-programs)))
-  (ec-check (memq #'eglot-ensure fides-mode-hook) "fides-mode-hook starts eglot")
+  ;; fides.el's mode body ends with a call to fides--maybe-start-lsp, which
+  ;; calls eglot-ensure when eglot is loaded and `fid' is on PATH; a hook
+  ;; entry for either function is accepted too
+  (ec-check (or (memq #'eglot-ensure fides-mode-hook)
+                (memq #'fides--maybe-start-lsp fides-mode-hook)
+                (and (fboundp 'fides--maybe-start-lsp)
+                     (ec-mentions (symbol-function 'fides-mode) 'fides--maybe-start-lsp)))
+            "fides-mode starts eglot"
+            (format "hook %S" fides-mode-hook))
   ;; eglot-ensure waits for a command loop that batch Emacs does not run:
   ;; start the server the way it would
   (find-file file)

@@ -1414,3 +1414,50 @@
   and FreeBSD keep the old walk (the fallback is `#if defined(__linux__)`).
   A finite deep recursion (test_cn80_deep_recursion.fd) and
   tests/tooling/om8/thread.fd print what they printed before.
+
+<!-- archived Dec 30 2026 by scripts/roadmap-archive.py -->
+
+## Found by the Dec 18 pass on the small roadmap goals
+
+- [x] BG523. The interpreter of an emit-built fid panics on
+  test_task_interleave, and then does not exit (S, bug). `fid run
+  tests/bootstrap/test_task_interleave.fd` under a compiler built
+  with `fid emit compiler/main.fd` prints `a1`, `b1`, `a2` and then
+  "Panic: Vec index out of bounds at compiler/interp.fd:898 in
+  Memory_alloc_in" (Interpreter_execute_inst at interp.fd:4041,
+  Interpreter_run_function at interp.fd:3410), and the process
+  stays alive after its trace. The C-built fid of the same tree
+  prints the 11 interleaved lines and exits 0. Dec 29 with two
+  compilers of b3933302: emit-built in 98 s with --memory=low
+  (build/fc137/fid-head.exe), and release/fid-dev.exe, C-built from
+  the tree at 14:07; the same panic with an emit of the tree at
+  19:00. FC74 is built on this comparison and cannot close while
+  it holds, and AGENTS.md's rule that the suite's reference must be
+  a C-built fid rests on it.
+  Done when: the emit-built fid runs the test to the end with the
+  C-built fid's 11 lines, the repro prints "not reproduced", and a
+  panicking interpreter exits with status 1.
+  Repro: `bash tests/verify/bugs/bg523_emit_fid_interp_oob.sh
+  <emit-built fid> release/fid-dev.exe`.
+  Related: FC74 (task interleaving under `fid run`).
+  Fixed Dec 29 (compiler/interp.fd). Cause: the native runtime is M:N.
+  When a task is queued, a worker OS thread starts it at once while
+  main's `p_co_sleep(0)` returns at once, so two OS threads ran
+  interpreter code on one shared `Interpreter` (its memory free lists,
+  channels and shared memory) and corrupted the allocator; the runs
+  without a panic were the same race hanging. Fix: a turn lock. One
+  interpreted chain holds the interpreter and gives it up only around
+  the host switches, the task launch and a task's body; the wait is
+  bounded, so a holder killed by a host panic is reported and the
+  process exits 1. Under the C runtime the lock is never contended.
+  The repro prints "not reproduced: the emit-built fid ran the test to
+  the end (11 lines)"; test_task_interleave is the C-built fid's, exit
+  0, five runs of five, also with FC74_MULTI=1 FIDES_WORKERS=2. Under
+  `fid run`, 44 of 45 task programs and 48 of 48 ordinary ones give
+  the reference's stdout, stderr and status. The one that differs,
+  test_task_panic_many.fd, differs only in the order of its 100 panic
+  traces on stderr (the same lines as a set), and that order is not
+  stable from run to run under the emit-built fid: which worker thread
+  takes the turn first is still a race. That is what is left of FC74.
+  Wait-heavy programs take about 3 times longer under an emit-built
+  fid. Not run: Linux native.
