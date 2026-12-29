@@ -1,6 +1,8 @@
 # 0012: Task panic containment
 
-- **Status:** proposed
+- **Status:** proposed; the `fid run` and pe_ir legs are implemented (Dec 23:
+  reference §8.2, `tests/bootstrap/test_task_panic_contained.fd`); the other
+  compiled backends are not
 - **Decision:** (pending — this is the CN74 semantic decision)
 
 Roadmap entries: **CN74** (cons-roadmap.md), **EV10** (evolution-roadmap.md).

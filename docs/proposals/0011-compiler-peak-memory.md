@@ -2,7 +2,9 @@
 
 - **Status:** proposed on 2026-12-06; mechanism 2 (the e-graph ceilings) is
   implemented behind `FID_EGRAPH_MAX_NODES` / `FID_EGRAPH_MAX_WORK`, the rest
-  stay open.
+  stay open. Update Dec 29: the Dec 25 early-free work brought the self-emit
+  to 112-153 s at 2.4-2.8 GB peak commit (../benchmarks.md, Dec 25); the
+  problem statement below keeps its Dec 4-6 baseline.
 - **Decision:** proposed; mechanism 2 is the first implementation because it is
   the smallest change with a large memory share, and it needs no new switch
   family or backend.

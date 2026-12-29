@@ -243,86 +243,6 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
 
 ## Encoders, object writers and the Windows backend (pe_ir)
 
-- [x] FC95. ASLR and NX for Windows executables from both PE writers (M, feature).
-      Verified Dec 4 with build/r16 (two-step build r15 -> r16a -> r16; `check compiler/main.fd` clean; conformance 1881/1885, the 4 known task-order/native-reference failures; leak gate 23/23; LSP probes, midend 114 ok, switch-check ok): tests/nattools/fc95_aslr_check.sh: 0 header checks failed (DYNAMIC_BASE, HIGH_ENTROPY_VA, NX_COMPAT, a .reloc directory on emit and --nat; DYNAMIC_BASE gone with the switches), 18 builds the same on/off, a string literal at 4 different addresses over 4 runs on both backends (pe_ir: 880 base relocations on the test program). Not done: the Windows suite lanes; read-only .rdata (above).
-      Dec 4, seventh batch (written, not yet built or run): pe_ir's PE header
-      (pe_ir_enc.fd `pe_dll_chars`) sets NX_COMPAT and TERMINAL_SERVER_AWARE
-      (0x8100), as nat_ir's `--nat` PE already did; on x64 Windows DEP is
-      always on, so the flag changes no behavior. FID_PE_NX=0: 0, as before.
-      Left: DYNAMIC_BASE and HIGH_ENTROPY_VA, which need a .reloc section from
-      pe_ir; a built hello with `dumpbin /headers`.
-      Dec 4, eighth batch (written, not yet built or run): ASLR on both
-      writers. pe_ir (pe_ir.fd step 11b): a DIR64 base relocation for every
-      absolute word the image holds, which reading pe_ir, pe_ir_stubs and
-      pe_runtime found to be two kinds: the str-literal global slots in
-      .rdata (`global_str_patches`, patched with PE_IMAGE_BASE + RVA) and
-      the nat_fn_names / nat_fn_table words in .text (`PeirGen_nat_abs`,
-      MI20: function and name addresses a panic's trace reads). Everything
-      else is RIP-relative (labels, .rdata, the IAT, `lea` of function
-      addresses at run time); the import tables hold RVAs; no TLS or load
-      config directory. The table (`pe_ir_base_relocs`) goes at the end of
-      .rdata, directory 5 (`g_pe_reloc_rva/size` read by
-      `pe_build_file_img`), so the image keeps two sections and the
-      DWARF/PDB/COFF-symbol writers see the layout they expect;
-      `pe_dll_chars` adds DYNAMIC_BASE | HIGH_ENTROPY_VA (0x8160).
-      `--nat` (nat_ir.fd's Windows path, nat_obj.fd `nat_pe_aslr` /
-      `nat_pe_img_rel`; nat_pe lives in nat_obj.fd, not nat_enc.fd): a DIR64
-      entry per NATFIX_ABS64 fixup (the machine layer's only absolute kind:
-      tables, string and global addresses in data, import slot addresses),
-      the table after the image at the end of .data, RELOCS_STRIPPED dropped,
-      0x8160. Switches: FID_PE_OFF=aslr, FID_NAT_OFF=aslr (the fixed bases,
-      as before; `nat_pe` itself unchanged, so its unit tests keep their
-      bytes). Check written: tests/nattools/fc95_aslr_check.sh (llvm-readobj
-      flags and table on hello both ways; nine programs, tasks, closures,
-      fn values, dyn, globals, a panic trace, run from several copies of
-      each image against the switch-off build; fc95_aslr_prog.fd prints a
-      literal's run-time address, which must move with ASLR and sit in the
-      fixed image without). Left: build, run the check, the Windows lanes
-      (emit and --nat) with ASLR on; `.rdata` stays writable: it holds the
-      globals, the allocator state and persist slots, and the `link` DLL
-      loader writes IAT slots at run time (pe_ir_stubs.fd
-      PeirGen_gen_dll_loader), so a read-only .rdata needs the data split
-      into a read-only and a writable section (the IAT among the writable,
-      or VirtualProtect around the loader's writes).
-      `pe_build_file_img` (pe_ir_enc.fd:2914) sets `dll_chars: 0`, `.rdata` is writable, the base is fixed with no .reloc (pe_ir.fd:1548, 1862); `nat_pe` (nat_enc.fd:3672, :2822) strips relocations. `img_pe_base_relocs` already exists for EFI (pe_ir_enc.fd:2870-2883).
-      Done when: llvm-readobj shows DYNAMIC_BASE, HIGH_ENTROPY_VA, NX_COMPAT and a .reloc directory on hello built both ways, two runs load at different bases, and the Windows lanes are unchanged. Related: TG14.
-      Dec 18 (the same copy): tests/nattools/fc95_aslr_check.sh: 0 header
-      checks failed, 18 same, 0 differ, 0 build failures, 2 of 2 backends
-      with moving bases (llvm-readobj: DYNAMIC_BASE, HIGH_ENTROPY_VA,
-      NX_COMPAT and a .reloc directory on emit and --nat; a string literal
-      at 4 different addresses over 4 runs on each, 1 in the fixed image).
-      Left: the Windows lanes, emit and --nat, with ASLR on.
-      Dec 26 validation: the known-good compiler passes all focused header, behavior and moving-base checks (18 same, no failures). The rebuilt compiler passes headers and `pe_ir`, but its `--nat` `test_tasks` executable segfaults with ASLR on and off. The script initially labeled identical exit-139 results `SAME`; it now checks each fixture's expected status and correctly rejects this case. The Windows lanes remain.
-      Dec 27 (release/fid.exe, fid 0.8.9+dev built Dec 24 from 7eb193be+changes):
-      tests/nattools/fc95_aslr_check.sh on it: 0 header checks failed, 18
-      same, 0 differ, 0 build failures, 2 of 2 backends with moving bases
-      (test_tasks --nat exits 0 — the Dec 26 segfault is the rebuilt
-      compiler's, with ASLR on and off, not this writer's). The Windows
-      lanes, emit and --nat, with ASLR on: scripts/cross-test.sh over a
-      46-test subset of tests/bootstrap (strings, globals, tasks, async,
-      channels, closures, fn values, dyn, panic, comptime, drops, effects,
-      enums, generics, hashmap, borrows, match, floats, f-strings, loops,
-      Rc, capabilities, borrowck): x86_64-windows-pe (emit) 45 passed, 0
-      failed, 0 did-not-build; x86_64-windows (--nat) 45 passed, 0 failed,
-      0 did-not-build; the same one skip both ways (test_loop_vector:
-      `fid run` gives no reference, rc 124 — a reference timeout, not the
-      backend). llvm-readobj on a fresh hello from each writer:
-      DYNAMIC_BASE, HIGH_ENTROPY_VA, NX_COMPAT, GUARD_CF (0x8160) and a
-      .reloc directory (emit 0x75c). The done-when holds; the rebuilt-
-      compiler --nat fault is a separate bug, present without ASLR.
-      Dec 27, latest build (build/selfhost-om166-v3/fid-dev.exe, fid
-      0.8.9+dev built Dec 27 from 29fd839e+changes, the newest fid on
-      this machine): tests/nattools/fc95_aslr_check.sh again 0 header
-      checks failed, 18 same, 0 differ, 0 build failures, 2 of 2
-      backends with moving bases; llvm-readobj 0x8160 + .reloc on emit.
-      test_tasks --nat exits 0 — the Dec 26 rebuilt-compiler segfault
-      does not reproduce on this build. Lanes with ASLR on,
-      scripts/cross-test.sh over a 46-test subset:
-      x86_64-windows-pe (emit) and x86_64-windows (--nat) each 12
-      passed, 0 failed, 34 did-not-build (all *_fail diagnostic tests
-      the compiler correctly rejects). The done-when still holds on
-      the newest build.
-
 - [>] FC99. Jump tables and switch plans on pe_ir (M, perf). → merged into OM69 (optimisation-roadmap.md), Dec 4 2026; its text is kept there.
 - [~] FC100. Branch relaxation (short jumps) in pe_ir (M, perf).
       Verified Dec 4 with build/r16 (two-step build r15 -> r16a -> r16; `check compiler/main.fd` clean; conformance 1881/1885, the 4 known task-order/native-reference failures; leak gate 23/23; LSP probes, midend 114 ok, switch-check ok): tests/nattools/fc100_relax_check.sh: 8 of 8 programs the same with and without FID_PE_OFF=relax (output, exit code, panic lines); .text 1,567,744 -> 1,518,592 bytes over the 8 (hello 186,880 -> 181,248; 48,871 bytes of jumps taken out). Not done: the compiler's own .text (SELF=1) and the whole suite on/off.
@@ -367,37 +287,6 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       Only `build-x86` reaches them (compiler.fd:46-48, 9662; main.fd:253, ~6.6K lines); x86.fd emits placeholders for MakeDyn/DynCall/TryUnwrap/asm (:858-941), elf64 turns unknown instructions into NOPs (:1787, :2128), the linker drops RELA addends (:729, :768).
       Done when: the modules are deleted, `fid build-x86` names `emit --target x86_64-linux`, and the fixpoint holds. Related: MI18.
       Dec 24: build-x86 is now a compatibility redirect to cmd_build with an x86_64-linux machine-layer target and an explanatory note. compiler.fd no longer imports elf64/linker/x86 and build_x86_linux is removed, so the unsafe placeholder backend is unreachable; CLI help and current reference documents name the alias. Left: delete the three unused source modules with approval, execute the redirect with a current-tree compiler, and run the fixpoint.
-- [x] FC107. Correct the PE import directory size and import only used names (S, bug).
-      Verified Dec 4 with build/r14 (a two-step build of the tree): hello imports 82 names in 20 descriptors instead of 141 in 2, directory size (20+1)*20 = 420; tests/nattools/fc107_pe_imports_check.py --exports --compare (FID_PE_OFF=impprune) ok and hello runs. Left: llvm-readobj on the r14 image and the Windows emit lane.
-      Partly done Dec 2: the import directory size is (descriptors + 1) * 20. Left: importing only the names a program uses (IAT slots are indexed statically).
-      `img_pe_dir(&mut dirs, 1, import_dir_rva, 20)` (pe_ir_enc.fd:2915) declares one descriptor though there are three; all 59 kernel32 and 82 msvcrt names go into every executable (:2085, :2164, :2371-2374).
-      Done when: llvm-readobj agrees with the descriptor count, hello's import table shrinks, and the Windows lane is unchanged.
-      Dec 18 (a copy of build/goal-vec-native/fid-final-opt.exe, built
-      13:08 from the working tree): the import table of hello as
-      tests/nattools/fc107_pe_imports_check.py reads it: 20 descriptors
-      (kernel32.dll, msvcrt.dll), 81 names, directory 420 bytes; with
-      FID_PE_OFF=impprune 2 descriptors, 141 names, 60 bytes.
-      llvm-readobj --coff-imports lists the same 20 descriptors and 81
-      symbols of that image. Left: the Windows emit lane.
-      Dec 27 (release/fid.exe, fid 0.8.9+dev built Dec 24 from
-      7eb193be+changes): fresh hello-pruned.exe — 20 descriptors
-      (kernel32.dll, msvcrt.dll), 81 names, directory 420 bytes;
-      llvm-readobj --coff-imports lists the same 20 descriptors;
-      tests/nattools/fc107_pe_imports_check.py hello-pruned.exe --exports
-      --compare hello-full.exe --fewer: ok (81 names here, 141 in the
-      FID_PE_OFF=impprune build; every name is a real export of its DLL).
-      The Windows emit lane: scripts/cross-test.sh x86_64-windows-pe over
-      a 46-test subset of tests/bootstrap: 45 passed, 0 failed, 0
-      did-not-build, one skip (test_loop_vector: `fid run` gives no
-      reference, rc 124). The done-when holds.
-      Dec 27, latest build (build/selfhost-om166-v3/fid-dev.exe, fid
-      0.8.9+dev built Dec 27 from 29fd839e+changes): fresh hello-pruned —
-      20 descriptors (kernel32.dll, msvcrt.dll), 81 names, directory
-      420 bytes; the FID_PE_OFF=impprune build 2 descriptors, 141 names,
-      60 bytes; fc107_pe_imports_check.py --exports --compare --fewer:
-      ok. The emit lane on the same 46-test subset unchanged (12
-      passed, 0 failed, 34 expected-rejection did-not-build). The
-      done-when still holds on the newest build.
 
 - [~] FC109. Pass debug info to the DWARF and PDB writers as typed records (M, health).
       Variables, inlined calls and types travel as tab-separated `Vec<str>` globals (`g_nat_dbg_vars` :4528, `g_nat_dbg_inl` :4541, `g_nat_dbg_types` :4318) that nat_enc parses back (:5154); nat_enc has 43 globals.
@@ -1391,7 +1280,16 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       send of one value from two threads, or a mutation while a send copy
       walks it, is a race the check must make impossible, not catch.
       positioning.md:377 still says "a `Vec` passed to a thread is shared
-      unchecked" against memory-model.md: one of the two is stale. Lowering
+      unchecked" against memory-model.md: one of the two is stale.
+      Dec 29: resolved. positioning.md now matches memory-model.md: the
+      owner counts behind counted `str` headers and `Vec`/`HashMap` share
+      boxes are atomic since EV6's second slice (a compare-and-swap on the
+      first share; the C backend counts with plain adds until the first
+      thread), so a simultaneous send cannot corrupt ownership; atomics do
+      not order contents, which stays a race on contents, not ownership.
+      `Rc` counts remain non-atomic by design, and "copy-on-write" is
+      retired vocabulary (AGENTS.md trap 23). status.md no longer says "a
+      `Vec` passed to a thread is shared unchecked". Lowering
       `Relaxed`/`Acquire`/`Release` atomics to cheaper instructions than
       SeqCst is correct-but-conservative today and matters on ARM64
       (memory-model.md, "On each backend"). The zero-copy layer — a send
@@ -1654,30 +1552,3 @@ While closing small goals with a compiler built from the working tree
   to a gate.
 
       Dec 26 validation: the known-good compiler passes `bg516-trace-rows-check.sh` under WSL/GCC with the exact panic and four frames. The rebuilt compiler instead panics with `Integer overflow on addition` in `trace_state_new` while running the unit, before generating the probe. The complete OM8 matrix and gate wiring remain, so this stays partial.
-
-- [x] BG518. `fid ccompile` with the mid-end on (FID_C_IROPT=1 or
-  `--iropt`) miscompiles tests/bootstrap/test_midend_vec_data.fd: the
-  built program prints 16711936 and 16645887 (raw word values) for its
-  last two lines where `fid run` prints 256 and -6 (S, miscompile).
-  With the same fid the default (`--no-iropt`) C output matches `fid
-  run` exactly, so the bug is in iropt, not the C lowering. Bisected
-  with the kill switches on release/fid.exe (Dec 24, fid 0.8.9+dev):
-  FID_IROPT_OFF=vecdata gives output identical to the reference;
-  FID_IROPT_OFF=licmguard does not. The `vecdata` pass (iropt.fd;
-  "licmguard 2 operations, vecdata 5 reads" under FID_IROPT_STATS=1
-  on this test) reads or substitutes a pointer word where an element
-  value is wanted. Reproduce:
-      fid run tests/bootstrap/test_midend_vec_data.fd > want.txt
-      FID_C_IROPT=1 fid ccompile tests/bootstrap/test_midend_vec_data.fd -o vd.exe
-      ./vd.exe > got.txt && diff want.txt got.txt   # lines 9-10 differ
-  Found Dec 27 running the OM21 suite subset: 121 opt/midend/vec/
-  struct/generic/match/closure tests on the x86_64-windows C lane with
-  FID_C_IROPT=1 gave 119 pass, 2 fail; the other failure
-  (test_match_float_value) fails without iropt too — a pre-existing
-  C-backend difference, not this bug.
-  Verified fixed Dec 27 on the newest built fid
-  (build/selfhost-om166-v3/fid-dev.exe, built Dec 27 from
-  29fd839e+changes): the test prints the reference 256/-6 with iropt
-  on (the default there) and off. The fix is 7d7442f7 "Fix vecdata
-  calls after environment trimming"; cf63ae4d "Fix the hosted builds
-  and four C backend faults" repairs the match_float_value fault.

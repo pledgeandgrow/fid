@@ -1,6 +1,9 @@
 # 0024: Verified independent counted loops
 
-- **Status:** proposed
+- **Status:** proposed; `independent for` is parsed and verified for one
+  plain `out[i] = value` statement over a direct counted range
+  (`compiler/independent.fd`, `tests/tooling/ev30_independent_unit.fd`);
+  other loop shapes are refused, not yet verified
 - **Decision:** (pending)
 
 ## Problem

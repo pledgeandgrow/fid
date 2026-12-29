@@ -104,7 +104,9 @@ counts.
 
 ## What it does NOT fix
 
-- **The 5.4 GiB peak.** Parallelism multiplies memory (each worker holds IR);
+- **The peak memory** — 5.4 GiB at proposal time, about 2.7 GB since the Dec
+  25 early-free work (../benchmarks.md). Parallelism multiplies memory (each
+  worker holds IR);
   it does not reduce the peak. The memory wall (compile-mem) is separate —
   per-pass work ceilings and smaller IR representations are that lever.
 - **Normal-code runtime.** This is compile time only.

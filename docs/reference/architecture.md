@@ -174,7 +174,7 @@ All modules of `compiler/`, grouped by stage.
 | Driver | main.fd (commands), cli.fd (command table), compiler.fd (front end), build_info.fd (`fid version`) |
 | Front end | token.fd, lexer.fd, parser.fd, ast.fd, flat_ast.fd (`fid ast`), comptime_eval.fd, cparser.fd (C headers) |
 | Checks | typechecker.fd, escape.fd, secrecy.fd, borrowck.fd, cowcheck.fd, lockcheck.fd, mono.fd |
-| IR | reach.fd, lower.fd, ir.fd, irverify.fd, checks.fd (range facts, CFG / dominators / loops) |
+| IR | reach.fd, reach_graph.fd (the one reachability walk, OM110), lower.fd, ir.fd, irverify.fd, checks.fd (range facts, CFG / dominators / loops) |
 | IR optimizer | iropt.fd, iropt_me.fd, ssa.fd, rules.fd, egraph.fd, tv.fd (`--validate`), pgo.fd (profiles) |
 | Interpreter | interp.fd, green_thread.fd, tensor.fd, debugger.fd (`fid debug`) |
 | C | codegen_c.fd, csplit.fd |

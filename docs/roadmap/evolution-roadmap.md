@@ -173,6 +173,34 @@ Two costs come on top of every entry:
       extraction, wasm2c/native compilation and linking, actual sandbox execution,
       struct/callback support, `fid audit`, thread/syscall policy and overhead
       measurement remain unmet, so no sandboxed binary is claimed.
+      Dec 29 (the glue compiled and run, the wasm2c route executed, the
+      externs read from the source): tests/tooling/ev29-sandbox-glue-check.sh
+      compiles the glue scripts/evolution_sandbox.py emits (gcc 15.2 and
+      clang 21, -O2) and runs tests/tooling/ev29/ through 67 assertions
+      against sandbox_abi.h (a 1 MiB region, a first-fit heap with a
+      host-side block table, a range check on every access, a 16-slot
+      host-call table): NULL and out-of-range buffers refused with the
+      counters unchanged, a callback reaching the host and back (re-entrant,
+      depth 4), no host pointer inside the linear memory. Step 2 is in the
+      generator: a struct by value (a packed little-endian record) and
+      callbacks (up to three scalar parameters) cross the boundary; 18 tests
+      in evolution-static-tools-test.py. The same library built to wasm
+      (clang --target=wasm32: the imports are exactly env.memory and six
+      sandbox helpers, wasm_imports.py --strict), translated by wasm2c
+      (wabt 1.0.42) and executed under gcc: 11 checks, 4 refused. Overhead
+      on a Ryzen 7 250: the library's own work sandboxed against host C
+      gcc 1.00x and clang 1.13x; with the glue's marshalling 1.45x and
+      1.56x, inside RLBox's band. `fid audit <file.fd>` lists each
+      `extern "C"` declaration as sandboxable or why it is not (a pointer
+      result, a mutable pointer, a callback, a non-scalar parameter), and
+      `--sandbox-plan out.json` writes the generator's document (format
+      fides-sandbox-externs-v1) from the file's own declarations
+      (compiler/sandbox_plan.fd, tests/tooling/ev29-sandbox-plan-check.sh).
+      The contract and the measurements: docs/verification/ev29-sandbox.md.
+      Still open before [x]: the calls of a marked extern block lowered
+      through the glue and the wasm2c module linked by `fid ccompile` (the
+      program's side is a C harness today), a library of a real size, and
+      the thread/syscall policy.
 
 ## Phase 3 — the biggest friction (about three months)
 

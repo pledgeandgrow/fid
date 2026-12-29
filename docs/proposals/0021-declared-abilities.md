@@ -1,6 +1,9 @@
 # 0021: Declared affine abilities and effect rows
 
-- **Status:** proposed
+- **Status:** proposed; declared abilities are implemented (`compiler/abilities.fd`:
+  a declaration registry, typed operation and handler checks, propagation
+  to a fixpoint; `tests/tooling/ev25_abilities_unit.fd`); effect rows,
+  generic substitution and continuation lowering are not
 - **Decision:** (pending)
 
 ## Problem

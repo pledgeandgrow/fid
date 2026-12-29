@@ -1,0 +1,161 @@
+// tests/ml/qmatmul_bench/qmatmul_bench.fd — the Fides side of the AI23
+// timing: qm_matmul (stdlib/qmatmul.fd, the scalar qm_block_dot_q8_q8 /
+// qm_block_dot_q4_q8 kernels) on the same shapes the llama.cpp comparator
+// (ggml_vec_dots_bench.c in this folder) runs, so tests/ml/qmatmul-bench.sh
+// can print one table and the "within 2x llama.cpp" criterion of the
+// roadmap entry has its baseline. The scalar Fides kernel is expected to
+// lose to ggml's SIMD builds by a wide margin: that number is what the
+// SIMD kernel (a later entry) has to beat.
+//
+// For each shape (N weight rows, K elements, B activation rows) and each
+// weight kind (Q8_0, then Q4_0) it quantizes deterministic weights and
+// Q8_0 activations, calibrates a repeat count so one run is at least 0.3 s
+// (the comparator's rule), runs 5 runs and prints the best as
+//
+//   RESULT fides <q8|q4> <N> <K> <B> ns_dot <f> ns_matmul <f> GBps <f> checksum <f>
+//
+// ns_dot: one qm_matmul is N*B vec_dots of K elements, so ns_dot is what
+// the comparator's ns per call is. GB/s counts the quantized bytes a dot
+// reads (Q8_0: 2K, Q4_0: 1.5K — weights plus activations). checksum sums
+// the untimed first matmul's outputs (its last bits differ from the C
+// comparator's: another summation order, not another integer answer).
+
+use core;
+use args;
+use qmatmul;
+use time;
+
+fn fmt(v: f64, dec: i64) -> str {
+    if v < 0.0 {
+        return "-" + fmt(0.0 - v, dec);
+    }
+    var p: i64 = 1;
+    var k: i64 = 0;
+    while k < dec {
+        p = p * 10;
+        k = k + 1;
+    }
+    val q: i64 = (v * (p as f64) + 0.5) as i64;
+    var f: str = int_to_str(q % p);
+    while str_len(f) < dec {
+        f = "0" + f;
+    }
+    return int_to_str(q / p) + "." + f;
+}
+
+// deterministic data, the comparator's own generator (the same uint32
+// xorshift and the same f32 values, so the outputs — and their checksum —
+// are the C generic dots' bit for bit, only the SIMD builds can differ in
+// the last bits)
+@wrapping
+fn rnd(s: &mut i64) -> f64 {
+    var x: i64 = *s;
+    x = (x ^ (x << 13)) & 4294967295;
+    x = x ^ (x >> 17);
+    x = (x ^ (x << 5)) & 4294967295;
+    *s = x;
+    return (((x as f64) / 4294967296.0 * 2.0 - 1.0) as f32) as f64;
+}
+
+fn bench_shape(n: i64, k: i64, b: i64, kind: i64) {
+    var seed: i64 = 0x2110f00d;
+    var wf: Vec<f64> = Vec::filled(n * k, 0.0);
+    var i: i64 = 0;
+    while i < n * k {
+        wf.set(i, rnd(&mut seed));
+        i = i + 1;
+    }
+    var xf: Vec<f64> = Vec::filled(b * k, 0.0);
+    i = 0;
+    while i < b * k {
+        xf.set(i, rnd(&mut seed));
+        i = i + 1;
+    }
+    val wq: QmMat = qm_quantize(kind, n, k, &wf);
+    val xq: QmMat = qm_quantize(QM_Q8_0, b, k, &xf);
+    val label: str = if kind == QM_Q4_0 { "q4" } else { "q8" };
+    // one matmul, untimed, for the checksum
+    val y0: Vec<f64> = qm_matmul(&wq, &xq);
+    var sum: f64 = 0.0;
+    i = 0;
+    while i < y0.len() {
+        sum = sum + y0.get(i);
+        i = i + 1;
+    }
+    // calibrate: measure a growing batch of matmuls (one matmul can be
+    // faster than one clock tick, so a single-matmul measurement can read
+    // zero on a coarse clock), then enough repeats for one run of 0.4 s —
+    // the runs must be 0.3 s or longer, as in the comparator. The repeat
+    // count is capped so an underestimated per-matmul cost cannot turn a
+    // run into an unbounded loop.
+    var t0: i64 = 0;
+    var batch: i64 = 1;
+    var batch_ns: f64 = 0.0;
+    while batch <= 1048576 {
+        t0 = clock_now_ns();
+        i = 0;
+        while i < batch {
+            val _y: Vec<f64> = qm_matmul(&wq, &xq);
+            i = i + 1;
+        }
+        batch_ns = (clock_now_ns() - t0) as f64;
+        if batch_ns >= 50000000.0 {
+            break;
+        }
+        batch = batch * 4;
+    }
+    val per_mm: f64 = batch_ns / (batch as f64);
+    var reps: i64 = (400000000.0 / (per_mm + 1.0)) as i64 + 1;
+    if reps > 1000000 {
+        reps = 1000000;
+    }
+    var best: f64 = 1.0e30;
+    var run: i64 = 0;
+    while run < 5 {
+        t0 = clock_now_ns();
+        i = 0;
+        while i < reps {
+            val _y: Vec<f64> = qm_matmul(&wq, &xq);
+            i = i + 1;
+        }
+        val dt: f64 = (clock_now_ns() - t0) as f64;
+        if dt < best {
+            best = dt;
+        }
+        run = run + 1;
+    }
+    if best < 300000000.0 {
+        // once more, longer, so a run is 0.3 s or more as in the comparator
+        val per_run: f64 = best / (reps as f64);
+        reps = (600000000.0 / (per_run + 1.0)) as i64 + 1;
+        if reps > 4000000 {
+            reps = 4000000;
+        }
+        t0 = clock_now_ns();
+        i = 0;
+        while i < reps {
+            val _y: Vec<f64> = qm_matmul(&wq, &xq);
+            i = i + 1;
+        }
+        best = (clock_now_ns() - t0) as f64;
+    }
+    val dots: f64 = (reps * n * b) as f64;
+    val ns_dot: f64 = best / dots;
+    val ns_mm: f64 = best / (reps as f64);
+    val bytes: f64 = dots * (if kind == QM_Q4_0 { 1.5 } else { 2.0 } * (k as f64));
+    val gbps: f64 = bytes / best;
+    print("RESULT fides " + label + " " + int_to_str(n) + " " + int_to_str(k) + " " + int_to_str(b) + " ns_dot " + fmt(ns_dot, 1) + " ns_matmul " + fmt(ns_mm, 1) + " GBps " + fmt(gbps, 3) + " checksum " + fmt(sum, 4) + "\n");
+}
+
+fn main() -> i64 {
+    val av: Vec<str> = args_all();
+    val tag: str = args_option_in(av.clone(), "", "--tag", "");
+    print("CONFIG fides " + tag + "\n");
+    bench_shape(256, 256, 1, QM_Q8_0);
+    bench_shape(256, 256, 1, QM_Q4_0);
+    bench_shape(2048, 2048, 1, QM_Q8_0);
+    bench_shape(2048, 2048, 1, QM_Q4_0);
+    bench_shape(2048, 2048, 8, QM_Q8_0);
+    bench_shape(2048, 2048, 8, QM_Q4_0);
+    return 0;
+}

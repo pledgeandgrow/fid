@@ -1,6 +1,9 @@
 # 0023: Typed native service boundaries
 
-- **Status:** proposed
+- **Status:** proposed; `service` declarations are implemented for schema
+  version 1 (`compiler/service.fd`, `fid service`: unary operations over
+  `i64`, `bool` and `str` with a `str` application error;
+  `tests/tooling/ev28_service_pipeline.fd`); nothing beyond that subset
 - **Decision:** (pending)
 
 ## Problem

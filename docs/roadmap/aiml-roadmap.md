@@ -370,38 +370,6 @@ PyTorch, and the GEMM is within 2 times OpenBLAS.
       for AI19), `math_exp` costs about 10 ns a call and the erfc of gelu
       about 500 ns. No f32 forms yet.
 
-- [~] AI21. Flash attention on a CPU (L).
-      Attention in tiles, without the T by T matrix of scores: several
-      heads, the causal and the padding mask, f32, for prefill.
-      Done when: within 1e-5 of NumPy's attention at head dimensions 64
-      and 128 and lengths from 128 to 8192, and the peak memory does not
-      grow with the square of the length (`fid explain --alloc`).
-      Dec 4 (written; run on `fid run` only, at lengths 8 to 16):
-      stdlib/flash_attn.fd (`fa_` prefix, flat Vec<f64> in sdpa layout,
-      f32 values held as f64) adds `fa_flash`: attention in bq x bk
-      tiles (32x32 by default) with the online softmax (running max and
-      sum per row, the accumulator rescaled), never building the T x T
-      score matrix, with several heads, grouped key/value heads (as
-      torch's enable_gqa), the causal mask (top-left; tiles past the
-      diagonal skipped) and a padding mask given as key lengths per
-      batch, for prefill; a row with no key gives zeros; `fa_reference`
-      is the plain version. Its working memory is bq·bk + bq·(Dv+2)
-      words (`fa_work_words`), allocated once and independent of the
-      length; the output is B·H·Tq·Dv. tests/ml/test_flash_attn.fd
-      checks 7 cases at d64 and d128 (GQA, causal, padding,
-      cross-attention, Dv ≠ D, tiles that do and do not divide the
-      lengths) against NumPy's float64 attention
-      (tests/ml/oracle/gen_flash_attn.py, each case also checked against
-      torch's sdpa) within 1e-5, plus empty key sets and the memory
-      formula: `PASS flash_attn 20 cases` in 3 min 5 s with
-      build/r11/fid.exe. flash_attn_long.json (T=128 and 256) is read
-      with FA_LONG=1, for compiled builds. Not included: lower-right
-      causal alignment for decode, dropout, other masks, the backward
-      pass. Still needed: check.sh flash_attn on ccompile and emit with
-      FA_LONG=1, lengths up to 8192, `fid explain --alloc` showing
-      nothing that grows with T², a blocked/SIMD f32 kernel and its
-      speed on the scoreboard; then [x].
-
 - [~] AI22. Convolution (L).
       conv2d by im2col with GEMM and by a direct tiled loop, NHWC and
       NCHW, stride, padding, dilation and groups; depthwise; conv1d for
@@ -470,6 +438,43 @@ PyTorch, and the GEMM is within 2 times OpenBLAS.
       with accumulator-scale bias. `test_quant_ext.fd` passes 61 interpreted
       cases. The block-packed q8/q4 matmul kernels and their SIMD and timing
       requirements are unchanged and remain open.
+      Dec 29 (bit for bit on every backend; within 2x on the C backend;
+      the native backends still run the scalar kernel): the weights are
+      byte-packed (`QmMat.bytes` is a `Vec<u8>`: a 64x64 Q8_0 matrix is
+      4352 bytes), llm.fd loads a GGUF tensor's Q8_0/Q4_0 blocks as they
+      are (`llm_gguf_tensor_qmat`) and multiplies through them
+      (`llm_qlinear`: the activations quantized to Q8_0 as ggml does
+      src1). The dot product is the runtime builtin `p_qm_vec_dot(kind,
+      a, ao, b, bo, nb)`: each 32-element block is summed as integers, the
+      f16 scales are read from the blocks, and the f32 accumulation is the
+      reference's block by block (Q8_0 `sumi * (dx * dy)`, Q4_0
+      `(sumi * dx) * dy`), each product its own statement, so no FMA can
+      fold one. On x86-64 with AVX2 and F16C (CPUID at run time) the C
+      runtime runs a vector kernel (`vpmovsxbw` + `vpmaddwd`; for Q4_0 the
+      nibbles unsigned in `vpmaddubsw`, 8 * y removed per pair; eight
+      blocks reduced together), elsewhere the scalar kernel; the
+      interpreter and the native backends (`pert_qm_vec_dot`) run the same
+      scalar operations. `tests/ml/test_qmatmul.fd`: 198 cases pass on
+      run, ccompile and emit (fid-dev of Dec 29): the oracle's 103, every
+      dot case again against `qm_vec_dot_scalar` (the reference in
+      Fides), and 80 adversarial rows (int8 -128 and 127, subnormal
+      scales, 1 to 257 blocks, blocks not at offset 0) bit for bit.
+      `tests/ml/qmatmul-bench.sh` (Ryzen 7 250, one thread, the dot
+      products of one matmul on rows quantized once; ns per dot of 2048
+      elements, one activation row): Fides through ccompile with zig cc
+      109.7 ns Q8_0 and 123.6 ns Q4_0, with gcc 153.6 and
+      165.3; llama.cpp's own x86 kernels from its source: gcc AVX2
+      123.9 and 154.8, gcc -march=native (AVX-512 and VNNI
+      here) 133.6 and 142.5, clang AVX2 137.9 and
+      147.2. With 8 activation rows Fides 117.1 and
+      111.1 against gcc AVX2 166.9 and 154.8; with
+      256 elements 17.0 and 18.3 against 14.9 and
+      16.7. Over the three shapes Fides is 0.70 to 1.24
+      of llama.cpp's AVX2 and native builds, and every Fides checksum
+      equals ggml's generic one bit for bit. `fid emit`, the scalar
+      stand-in, takes 23.8 us: the vector kernel in the
+      machine layer (the encoders of nat_enc.fd and pe_ir_enc.fd) is what
+      keeps the entry open.
 
 - [~] AI24. Weights in one arena, read once (M).
       `region weights { … }`: every parameter of a model in one arena,
@@ -649,6 +654,32 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       macOS; five models (an MLP, a CNN, ResNet-18, a small transformer,
       one GPT-2 block) give PyTorch's outputs within 1e-4 on 20 random
       inputs each; the package's own tests run in CI.
+      Dec 29 (the model comparisons pass; CI jobs for Linux and macOS;
+      publication is what is left): with CPU torch 2.15,
+      python/fides-export/tests/integration_models.py runs the four families
+      (cnn, resnet18, transformer, gpt2-block; 20 random inputs each, the
+      runners compiled by `fid emit`) against PyTorch, and all pass: the
+      largest errors are 8.31e-8, 1.29e-8, 4.81e-7 and 3.07e-7 against the
+      1e-4 of the entry (with the MLP of Dec 23 that is the fifth model).
+      ResNet-18 and the larger families need the native converter
+      (`onnx2fd` beside fid, built with `fid ccompile tools/onnx2fd.fd`):
+      the interpreted `fid run tools/onnx2fd.fd` stops at the
+      interpreter's 127 MiB heap on ResNet-18's weights. The dynamo ONNX
+      exporter is asked not to write external data
+      (external_data=False), so a model stays one file. A wheel built from
+      the tree installs on Windows with its dependencies and imports from
+      site-packages, and the unit tests pass against the installed package;
+      a WSL install without dependencies works too. main.yml gains two
+      jobs, python-export (ubuntu) and python-export-macos (macos-15): each
+      builds the wheel, installs CPU torch and the wheel, imports it, runs
+      the unit tests against the installed package and the four model
+      comparisons with the compiler its platform's build job built and a
+      native converter built beside it
+      (scripts/ci-job-count-check.py now pins 26 jobs). The page is
+      docs/reference/pytorch-exporter.md. Not yet met: a green run of the
+      two jobs (they first run on the push of this note), and
+      `pip install fides-export` by name, which needs publication to PyPI
+      under the owner's account.
 
 - [~] AI35. TensorFlow Lite models (L).
       `.tflite` FlatBuffers: tables and vtables; the schema of the fully
@@ -1052,31 +1083,6 @@ OpenAI-compatible API.
 Proof at the end: `pip install` a wheel, import it, hand it a NumPy array,
 get the result without a copy.
 
-- [x] AI50. Shared libraries (M).
-      `fid emit --dll`, `--so` and `--dylib`: the `extern "C"` functions of
-      a module exported, with a C header the compiler writes; the runtime
-      starts when the library loads.
-      Today: `emit` writes executables and objects (`--obj`); the
-      reference documents no shared library.
-      Done when: a library of three functions loads from Python's
-      `ctypes`, from a C program and from another Fides program on
-      Windows, Linux and macOS.
-      Dec 25-27, partial: compiler source adds `--dll`, `--so` and `--dylib`
-      to `emit`/`build`/`ccompile`, with target-format validation, routed
-      through the existing C shared-library generator. The rebuilt current-tree
-      compiler passes `tests/tooling/shared-library-check.py` through both
-      `ccompile --lib` and the format alias on Windows x64 and Linux x64:
-      Python `ctypes` (`add`, `greet`/`fides_str_free`, `fides_call`), the C
-      host's complete expected output, and a separate Fides program's linked
-      C-ABI call all pass. The Linux C host runs from `tests/projects/embed`,
-      as its capability check requires. The FC58 DLL fixture also exports and
-      calls `fc58_root(25) == 5`. Both routes are wired into the existing
-      Linux, Windows and two macOS CI jobs without adding jobs. GitHub Actions
-      run 52056369470 passed the complete AI50 step in both `macos-x64-c` and
-      `macos-arm64-c`, covering `ccompile --lib` and the format alias on each
-      architecture. Together with the Windows and Linux results above, the
-      three-consumer requirement now holds on all three desktop platforms.
-
 - [~] AI51. A CPython extension (L).
       `fid build --pyext module.fd`: a module against the stable ABI
       (abi3) with a method table; arguments of i64, f64, str, bool and
@@ -1434,53 +1440,6 @@ weights.
 
 Proof at the end: MNIST above 97% with an MLP and above 99% with a CNN,
 trained in Fides, and a run that resumes bit for bit.
-
-- [~] AI66. Gradient rules for the whole operation set (L).
-      conv2d and pooling, layer norm, batch norm, embedding, cross-entropy
-      from logits, softmax, gelu, silu, tanh, exp, log, pow, sqrt, concat,
-      slice, pad, gather, scatter, transpose, reshape, sums and means per
-      axis, and the gradient of a broadcast operand summed back to its
-      shape.
-      Today: nine primitives on a runtime tape (add, sub, mul, matmul,
-      scale, relu, sigmoid, sum, mean).
-      Done when: each rule matches central finite differences within 1e-5
-      in f64 at 100 random points, and the table of the operations and
-      their rules is in the reference.
-      Dec 4 (written; run on `fid run` at 2 points, not 100):
-      stdlib/grad_rules.fd adds `gr_<op>_fwd`/`gr_<op>_vjp` on flat
-      Vec<f64> with explicit shapes for every operation the entry lists:
-      conv2d (dx, dw, db with stride, padding, dilation, groups; forward
-      by conv.fd), max and avg pooling (torch's divisor,
-      count_include_pad either way), layer norm, batch norm in training
-      form, embedding, cross-entropy from logits, softmax, gelu (exact),
-      silu, tanh, exp, log, pow in both operands, sqrt, concat, slice,
-      pad, gather, scatter and scatter_add, transpose/permute, reshape,
-      sum and mean per axis, and broadcast with `gr_unbroadcast` (the
-      sum back to an operand's shape). tests/ml/test_grad_rules.fd
-      checks each against central finite differences in f64 (h 1e-5,
-      within 1e-5, GR_POINTS seeded points, default 100) and against
-      torch.autograd (tests/ml/oracle/gen_grad_rules.py →
-      grad_rules.json, 81 cases, 1e-9): with GR_POINTS=2 it passed 135
-      cases in 5 min 41 s with build/r11/fid.exe (largest error 3.9e-10,
-      conv2d); the interpreter needs about 2.3 minutes per point.
-      docs/reference/ml-gradient-rules.md has the table of rules. Not covered:
-      NHWC, the transposed convolution's backward, batch norm's running
-      statistics, scatter with repeated targets, second derivatives.
-      Still needed: the 100-point run on ccompile or emit, a link from
-      reference.md §5.6 (the grad/backward row), and wiring the rules
-      into the runtime tape in interp.fd and codegen_c.fd (still nine
-      primitives); then [x].
-      Dec 24, later partial: the separate `stdlib/autograd.fd` library was
-      repaired from nonfunctional stubs: real forward edges and seeded-loss
-      backward now cover add/sub/mul/matmul/ReLU/sum/div/pow, flat tensor
-      helpers are shape-aware, gradients remain observable through copied Var
-      handles, SGD reads current gradients, and Adam keeps bias-corrected
-      first/second moments. `backward_var(loss)` avoids the reserved keyword.
-      `tests/ml/test_autograd_library.fd` passes 37 interpreted cases,
-      including hand-computed graph gradients, finite-difference power and an
-      Adam step. `stdlib/train.fd` is restored to the borrowed Trainable API
-      and `test_train.fd` passes 560 cases. The compiler runtime tapes and
-      100-point compiled finite-difference gate above are still not wired/run.
 
 - [~] AI67. Training on several processes and machines (M-L).
       Data-parallel training: a rank per process or per machine; the
@@ -2012,6 +1971,31 @@ these four goals put a model beside that code.
       f32/q8_0/q4_0 and llama.cpp/ONNX Runtime comparison, training and
       kernel scoreboards, website publication, and an independent newcomer
       walkthrough were not produced. AI100 therefore remains partial.
+- [ ] AI101. The runtime tape records the operations of the training set (M).
+      Split off AI66 on Dec 29. The tape of interp.fd and codegen_c.fd still
+      records nine primitives (add, sub, mul, matmul, scale, relu, sigmoid,
+      sum, mean); `stdlib/grad_rules.fd` has a checked backward rule for every
+      operation of the training set (AI66, 100 points each on ccompile and
+      emit) and `stdlib/autograd.fd` a library graph, and the tape calls
+      neither. So `backward(loss)` in the interpreter has no rule for a
+      program that uses any of the others.
+      Done when: each operation `tests/ml/test_grad_rules.fd` covers adds its
+      inputs and rule to the tape in both the interpreter and the C backend,
+      `backward(loss)` on a program using them gives the tape's gradients
+      within 1e-5 of `grad_rules.fd`'s, and a test shows it on `run` and
+      `ccompile`. Related: AI66, AI68 (the compile-time transform keeps this
+      tape as its oracle).
+- [ ] AI102. A blocked SIMD f32 kernel for flash attention, on the
+      scoreboard (M). Split off AI21 on Dec 29. `fa_flash` (AI21, done) is
+      right to 8192 and linear in memory, but it computes in f64 words
+      that hold f32 values, with one scalar loop per tile: at 8192 tokens
+      and d 64 one head takes 6.0 s through C and 6.4 s through emit
+      (`tests/ml/flash-attn-memory-check.sh`).
+      Done when: a blocked kernel that computes in f32 (values held as
+      f32, or in the `p_simd_*` lanes) gives the same outputs within 1e-5
+      of `fa_flash` on every case of the three oracle files, and
+      `bench/check.sh` lists its time for 8192 tokens beside Rust's and
+      NumPy's.
 
 ## Order
 

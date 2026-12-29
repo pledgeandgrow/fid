@@ -58,6 +58,7 @@ use compiler::prelib;
 use compiler::build_info;
 use compiler::ir_ser;
 use compiler::disasm;
+use compiler::sandbox_plan;
 use compiler::pdb;
 use compiler::secrecy;
 use compiler::flat_ast;
@@ -714,7 +715,7 @@ fn main_mem_flags(n: i64) -> bool {
 /// tests/tooling/fc69-flag-table-check.sh fails when a flag read in
 /// compiler/*.fd is missing here: add it when adding a flag.
 fn fid_known_flags() -> str {
-    val flags: str = "," + "--memory," + "--against,--all,--alloc,--allow-untranslated,--arch,--author," + "--backends,--bare,--base,--batch,--bin,--binary,--boot,--borrowck,--branch," + "--caps,--cc-opt,--check,--checked-alloc,--client,--cmd,--coff,--coverage,--ctx," + "--cpu,--cpu-limit,--crash-file,--crash-report,--dap,--debug,--description," + "--deterministic,--dev,--dev-deps,--device,--dll,--dry-run,--dump-mir,--dylib,--echo,--edition,--error-format,--elf,--emit," + "--emit-only,--entry,--expect,--explain,--export,--fail,--fail-under," + "--fails,--fast,--fast-alloc,--feature,--features,--files,--filter," + "--flag,--fn,--format,--from,--fdo-profile,--fid-inline-limits,--fixpoint,--fuzz,--fuzz-cov,--fuzz-cov-std," + "--fuzz-maxlen,--fuzz-seed,--fuzz-std,--generics,--git,--heap,--help,--icf,--inc,--interval," + "--ir-cache,--iropt,--jobs,--json,--leaks,--lib,--license,--link," + "--load,--locked,--lto,--macho,--match,--max-mem,--max-memory," + "--max-recursion,--max-steps,--mem,--mid-end,--min-count,--mine,--model,--name,--nat,--native," + "--native-only,--no-cache,--no-dev,--no-fncache,--no-irocache," + "--no-opt,--no-iropt,--no-pass,--no-pie,--no-timeout,--no-workspace,--obj," + "--output,--package,--path,--perf,--pid,--pipeline,--pie,--port,--profile," + "--profile-use,--pyext,--quick,--raw,--real-clock,--record,--reduce,--ref,--release," + "--relink,--remarks,--row,--run,--save-ir,--schema,--seconds,--seed-store," + "--seeds,--server,--shared,--size,--smt,--so,--source,--stages,--stats,--stdlib," + "--steps,--strict,--tag,--target,--text,--time,--timeout,--trace," + "--trace-spans,--uefi,--undo,--until,--update,--validate,--verbose," + "--version,--via-c,--watch,--watch-interval,--wat,--weights-path,--wheel,--write," + "--fid-opt,--panic,--reach,--reach-all,--missed,";
+    val flags: str = "," + "--memory," + "--against,--all,--alloc,--allow-untranslated,--arch,--author," + "--backends,--bare,--base,--batch,--bin,--binary,--boot,--borrowck,--branch," + "--caps,--cc-opt,--check,--checked-alloc,--client,--cmd,--coff,--coverage,--ctx," + "--cpu,--cpu-limit,--crash-file,--crash-report,--dap,--debug,--description," + "--deterministic,--dev,--dev-deps,--device,--dll,--dry-run,--dump-mir,--dylib,--echo,--edition,--error-format,--elf,--emit," + "--emit-only,--entry,--expect,--explain,--export,--fail,--fail-under," + "--fails,--fast,--fast-alloc,--feature,--features,--files,--filter," + "--flag,--fn,--format,--from,--fdo-profile,--fid-inline-limits,--fixpoint,--fuzz,--fuzz-cov,--fuzz-cov-std," + "--fuzz-maxlen,--fuzz-seed,--fuzz-std,--generics,--git,--heap,--help,--icf,--inc,--interval," + "--ir-cache,--iropt,--jobs,--json,--leaks,--lib,--license,--link," + "--load,--locked,--lto,--macho,--match,--max-mem,--max-memory," + "--max-recursion,--max-steps,--mem,--mid-end,--min-count,--mine,--model,--name,--nat,--native," + "--native-only,--no-cache,--no-dev,--no-fncache,--no-irocache," + "--no-opt,--no-iropt,--no-pass,--no-pie,--no-timeout,--no-workspace,--obj," + "--output,--package,--path,--perf,--pid,--pipeline,--pie,--port,--profile," + "--profile-use,--pyext,--quick,--raw,--real-clock,--record,--reduce,--ref,--release," + "--relink,--remarks,--row,--run,--save-ir,--schema,--sandbox-plan,--seconds,--seed-store," + "--seeds,--server,--shared,--size,--smt,--so,--source,--stages,--stats,--stdlib," + "--steps,--strict,--tag,--target,--text,--time,--timeout,--trace," + "--trace-spans,--uefi,--undo,--until,--update,--validate,--verbose," + "--version,--via-c,--watch,--watch-interval,--wat,--weights-path,--wheel,--write," + "--fid-opt,--panic,--reach,--reach-all,--missed,";
     return flags;
 }
 
@@ -8630,12 +8631,13 @@ fn cmd_audit(n: i64, start: i64) -> i64 {
         return cmd_audit_model(n, start);
     }
     if start + 2 > n {
-        eprint_str("Usage: fid audit <file.fd> [--stdlib] [--strict]\n");
+        eprint_str("Usage: fid audit <file.fd> [--stdlib] [--strict] [--sandbox-plan out.json]\n");
         return 1;
     }
     val input: str = argv_at(start + 1);
     var show_std: bool = false;
     var strict: bool = false;
+    var plan_path: str = "";
     var ai: i64 = start + 2;
     while ai < n {
         if argv_at(ai) == "--stdlib" {
@@ -8643,6 +8645,10 @@ fn cmd_audit(n: i64, start: i64) -> i64 {
         }
         if argv_at(ai) == "--strict" {
             strict = true;
+        }
+        if argv_at(ai) == "--sandbox-plan" && ai + 1 < n {
+            plan_path = argv_at(ai + 1);
+            ai = ai + 1;
         }
         ai = ai + 1;
     }
@@ -8747,7 +8753,47 @@ fn cmd_audit(n: i64, start: i64) -> i64 {
         print("\n");
     }
     print(int_to_str(mine) + " unsafe site(s) outside the stdlib, " + int_to_str(mine_bare) + " without a SAFETY: comment\n");
+    // EV29: which extern "C" declarations could run in a linear-memory
+    // sandbox, and with --sandbox-plan the glue generator's document.
+    var plan_failed: bool = false;
+    match parse_program_only(c_file_read(input)) {
+        OptProgram::Some(prog) => {
+            if prog.extern_decls.len() > 0 {
+                val module: str = sandbox_module_name(prog.module, input);
+                val plan: SandboxPlan = sandbox_plan(module, &prog.extern_decls);
+                print("extern \"C\" declarations: " + int_to_str(plan.total) + ", sandboxable in a linear memory: " + int_to_str(plan.sandboxable) + "\n");
+                var ri: i64 = 0;
+                while ri < plan.report.len() {
+                    print("  " + plan.report.get(ri) + "\n");
+                    ri = ri + 1;
+                }
+                if str_len(plan_path) > 0 {
+                    if plan.sandboxable == 0 {
+                        eprint_str("fid audit: no extern is sandboxable, nothing written\n");
+                        plan_failed = true;
+                    } else {
+                        if p_file_write(plan_path, plan.document) < 0 {
+                            eprint_str("fid audit: could not write " + plan_path + "\n");
+                            plan_failed = true;
+                        } else {
+                            print("sandbox plan written to " + plan_path + "\n");
+                        }
+                    }
+                }
+            } else if str_len(plan_path) > 0 {
+                eprint_str("fid audit: " + input + " has no extern \"C\" declaration, nothing written\n");
+                plan_failed = true;
+            }
+        }
+        OptProgram::None => {
+            eprint_str("fid audit: " + input + " does not parse, no sandbox plan\n");
+            plan_failed = str_len(plan_path) > 0;
+        }
+    }
     if strict && mine_bare > 0 {
+        return 1;
+    }
+    if plan_failed {
         return 1;
     }
     return 0;

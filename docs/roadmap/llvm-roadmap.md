@@ -883,7 +883,7 @@ week), L (several weeks), XL (months). Each goal names where it lands.
 
 ## Track SP — Compile speed (20)
 
-- [>] SP3. `fid emit` of hello world under 0.5 s, then under 0.1 s (release D9): → merged into D9 (release-roadmap.md), Dec 4 2026; its text is kept there.
+- [>] SP3. `fid emit` of hello world under 0.5 s, then under 0.1 s (release D9): → merged into D9 (end-roadmap.md), Dec 4 2026; its text is kept there.
 - [~] SP8. A one-line edit rebuilds in under 100 ms (with SP4–SP7) (L).
       ~0.5 s on hello with every cache warm (CS6, Nov 13).
       Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
@@ -1558,7 +1558,8 @@ it replaces that file's lowering.
       escape.fd esc_par_report, secrecy.fd sec_par_report): summaries are
       fixed after the fixpoint (the reporting pass writes none), each worker
       copies the tables it needs into buffers of its own and keeps no shared
-      value (owner counts are not atomic), chunks never split an impl block
+      value (owner counts are atomic — EV6's second slice — but do not
+      order contents, memory-model.md), chunks never split an impl block
       or the trait impls (par_chunk_bounds; the borrowck slice now uses it
       and gives each worker its own copy of the LG3 tables), and messages
       are merged in order with the dedup rule, so output is byte-identical

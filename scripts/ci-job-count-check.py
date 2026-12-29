@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep main-push CI at exactly 24 real jobs (not YAML/matrix shorthand)."""
+"""Keep main-push CI at exactly 26 real jobs (not YAML/matrix shorthand)."""
 from pathlib import Path
 import re
 import sys
@@ -10,8 +10,11 @@ main = (WORKFLOWS / "main.yml").read_text(encoding="utf-8").replace("\r\n", "\n"
 body = main.split("\njobs:\n", 1)[1]
 jobs = re.findall(r"^  ([A-Za-z0-9_-]+):\s*$", body, re.MULTILINE)
 errors = []
-if len(jobs) != 24:
-    errors.append(f"main.yml defines {len(jobs)} jobs, expected 24: {', '.join(jobs)}")
+# AI31: the two fides-export jobs build no compiler: each runs the wheel
+# against the artifact of its platform's build job
+NO_TOOLCHAIN = {"python-export", "python-export-macos"}
+if len(jobs) != 26:
+    errors.append(f"main.yml defines {len(jobs)} jobs, expected 26: {', '.join(jobs)}")
 if re.search(r"^    strategy:", body, re.MULTILINE):
     errors.append("main.yml must not use matrices: they multiply the executed job count")
 # Match GitHub expressions only; filenames such as end_om93_matrix.py are not matrices.
@@ -27,7 +30,7 @@ for index, match in enumerate(positions):
         errors.append(f"{name} has no runner")
     if "actions/checkout@v4" not in block:
         errors.append(f"{name} has no checkout step")
-    if "./.github/actions/fid-toolchain" not in block:
+    if "./.github/actions/fid-toolchain" not in block and name not in NO_TOOLCHAIN:
         errors.append(f"{name} has no toolchain step")
 
 for need in re.findall(r"^    needs:\s*([A-Za-z0-9_-]+)\s*$", body, re.MULTILINE):

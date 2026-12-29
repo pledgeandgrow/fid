@@ -535,6 +535,15 @@ impl Show for Pt {
   `test_frontend_dyn_coerce_fail.fd`, `test_frontend_dyn_unwrap_fail.fd`).
   A type parameter stays compatible; a `dyn` of another trait is not (CN46,
   `s2_5_dyn_other_trait_rejected.fd`).
+- Two trait-shaped declarations reuse the trait syntax with a contextual
+  keyword. `ability Name { fn op(self, x: T) -> R; }` names a set of
+  operations: the `do` expressions and `handle` arms that use one are
+  checked against the declared types, and a function that performs one
+  must itself require the ability (`compiler/abilities.fd`, EV25,
+  proposal 0021). `service Name { fn op(self, x: T) -> Result<R, str>; }`
+  declares a typed service, and `fid service` writes its schema, a client
+  and a server (schema version 1: unary operations over `i64`, `bool` and
+  `str`; `compiler/service.fd`, EV28, proposal 0023).
 
 ### 2.6 Constants
 
@@ -768,7 +777,13 @@ struct or enum of one of these names keeps the name. Slices: `T[:]` (§3.2).
   reference (§8.4): it is not stored, does not outlive its `Vec`, and the
   `Vec` is not changed while it lives (`test_ev12_slices.fd` and the
   `test_ev12_*_fail.fd` tests). `&[T]` is not a type
-  (`s3_1_no_slice_type.fd`).
+- `StrRef`: a borrowed part of a `str` (`StrRef<'a>` of stdlib/string.fd; the
+  lifetime is left out as for a reference), made with `str_ref(s, a, b)`
+  (bytes `a` to `b - 1`) or `str_ref_all(s)`: `.len()`, `.byte(i)`,
+  `.sub(a, b)`, `.trim()`, `.find_byte(c, from)`, `.starts_with(s)`,
+  `.ends_with(s)`, `.eq(r)`, `.eq_str(s)`; `.to_str()` is the one copy. It
+  is held like a reference (§8.4) and does not outlive its `str`
+  (`test_str_ref.fd`, `tests/leaks/views.fd`; proposal 0018).
 - `(T, U, …)`: a tuple. `(T)` is `T`; `()` is the empty tuple.
 - `fn(T, U) -> R`: a function value (named function or closure). The `->` is
   required.
@@ -1395,7 +1410,12 @@ guard  = "guard" expr "=>" (block | statement)
   A `str` is none of these: `for c in s` is a type error; its bytes are
   `for b in str_bytes(s)` (`test_cn18_for_str_fail.fd`). `str_bytes` returns
   the bytes as `Vec<i64>`; `str_bytes_u8` the same bytes packed as `Vec<u8>`,
-  one per element — for scanning a large text (`test_str_bytes_bulk.fd`).
+- `independent for i in lo..hi { out[i] = value; }` asks the compiler to
+  prove the iterations independent. It is accepted only for a direct
+  counted range and a body of one plain element assignment whose index and
+  value are the loop variable or a literal; any other shape is a parse
+  error that says what is wrong, never an unchecked assumption (EV30,
+  proposal 0024; `tests/tooling/ev30_independent_unit.fd`).
 - Changing the `Vec` a `for` loop walks is an error
   (`test_iter_invalidation_fail.fd`).
 - A loop can carry a label, `'outer: loop`, `'outer: while` or `'outer: for`;
@@ -1443,7 +1463,7 @@ an error, since it could never run (`lower.fd:Lowerer_emit_defers_mode`;
 | `txn { }`, `abort;` | a transaction over the function's local variables: at entry each live local is snapshotted (a string, Vec or HashMap shared copy-on-write, a struct copied with its owned fields); `abort;` (a contextual keyword, allowed only inside `txn`) puts every one back and leaves the innermost txn; reaching the end keeps the changes. The same on every backend (lowering, `Lowerer_txn_open`). Assigning a global inside a txn is an error, since it would not be rolled back; data reached through `&mut` parameters or pointers, and IO, are not rolled back (`test_txn_abort.fd`) |
 | `handle { } with { … }`, `do E.op(args)`, `resume(cont, v)` | effect handlers (§9.4) |
 | `select { }`, `parallel { }`, `spawn scope { }`, `cancel scope;` | §10 |
-| `grad(x) { }`, `backward(loss)` | automatic differentiation; `backward` needs an `f64` or tensor |
+| `grad(x) { }`, `backward(loss)` | automatic differentiation; `backward` needs an `f64` or tensor. The table of the training operations' forward and backward rules (`stdlib/grad_rules.fd`) is [ml-gradient-rules.md](ml-gradient-rules.md) |
 | `grad_of(f)`, `grad_of(f, k)` | the gradient of `f` with respect to its parameter `k` (0 when left out), which must be a `Tensor`: a function of f's parameters that returns a `Tensor`, to store, pass and call (`grad_of(loss)(x)`). `f` is a function of the same file, or a closure bound by `val` in the same function (`parser.fd:pd_grad_of`, proposal 0013; `s5_6_grad_of.fd`, `test_grad_of.fd`) |
 | `no_grad { }` | (a contextual keyword followed by `{`) autograd recording is off inside: tensor operations add nothing to the tape, and recording comes back after the block, after an early `return` or `?` out of it, and when blocks nest. A `break` or `continue` that leaves the block keeps recording off until the function returns. `p_ag_tape_len()` counts the tape's entries (`parser.fd:pd_no_grad_body`; `test_ai70_no_grad.fd`) |
 | `query (A, B) { }` | §2.11 |
@@ -2147,8 +2167,10 @@ Which handler (CN69):
   `Mutex`, `Channel` of such types are `@send`. References, raw pointers and
   function values are not (§10.6). An `Arc<T>`
   is `@send` only when `T` is sync (§11 `@sync`): the thread shares the
-  same `T`, so a `T` holding a `str`, `Vec`, map, `Rc` or `Box` (whose
-  counts are not atomic) is rejected; `Arc<Mutex<T>>` is the way to share
+  same `T`, so a `T` holding a `str`, `Vec`, map, `Rc` or `Box` is
+  rejected (atomic owner counts do not order contents across threads, and
+  an `Rc` count is not atomic; memory-model.md); `Arc<Mutex<T>>` is the way
+  to share
   it (`s10_1_spawn_arc_sync_ok.fd`, `s10_1_spawn_arc_not_sync_rejected.fd`,
   CN51). The spawned callee is normally a named function. A closure literal,
   or a local bound directly to one, may be spawned only when every capture is
@@ -2537,7 +2559,7 @@ Every annotation name is checked: a name not in the table below is an error
 | `@simd` | fn | Marks the function for wider loop vectorisation | `lower.fd:Lowerer_lower_func` |
 | `@linear` | struct | Values are used exactly once (§8.7) | `typechecker.fd:TypeChecker_register_program` |
 | `@send` | struct | Values may be sent to another thread (§10.1) | `typechecker.fd:TypeChecker_register_program`, `TypeChecker_is_send_type` |
-| `@sync` | struct | A struct whose values threads may share by reference, through an `Arc` (CN51): every field must be sync (`TypeChecker_is_sync_type`: numbers, `bool`, `char`, `Mutex`, `Channel`, `RwLock`, the atomics, `@sync` structs, and `Option`, `Result`, `Arc`, tuples, arrays and `&T` of sync types; a `str`, `Vec`, `HashMap`, `Rc`, `Box`, `Cell`, `&mut`, raw pointer, function or trait object is not: their owner counts are not atomic). A field that is not is a "Thread safety error" naming the field and its type (`TypeChecker_check_sync_structs`; `s11_sync_struct_accepted.fd`, `s11_sync_field_rc_rejected.fd`, `s11_sync_field_str_rejected.fd`, `s11_sync_field_struct_rejected.fd`). A struct without `@sync` is sync when all its fields are | `typechecker.fd:TypeChecker_is_sync_type`, `TypeChecker_check_sync_structs` |
+| `@sync` | struct | A struct whose values threads may share by reference, through an `Arc` (CN51): every field must be sync (`TypeChecker_is_sync_type`: numbers, `bool`, `char`, `Mutex`, `Channel`, `RwLock`, the atomics, `@sync` structs, and `Option`, `Result`, `Arc`, tuples, arrays and `&T` of sync types; a `str`, `Vec`, `HashMap`, `Rc`, `Box`, `Cell`, `&mut`, raw pointer, function or trait object is not: an `Rc` count is not atomic, and an atomic count does not order a collection's contents across threads (memory-model.md)). A field that is not is a "Thread safety error" naming the field and its type (`TypeChecker_check_sync_structs`; `s11_sync_struct_accepted.fd`, `s11_sync_field_rc_rejected.fd`, `s11_sync_field_str_rejected.fd`, `s11_sync_field_struct_rejected.fd`). A struct without `@sync` is sync when all its fields are | `typechecker.fd:TypeChecker_is_sync_type`, `TypeChecker_check_sync_structs` |
 | `@repr(C)` | struct | C-compatible field layout | `lower.fd:Lowerer_make_struct_layout` |
 | `@packed` | struct | Fields with no padding | `lower.fd:Lowerer_make_struct_layout` |
 | `@derive(…)` | struct | Generates `S_debug_str` (Debug), `S_clone` (Clone), `S_to_json` (Serialize), `S_default` (Default), `S_from_json` and `S_from_json_error` (Deserialize: each field read from its key; the error names a missing key or a wrong type), `S_equals` (PartialEq, Eq) | `compiler.fd:process_derive` |
@@ -2709,7 +2731,7 @@ the one to fix. `docs/reference/features.md` is a status page, not a
 definition of the language: rows that differ between the compilers say so
 (§14).
 
-`scripts/reference-check.sh` (run in CI, `.github/workflows/ci.yml`) keeps
+`scripts/reference-check.sh` (run in CI, `.github/workflows/main.yml`, job `static-rust`) keeps
 this reference in step with the compiler: every rule of §1–§13 that names a
 function or an error code must name one the compiler has and be covered by
 a conformance test (exceptions: `scripts/verify/reference-check-allow.txt`).

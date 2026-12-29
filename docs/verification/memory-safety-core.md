@@ -298,7 +298,7 @@ Each mutant is caught, with the first counterexample the search finds
 | a move at the last use by name, a reference to the variable read later (OW7) | `let a = new; let r = &a; { let b = a }; let b = r` → use after free |
 
 `python3 scripts/verify/own_model.py --size 4 --self-test` runs on every
-push (ci.yml, gates job: the five extensions at size 4 too, and all 17
+push (main.yml, `static-rust` job: the five extensions at size 4 too, and all 17
 mutants, 5 s); `--size 5` every week
 (verify-weekly.yml, own-model job; about 2 minutes with the extensions).
 `tests/tooling/vf11-own-model-check.sh` checks all of this and, given a

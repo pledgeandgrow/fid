@@ -9,6 +9,24 @@
 //   matmul_q8 / matmul_q4 the weight and activation bytes, byte for byte,
 //                         and every f32 output, bit for bit
 //
+// The bytes are byte-packed: one byte per Vec<u8> element. The oracle
+// cases (results unchanged by the packing) run first; then the storage
+// checks: a quantized matrix occupies exactly its block bytes (a 64x64
+// Q8_0 matrix 4352 bytes, Q4_0 2304), rows end to end.
+//
+// The GGUF wiring (stdlib/llm.fd): the first matmul_q8 and matmul_q4
+// oracle cases are also written as one-tensor GGUF files and loaded back
+// with llm_gguf_tensor_qmat (the file's own bytes), then multiplied with
+// llm_qlinear: the output is the oracle's bit for bit (the same bytes and
+// the same arithmetic), and within the Q8_0 quantization error of the f32
+// path computed on the dequantized weights.
+//
+// The dot products run the runtime's kernel (p_qm_vec_dot: AVX2 on x86-64
+// where the CPU has it, else the same scalar operations): every dot case
+// also checks it against qm_vec_dot_scalar, the reference in Fides, and
+// run_kernel does so bit for bit on adversarial data (int8 extremes,
+// subnormal scales, 1 to 257 blocks, unaligned offsets).
+//
 // Every float is exact (tolerance "exact"): the reference rounds each
 // operation to f32 and so does qmatmul.fd. One report case per check; a
 // byte mismatch names its first bad index. Prints `PASS qmatmul <n> cases`.
@@ -16,6 +34,9 @@
 use ml_oracle;
 use json;
 use qmatmul;
+use llm;
+use fs;
+use env;
 
 fn hexs(d: &JsonDoc, node: i64) -> Vec<f64> {
     val bits: Vec<i64> = mlo_bits_list(d, node);
@@ -28,8 +49,19 @@ fn hexs(d: &JsonDoc, node: i64) -> Vec<f64> {
     return out;
 }
 
+// An oracle byte list (0..255) as packed bytes.
+fn u8s(v: &Vec<i64>) -> Vec<u8> {
+    var out: Vec<u8> = Vec::filled(v.len(), 0u8);
+    var i: i64 = 0;
+    while i < v.len() {
+        out.set(i, v.get(i) as u8);
+        i = i + 1;
+    }
+    return out;
+}
+
 // Integer lists equal, element by element.
-fn check_bytes(r: &mut MlReport, id: str, got: &Vec<i64>, want: &Vec<i64>) {
+fn check_bytes(r: &mut MlReport, id: str, got: &Vec<u8>, want: &Vec<u8>) {
     if got.len() != want.len() {
         mlo_bad(r, id + " length", int_to_str(got.len()), int_to_str(want.len()));
         return;
@@ -37,7 +69,7 @@ fn check_bytes(r: &mut MlReport, id: str, got: &Vec<i64>, want: &Vec<i64>) {
     var i: i64 = 0;
     while i < want.len() {
         if got.get(i) != want.get(i) {
-            mlo_bad(r, id + "[" + int_to_str(i) + "]", int_to_str(got.get(i)), int_to_str(want.get(i)));
+            mlo_bad(r, id + "[" + int_to_str(i) + "]", int_to_str(got.get(i) as i64), int_to_str(want.get(i) as i64));
             return;
         }
         i = i + 1;
@@ -64,19 +96,19 @@ fn check_floats(r: &mut MlReport, id: str, got: &Vec<f64>, want: &Vec<f64>, t: &
 
 fn run_quant(r: &mut MlReport, d: &JsonDoc, c: i64, id: str, q4: bool) {
     val x: Vec<f64> = hexs(d, mlo_field(d, c, "x"));
-    val want: Vec<i64> = mlo_int_list(d, mlo_field(d, c, "bytes"));
+    val want: Vec<u8> = u8s(&mlo_int_list(d, mlo_field(d, c, "bytes")));
     if q4 {
-        val got: Vec<i64> = qm_quantize_row_q4_0(&x);
+        val got: Vec<u8> = qm_quantize_row_q4_0(&x);
         check_bytes(r, id, &got, &want);
     } else {
-        val got: Vec<i64> = qm_quantize_row_q8_0(&x);
+        val got: Vec<u8> = qm_quantize_row_q8_0(&x);
         check_bytes(r, id, &got, &want);
     }
 }
 
 fn run_dot(r: &mut MlReport, d: &JsonDoc, c: i64, id: str, q4: bool, t: &MlTol) {
-    val a: Vec<i64> = mlo_int_list(d, mlo_field(d, c, "a"));
-    val b: Vec<i64> = mlo_int_list(d, mlo_field(d, c, "b"));
+    val a: Vec<u8> = u8s(&mlo_int_list(d, mlo_field(d, c, "a")));
+    val b: Vec<u8> = u8s(&mlo_int_list(d, mlo_field(d, c, "b")));
     val want_sums: Vec<i64> = mlo_int_list(d, mlo_field(d, c, "sumi"));
     val want: f64 = mlo_f64_of(d, mlo_field(d, c, "y"));
     val nb: i64 = b.len() / QM_Q8_0_BYTES;
@@ -85,7 +117,7 @@ fn run_dot(r: &mut MlReport, d: &JsonDoc, c: i64, id: str, q4: bool, t: &MlTol) 
         kind = QM_Q4_0;
     }
     val sums: Vec<i64> = qm_block_sums(kind, &a, 0, &b, 0, nb);
-    check_bytes(r, id + " sumi", &sums, &want_sums);
+    check_bytes_i64(r, id + " sumi", &sums, &want_sums);
     var got: f64 = 0.0;
     if q4 {
         got = qm_vec_dot_q4_0_q8_0(&a, 0, &b, 0, nb);
@@ -93,6 +125,143 @@ fn run_dot(r: &mut MlReport, d: &JsonDoc, c: i64, id: str, q4: bool, t: &MlTol) 
         got = qm_vec_dot_q8_0_q8_0(&a, 0, &b, 0, nb);
     }
     mlo_check_f64(r, id + " y", got, want, t);
+    // AI23: the runtime's kernel (p_qm_vec_dot) and the scalar reference
+    // give the same bits
+    mlo_check_f64(r, id + " kernel", got, qm_vec_dot_scalar(kind, &a, 0, &b, 0, nb), &mlo_tol_exact());
+}
+
+// ─── AI23: the runtime's kernel against the scalar reference ─────────────
+//
+// Data the oracle does not hold: int8 -128 and 127 everywhere, zeros,
+// random bytes; f16 scales that are 0, -0, subnormal, 65504, random; 1 to
+// 257 blocks (the AVX2 kernel takes eight at a time, the rest one by one);
+// blocks that start at offset 3 and 5 of their Vecs. One case per kind,
+// block count and pattern: the kernel's result and qm_vec_dot_scalar's are
+// the same bits.
+
+fn kernel_next(st: &mut i64) -> i64 {
+    *st = (*st * 1103515245 + 12345) % 2147483648;
+    return *st;
+}
+
+// A quant byte of pattern `pat`: 0 random, 1 only -128 and 127, 2 zero,
+// 3 the high nibble 15 and the low one random (-16..-1 as int8).
+fn kernel_byte(st: &mut i64, pat: i64) -> u8 {
+    val v: i64 = kernel_next(st);
+    if pat == 1 {
+        if (v & 1) == 1 {
+            return 128u8;
+        }
+        return 127u8;
+    }
+    if pat == 2 {
+        return 0u8;
+    }
+    if pat == 3 {
+        return (240 + (v % 16)) as u8;
+    }
+    return (v % 256) as u8;
+}
+
+// An f16 bit pattern for scale i of the row: the specials below for the
+// first eleven blocks (0, -0, the smallest subnormal, the largest
+// subnormal, the smallest normal, 65504, -65504, 1, 1.0009765625, 2^-9,
+// -the smallest subnormal), then any finite value.
+fn kernel_scale(st: &mut i64, i: i64) -> i64 {
+    val specials: Vec<i64> = Vec::new();
+    specials.push(0);
+    specials.push(0x8000);
+    specials.push(0x0001);
+    specials.push(0x03ff);
+    specials.push(0x0400);
+    specials.push(0x7bff);
+    specials.push(0xfbff);
+    specials.push(0x3c00);
+    specials.push(0x3c01);
+    specials.push(0x2000);
+    specials.push(0x8001);
+    if i < 11 {
+        return specials.get(i);
+    }
+    return kernel_next(st) % 0x7c00;
+}
+
+fn run_kernel(r: &mut MlReport) {
+    val counts: Vec<i64> = Vec::new();
+    counts.push(1);
+    counts.push(7);
+    counts.push(8);
+    counts.push(9);
+    counts.push(16);
+    counts.push(31);
+    counts.push(33);
+    counts.push(64);
+    counts.push(100);
+    counts.push(257);
+    var st: i64 = 20261229;
+    var kind: i64 = QM_Q4_0;
+    while kind <= QM_Q8_0 {
+        val bs: i64 = qm_block_bytes(kind);
+        var ci: i64 = 0;
+        while ci < counts.len() {
+            val nb: i64 = counts.get(ci);
+            var pat: i64 = 0;
+            while pat < 4 {
+                val ao: i64 = 3;
+                val bo: i64 = 5;
+                var a: Vec<u8> = Vec::filled(ao + nb * bs, 0u8);
+                var b: Vec<u8> = Vec::filled(bo + nb * QM_Q8_0_BYTES, 0u8);
+                var ib: i64 = 0;
+                while ib < nb {
+                    val ha: i64 = kernel_scale(&mut st, ib + pat);
+                    val hb: i64 = kernel_scale(&mut st, ib + pat + 1);
+                    a.set(ao + ib * bs, (ha & 255) as u8);
+                    a.set(ao + ib * bs + 1, (ha >> 8) as u8);
+                    b.set(bo + ib * QM_Q8_0_BYTES, (hb & 255) as u8);
+                    b.set(bo + ib * QM_Q8_0_BYTES + 1, (hb >> 8) as u8);
+                    var j: i64 = 0;
+                    while j < bs - 2 {
+                        a.set(ao + ib * bs + 2 + j, kernel_byte(&mut st, pat));
+                        j = j + 1;
+                    }
+                    j = 0;
+                    while j < 32 {
+                        b.set(bo + ib * QM_Q8_0_BYTES + 2 + j, kernel_byte(&mut st, pat));
+                        j = j + 1;
+                    }
+                    ib = ib + 1;
+                }
+                var got: f64 = 0.0;
+                if kind == QM_Q4_0 {
+                    got = qm_vec_dot_q4_0_q8_0(&a, ao, &b, bo, nb);
+                } else {
+                    got = qm_vec_dot_q8_0_q8_0(&a, ao, &b, bo, nb);
+                }
+                mlo_check_f64(r, "kernel kind " + int_to_str(kind) + " blocks " + int_to_str(nb) + " pattern " + int_to_str(pat),
+                              got, qm_vec_dot_scalar(kind, &a, ao, &b, bo, nb), &mlo_tol_exact());
+                pat = pat + 1;
+            }
+            ci = ci + 1;
+        }
+        kind = kind + 6;
+    }
+}
+
+// Integer lists equal, element by element (block sums).
+fn check_bytes_i64(r: &mut MlReport, id: str, got: &Vec<i64>, want: &Vec<i64>) {
+    if got.len() != want.len() {
+        mlo_bad(r, id + " length", int_to_str(got.len()), int_to_str(want.len()));
+        return;
+    }
+    var i: i64 = 0;
+    while i < want.len() {
+        if got.get(i) != want.get(i) {
+            mlo_bad(r, id + "[" + int_to_str(i) + "]", int_to_str(got.get(i)), int_to_str(want.get(i)));
+            return;
+        }
+        i = i + 1;
+    }
+    mlo_ok(r);
 }
 
 fn run_matmul(r: &mut MlReport, d: &JsonDoc, c: i64, id: str, q4: bool, t: &MlTol) {
@@ -101,8 +270,8 @@ fn run_matmul(r: &mut MlReport, d: &JsonDoc, c: i64, id: str, q4: bool, t: &MlTo
     val k: i64 = mlo_int_of(d, mlo_field(d, c, "k"));
     val w: Vec<f64> = hexs(d, mlo_field(d, c, "w"));
     val x: Vec<f64> = hexs(d, mlo_field(d, c, "x"));
-    val want_wq: Vec<i64> = mlo_int_list(d, mlo_field(d, c, "wq"));
-    val want_xq: Vec<i64> = mlo_int_list(d, mlo_field(d, c, "xq"));
+    val want_wq: Vec<u8> = u8s(&mlo_int_list(d, mlo_field(d, c, "wq")));
+    val want_xq: Vec<u8> = u8s(&mlo_int_list(d, mlo_field(d, c, "xq")));
     val want_y: Vec<f64> = hexs(d, mlo_field(d, c, "y"));
     var kind: i64 = QM_Q8_0;
     if q4 {
@@ -117,16 +286,266 @@ fn run_matmul(r: &mut MlReport, d: &JsonDoc, c: i64, id: str, q4: bool, t: &MlTo
     // the same from f32 activations, and from the oracle's own bytes
     val y2: Vec<f64> = qm_matmul_f32(&wq, &x, n);
     check_floats(r, id + " y (f32 activations)", &y2, &want_y, t);
-    val wq3: QmMat = qm_mat(kind, m, k, want_wq);
-    val xq3: QmMat = qm_mat(QM_Q8_0, n, k, want_xq);
+    val wq3: QmMat = qm_mat(kind, m, k, want_wq.clone());
+    val xq3: QmMat = qm_mat(QM_Q8_0, n, k, want_xq.clone());
     val y3: Vec<f64> = qm_matmul(&wq3, &xq3);
     check_floats(r, id + " y (oracle bytes)", &y3, &want_y, t);
+}
+
+// ─── The byte-packed storage ────────────────────────────────────────────
+
+// A quantized matrix occupies exactly its block bytes (rows * qm_row_bytes,
+// one byte per Vec<u8> element, rows end to end), and its results are the
+// oracle's (every case above runs through the same packed QmMat.bytes).
+fn run_storage(r: &mut MlReport) {
+    var x: Vec<f64> = Vec::filled(64 * 64, 0.0);
+    var i: i64 = 0;
+    while i < 64 * 64 {
+        x.set(i, (((i % 31) - 15) as f64) * 1.75);
+        i = i + 1;
+    }
+    val m8: QmMat = qm_quantize(QM_Q8_0, 64, 64, &x);
+    mlo_check_int(r, "storage q8_0 64x64", m8.bytes.len(), 64 * qm_row_bytes(QM_Q8_0, 64));
+    mlo_check_int(r, "storage q8_0 64x64 exact", m8.bytes.len(), 4352);
+    val m4: QmMat = qm_quantize(QM_Q4_0, 64, 64, &x);
+    mlo_check_int(r, "storage q4_0 64x64", m4.bytes.len(), 64 * qm_row_bytes(QM_Q4_0, 64));
+    mlo_check_int(r, "storage q4_0 64x64 exact", m4.bytes.len(), 2304);
+    // one row quantized alone is exactly that row's bytes of the matrix
+    var row5: Vec<f64> = Vec::filled(64, 0.0);
+    i = 0;
+    while i < 64 {
+        row5.set(i, x.get(5 * 64 + i));
+        i = i + 1;
+    }
+    val rq8: Vec<u8> = qm_quantize_row_q8_0(&row5);
+    mlo_check_int(r, "storage q8_0 row bytes", rq8.len(), qm_row_bytes(QM_Q8_0, 64));
+    var row8: Vec<u8> = Vec::filled(rq8.len(), 0u8);
+    i = 0;
+    while i < rq8.len() {
+        row8.set(i, m8.bytes.get(5 * qm_row_bytes(QM_Q8_0, 64) + i));
+        i = i + 1;
+    }
+    check_bytes(r, "storage q8_0 row 5", &row8, &rq8);
+    val rq4: Vec<u8> = qm_quantize_row_q4_0(&row5);
+    mlo_check_int(r, "storage q4_0 row bytes", rq4.len(), qm_row_bytes(QM_Q4_0, 64));
+    var row4: Vec<u8> = Vec::filled(rq4.len(), 0u8);
+    i = 0;
+    while i < rq4.len() {
+        row4.set(i, m4.bytes.get(5 * qm_row_bytes(QM_Q4_0, 64) + i));
+        i = i + 1;
+    }
+    check_bytes(r, "storage q4_0 row 5", &row4, &rq4);
+}
+
+// ─── The GGUF wiring (stdlib/llm.fd) ────────────────────────────────────
+
+fn put_u(out: &mut Vec<i64>, v: i64, n: i64) {
+    var i: i64 = 0;
+    while i < n {
+        out.push((v >> (8 * i)) & 255);
+        i = i + 1;
+    }
+}
+
+fn put_str(out: &mut Vec<i64>, s: str) {
+    val b: Vec<i64> = str_bytes(s);
+    put_u(out, b.len(), 8);
+    var i: i64 = 0;
+    while i < b.len() {
+        out.push(b.get(i) & 255);
+        i = i + 1;
+    }
+}
+
+// A GGUF file of one quantized matrix tensor (version 3, no metadata,
+// alignment 32): magic, version, tensor count, kv count, the tensor info,
+// padding, the bytes.
+fn gguf_one_tensor(name: str, kind: i64, m: i64, k: i64, data: &Vec<u8>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    out.push(0x47);
+    out.push(0x47);
+    out.push(0x55);
+    out.push(0x46);
+    put_u(&mut out, 3, 4);
+    put_u(&mut out, 1, 8);
+    put_u(&mut out, 0, 8);
+    put_str(&mut out, name);
+    put_u(&mut out, 2, 4);
+    put_u(&mut out, k, 8);
+    put_u(&mut out, m, 8);
+    put_u(&mut out, kind, 4);
+    put_u(&mut out, 0, 8);
+    while out.len() % 32 != 0 {
+        out.push(0);
+    }
+    var i: i64 = 0;
+    while i < data.len() {
+        out.push(data.get(i) as i64);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn temp_dir() -> str {
+    match env_var("TEMP") {
+        Option::Some(t) => {
+            return t;
+        }
+        Option::None => {
+        }
+    }
+    match env_var("TMPDIR") {
+        Option::Some(t) => {
+            return t;
+        }
+        Option::None => {
+        }
+    }
+    return "/tmp";
+}
+
+fn i8_of(b: i64) -> i64 {
+    if b >= 128 {
+        return b - 256;
+    }
+    return b;
+}
+
+// value (r, c) of a quantized matrix as ggml's dequantize_row_* gives it
+// (the stored f16 scale times the quant, in f32). b is the absolute block
+// index (r * nb + c / 32), so b's bytes start at b * block_bytes.
+fn dequant_at(w: &QmMat, r: i64, c: i64, s: &Vec<f32>) -> f32 {
+    val nb: i64 = w.cols / 32;
+    val b: i64 = r * nb + c / 32;
+    val j: i64 = c % 32;
+    if w.kind == QM_Q4_0 {
+        val byte: i64 = w.bytes.get(b * QM_Q4_0_BYTES + 2 + j % 16) as i64;
+        var nib: i64 = byte & 15;
+        if j >= 16 {
+            nib = byte >> 4;
+        }
+        return (s.get(b) as f32) * ((nib - 8) as f32);
+    }
+    val q: i64 = i8_of(w.bytes.get(b * QM_Q8_0_BYTES + 2 + j) as i64);
+    return (s.get(b) as f32) * (q as f32);
+}
+
+fn qm_fabs(x: f64) -> f64 {
+    if x < 0.0 {
+        return 0.0 - x;
+    }
+    return x;
+}
+
+// The first matmul oracle case, also as a GGUF file: the tensor's bytes
+// loaded back with llm_gguf_tensor_qmat are the file's own (and the
+// quantizer's), llm_qlinear's output is the oracle's bit for bit, and
+// within the quantization error of the f32 path on the dequantized
+// weights.
+fn run_gguf(r: &mut MlReport, d: &JsonDoc, c: i64, id: str, q4: bool, t: &MlTol) {
+    val m: i64 = mlo_int_of(d, mlo_field(d, c, "m"));
+    val n: i64 = mlo_int_of(d, mlo_field(d, c, "n"));
+    val k: i64 = mlo_int_of(d, mlo_field(d, c, "k"));
+    val w: Vec<f64> = hexs(d, mlo_field(d, c, "w"));
+    val x: Vec<f64> = hexs(d, mlo_field(d, c, "x"));
+    val want_y: Vec<f64> = hexs(d, mlo_field(d, c, "y"));
+    var kind: i64 = QM_Q8_0;
+    if q4 {
+        kind = QM_Q4_0;
+    }
+    val wq: QmMat = qm_quantize(kind, m, k, &w);
+    val path: str = fs_temp_path(temp_dir(), "qmatmul_gguf");
+    if !fs_write_bytes(path, gguf_one_tensor("test.weight", kind, m, k, &wq.bytes)) {
+        mlo_bad(r, id + " gguf write", path, "written");
+        return;
+    }
+    val wm: QmMat = llm_gguf_tensor_qmat(path, "test.weight");
+    mlo_check_int(r, id + " gguf kind", wm.kind, kind);
+    mlo_check_int(r, id + " gguf rows", wm.rows, m);
+    mlo_check_int(r, id + " gguf cols", wm.cols, k);
+    check_bytes(r, id + " gguf bytes", &wm.bytes, &wq.bytes);
+    // through the llm.fd quantized linear: the oracle's bits (the same
+    // bytes, the same arithmetic)
+    var xf: Vec<f32> = Vec::filled(x.len(), 0.0 as f32);
+    var i: i64 = 0;
+    while i < x.len() {
+        xf.set(i, x.get(i) as f32);
+        i = i + 1;
+    }
+    val y: Vec<f32> = llm_qlinear(&wm, &xf, n);
+    if y.len() != want_y.len() {
+        mlo_bad(r, id + " gguf y length", int_to_str(y.len()), int_to_str(want_y.len()));
+    } else {
+        var bad: i64 = 0;
+        i = 0;
+        while i < want_y.len() && bad == 0 {
+            if !mlo_f64_ok(y.get(i) as f64, want_y.get(i), t) {
+                mlo_bad(r, id + " gguf y[" + int_to_str(i) + "]", mlo_show(y.get(i) as f64), mlo_show(want_y.get(i)));
+                bad = 1;
+            }
+            i = i + 1;
+        }
+        if bad == 0 {
+            mlo_ok(r);
+        }
+    }
+    // the f32 path on the dequantized weights (as the f32 loader would
+    // compute it): within the quantization error
+    val nb: i64 = k / 32;
+    val s: Vec<f32> = qm_scales(&wm);
+    var bad2: i64 = 0;
+    var nn: i64 = 0;
+    while nn < n && bad2 == 0 {
+        var mm: i64 = 0;
+        while mm < m && bad2 == 0 {
+            var acc: f32 = 0.0 as f32;
+            var derr: f64 = 0.0;
+            var aerr: f64 = 0.0;
+            var wsum: f64 = 0.0;
+            var terms: f64 = 0.0;
+            var c2: i64 = 0;
+            while c2 < k {
+                val wd: f32 = dequant_at(&wm, mm, c2, &s);
+                val xv: f32 = xf.get(nn * k + c2);
+                acc = acc + wd * xv;
+                derr = derr + 0.6 * qm_fabs(s.get(mm * nb + c2 / 32) as f64) * qm_fabs(xv as f64);
+                wsum = wsum + qm_fabs(wd as f64);
+                terms = terms + qm_fabs((wd as f64) * (xv as f64));
+                c2 = c2 + 1;
+            }
+            // the activations' own Q8_0 error (llm_qlinear quantizes them)
+            var amax: f64 = 0.0;
+            c2 = 0;
+            while c2 < k {
+                val a: f64 = qm_fabs(xf.get(nn * k + c2) as f64);
+                if a > amax {
+                    amax = a;
+                }
+                c2 = c2 + 1;
+            }
+            aerr = 0.5 * (amax / 127.0) * wsum;
+            val bound: f64 = derr + aerr + 4.0 * (k as f64) * 0.0000001 * (terms + 1.0) + 0.000000000000000001;
+            val diff: f64 = qm_fabs((y.get(nn * m + mm) as f64) - (acc as f64));
+            if !(diff <= bound) {
+                mlo_bad(r, id + " gguf f32 path [" + int_to_str(nn) + "," + int_to_str(mm) + "]", mlo_show(diff), "within " + mlo_show(bound));
+                bad2 = 1;
+            }
+            mm = mm + 1;
+        }
+        nn = nn + 1;
+    }
+    if bad2 == 0 {
+        mlo_ok(r);
+    }
+    fs_delete(path);
 }
 
 fn main() -> i64 {
     var r: MlReport = mlo_report("qmatmul");
     val d: JsonDoc = mlo_open(&mut r, "qmatmul");
     val cases: Vec<i64> = mlo_cases(&d);
+    var first_q8: i64 = -1;
+    var first_q4: i64 = -1;
     var i: i64 = 0;
     while i < cases.len() {
         val c: i64 = cases.get(i);
@@ -142,13 +561,27 @@ fn main() -> i64 {
         } else if str_equal(op, "dot_q4q8") {
             run_dot(&mut r, &d, c, id, true, &t);
         } else if str_equal(op, "matmul_q8") {
+            if first_q8 < 0 {
+                first_q8 = c;
+            }
             run_matmul(&mut r, &d, c, id, false, &t);
         } else if str_equal(op, "matmul_q4") {
+            if first_q4 < 0 {
+                first_q4 = c;
+            }
             run_matmul(&mut r, &d, c, id, true, &t);
         } else {
             mlo_bad(&mut r, id, op, "a known op");
         }
         i = i + 1;
+    }
+    run_storage(&mut r);
+    run_kernel(&mut r);
+    if first_q8 >= 0 {
+        run_gguf(&mut r, &d, first_q8, mlo_id(&d, first_q8), false, &mlo_tol(&d, first_q8));
+    }
+    if first_q4 >= 0 {
+        run_gguf(&mut r, &d, first_q4, mlo_id(&d, first_q4), true, &mlo_tol(&d, first_q4));
     }
     return mlo_finish(&r);
 }

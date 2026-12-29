@@ -792,8 +792,11 @@ index is [docs/stdlib/README.md](../stdlib/README.md).
 - **A by-value `Vec`, `HashMap` or struct parameter cannot be changed**
   (the caller would not see it): take `&mut Vec<T>`, or copy it with
   `var v = v;`.
-- **A panic ends the program**, in any thread or task. Return `Result` for
-  failures the program must survive.
+- **A panic ends its task or thread, not the program** — on `fid run` and
+  in native Windows executables (pe_ir). The other compiled backends still
+  end the program at a task's panic (reference §8.2). `await` of a panicked
+  task panics in the awaiting task; `task_panicked(t)` reads it instead.
+  Return `Result` for failures the program must survive.
 - **When unsure about an annotation, leave it out:** the compiler says what
   a function violates when you add it.
 - **Testing a runtime `str` for null** (`p_file_read`, `p_getenv` return

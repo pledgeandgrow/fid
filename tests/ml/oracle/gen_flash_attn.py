@@ -17,11 +17,15 @@
 # f32. The reference arithmetic is float64. The lengths stay small
 # (8 to 16) in flash_attn.json so that `fid run` (the interpreter) checks
 # every case in a few minutes; flash_attn_long.json holds lengths 128 and
-# 256 for a compiled build (the test reads it when FA_LONG=1). The
-# roadmap's lengths up to 8192 need a compiled build and a larger file.
+# 256 for a compiled build (the test reads it when FA_LONG=1).
+# flash_attn_xlong.json holds 1024, 2048, 4096 and 8192 (about 19 MB),
+# read with FA_LONG=1 too: the roadmap's range is 128 to 8192.
+#   python gen_flash_attn.py           rewrites the three files
+#   python gen_flash_attn.py xlong     only the 19 MB file
 import json
 import os
 import struct
+import sys
 
 import numpy as np
 import torch
@@ -137,11 +141,23 @@ case("cross_pad_t6x10", 2, 1, 1, 6, 10, 64, 64, False, [10, 3], [[4, 4]])
 case("scale_dv16_t8", 1, 2, 1, 8, 8, 64, 16, True, [6], [[4, 4]], scale=0.3)
 case("causal_t16", 1, 1, 1, 16, 16, 128, 128, True, [], [[8, 8], [5, 7]])
 case("causal_pad_t8", 2, 1, 1, 8, 8, 128, 128, True, [8, 3], [[4, 4]])
-write("flash_attn", "")
+if len(sys.argv) == 1:
+    write("flash_attn", "")
 
 # flash_attn_long.json: lengths 128 and 256, for a compiled build
 # (FA_LONG=1, ccompile or emit; far too slow under `fid run`).
 cases = []
 case("causal_pad_t128", 1, 2, 2, 128, 128, 64, 64, True, [100], [[32, 32], [48, 40]])
 case("causal_t256", 1, 1, 1, 256, 256, 128, 128, True, [], [[64, 64]])
-write("flash_attn_long", " (long lengths)")
+if len(sys.argv) == 1:
+    write("flash_attn_long", " (long lengths)")
+
+# flash_attn_xlong.json: the roadmap's lengths up to 8192, one head so
+# the file stays near 19 MB (every output is kept).
+if len(sys.argv) == 1 or sys.argv[1] == "xlong":
+    cases = []
+    case("causal_t1024", 1, 1, 1, 1024, 1024, 64, 64, True, [], [[32, 32]])
+    case("causal_t2048", 1, 1, 1, 2048, 2048, 128, 128, True, [], [[64, 64]])
+    case("pad_t4096", 1, 1, 1, 4096, 4096, 64, 64, True, [4000], [[48, 64]])
+    case("causal_t8192", 1, 1, 1, 8192, 8192, 64, 64, True, [], [[64, 64]])
+    write("flash_attn_xlong", " (lengths 1024 to 8192)")

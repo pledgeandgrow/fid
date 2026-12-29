@@ -62,9 +62,13 @@ What these do not give:
   lives until exit (`fid run --leaks` measures it).
 - `unsafe { }` exists: raw pointers, writes through them and C calls inside
   it are unchecked (`fid audit` lists what a program reaches).
-- Data races: cross-thread globals need a lock and `spawn` arguments are
-  `@send` deep copies, but the owner counts behind shared `Vec`/`str`/
-  `HashMap` buffers are not atomic.
+- Data races: cross-thread globals need a lock type and `spawn` arguments
+  are `@send` deep copies. The owner counts behind `Vec`/`str`/`HashMap`
+  are atomic, so ownership stays exact across threads, but they do not
+  order contents: a mutation racing a read through a route isolation does
+  not close (`unsafe`, a raw-word cast) is still a race on contents, and
+  `Rc` counts are not atomic by design
+  ([memory-model.md](memory-model.md)).
 - `fid qualify` says `QUALIFIED` when its own checks hold; it is not a
   certification. Fides is not suitable for medical, automotive or avionics
   use.
@@ -213,7 +217,7 @@ in production.
 | C++ interop | ✅ `extern "C++"` | ⚠️ Limited | ❌ None | ✅ Native | ⚠️ Generated `extern "C"` shims through `ccompile`; no native-backend support |
 | Inline functions | ✅ `#[inline]` | ✅ `inline` | ⚠️ Automatic | ✅ `static inline` | ⚠️ The inliner decides; no `inline` attribute |
 | Stack traces | ✅ Backtrace | ✅ Stack trace | ✅ Stack trace | ⚠️ glibc backtrace | ✅ Panic traces from the machine stack (run, C, native) |
-| Panic recovery | ✅ `catch_unwind` | ❌ None | ✅ `recover()` | ❌ None | ❌ Not yet: a panic ends the program |
+| Panic recovery | ✅ `catch_unwind` | ❌ None | ✅ `recover()` | ❌ None | ⚠️ Confined to its task or thread on `fid run` and in pe_ir executables (native Windows); a CPU fault and the other compiled backends still end the program |
 | Type inference | ✅ Full HM | ❌ None | ⚠️ Partial | ❌ None | ✅ Bidirectional, generic arguments inferred, `-> _` |
 | Select statement | ❌ None | ❌ None | ✅ `select` | ❌ None | ✅ `select { case ch => x => { } }` |
 <!-- /feature-table: gap-language -->
@@ -302,7 +306,7 @@ in production.
 <!-- feature-table: c-ecosystem -->
 | Feature | C | Fides |
 |---|---|---|
-| Libraries | ✅ Everything (40+ years) | ⚠️ Large stdlib (counts.md), C FFI; few external packages |
+| Libraries | ✅ Everything (40+ years) | ⚠️ Large stdlib (counts.md), C FFI, shared libraries (`ccompile --lib`, `emit --dll/--so/--dylib`); few external packages |
 | C interop | ✅ Native | ✅ `extern "C"` + `fid parse-header` |
 | Package manager | ❌ None | ✅ `ark` (`fid ark`): ark.toml, ark.lock, path/git/index dependencies, `[features]`, workspaces |
 | Community size | ✅ Massive | ❌ Just starting |
@@ -315,9 +319,9 @@ in production.
 |---|---|---|
 | Linux | ✅ Full | ✅ Tier 1 (interpreter, C); native ELF x64/ARM64/RISC-V Tier 2 |
 | Windows | ✅ Full (native) | ✅ Tier 1: native PE (`fid emit`), C, interpreter |
-| macOS | ✅ Full (native) | ⚠️ Through C (Tier 2, macos.yml runs the suite); native Mach-O Tier 3 |
+| macOS | ✅ Full (native) | ⚠️ Through C (Tier 2, `main.yml` runs the suite on ARM64 and Intel runners); native Mach-O Tier 3 |
 | WASM | ⚠️ Emscripten (external) | ⚠️ `fid wasm` (WASI preview 1, Tier 3) and `ccompile --target wasm32-wasi` (Tier 2) |
-| GPU | ❌ CUDA/OpenCL (external) | ⚠️ `fid gpu` (SPIR-V, compiler/gpu.fd); not a platform tier |
+| GPU | ❌ CUDA/OpenCL (external) | ⚠️ `fid gpu --target spirv\|ptx` (compiler/gpu.fd); not a platform tier |
 | Bare metal | ✅ Yes (mature) | ⚠️ `fid emit --bare`/`--boot` (Multiboot, UEFI; Tier 3); bare-metal.yml boots the test_bare_* tests under QEMU |
 | ARM64 | ✅ Full (cross-compile) | ✅ Native Linux ARM64 and C (`--target aarch64-linux`), Tier 2 |
 | RISC-V | ✅ Full (cross-compile) | ⚠️ Native Linux RISC-V 64 and C (`--target riscv64-linux`), Tier 2; the full suite has not completed |
@@ -372,7 +376,7 @@ libraries.
 <!-- feature-table: rust-ecosystem -->
 | Feature | Rust | Fides |
 |---|---|---|
-| Libraries | ✅ crates.io (100k+ crates) | ⚠️ Large stdlib (counts.md), C FFI; few external packages |
+| Libraries | ✅ crates.io (100k+ crates) | ⚠️ Large stdlib (counts.md), C FFI, shared libraries (`ccompile --lib`, `emit --dll/--so/--dylib`); few external packages |
 | Package manager | ✅ cargo (gold standard) | ✅ `ark` (`fid ark`): ark.toml, ark.lock, path/git/index dependencies, `[features]`, workspaces |
 | Documentation | ✅ docs.rs (auto-generated, hosted) | ✅ Reference, guides, book, course; `fid doc` for APIs |
 | Community | ✅ Large, active, welcoming (90k+ stars) | ❌ Just starting |
@@ -397,9 +401,9 @@ libraries.
 |---|---|---|
 | Linux | ✅ Full | ✅ Tier 1 (interpreter, C); native ELF x64/ARM64/RISC-V Tier 2 |
 | Windows | ✅ Full (native) | ✅ Tier 1: native PE (`fid emit`), C, interpreter |
-| macOS | ✅ Full (native) | ⚠️ Through C (Tier 2, macos.yml runs the suite); native Mach-O Tier 3 |
+| macOS | ✅ Full (native) | ⚠️ Through C (Tier 2, `main.yml` runs the suite on ARM64 and Intel runners); native Mach-O Tier 3 |
 | WASM | ✅ Full (wasm32 target, WASI) | ⚠️ `fid wasm` (WASI preview 1, Tier 3) and `ccompile --target wasm32-wasi` (Tier 2) |
-| GPU | ❌ No native GPU backend | ⚠️ `fid gpu` (SPIR-V, compiler/gpu.fd); not a platform tier |
+| GPU | ❌ No native GPU backend | ⚠️ `fid gpu --target spirv\|ptx` (compiler/gpu.fd); not a platform tier |
 | Bare metal | ✅ `no_std` (mature) | ⚠️ `fid emit --bare`/`--boot` (Multiboot, UEFI; Tier 3); bare-metal.yml boots the test_bare_* tests under QEMU |
 | ARM64 | ✅ Full (cross-compile) | ✅ Native Linux ARM64 and C (`--target aarch64-linux`), Tier 2 |
 | RISC-V | ✅ Full (cross-compile) | ⚠️ Native Linux RISC-V 64 and C (`--target riscv64-linux`), Tier 2; the full suite has not completed |
@@ -446,7 +450,7 @@ tool.
 <!-- feature-table: zig-ecosystem -->
 | Feature | Zig | Fides |
 |---|---|---|
-| Libraries | ⚠️ Small but growing | ⚠️ Large stdlib (counts.md), C FFI; few external packages |
+| Libraries | ⚠️ Small but growing | ⚠️ Large stdlib (counts.md), C FFI, shared libraries (`ccompile --lib`, `emit --dll/--so/--dylib`); few external packages |
 | Package manager | ⚠️ Zon (immature but exists) | ✅ `ark` (`fid ark`): ark.toml, ark.lock, path/git/index dependencies, `[features]`, workspaces |
 | Documentation | ⚠️ Growing (autodoc) | ✅ Reference, guides, book, course; `fid doc` for APIs |
 | Community | ✅ Active, passionate (30k+ stars) | ❌ Just starting |
@@ -463,9 +467,9 @@ tool.
 |---|---|---|
 | Linux | ✅ Full | ✅ Tier 1 (interpreter, C); native ELF x64/ARM64/RISC-V Tier 2 |
 | Windows | ✅ Full (native) | ✅ Tier 1: native PE (`fid emit`), C, interpreter |
-| macOS | ✅ Full (native) | ⚠️ Through C (Tier 2, macos.yml runs the suite); native Mach-O Tier 3 |
+| macOS | ✅ Full (native) | ⚠️ Through C (Tier 2, `main.yml` runs the suite on ARM64 and Intel runners); native Mach-O Tier 3 |
 | WASM | ✅ Full (wasm32 target, WASI) | ⚠️ `fid wasm` (WASI preview 1, Tier 3) and `ccompile --target wasm32-wasi` (Tier 2) |
-| GPU | ❌ No native GPU backend | ⚠️ `fid gpu` (SPIR-V, compiler/gpu.fd); not a platform tier |
+| GPU | ❌ No native GPU backend | ⚠️ `fid gpu --target spirv\|ptx` (compiler/gpu.fd); not a platform tier |
 | Bare metal | ✅ Excellent (mature) | ⚠️ `fid emit --bare`/`--boot` (Multiboot, UEFI; Tier 3); bare-metal.yml boots the test_bare_* tests under QEMU |
 | ARM64 | ✅ Full (cross-compile) | ✅ Native Linux ARM64 and C (`--target aarch64-linux`), Tier 2 |
 | RISC-V | ✅ Full (cross-compile) | ⚠️ Native Linux RISC-V 64 and C (`--target riscv64-linux`), Tier 2; the full suite has not completed |

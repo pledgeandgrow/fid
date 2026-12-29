@@ -1966,3 +1966,35 @@
       edit and no self-host was run, so modified-source C/native integration
       remains the final evidence gap.
       Dec 26 validation: `om170_narrow_arithmetic_unit.fd` passes with both the known-good and rebuilt compilers, including the checked-overflow, wrapping, division/shift and mixed-sign negative cases. The exhaustive runtime fixture passes `run` with both compilers (264.8 s and 267.0 s respectively), and passes generated C/GCC, pe_ir and --nat with both. `rules_narrow_exhaustive.fd` also passes run/C/PE/native with both, and `om170_conversion_chain_unit.fd` passes with both. The complete Done-when condition is now satisfied.
+
+<!-- archived Dec 29 2026 by scripts/roadmap-archive.py -->
+
+## O. Ownership, copy, drop and allocation (OM156–OM168)
+
+- [x] OM163. Region bulk allocation and release are optimized (M).
+      Today: region-backed values may still perform object-by-object allocation and teardown in shapes the region could handle together.
+      Dec 26: `region_batch.fd` reserves the exact first arena extent for a
+      straight-line, budget-free region containing at least two constant-size
+      raw allocations. Each object keeps its header and allocation; only the
+      region reservation changes. A complete prefix may end at a dynamic
+      allocation, destructor, unknown/indirect call or print; that boundary
+      and all later instructions retain the ordinary growth policy. Nested
+      regions, explicit budgets, incomplete prefixes, unclosed regions and
+      groups over 4 MiB stay unchanged. The unit passes normally and with
+      `FID_PAR=2`; a real-lowerer fixture proves the 80-byte budget, IR
+      verification and interpreter result. `lower_finish` applies batching
+      whenever lowered arena opens exist, including a `Lowerer` with `rg_on`
+      set directly rather than only through `FID_REGION_ARENA=1`.
+      Dec 27 validation with build/selfhost-fc26-om163/fid-dev.exe: both units
+      pass normally and with FID_PAR=2. `regions`, `region_escapes` and
+      `region_batch` match expected output on C, PE and --nat, with native IR
+      verification. The region runtime fixture passes all three backends;
+      scripts/region-check.sh and the full C and focused native region leak
+      gates pass. Checked allocation and memory profiling also pass: one
+      ordinary 8-byte allocation is paired with its free, while two regions
+      account for five allocations and 8288 bytes (8256 raw bytes in three
+      allocations plus 32 constructor bytes in two), with exact peak/live
+      totals and no residual blocks. Size-known groups therefore share the
+      first reservation and the existing region close releases them wholesale;
+      accounting and leak reporting remain exact.
+      Done when: size-known groups allocate in batches and release wholesale where constructors/destructors permit; allocator accounting and leak reporting remain exact.

@@ -1,0 +1,64 @@
+// AI21: the peak memory of fa_flash against the sequence length.
+// Run by tests/ml/flash-attn-memory-check.sh:
+//   fid ccompile tests/ml/flash_attn_peakmem.fd -o peakmem && peakmem <length> <d>
+// Prints "<length> <d> <outputs> <checksum>". Only fa_flash runs here: the
+// inputs, the output and the tile-sized work buffers, never the T x T score
+// matrix (that is fa_reference's, and it is what this program must not need).
+use flash_attn;
+
+// n values of gen_flash_attn.py's LCG from `seed`: multiples of 1/128 in
+// [-2, 2), exact in f32.
+fn lcg_values(seed: i64, n: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var st: i64 = seed;
+    var i: i64 = 0;
+    while i < n {
+        st = (st * 1103515245 + 12345) % 2147483648;
+        out.push(((st / 65536) % 512 - 256) as f64 / 128.0);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn main() -> i64 {
+    var t: i64 = 1024;
+    match arg_at(1) {
+        Option::Some(s) => {
+            t = str_parse_int(s);
+        }
+        Option::None => {
+        }
+    }
+    var d: i64 = 64;
+    match arg_at(2) {
+        Option::Some(s) => {
+            d = str_parse_int(s);
+        }
+        Option::None => {
+        }
+    }
+    val s: FaShape = fa_shape(1, 1, 1, t, t, d, d, true);
+    val n: i64 = t * d;
+    val x: Vec<f64> = lcg_values(21, 3 * n);
+    var q: Vec<f64> = Vec::new();
+    var k: Vec<f64> = Vec::new();
+    var v: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        q.push(x.get(i));
+        k.push(x.get(n + i));
+        v.push(x.get(2 * n + i));
+        i = i + 1;
+    }
+    val lens: Vec<i64> = Vec::new();
+    val tl: FaTile = fa_tile(64, 64);
+    val y: Vec<f64> = fa_flash(&q, &k, &v, &s, &lens, &tl);
+    var sum: i64 = 0;
+    i = 0;
+    while i < y.len() {
+        sum = sum + (y.get(i) * 1000000.0) as i64;
+        i = i + 1;
+    }
+    println(int_to_str(t) + " " + int_to_str(d) + " " + int_to_str(y.len()) + " " + int_to_str(sum));
+    return 0;
+}

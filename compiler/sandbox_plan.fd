@@ -1,0 +1,314 @@
+// EV29: which `extern "C"` declarations of a file can run inside a
+// linear-memory sandbox, and the document scripts/evolution_sandbox.py
+// turns into thunk glue (format fides-sandbox-externs-v1).
+//
+// An extern is sandboxable when every parameter is a scalar the glue passes
+// through (i8 to f64; usize and u64 are i64 to the parser), or an input
+// buffer: `*const u8` followed by its length (i64 or u64), and the result is
+// a scalar or void. A pointer to anything else, a mutable pointer (the
+// library would write through it), a callback and a struct are refused by
+// name: the report says why an extern has to stay a plain FFI call. A
+// declaration the report accepts is not sandboxed yet: its library has to
+// be built to wasm and linked through the generated glue. (The generator
+// also takes structs by value and callbacks in a document written by hand;
+// the audit emits what it can prove from the declaration alone.)
+module compiler::sandbox_plan;
+use core;
+use vec;
+use string;
+use compiler::ast;
+use compiler::json;
+
+pub const SANDBOX_FORMAT: str = "fides-sandbox-externs-v1";
+
+pub struct SandboxPlan {
+    pub document: str,
+    pub report: Vec<str>,
+    pub total: i64,
+    pub sandboxable: i64,
+}
+
+/// The glue generator's name of the scalar type `t`, "" when it is not one.
+pub fn sandbox_scalar(t: &Type) -> str {
+    match t {
+        Type::I8 => {
+            return "i8";
+        }
+        Type::I16 => {
+            return "i16";
+        }
+        Type::I32 => {
+            return "i32";
+        }
+        Type::I64 => {
+            return "i64";
+        }
+        Type::U8 => {
+            return "u8";
+        }
+        Type::U16 => {
+            return "u16";
+        }
+        Type::U32 => {
+            return "u32";
+        }
+        Type::U64 => {
+            return "u64";
+        }
+        Type::F32 => {
+            return "f32";
+        }
+        Type::F64 => {
+            return "f64";
+        }
+        _ => {
+        }
+    }
+    return "";
+}
+
+// The name of a type that is not a pointer, "" when it has none here.
+fn sandbox_name_text(t: &Type) -> str {
+    val scalar: str = sandbox_scalar(t);
+    if str_len(scalar) > 0 {
+        return scalar;
+    }
+    match t {
+        Type::Bool => {
+            return "bool";
+        }
+        Type::Str => {
+            return "str";
+        }
+        Type::Void => {
+            return "void";
+        }
+        Type::Named(n) => {
+            return n;
+        }
+        _ => {
+        }
+    }
+    return "a value of a type the glue does not name";
+}
+
+/// `t` as a report line names it.
+fn sandbox_type_text(t: &Type) -> str {
+    match t {
+        Type::RawPtr(inner, is_mut) => {
+            val pointee: Type = box_type_unbox(inner);
+            if is_mut {
+                return "*mut " + sandbox_name_text(&pointee);
+            }
+            return "*const " + sandbox_name_text(&pointee);
+        }
+        _ => {
+        }
+    }
+    return sandbox_name_text(t);
+}
+
+fn sandbox_is_length(t: &Type) -> bool {
+    match t {
+        Type::I64 => {
+            return true;
+        }
+        Type::U64 => {
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// `*const u8`: where an input buffer starts.
+fn sandbox_is_input_bytes(t: &Type) -> bool {
+    match t {
+        Type::RawPtr(inner, is_mut) => {
+            if is_mut {
+                return false;
+            }
+            match box_type_unbox(inner) {
+                Type::U8 => {
+                    return true;
+                }
+                _ => {
+                    return false;
+                }
+            }
+        }
+        _ => {
+            return false;
+        }
+    }
+}
+
+/// Why a parameter that is neither a scalar nor `*const u8` cannot cross.
+fn sandbox_param_problem(t: &Type) -> str {
+    match t {
+        Type::RawPtr(_, is_mut) => {
+            if is_mut {
+                return "a mutable pointer (an output): only input buffers cross the boundary";
+            }
+            return "a pointer to " + sandbox_type_text(t) + ", not to input bytes";
+        }
+        Type::Func(_, _) => {
+            return "a callback";
+        }
+        Type::Bool => {
+            return "a bool";
+        }
+        _ => {
+        }
+    }
+    return "a " + sandbox_type_text(t);
+}
+
+/// "" when every parameter of `d` is a scalar or an input buffer followed by
+/// its length and its result is a scalar or void; else what blocks it.
+pub fn sandbox_extern_problem(d: &ExternDecl) -> str {
+    var i: i64 = 0;
+    while i < d.params.len() {
+        val p: Param = d.params.get(i);
+        if str_len(sandbox_scalar(&p.ty)) > 0 {
+            i = i + 1;
+            continue;
+        }
+        if sandbox_is_input_bytes(&p.ty) {
+            if i + 1 >= d.params.len() || !sandbox_is_length(&(d.params.get(i + 1).ty)) {
+                return "parameter " + p.name + " is input bytes without the length right after it";
+            }
+            i = i + 2;
+            continue;
+        }
+        return "parameter " + p.name + " is " + sandbox_param_problem(&p.ty);
+    }
+    if str_len(sandbox_scalar(&d.ret_ty)) == 0 {
+        match d.ret_ty {
+            Type::Void => {
+            }
+            _ => {
+                return "it returns " + sandbox_type_text(&d.ret_ty) + ", not a scalar";
+            }
+        }
+    }
+    return "";
+}
+
+/// What crosses for a sandboxable extern: "scalars: mode; input buffers: bytes".
+fn sandbox_params_text(d: &ExternDecl) -> str {
+    var scalars: Vec<str> = Vec::new();
+    var buffers: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < d.params.len() {
+        val p: Param = d.params.get(i);
+        if str_len(sandbox_scalar(&p.ty)) > 0 {
+            scalars.push(p.name);
+        } else {
+            buffers.push(p.name);
+            i = i + 1;
+        }
+        i = i + 1;
+    }
+    var text: str = "";
+    if buffers.len() > 0 {
+        text = "input buffers: " + str_join(buffers, ", ");
+    }
+    if scalars.len() > 0 {
+        if str_len(text) > 0 {
+            text = text + "; ";
+        }
+        text = text + "scalars: " + str_join(scalars, ", ");
+    }
+    return text;
+}
+
+/// One function of the document, in the generator's form.
+fn sandbox_extern_json(d: &ExternDecl) -> str {
+    var params: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < d.params.len() {
+        val p: Param = d.params.get(i);
+        val scalar: str = sandbox_scalar(&p.ty);
+        if str_len(scalar) > 0 {
+            params.push("{\"name\": " + json_escape_string(p.name) + ", \"type\": \"" + scalar + "\"}");
+        } else {
+            // input bytes: its length parameter is not a parameter of the glue
+            params.push("{\"name\": " + json_escape_string(p.name) + ", \"type\": \"buffer\", \"direction\": \"in\"}");
+            i = i + 1;
+        }
+        i = i + 1;
+    }
+    val result: str = sandbox_result_name(d);
+    return "{\"name\": " + json_escape_string(d.c_name) + ", \"params\": [" + str_join(params, ", ") + "], \"result\": \"" + result + "\"}";
+}
+
+fn sandbox_result_name(d: &ExternDecl) -> str {
+    match d.ret_ty {
+        Type::Void => {
+            return "void";
+        }
+        _ => {
+            return sandbox_scalar(&d.ret_ty);
+        }
+    }
+}
+
+/// The plan for `externs`: the document ("" when nothing is sandboxable)
+/// and one report line per `extern "C"` declaration.
+pub fn sandbox_plan(module: str, externs: &Vec<ExternDecl>) -> SandboxPlan {
+    var report: Vec<str> = Vec::new();
+    var functions: Vec<str> = Vec::new();
+    var total: i64 = 0;
+    var sandboxable: i64 = 0;
+    var i: i64 = 0;
+    while i < externs.len() {
+        var d: ExternDecl = externs.get(i);
+        if d.abi == "C" {
+            total = total + 1;
+            val why: str = sandbox_extern_problem(&d);
+            if str_len(why) == 0 {
+                sandboxable = sandboxable + 1;
+                functions.push(sandbox_extern_json(&d));
+                report.push(d.c_name + ": sandboxable (" + sandbox_params_text(&d) + ")");
+            } else {
+                report.push(d.c_name + ": not sandboxable, " + why);
+            }
+        }
+        i = i + 1;
+    }
+    var document: str = "";
+    if sandboxable > 0 {
+        document = "{\"format\": \"" + SANDBOX_FORMAT + "\", \"module\": " + json_escape_string(module) + ", \"functions\": [" + str_join(functions, ", ") + "]}\n";
+    }
+    return SandboxPlan {
+        document: document, report: report, total: total, sandboxable: sandboxable,
+    };
+}
+
+/// The name of the module a file's externs belong to: its `module` line,
+/// else the file's name without directory and extension.
+pub fn sandbox_module_name(module: OptStr, path: str) -> str {
+    match module {
+        OptStr::Some(m) => {
+            return m;
+        }
+        OptStr::None => {
+        }
+    }
+    var name: str = path;
+    var cut: i64 = str_rfind(name, "/");
+    var cut2: i64 = str_rfind(name, "\\");
+    if cut2 > cut {
+        cut = cut2;
+    }
+    if cut >= 0 {
+        name = str_slice(name, cut + 1, str_len(name));
+    }
+    cut = str_rfind(name, ".");
+    if cut > 0 {
+        name = str_slice(name, 0, cut);
+    }
+    return name;
+}

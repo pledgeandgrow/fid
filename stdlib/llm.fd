@@ -15,6 +15,7 @@ use fs;
 use gguf;
 use json;
 use math;
+use qmatmul;
 use safetensors;
 use sampling;
 use simd;
@@ -734,6 +735,83 @@ pub fn llm_load_gguf(path: str, arch_out: &mut str) -> LlmModel {
     *arch_out = arch;
     gguf_close(&mut f);
     return model;
+}
+
+// ---------------------------------------------------------------------------
+// Quantized GGUF tensors through stdlib/qmatmul.fd (aiml-roadmap AI23).
+// The f32 loader above dequantizes every tensor and multiplies in f32
+// (llm_linear_all); these functions keep a Q8_0 or Q4_0 tensor's block
+// bytes and multiply with qmatmul.fd: the f32 activations are quantized to
+// Q8_0 as ggml quantizes src1, and out[n][m] is the vec_dot of weight row
+// m and activation row n — f32 in, f32 out, the same convention as the
+// f32 path on the same weights dequantized (within the quantization
+// error).
+
+/// A GGUF weight tensor of type Q8_0 or Q4_0 as a QmMat: the file's own
+/// block bytes (ne[0] = cols, rows one after another), read raw and not
+/// dequantized. Any other ggml type is refused (the f32 path above
+/// handles those).
+///
+/// Example (one layer's q projection through the quantized matmul):
+///   val w: QmMat = llm_gguf_tensor_qmat("model-q8_0.gguf", "blk.0.attn_q.weight");
+///   val y: Vec<f32> = llm_qlinear(&w, &x, n);   // x: n x w.cols f32
+pub fn llm_gguf_tensor_qmat(path: str, name: str) -> QmMat {
+    var f: GgufFile = gguf_open(path);
+    if !f.ok {
+        panic("llm: " + f.err);
+    }
+    val ti: i64 = gguf_find_tensor(&f, name);
+    if ti < 0 {
+        panic("llm: missing tensor " + name);
+    }
+    val t: GgufTensor = f.tensors.get(ti);
+    var kind: i64 = 0;
+    if t.ggml_type == GGML_Q8_0 {
+        kind = QM_Q8_0;
+    }
+    if t.ggml_type == GGML_Q4_0 {
+        kind = QM_Q4_0;
+    }
+    if kind == 0 {
+        panic("llm: tensor " + name + " is " + ggml_type_name(t.ggml_type) + ", not Q8_0 or Q4_0");
+    }
+    if t.dims.len() != 2 {
+        panic("llm: tensor " + name + " has " + int_to_str(t.dims.len()) + " dimensions, not 2");
+    }
+    val raw: Vec<i64> = gguf_tensor_raw_bytes(&f, ti);
+    gguf_close(&mut f);
+    var bytes: Vec<u8> = Vec::filled(raw.len(), 0u8);
+    var i: i64 = 0;
+    while i < raw.len() {
+        bytes.set(i, raw.get(i) as u8);
+        i = i + 1;
+    }
+    return qm_mat(kind, t.dims.get(1), t.dims.get(0), bytes);
+}
+
+/// n rows of f32 activations (row-major, n x w.cols) through the quantized
+/// weight matrix w: n x w.rows f32, y[n][m] = w row m . x row n (the f32
+/// path's y = x @ w^T). The activations are quantized to Q8_0 first
+/// (qm_matmul_f32: ggml quantizes src1 the same way); the output is f32,
+/// as the f32 path's logits are.
+pub fn llm_qlinear(w: &QmMat, x: &Vec<f32>, n: i64) -> Vec<f32> {
+    if n < 0 || x.len() != n * w.cols {
+        panic("llm: " + int_to_str(x.len()) + " activation values for " + int_to_str(n) + " rows of " + int_to_str(w.cols));
+    }
+    var xf: Vec<f64> = Vec::filled(x.len(), 0.0);
+    var i: i64 = 0;
+    while i < x.len() {
+        xf.set(i, x.get(i) as f64);
+        i = i + 1;
+    }
+    val y: Vec<f64> = qm_matmul_f32(w, &xf, n);
+    var out: Vec<f32> = Vec::filled(y.len(), 0.0 as f32);
+    i = 0;
+    while i < y.len() {
+        out.set(i, y.get(i) as f32);
+        i = i + 1;
+    }
+    return out;
 }
 
 /// Load a non-sharded safetensors file with Hugging Face Llama/Qwen names.

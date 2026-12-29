@@ -36,7 +36,7 @@ unknown flag is an error naming the closest known one.
 | `fmt <file> [--check] [-w]` | Formatter |
 | `explain <file> [<fn>]` | Runtime checks the optimizer removed or kept, and why; `--alloc`: where a function allocates |
 | `explain-error <code>` | An error code: meaning, example, fix |
-| `audit <file> [--stdlib] [--strict]` | The unsafe code a program reaches and its `// SAFETY:` comments; `audit --model <FILE>` audits a model without running it ([internal-tools.md](internal-tools.md)) |
+| `audit <file> [--stdlib] [--strict] [--sandbox-plan out.json]` | The unsafe code a program reaches and its `// SAFETY:` comments; with `--sandbox-plan`, which `extern "C"` declarations can run inside a linear-memory sandbox (EV29) and the glue generator's document written to the file; `audit --model <FILE>` audits a model without running it ([internal-tools.md](internal-tools.md)) |
 | `qualify <file> [-o out.json]` | Safety evidence as JSON: `QUALIFIED`, or `NOT_QUALIFIED` with the reasons. Not a certificate |
 | `privacy-report <file>` | Where its `@sensitive` data goes (a GDPR Article 30 record) |
 | `test-rules [--smt <dir>]` | Check the IR rewrite rules on values; with `--smt`, write their SMT-LIB obligations |

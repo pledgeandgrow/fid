@@ -202,7 +202,7 @@ class SandboxTests(unittest.TestCase):
     def test_rejects_raw_pointer_output_buffer_and_duplicates(self):
         doc = self.doc()
         doc["functions"][0]["params"][0]["type"] = "ptr"
-        with self.assertRaisesRegex(ValueError, "raw pointers/callbacks"):
+        with self.assertRaisesRegex(ValueError, "raw pointers are rejected"):
             sandbox.generate(doc)
         doc = self.doc()
         doc["functions"][0]["params"][0]["direction"] = "out"
@@ -216,6 +216,146 @@ class SandboxTests(unittest.TestCase):
         doc["functions"][0]["result"] = "buffer"
         with self.assertRaisesRegex(ValueError, "buffers are input-only"):
             sandbox.generate(doc)
+
+    def struct_doc(self):
+        return {"format": "fides-sandbox-externs-v1", "module": "png",
+                "structs": [{"name": "ColorKey", "fields": [
+                    {"name": "kind", "type": "u8"},
+                    {"name": "width", "type": "u16"},
+                    {"name": "height", "type": "i32"},
+                    {"name": "stamp", "type": "u64"},
+                ]}],
+                "functions": [{
+                    "name": "hdr_mix",
+                    "params": [{"name": "rec", "type": "struct", "struct": "ColorKey"}],
+                    "result": "i32",
+                }]}
+
+    def test_struct_marshals_a_packed_little_endian_record(self):
+        result = sandbox.generate(self.struct_doc())
+        plan = result["structs"][0]
+        self.assertEqual(plan["name"], "ColorKey")
+        self.assertEqual(plan["size_bytes"], 15)
+        glue = result["glue"]
+        self.assertIn("typedef struct __attribute__((packed)) fd_png_rec_ColorKey "
+                      "{ uint8_t kind; uint16_t width; int32_t height; uint64_t stamp; } "
+                      "fd_png_rec_ColorKey;", glue)
+        self.assertIn("_Static_assert(sizeof(fd_png_rec_ColorKey) == 15", glue)
+        self.assertIn("fd_png_rec_ColorKey rec", glue)
+        self.assertIn("uint64_t _fd_size_0 = (uint64_t)sizeof(fd_png_rec_ColorKey);", glue)
+        self.assertIn("fd_sandbox_write(sandbox, _fd_offset_0, &rec, _fd_size_0)", glue)
+        self.assertIn("wasm_png_hdr_mix(sandbox, _fd_offset_0, (uint64_t)sizeof(fd_png_rec_ColorKey))", glue)
+        self.assertEqual(result["functions"][0]["marshalled"], [])
+
+    def test_inline_struct_gets_a_unique_record_name(self):
+        doc = self.struct_doc()
+        doc["functions"][0]["params"] = [{"name": "rec", "type": "struct", "fields": [
+            {"name": "tag", "type": "u8"}, {"name": "seed", "type": "u32"}]}]
+        doc.pop("structs")
+        result = sandbox.generate(doc)
+        self.assertEqual(result["structs"][0]["name"], "hdr_mix_rec")
+        self.assertEqual(result["structs"][0]["size_bytes"], 5)
+        self.assertIn("fd_png_rec_hdr_mix_rec", result["glue"])
+
+    def test_struct_rejections_are_clear(self):
+        doc = self.struct_doc()
+        doc["functions"][0]["params"][0]["struct"] = "Missing"
+        with self.assertRaisesRegex(ValueError, "unknown sandbox struct"):
+            sandbox.generate(doc)
+        doc = self.struct_doc()
+        doc["structs"][0]["fields"][1]["type"] = "buffer"
+        with self.assertRaisesRegex(ValueError, "struct fields must be scalar"):
+            sandbox.generate(doc)
+        doc = self.struct_doc()
+        doc["structs"][0]["fields"].append(copy.deepcopy(doc["structs"][0]["fields"][0]))
+        with self.assertRaisesRegex(ValueError, "duplicate field"):
+            sandbox.generate(doc)
+        doc = self.struct_doc()
+        doc["structs"].append(copy.deepcopy(doc["structs"][0]))
+        with self.assertRaisesRegex(ValueError, "duplicate sandbox struct"):
+            sandbox.generate(doc)
+        doc = self.struct_doc()
+        doc["functions"][0]["params"][0].pop("struct")
+        with self.assertRaisesRegex(ValueError, "needs .struct. or inline .fields."):
+            sandbox.generate(doc)
+        doc = self.struct_doc()
+        doc["functions"][0]["params"][0]["direction"] = "out"
+        with self.assertRaisesRegex(ValueError, "only input structs"):
+            sandbox.generate(doc)
+
+    def callback_doc(self):
+        return {"format": "fides-sandbox-externs-v1", "module": "png", "functions": [{
+            "name": "keyed_mix",
+            "params": [
+                {"name": "get_key", "type": "callback",
+                 "params": [{"name": "nonce", "type": "u32"}], "result": "i32"},
+                {"name": "seed", "type": "i32"},
+            ],
+            "result": "i32",
+        }]}
+
+    def test_callback_installs_and_removes_the_table_entry(self):
+        result = sandbox.generate(self.callback_doc())
+        param = result["functions"][0]["parameters"][0]
+        self.assertEqual(param["kind"], "callback")
+        self.assertEqual(param["abi"], ["u32_table_index"])
+        glue = result["glue"]
+        self.assertIn("typedef int32_t (*fd_png_keyed_mix_get_key_t)(uint32_t nonce);", glue)
+        self.assertIn("static int32_t _fd_host_adapter_png_keyed_mix_get_key("
+                      "void *user, uint64_t a, uint64_t b, uint64_t c) {", glue)
+        self.assertIn("fd_sandbox_install_host(sandbox, _fd_host_adapter_png_keyed_mix_get_key, "
+                      "(void *)(uintptr_t)get_key);", glue)
+        self.assertIn("if (_fd_cb_index_0 == FD_SANDBOX_NO_HOST_INDEX) goto fail;", glue)
+        self.assertIn("wasm_png_keyed_mix(sandbox, (uint32_t)_fd_cb_index_0, seed)", glue)
+        removal = ("if (_fd_cb_index_0 != FD_SANDBOX_NO_HOST_INDEX) "
+                   "fd_sandbox_remove_host(sandbox, _fd_cb_index_0);")
+        self.assertEqual(glue.count(removal), 2, "entry must be removed on success and on failure")
+
+    def test_callback_rejections_are_clear(self):
+        doc = self.callback_doc()
+        doc["functions"][0]["params"][0]["params"] = [
+            {"name": "a", "type": "u32"}, {"name": "b", "type": "u32"},
+            {"name": "c", "type": "u32"}, {"name": "d", "type": "u32"}]
+        with self.assertRaisesRegex(ValueError, "at most three scalar parameters"):
+            sandbox.generate(doc)
+        doc = self.callback_doc()
+        doc["functions"][0]["params"][0]["params"][0]["type"] = "ptr"
+        with self.assertRaisesRegex(ValueError, "callback parameters must be scalar"):
+            sandbox.generate(doc)
+        doc = self.callback_doc()
+        doc["functions"][0]["params"][0]["result"] = "buffer"
+        with self.assertRaisesRegex(ValueError, "buffers are input-only"):
+            sandbox.generate(doc)
+        doc = self.callback_doc()
+        doc["functions"][0]["params"][0]["direction"] = "out"
+        with self.assertRaisesRegex(ValueError, "callbacks are inputs provided by the glue"):
+            sandbox.generate(doc)
+
+    def test_mixed_function_marshals_buffers_structs_and_callbacks(self):
+        doc = self.struct_doc()
+        doc["functions"][0] = {
+            "name": "full",
+            "params": [
+                {"name": "bytes", "type": "buffer"},
+                {"name": "label", "type": "str"},
+                {"name": "rec", "type": "struct", "struct": "ColorKey"},
+                {"name": "get_key", "type": "callback",
+                 "params": [{"name": "nonce", "type": "u32"}], "result": "i32"},
+                {"name": "mode", "type": "i32"},
+            ],
+            "result": "i32",
+        }
+        result = sandbox.generate(doc)
+        glue = result["glue"]
+        self.assertEqual(result["functions"][0]["marshalled"], ["bytes", "label"])
+        self.assertIn("uint32_t _fd_cb_index_0 = FD_SANDBOX_NO_HOST_INDEX;", glue)
+        self.assertIn("if (_fd_offset_2 != 0) fd_sandbox_free", glue)
+        self.assertIn("wasm_png_full(sandbox, _fd_offset_0, (uint64_t)bytes_len, _fd_offset_1, "
+                      "(uint64_t)label_len, _fd_offset_2, (uint64_t)sizeof(fd_png_rec_ColorKey), "
+                      "(uint32_t)_fd_cb_index_0, mode)", glue)
+        removal = ("if (_fd_cb_index_0 != FD_SANDBOX_NO_HOST_INDEX) "
+                   "fd_sandbox_remove_host(sandbox, _fd_cb_index_0);")
+        self.assertEqual(glue.count(removal), 2)
 
 
 if __name__ == "__main__":

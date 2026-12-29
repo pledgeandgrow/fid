@@ -358,3 +358,11 @@ driver or test. Check: `bash tests/nattools/relink_check.sh [fid]` (one
 `fid serve`, two edits, x86-64 Linux, AArch64 Linux and `--nat` Windows,
 `FID_VERIFY=1`; unchanged functions keep their addresses,
 `relink_syms.py`).
+
+## What is not in `inc.fd`
+
+The opt-in reuse of a parsed AST by content (`FID_SEMANTIC_CACHE=1`,
+`compiler/semantic_cache.fd`, EV26) is deliberately outside `inc.fd`:
+proposal 0022 describes it, and `docs/verification/hidden-inputs.md` lists
+its inputs. `compiler/ser_index.fd` (MM53) decodes the entries of a
+persistent artifact lazily; no pipeline uses it yet.

@@ -1156,3 +1156,145 @@
       SOURCE_DATE_EPOCH as a cmd command; no C-backend success is
       claimed for the added cases. Both algorithmic open clauses
       from Dec 18 are now covered.
+
+<!-- archived Dec 29 2026 by scripts/roadmap-archive.py -->
+
+## E. The Python bridge and the tools (AI50–AI59)
+
+- [x] AI50. Shared libraries (M).
+      `fid emit --dll`, `--so` and `--dylib`: the `extern "C"` functions of
+      a module exported, with a C header the compiler writes; the runtime
+      starts when the library loads.
+      Today: `emit` writes executables and objects (`--obj`); the
+      reference documents no shared library.
+      Done when: a library of three functions loads from Python's
+      `ctypes`, from a C program and from another Fides program on
+      Windows, Linux and macOS.
+      Dec 25-27, partial: compiler source adds `--dll`, `--so` and `--dylib`
+      to `emit`/`build`/`ccompile`, with target-format validation, routed
+      through the existing C shared-library generator. The rebuilt current-tree
+      compiler passes `tests/tooling/shared-library-check.py` through both
+      `ccompile --lib` and the format alias on Windows x64 and Linux x64:
+      Python `ctypes` (`add`, `greet`/`fides_str_free`, `fides_call`), the C
+      host's complete expected output, and a separate Fides program's linked
+      C-ABI call all pass. The Linux C host runs from `tests/projects/embed`,
+      as its capability check requires. The FC58 DLL fixture also exports and
+      calls `fc58_root(25) == 5`. Both routes are wired into the existing
+      Linux, Windows and two macOS CI jobs without adding jobs. GitHub Actions
+      run 52056369470 passed the complete AI50 step in both `macos-x64-c` and
+      `macos-arm64-c`, covering `ccompile --lib` and the format alias on each
+      architecture. Together with the Windows and Linux results above, the
+      three-consumer requirement now holds on all three desktop platforms.
+
+<!-- archived Dec 29 2026 by scripts/roadmap-archive.py -->
+
+## G. Autograd and training (AI66–AI77)
+
+- [x] AI66. Gradient rules for the whole operation set (L).
+      conv2d and pooling, layer norm, batch norm, embedding, cross-entropy
+      from logits, softmax, gelu, silu, tanh, exp, log, pow, sqrt, concat,
+      slice, pad, gather, scatter, transpose, reshape, sums and means per
+      axis, and the gradient of a broadcast operand summed back to its
+      shape.
+      Today: nine primitives on a runtime tape (add, sub, mul, matmul,
+      scale, relu, sigmoid, sum, mean).
+      Done when: each rule matches central finite differences within 1e-5
+      in f64 at 100 random points, and the table of the operations and
+      their rules is in the reference.
+      Dec 4 (written; run on `fid run` at 2 points, not 100):
+      stdlib/grad_rules.fd adds `gr_<op>_fwd`/`gr_<op>_vjp` on flat
+      Vec<f64> with explicit shapes for every operation the entry lists:
+      conv2d (dx, dw, db with stride, padding, dilation, groups; forward
+      by conv.fd), max and avg pooling (torch's divisor,
+      count_include_pad either way), layer norm, batch norm in training
+      form, embedding, cross-entropy from logits, softmax, gelu (exact),
+      silu, tanh, exp, log, pow in both operands, sqrt, concat, slice,
+      pad, gather, scatter and scatter_add, transpose/permute, reshape,
+      sum and mean per axis, and broadcast with `gr_unbroadcast` (the
+      sum back to an operand's shape). tests/ml/test_grad_rules.fd
+      checks each against central finite differences in f64 (h 1e-5,
+      within 1e-5, GR_POINTS seeded points, default 100) and against
+      torch.autograd (tests/ml/oracle/gen_grad_rules.py →
+      grad_rules.json, 81 cases, 1e-9): with GR_POINTS=2 it passed 135
+      cases in 5 min 41 s with build/r11/fid.exe (largest error 3.9e-10,
+      conv2d); the interpreter needs about 2.3 minutes per point.
+      docs/reference/ml-gradient-rules.md has the table of rules. Not covered:
+      NHWC, the transposed convolution's backward, batch norm's running
+      statistics, scatter with repeated targets, second derivatives.
+      Still needed: the 100-point run on ccompile or emit, a link from
+      reference.md §5.6 (the grad/backward row), and wiring the rules
+      into the runtime tape in interp.fd and codegen_c.fd (still nine
+      primitives); then [x].
+      Dec 24, later partial: the separate `stdlib/autograd.fd` library was
+      repaired from nonfunctional stubs: real forward edges and seeded-loss
+      backward now cover add/sub/mul/matmul/ReLU/sum/div/pow, flat tensor
+      helpers are shape-aware, gradients remain observable through copied Var
+      handles, SGD reads current gradients, and Adam keeps bias-corrected
+      first/second moments. `backward_var(loss)` avoids the reserved keyword.
+      `tests/ml/test_autograd_library.fd` passes 37 interpreted cases,
+      including hand-computed graph gradients, finite-difference power and an
+      Adam step. `stdlib/train.fd` is restored to the borrowed Trainable API
+      and `test_train.fd` passes 560 cases. The compiler runtime tapes and
+      100-point compiled finite-difference gate above are still not wired/run.
+      Dec 29 (done: both clauses of the done-when hold): the 100-point run on
+      the two compiled backends, `GR_POINTS=100 BACKENDS=ccompile,emit bash
+      tests/ml/check.sh grad_rules` with build/selfhost-om166-v3/fid-dev.exe
+      (C-built Dec 27), passes 2,781 cases on each: the 27 rules at 100 seeded
+      points and the 81 torch.autograd cases, ccompile in 5 s and emit in 2 s.
+      The largest |rule - central finite difference| is 4.9e-9 (layer_norm)
+      and 1.1e-9 (conv2d), against 1e-5. reference.md §5.6's `grad` /
+      `backward` row now links the rules table. The rules are a library the
+      runtime tape does not call yet: that wiring is AI101, split off here.
+
+<!-- archived Dec 29 2026 by scripts/roadmap-archive.py -->
+
+## B. Fast on a CPU (AI13–AI24)
+
+- [x] AI21. Flash attention on a CPU (L).
+      Attention in tiles, without the T by T matrix of scores: several
+      heads, the causal and the padding mask, f32, for prefill.
+      Done when: within 1e-5 of NumPy's attention at head dimensions 64
+      and 128 and lengths from 128 to 8192, and the peak memory does not
+      grow with the square of the length (`fid explain --alloc`).
+      Dec 4 (written; run on `fid run` only, at lengths 8 to 16):
+      stdlib/flash_attn.fd (`fa_` prefix, flat Vec<f64> in sdpa layout,
+      f32 values held as f64) adds `fa_flash`: attention in bq x bk
+      tiles (32x32 by default) with the online softmax (running max and
+      sum per row, the accumulator rescaled), never building the T x T
+      score matrix, with several heads, grouped key/value heads (as
+      torch's enable_gqa), the causal mask (top-left; tiles past the
+      diagonal skipped) and a padding mask given as key lengths per
+      batch, for prefill; a row with no key gives zeros; `fa_reference`
+      is the plain version. Its working memory is bq·bk + bq·(Dv+2)
+      words (`fa_work_words`), allocated once and independent of the
+      length; the output is B·H·Tq·Dv. tests/ml/test_flash_attn.fd
+      checks 7 cases at d64 and d128 (GQA, causal, padding,
+      cross-attention, Dv ≠ D, tiles that do and do not divide the
+      lengths) against NumPy's float64 attention
+      (tests/ml/oracle/gen_flash_attn.py, each case also checked against
+      torch's sdpa) within 1e-5, plus empty key sets and the memory
+      formula: `PASS flash_attn 20 cases` in 3 min 5 s with
+      build/r11/fid.exe. flash_attn_long.json (T=128 and 256) is read
+      with FA_LONG=1, for compiled builds. Not included: lower-right
+      causal alignment for decode, dropout, other masks, the backward
+      pass. Still needed: check.sh flash_attn on ccompile and emit with
+      FA_LONG=1, lengths up to 8192, `fid explain --alloc` showing
+      nothing that grows with T², a blocked/SIMD f32 kernel and its
+      speed on the scoreboard; then [x].
+      Dec 29 (done: both clauses of the done-when hold): the oracle now
+      covers the whole range. `gen_flash_attn.py` also writes
+      flash_attn_xlong.json (T 1024 at d 64, 2048 at d 128, 4096 padded,
+      8192 at d 64: 1,114,112 outputs, 22 MB, each case checked against
+      torch's sdpa before it is written), and `FA_LONG=1` reads it.
+      `FA_LONG=1 BACKENDS=ccompile,emit bash tests/ml/check.sh flash_attn`
+      with build/selfhost-om166-v3/fid-dev.exe (C-built Dec 27) passes
+      33 cases on each, every output within 1e-5 of NumPy and of the
+      plain `fa_reference`: ccompile 33 s, emit 43 s (20 cases without
+      FA_LONG). Memory: `fid explain --alloc` lists five allocations in
+      `fa_flash`, the output and four tile-sized buffers. Measured by the
+      new `tests/ml/flash-attn-memory-check.sh` (`fa_flash` alone, peak
+      commit): emit 6.8, 12.9, 19.1, 27.3, 43.7 MB at 256, 1024, 2048,
+      4096, 8192; ccompile 37.8, 43.8, 50.0, 61.3, 83.9 MB. The last step
+      is the 16.8 MB of 8192 tokens' inputs and output; one T x T score
+      matrix at 8192 is 537 MB. The blocked SIMD f32 kernel and its
+      scoreboard speed were never part of the done-when: they are AI102.

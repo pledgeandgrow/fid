@@ -46,8 +46,8 @@ class FakeTorch:
         self.export_calls.append((module, args, kwargs, strict))
         return object()
 
-    def _onnx(self, exported, args, path, opset_version, dynamo):
-        self.onnx_calls.append((exported, args, opset_version, dynamo))
+    def _onnx(self, exported, args, path, opset_version, dynamo, external_data=None):
+        self.onnx_calls.append((exported, args, opset_version, dynamo, external_data))
         Path(path).write_bytes(b"onnx fixture")
 
 
@@ -86,6 +86,9 @@ class ExporterTests(unittest.TestCase):
             self.assertEqual(len(fake.export_calls), 1)
             self.assertEqual(fake.onnx_calls[0][1], ())
             self.assertTrue(fake.onnx_calls[0][3])
+            # The published model.onnx must be self-contained: external data
+            # is written beside the staged ONNX and publication does not move it.
+            self.assertIs(fake.onnx_calls[0][4], False)
             for path in (result.source, result.weights, result.onnx, result.config):
                 self.assertTrue(path.is_file(), path)
             config = json.loads(result.config.read_text(encoding="utf-8"))

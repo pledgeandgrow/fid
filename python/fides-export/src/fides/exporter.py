@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import inspect
 import json
 import os
 from pathlib import Path
@@ -244,12 +245,22 @@ def export(
                 # An ExportedProgram already carries its example inputs and
                 # dynamic shapes. Passing an empty argument tuple avoids a
                 # second specialization in the dynamo ONNX exporter.
+                # external_data=False keeps the weights inside model.onnx:
+                # the dynamo exporter otherwise writes them to a data file
+                # beside the staged ONNX that publication does not move,
+                # leaving the published model.onnx with dangling references.
+                # torch.onnx.export grew the parameter with the dynamo path;
+                # older signatures default to inline tensors and omit it.
+                extra: dict[str, Any] = {}
+                if "external_data" in inspect.signature(torch.onnx.export).parameters:
+                    extra["external_data"] = False
                 torch.onnx.export(
                     exported,
                     (),
                     str(onnx),
                     opset_version=opset,
                     dynamo=True,
+                    **extra,
                 )
             except Exception as error:
                 raise ExportError(f"ONNX export failed: {error}") from error

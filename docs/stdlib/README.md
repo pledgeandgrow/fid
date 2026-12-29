@@ -29,6 +29,9 @@ panic, and what a raw-word handle owes its caller — are
 | [collections](../../stdlib/collections.fd) | HashMap, BTreeMap |
 | [queue](../../stdlib/queue.fd) | FIFO queue |
 | [stack](../../stdlib/stack.fd) | LIFO stack |
+| packed_enum | Variable-size tagged values packed in one word buffer (EV14) |
+| soa | An explicit struct-of-arrays container (EV9) |
+| ranged | Checked integer intervals with an exact i64 representation (EV31) |
 
 ## Strings & Formatting
 
@@ -52,6 +55,7 @@ panic, and what a raw-word handle owes its caller — are
 | [process](../../stdlib/process.fd) | Process spawning and control |
 | [time](../../stdlib/time.fd) | Time and date |
 | [path](../../stdlib/path.fd) | Path manipulation |
+| supervise | A small restart policy over task observation: a failed task is restarted (EV10) |
 
 ## Networking
 
@@ -90,10 +94,13 @@ panic, and what a raw-word handle owes its caller — are
 | [shape](../../stdlib/shape.fd) | Tensor shape utilities |
 | [kv_cache](../../stdlib/kv_cache.fd) | KV cache for LLM inference |
 | [quant](../../stdlib/quant.fd) | Quantization |
+| [qmatmul](../../stdlib/qmatmul.fd) | Quantized dot products and matmul in the GGUF block layout (Q8_0, Q4_0), ggml's reference semantics; the dot product is the runtime kernel `p_qm_vec_dot` (AVX2 on x86-64) |
 | [dp](../../stdlib/dp.fd) | Differential privacy |
 | [shard](../../stdlib/shard.fd) | Data sharding |
 | [memo](../../stdlib/memo.fd) | Memoization |
 | [privacy](../../stdlib/privacy.fd) | Privacy utilities |
+| data_parallel | Data-parallel training over the process collectives of shard (AI67) |
+| dp_tcp | Bucketed data-parallel transport over TCP (AI67) |
 
 ## Domain-Specific
 
@@ -110,6 +117,9 @@ panic, and what a raw-word handle owes its caller — are
 | [ota](../../stdlib/ota.fd) | Over-the-air updates |
 | [arinc](../../stdlib/arinc.fd) | ARINC aerospace protocols |
 | [can](../../stdlib/can.fd) | CAN bus |
+| generation | Checked generational handles as a library (EV11) |
+| cms | CMS/PKCS#7 detached SignedData (RFC 5652), used by Mach-O signing |
+| uikit | A minimal UIKit application over the public Objective-C runtime (XT83) |
 
 ## Games & Media
 
@@ -159,6 +169,11 @@ panic, and what a raw-word handle owes its caller — are
 | [volatile](../../stdlib/volatile.fd) | Volatile memory operations |
 | [test](../../stdlib/test.fd) | Test framework |
 | [sqlite](../../stdlib/sqlite.fd) | SQLite database bindings |
+| cuda | The CUDA Driver API through the operating system loader |
+| gpu_codegen | Deterministic compute-shader source generation and ordered CPU twins |
+| gpu_engine | Deterministic generated engine and training compute kernels with CPU twins |
+| gpu_region | A CPU-checkable lifecycle contract for future device regions |
+| simd_avx512 | The AVX-512F feature-dispatch predicate (AI17) |
 
 ## The standard library on every backend
 

@@ -23,6 +23,8 @@ python tests/ml/oracle/gen.py               # regenerate every oracle file (runs
 | `oracle/gen.py` | Runs every `oracle/gen_*.py` (`python tests/ml/oracle/gen.py [name ...]`). |
 | `check.sh` | The runner. |
 | `xfail.txt` | Expected failures, one per test and backend, each with its reason. |
+| `flash-attn-memory-check.sh` | AI21: `fa_flash`'s peak commit at sequence lengths 256 to 8192 grows linearly (under 64 MiB from 1024 to 8192); runs `flash_attn_peakmem.fd` through ccompile and emit. Not run by check.sh. |
+| `qmatmul-bench.sh` | AI23: the quantized dot products against llama.cpp's kernels (`qmatmul_bench/ggml_vec_dots_bench.c`: its generic, AVX2 and `-march=native` builds), single-threaded, and every Fides checksum bit for bit against ggml's generic build. `REUSE=1` prints the table again. Not run by check.sh. |
 | `stdlib/ml_oracle.fd` | The Fides helpers every test uses: hex floats, reading an oracle, tolerances, the report lines (API below). |
 
 ## A test
@@ -268,6 +270,8 @@ The AI48 loader preflight can be exercised with `bench_llm_arena.fd` and a
 local model path: `FID_MEM_LIMIT=1G` on Qwen2.5-0.5B-Instruct reports the
 2,520,669,696-byte packed arena request and refuses before allocating it.
 This does not yet test request-level KV/activation reservations.
+
+`test_qmatmul.fd` (AI23): Q8_0 and Q4_0 quantization, dot products and matmul against `oracle/qmatmul.json` (a NumPy float32 port of ggml's reference C): the bytes byte for byte, each block's integer sum, every f32 result bit for bit. The dot products run the runtime builtin `p_qm_vec_dot` (an AVX2 kernel on x86-64 where the CPU has it, `tests/ml/qmatmul-bench.sh`); every dot case also checks it against `qm_vec_dot_scalar`, the reference in Fides, and `run_kernel` does so on adversarial data (int8 -128 and 127, subnormal scales, 1 to 257 blocks, blocks not at offset 0). With `FA_LONG=1` `test_flash_attn.fd` (AI21) adds the 1024 to 8192 lengths of `oracle/flash_attn_xlong.json`.
 
 `test_retrieval.fd` (AI44): exact cosine top-k and HNSW over flat
 `Vec<f32>` embeddings, plus binary save/reload and RAG prompt assembly.

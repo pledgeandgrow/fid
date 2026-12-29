@@ -25,7 +25,7 @@ subject. Goals moved in from other files keep their IDs (CN, VF, CS, PL, BG,
 | Native backends, machine layer, compile speed, debug info, verification | [llvm-roadmap.md](llvm-roadmap.md) | per track: MI31, ME31, LF26, TG24, RA21, WP21, SP21, DB11; verification **RL26** |
 | Compiler memory use, incremental compilation and implementation scalability | [mature-roadmap.md](mature-roadmap.md) | **MM101** |
 | Targets and platforms, hardware | [target-roadmap.md](target-roadmap.md) | **XT101** |
-| AI and ML | [aiml-roadmap.md](aiml-roadmap.md) | **AI101** |
+| AI and ML | [aiml-roadmap.md](aiml-roadmap.md) | **AI103** |
 | Language evolution and editions | [evolution-roadmap.md](evolution-roadmap.md) | **EV32** |
 | Final gate, continuing obligations, and outside parties | [end-roadmap.md](end-roadmap.md) | **ST11**, **AD25** |
 

@@ -135,3 +135,8 @@ TP_TARGET=native bash tests/tp/check.sh release/fid.exe
 TP_TARGET=x86_64-linux bash tests/tp/check.sh release/fid.exe
 ```
 
+## Data-parallel training over the collectives
+
+`stdlib/data_parallel.fd` (AI67) runs bucketed data-parallel training over
+the process collectives above, and `stdlib/dp_tcp.fd` is its deterministic
+multi-rank TCP transport. Check: `tests/tp/data_parallel_check.sh`.

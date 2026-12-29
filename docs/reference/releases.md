@@ -217,6 +217,15 @@ A fix for a privately reported vulnerability (SECURITY.md) is developed in a
 GitHub security advisory's private fork, released as a patch version with the
 steps above, and the advisory is published with the release.
 
+### Downloads
+
+`scripts/install.sh` (Linux and macOS) and `scripts/install.ps1`
+(Windows) download a release, check it against `SHA256SUMS` and put `fid`
+on `PATH`; `FID_VERSION` and `FID_INSTALL_DIR` choose the release and the
+directory. The README gives them as one-line installers. Package manifests
+for winget, scoop, Homebrew, the AUR and Chocolatey live in `packaging/`
+and are not published yet ([packaging/README.md](../../packaging/README.md)).
+
 ## Changing the language
 
 A change to the language, to the meaning of a program, or to a public stdlib

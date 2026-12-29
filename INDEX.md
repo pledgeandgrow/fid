@@ -109,10 +109,12 @@ Read [AGENTS.md](AGENTS.md) and [architecture.md](docs/reference/architecture.md
 | File | What it holds |
 |------|---------------|
 | [verification/README.md](docs/verification/README.md) | **Index of what is verified and how**, past runs. Pages: [semantics](docs/verification/semantics.md), [memory-safety-core](docs/verification/memory-safety-core.md), [translation-validation](docs/verification/translation-validation.md), [backend-checks](docs/verification/backend-checks.md), [kill-switches](docs/verification/kill-switches.md), [hidden-inputs](docs/verification/hidden-inputs.md), [miscompile-log](docs/verification/miscompile-log.md), [soak-http](docs/verification/soak-http.md), [signal-safety](docs/verification/signal-safety.md). |
+| [verification/ev29-sandbox.md](docs/verification/ev29-sandbox.md) | The EV29 sandbox contract (linear memory, host-call table, range checks), its trust argument, the glue gate and the measured overhead. |
 | [security/review-index.md](docs/security/review-index.md) | The package for an independent security review. |
 | [security/security-roadmap.md](docs/security/security-roadmap.md), [safety-critical.md](docs/security/safety-critical.md) | Exploit classes and binary hardening; current qualification, information-flow, SBOM and constant-time status. |
 | [proposals/](docs/proposals/) | Active language proposals and the template; implemented decision records are in [archive/proposals/](docs/archive/proposals/). |
 | [reference/ml-determinism.md](docs/reference/ml-determinism.md), [ml-gradient-rules.md](docs/reference/ml-gradient-rules.md) | ML determinism and gradient rules. |
+| [reference/pytorch-exporter.md](docs/reference/pytorch-exporter.md) | The PyTorch exporter (`fides-export`): install, `fides.export`, the wheel and its CI jobs. |
 | [archive/perf/](docs/archive/perf/) | Historical performance evidence; new measurement output goes under `build/`. |
 
 ### Learning
@@ -222,6 +224,17 @@ ships as `fid.exe`. The Nov 9 per-module audits are archived in
 | [opt_motion.fd](compiler/opt_motion.fd) | Conservative block-local store sinking (OM137) |
 | [opt_vector.fd](compiler/opt_vector.fd) | Portable SIMD plans with explicit scalar fallbacks (OM191/OM193) |
 | [opt_barriers.fd](compiler/opt_barriers.fd) | Shared security and panic-observability transform barriers (OM207/OM208/OM212) |
+| [opt_ownership.fd](compiler/opt_ownership.fd) | Conservative interprocedural reference-count cancellation and local copy-on-write removal, run from lowering (OM160/OM161) |
+| [region_batch.fd](compiler/region_batch.fd) | Exact-size allocation prefixes of a region share its first arena extent; the reservation only (OM163) |
+| [alloc_reuse.fd](compiler/alloc_reuse.fd) | Same-shape reuse, only for a proved-dead, unique raw allocation (OM165) |
+| [smallvec.fd](compiler/smallvec.fd) | The LF13 small-`Vec` representation, kept apart from the general containers (OM164) |
+| [opt_cache.fd](compiler/opt_cache.fd) | Explicit, order-sensitive inputs of the optimized-artifact caches (OM197; a prototype no pipeline imports yet) |
+| [opt_capability.fd](compiler/opt_capability.fd) | Conservative must-analysis of capabilities over an explicit CFG (OM206; a prototype no pipeline imports yet) |
+| [opt_concurrency.fd](compiler/opt_concurrency.fd) | One explicit reordering policy for concurrency-aware optimization (OM209; a prototype no pipeline imports yet) |
+| [opt_package.fd](compiler/opt_package.fd) | Versioned, typed cross-module optimization package metadata (OM219; a prototype no pipeline imports yet) |
+| [opt_parallel.fd](compiler/opt_parallel.fd) | Deterministic merge of function results for parallel optimization (OM198; a prototype no pipeline imports yet) |
+| [opt_speculation.fd](compiler/opt_speculation.fd) | Explicit speculative fast/fallback plans with saturating cost accounting (OM218; a prototype no pipeline imports yet) |
+| [opt_task.fd](compiler/opt_task.fd) | Explicit task-frame layout from suspension-point liveness (OM210; a prototype no pipeline imports yet) |
 | [ownership.fd](compiler/ownership.fd) | Executable ownership-transfer contract used by IR verification (OM156) |
 | [tv.fd](compiler/tv.fd) | Translation validation of the mid-end (RL5/VF6): with `--validate`/`FID_VALIDATE=1` the pass manager checks each transform preserves semantics; `.tvp` test pairs in tests/verify/tv/ |
 | **Back ends in use** | |
@@ -244,6 +257,7 @@ ships as `fid.exe`. The Nov 9 per-module audits are archived in
 | [mir.fd](compiler/mir.fd) | The machine IR (MIR) nat_ir selects into (Cranelift VCode shape; MI1) |
 | [image_writer.fd](compiler/image_writer.fd) | The one writer of executable/object files (TG13): sections, relocations, symbol tables for ELF, PE/COFF and Mach-O |
 | [disasm.fd](compiler/disasm.fd) | `fid disasm`: disassembler for the machine layer's output on x86-64, AArch64, RV64; reads .fd through emit and PE/ELF executable files directly, excluding embedded non-code tables (TG5, FC97) |
+| [sandbox_plan.fd](compiler/sandbox_plan.fd) | EV29: which `extern "C"` declarations of a file can run inside a linear-memory sandbox (`fid audit`), and the document `--sandbox-plan` writes for scripts/evolution_sandbox.py (format fides-sandbox-externs-v1). |
 | [asm_x86.fd](compiler/asm_x86.fd) | x86-64 encoder of `asm!` templates shared by pe_ir and nat_ir |
 | [pdb.fd](compiler/pdb.fd) | PDB (MSF 7.00) program databases for Windows images (DB3/N9): `fid emit -g` writes `<out>.pdb` on pe_ir and `--nat` |
 | [pgo.fd](compiler/pgo.fd) | Profile-guided optimization (OP30): `fid run --profile out.prof` counts calls; `emit --profile-use` consumes it |

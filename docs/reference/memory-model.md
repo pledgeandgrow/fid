@@ -239,3 +239,15 @@ for one gain, substrings without a copy, which `StrView` (stdlib/string.fd,
 `{base, start, len}`) already gives. Should copying substrings become a
 measured bottleneck where `StrView` cannot be used, the first step would be
 a slice kind of header that points at its owner, under the same one-word ABI.
+
+## Region arenas in batch
+
+Lowering plans the exact-size allocations at the start of a region arena
+(proposal 0005) so that they share the arena's first extent
+(`compiler/region_batch.fd`, OM163). Only the reservation changes: every
+block keeps its own header, ownership and release. Planning stops before
+the first allocation of a size not known at compile time, the first
+destructor and any other unknown call; from there on the arena grows as
+before. A region with a source budget, an incomplete prefix, non-local
+control flow before the boundary or no close is left unchanged. Check:
+`tests/leaks/region_batch.fd`.

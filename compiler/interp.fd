@@ -12314,6 +12314,100 @@ fn ip_dl_forget(h: i64) {
     }
 }
 
+/// AI23: the bytes of a block of kind `kind` (2: Q4_0, else Q8_0).
+fn interp_qm_block_bytes(kind: i64) -> i64 {
+    if kind == 2 {
+        return 18;
+    }
+    return 34;
+}
+
+/// AI23: the elements of a p_qm_vec_dot Vec argument: an interpreted Vec
+/// (Value::Vec) as it is, a core Vec (its address) through the program's
+/// own Vec_len and Vec_get.
+pub fn Interpreter_qm_values(self: &mut Interpreter, arg: Value) -> Vec<Value> {
+    var ptr: i64 = -1;
+    match arg {
+        Value::Vec(h) => {
+            if h >= 0 && h < self.vec_values.len() {
+                return self.vec_values.get(h).elements;
+            }
+            return Vec::new();
+        }
+        Value::Int(p) => {
+            ptr = p;
+        }
+        Value::Ptr(p2) => {
+            ptr = p2;
+        }
+        _ => {
+            return Vec::new();
+        }
+    }
+    if ptr <= 0 {
+        return Vec::new();
+    }
+    match Interpreter_fides_vec_to_value_vec(self, ptr) {
+        Value::Vec(h2) => {
+            if h2 >= 0 && h2 < self.vec_values.len() {
+                return self.vec_values.get(h2).elements;
+            }
+        }
+        _ => {
+        }
+    }
+    return Vec::new();
+}
+
+/// An int8 held in a byte element (u8: 0..255) as -128..127.
+fn interp_qm_i8(v: Value) -> i64 {
+    match v {
+        Value::Int(n) => {
+            if n >= 128 {
+                return n - 256;
+            }
+            return n;
+        }
+        _ => {
+            return 0;
+        }
+    }
+}
+
+/// A byte element (u8) as 0..255.
+fn interp_qm_u8(v: Value) -> i64 {
+    match v {
+        Value::Int(n) => {
+            return n & 255;
+        }
+        _ => {
+            return 0;
+        }
+    }
+}
+
+/// An f16 bit pattern as its value (exact), as qm_f16_value does.
+fn interp_qm_f16(h: i64) -> f64 {
+    val sign: i64 = (h >> 15) & 1;
+    val exp: i64 = (h >> 10) & 31;
+    var man: i64 = h & 1023;
+    if exp == 0 {
+        if man == 0 {
+            return p_f64_from_bits(sign << 63);
+        }
+        var e: i64 = 127 - 15 + 1;
+        while (man & 1024) == 0 {
+            man = man * 2;
+            e = e - 1;
+        }
+        return p_f64_from_bits((sign << 63) | ((e + 896) << 52) | ((man & 1023) << 42));
+    }
+    if exp == 31 {
+        return p_f64_from_bits((sign << 63) | (0x7FF << 52) | (man << 42));
+    }
+    return p_f64_from_bits((sign << 63) | ((exp + 1023 - 15) << 52) | (man << 42));
+}
+
 fn arg_int(args: Vec<Value>, i: i64, dflt: i64) -> i64 {
     if i < 0 || i >= args.len() {
         return dflt;
@@ -14720,6 +14814,67 @@ pub fn Interpreter_call_runtime2(self: &mut Interpreter, name: str, args: &mut V
     }
 
     // ─── SIMD (Vec<f64> values) ───
+    if name == "p_qm_vec_dot" {
+        // AI23: the dot product of quantized blocks as the reference does
+        // it: each block summed as integers, the f16 scales read from the
+        // blocks, then the f32 accumulation block by block in qm_combine's
+        // order (the C runtime's scalar kernel and its AVX2 one run the
+        // same operations)
+        var qa: Vec<Value> = Interpreter_qm_values(self, arg_value(args, 1));
+        var qb: Vec<Value> = Interpreter_qm_values(self, arg_value(args, 3));
+        val qkind: i64 = arg_int(args, 0, 8);
+        val qao: i64 = arg_int(args, 2, 0);
+        val qbo: i64 = arg_int(args, 4, 0);
+        val qnb: i64 = arg_int(args, 5, 0);
+        if qnb <= 0 {
+            return ExecOutcome::Value(Value::Float(0.0));
+        }
+        val qbs: i64 = interp_qm_block_bytes(qkind);
+        if qao < 0 || qbo < 0 || qao + qnb * qbs > qa.len() || qbo + qnb * 34 > qb.len() {
+            return ExecOutcome::Panic("qm_vec_dot: " + int_to_str(qnb) + " blocks at " + int_to_str(qao) + " and " + int_to_str(qbo) + " reach past the quantized rows\n    Fix: give a block offset and a count that stay inside the Vecs");
+        }
+        var sumf: f64 = 0.0;
+        var ib: i64 = 0;
+        while ib < qnb {
+            var sumi: i64 = 0;
+            val pb: i64 = qbo + ib * 34 + 2;
+            val pa: i64 = qao + ib * qbs + 2;
+            if qkind == 2 {
+                var j: i64 = 0;
+                while j < 16 {
+                    match qa.get(pa + j) {
+                        Value::Int(byte) => {
+                            sumi = sumi + ((byte & 15) - 8) * interp_qm_i8(qb.get(pb + j));
+                            sumi = sumi + ((byte >> 4) - 8) * interp_qm_i8(qb.get(pb + j + 16));
+                        }
+                        _ => {
+                            return ExecOutcome::Panic("qm_vec_dot: the weights are not a Vec<u8>");
+                        }
+                    }
+                    j = j + 1;
+                }
+            } else {
+                var j: i64 = 0;
+                while j < 32 {
+                    sumi = sumi + interp_qm_i8(qa.get(pa + j)) * interp_qm_i8(qb.get(pb + j));
+                    j = j + 1;
+                }
+            }
+            val ha: i64 = interp_qm_u8(qa.get(pa - 2)) | (interp_qm_u8(qa.get(pa - 1)) << 8);
+            val hb: i64 = interp_qm_u8(qb.get(pb - 2)) | (interp_qm_u8(qb.get(pb - 1)) << 8);
+            val dx: f64 = interp_qm_f16(ha);
+            val dy: f64 = interp_qm_f16(hb);
+            if qkind == 2 {
+                val u: f64 = ((((((sumi as f64) * dx) as f32) as f64) * dy) as f32) as f64;
+                sumf = ((sumf + u) as f32) as f64;
+            } else {
+                val u2: f64 = (sumi as f64) * (((dx * dy) as f32) as f64);
+                sumf = ((sumf + (u2 as f32)) as f32) as f64;
+            }
+            ib = ib + 1;
+        }
+        return ExecOutcome::Value(Value::Float(sumf));
+    }
     if name == "p_simd_add" || name == "p_simd_sub" || name == "p_simd_mul" || name == "p_simd_div" || name == "p_simd_dot" {
         var sa_opt: OptVecF64 = Interpreter_args_to_f64_vec(self, args, 0);
         var sb_opt: OptVecF64 = Interpreter_args_to_f64_vec(self, args, 1);

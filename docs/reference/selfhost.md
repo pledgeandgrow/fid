@@ -269,8 +269,10 @@ builds every unit.
   build is what makes -O2 possible.
 - Self-emit (Dec 4, 2026): `fid emit compiler/main.fd` exited 0 in 499 s
   under parallel load, with a peak working set of 4.09 GiB and peak
-  private/commit bytes of 5.41 GiB. Keep at least that much commit headroom
-  and do not run another large build beside it.
+  private/commit bytes of 5.41 GiB. Since Dec 25 the build frees syntax
+  trees and IR as it goes and peaks at 2.4-2.8 GB (benchmarks.md, Dec 25);
+  keep at least that much commit headroom and do not run another large
+  build beside it.
 - Several `fid` processes at once (other sessions' builds) can make a stage
   many times slower: time on a quiet machine.
 
@@ -315,6 +317,7 @@ self-build itself, each dated:
 
 | Measurement | Value |
 |-------------|-------|
+| Native self-emit (Dec 25, 2026) | 112-153 s with no cache; peak commit 2.4-2.8 GB with syntax trees and IR freed as the build goes ([benchmarks.md](../benchmarks.md)) |
 | Native self-emit (Dec 4, 2026) | 499 s under parallel load; peak working set 4.09 GiB, peak commit 5.41 GiB |
 | Self `dump-c compiler/main.fd` (Nov 27, 2026, gcc -O2 build) | 43.5 s total, 44 s wall: type check 4.9 s, mono 0.2, lowering 11.8, C generation 14.9 |
 | Native `fid emit compiler/main.fd` (Nov 27, 2026) | about 5 minutes with an -O2 split build of `fid` |

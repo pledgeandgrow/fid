@@ -4,7 +4,7 @@ The one page for where the project stands. Counts of files, lines and tests
 are generated in [counts.md](counts.md); benchmark results are in
 [benchmarks.md](../benchmarks.md); history is in [changelog.md](changelog.md);
 open goals are in the [roadmap index](../roadmap/roadmap.md). Other pages link
-here instead of repeating it. Updated Dec 27, 2026.
+here instead of repeating it. Updated Dec 29, 2026.
 
 ## Release
 
@@ -42,7 +42,10 @@ here instead of repeating it. Updated Dec 27, 2026.
   (known-bugs 2g.79).
 - The native path builds the compiler with no C compiler: `fid emit
   compiler/main.fd` gives a `fid` that rebuilds itself byte for byte
-  (`scripts/native-fixpoint.sh`). Dec 4: 499 s, peak commit 5.41 GiB.
+  (`scripts/native-fixpoint.sh`). Dec 25: 112-153 s, 2.4-2.8 GB peak
+  commit, with syntax trees and IR freed as the build goes
+  ([benchmarks.md](../benchmarks.md)); the Dec 4 figure was 499 s at
+  5.41 GiB.
 - `src/*.rs` (`fidesc`) is frozen as a language implementation: it does not
   receive new language features and checks less than `fid`
   ([language-guide.md](language-guide.md#where-fid-and-fidesc-differ)). The Dec 5 cold-bootstrap work
@@ -177,14 +180,17 @@ green.
   45 s with an -O2 build of `fid`. The Dec 5 compile-memory baseline peaks
   at 1,150 / 3,220 / 4,190 MB for `check` / `dump-c` / `emit` of
   `compiler/main.fd`; the Dec 4 native self-emit took 499 s and peaked at
-  5.41 GiB of commit. `fid run --fast` disables 21 heavy iropt passes and
-  builds in about a third of the time for iterative editing. An opt-in
+  5.41 GiB of commit; since Dec 25 the same emit peaks at about 2.7 GB in
+  150 to 300 s ([benchmarks.md](../benchmarks.md)). `fid run --fast`
+  disables 25 heavy iropt passes and builds in about a third of the time
+  for iterative editing. An opt-in
   lowered-IR serialization probe of `dump-c` peaked at 13,251 MiB, so cache
   artifacts are not memory-neutral. Cache composition is also not yet
   transparent: a warm hello emit was slower than cold in the Dec 5
   measurement, `fid serve` memory-cache reuse is not byte-stable, and
   repeated C generation can still leak panic-table ordering state (OM112).
-  Two iropt passes (`soleown`, `vecsroa`) are still opt-in.
+  `soleown` and `vecsroa` are on by default since Dec 24; the passes still
+  opt-in are the list in [optimization.md](optimization.md).
 - **Hot reload (`fid run --watch`).** `fid run --watch <file.fd>` keeps the
   interpreter alive and recompiles/reloads the module on every source change
   (in-process code swap). Useful for rapid iteration; `--watch-interval N`
