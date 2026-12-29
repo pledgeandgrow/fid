@@ -66,6 +66,10 @@ Install evidence (Dec 29):
   dependency-free unit tests passed against the installed package. The MLP
   comparison re-run from the installed package under torch 2.16 matched
   with maximum error 4.12e-08.
+- **Linux** (CI, ubuntu-latest, Python 3.12.16, Dec 29): `fides-export`
+  0.1.0 installed from the wheel with CPU torch 2.16.0; the 11 unit tests
+  pass against the installed package and the four model families against
+  the compiler the job built (run 52579254384).
 - **Linux** (WSL2 Ubuntu, Python 3.12.3): the wheel installs and imports,
   and the 11 dependency-free unit tests pass against the installed package.
   That box had no network, so torch/onnx/onnxscript were not installed
@@ -139,16 +143,16 @@ depends on another job; the first version waited for the platform's build
 job and started 80 minutes after the push. `scripts/ci-job-count-check.py`
 pins `main.yml` at exactly 26 jobs and rejects matrices.
 
-Dec 29: on Ubuntu the build, the install, the import and the unit tests
-have passed in CI, and the CNN comparison too (max error 6.65e-08 and
-7.68e-08 in two runs) on the compiler the job built. Three runs then lost
-their runner in the ResNet-18 comparison: the compile of a `main` with one
-`push` per input value took the Linux machine layer's register allocator
-past the runner's 16 GB (BG519). The runner reads its inputs from a file
-now; cross-compiled for x86_64-linux it compiles in 3.3 s at 1.08 GiB and,
-run under WSL, matches torch within 1.29e-08. A green run is still open.
-The macOS job has not completed: GitHub assigned no ARM64 macOS runner
-that day (cancelled after 15 minutes in the queue).
+Dec 29: three runs lost their Linux runner in the ResNet-18 comparison,
+because the compile of a `main` with one `push` per input value took the
+Linux machine layer's register allocator past the runner's 16 GB (BG519);
+the runner reads its inputs from a file now. The fourth run (52579254384)
+is green on Ubuntu with Python 3.12.16 and torch 2.16.0+cpu:
+fides-export 0.1.0 installs with its dependencies, the 11 unit tests pass
+against the installed package, and the four families pass on the compiler
+the job built (7.68e-08, 1.42e-08, 4.49e-07 and 2.73e-07; 10.5 minutes
+for the job). The macOS job has not run: four times GitHub assigned no
+ARM64 macOS runner within its 15 minutes in the queue.
 
 ## What is not done
 

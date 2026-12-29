@@ -654,8 +654,9 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       macOS; five models (an MLP, a CNN, ResNet-18, a small transformer,
       one GPT-2 block) give PyTorch's outputs within 1e-4 on 20 random
       inputs each; the package's own tests run in CI.
-      Dec 29 (the model comparisons pass; CI jobs for Linux and macOS;
-      publication is what is left): with CPU torch 2.15,
+      Dec 29 (the model comparisons pass on Windows and in CI on Linux;
+      macOS is cancelled for want of a runner; publication is what is
+      left): with CPU torch 2.15,
       python/fides-export/tests/integration_models.py runs the four families
       (cnn, resnet18, transformer, gpt2-block; 20 random inputs each, the
       runners compiled by `fid emit`) against PyTorch, and all pass: the
@@ -697,11 +698,17 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       (was 48 s and 34 GiB), and that binary, cross-compiled on Windows and
       run under WSL, gives torch's 200 outputs within 1.29e-08 in 2 min at
       428 MB. The four families pass on Windows again with the same
-      errors, 83 s for all four. In the first run the macOS job was
-      cancelled: GitHub
-      assigned no ARM64 macOS runner ("The job was not acquired by Runner
-      of type hosted even after multiple attempts"), as in that morning's
-      run. Not yet met: a green run of the two jobs, and
+      errors, 83 s for all four. Fourth run (52579254384), with that
+      runner: python-export is green on ubuntu-latest (Python 3.12.16,
+      torch 2.16.0+cpu): fides-export 0.1.0 installs with its
+      dependencies, the 11 unit tests pass against the installed package,
+      and the four families pass on the compiler the job built (7.68e-08,
+      1.42e-08, 4.49e-07 and 2.73e-07; 10.5 minutes for the job, 2 for the
+      comparisons). python-export-macos was cancelled a fourth time: no
+      ARM64 macOS runner in its 15 minutes in the queue ("The job was not
+      acquired by Runner of type hosted even after multiple attempts"),
+      the run's macos-arm64-c having got the one GitHub assigned. Not yet
+      met: a green run of python-export-macos, and
       `pip install fides-export` by name, which needs publication to PyPI
       under the owner's account.
 
