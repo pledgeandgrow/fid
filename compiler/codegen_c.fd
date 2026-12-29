@@ -17929,7 +17929,7 @@ fn emit_prof_api_runtime(self: &mut CCodeGen) {
         return;
     }
     wln(self, "/* SL15: p_prof_start / p_prof_stop / p_prof_report / p_prof_samples */");
-    wln(self, "static int __p_signal_frames(void* context, uintptr_t* out, int max);");
+    wln(self, "static int __p_signal_frames(void* context, uintptr_t* out, uintptr_t* pcs, int max);");
     wln(self, "#define P_SP_SLOTS 4096");
     wln(self, "#define P_SP_DEPTH 64");
     wln(self, "static const char* volatile __p_sp_name[P_SP_SLOTS];");
@@ -18148,7 +18148,7 @@ fn emit_prof_api_runtime(self: &mut CCodeGen) {
     wln(self, "    if (!__p_sp_on) return;");
     wln(self, "    int e = errno;");
     wln(self, "    uintptr_t f[P_SP_DEPTH];");
-    wln(self, "    int n = __p_signal_frames(context, f, P_SP_DEPTH);");
+    wln(self, "    int n = __p_signal_frames(context, f, NULL, P_SP_DEPTH);");
     wln(self, "    __p_sp_record(f, n);");
     wln(self, "    errno = e;");
     wln(self, "}");
@@ -19235,6 +19235,12 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
         "#elif (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__) && !defined(_WIN32) && !defined(__wasi__)");
     wln(self, "#include <unwind.h>");
     wln(self, "typedef struct { uintptr_t* out; uintptr_t* pcs; int n; int max; } __p_unw;");
+    // BG522: defined below. A crash handler runs on its own signal stack, so
+    // a plain walk cannot reach the interrupted frames: the signal trampoline
+    // between them has no FDE in a static musl build. On Linux a caller may
+    // hand us the interrupted ucontext, and the walk then goes through
+    // __p_signal_frames, from the interrupted registers.
+    wln(self, "static int __p_signal_frames(void* context, uintptr_t* out, uintptr_t* pcs, int max);");
     wln(self, "static _Unwind_Reason_Code __p_unw_step(struct _Unwind_Context* uc, void* arg) {");
     wln(self, "    __p_unw* u = (__p_unw*)arg;");
     wln(self, "    if (u->n >= u->max) return _URC_END_OF_STACK;");
@@ -19248,6 +19254,26 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "    (void)ctx; (void)exact;");
     wln(self, "    __p_unw u = { out, pcs, 0, max };");
     wln(self, "    _Unwind_Backtrace(__p_unw_step, &u);");
+    wln(self, "#if defined(__linux__)");
+    wln(self,
+        "    /* BG522: from a signal handler the plain walk stops at the signal");
+    wln(self,
+        "       trampoline, and a static musl build gives the trampoline no FDE:");
+    wln(self,
+        "       only the handler itself comes back, and it names no function of");
+    wln(self,
+        "       the program. When the caller handed us the interrupted ucontext");
+    wln(self,
+        "       and the plain walk found none of its functions, walk from the");
+    wln(self, "       interrupted registers instead. A walk that did find them");
+    wln(self,
+        "       (glibc) is kept, so its report is unchanged. */");
+    wln(self, "    if (ctx) {");
+    wln(self, "        int named = 0;");
+    wln(self, "        for (int i = 0; i < u.n; i++) if (__p_fn_name(out[i])) { named = 1; break; }");
+    wln(self, "        if (!named) return __p_signal_frames(ctx, out, pcs, max);");
+    wln(self, "    }");
+    wln(self, "#endif");
     wln(self, "    return u.n;");
     wln(self, "}");
     wln(self, "#else");
@@ -19294,7 +19320,7 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "#include <libunwind.h>");
     wln(self, "#endif");
     wln(self, "#include <ucontext.h>");
-    wln(self, "static int __p_signal_frames(void* context, uintptr_t* out, int max) {");
+    wln(self, "static int __p_signal_frames(void* context, uintptr_t* out, uintptr_t* pcs, int max) {");
     wln(self, "    unw_context_t initial;");
     wln(self, "    unw_cursor_t cursor;");
     wln(self, "    __P_SP_ADD(&__p_sp_diag_calls, 1);");
@@ -19382,6 +19408,7 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     // (a caller's ip is a return address, which may be the next function's)
     wln(self,
         "        out[n] = __p_fn_start_at((uintptr_t)info.start_ip, (uintptr_t)frame_ip - (n > 0 ? 1 : 0));");
+    wln(self, "        if (pcs) pcs[n] = (uintptr_t)frame_ip;");
     wln(self, "        n++;");
     wln(self,
         "        if (unw_step(&cursor) <= 0) { __P_SP_ADD(&__p_sp_diag_step_stop, 1); break; }");
@@ -19390,7 +19417,7 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "}");
     wln(self, "#else");
     wln(self,
-        "static int __p_signal_frames(void* context, uintptr_t* out, int max) { (void)context; return __p_frames(NULL, 0, out, max); }");
+        "static int __p_signal_frames(void* context, uintptr_t* out, uintptr_t* pcs, int max) { (void)context; return __p_frames_pc(NULL, 0, out, pcs, max); }");
     wln(self, "#endif");
     emit_lt_runtime(self);
     wln(self, "/* CA9: set by the task runtime; prints the chain of tasks awaiting the");
@@ -19642,7 +19669,6 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "   is that task's stack overflow */");
     wln(self, "static P_THREAD_LOCAL char* __p_task_guard;");
     wln(self, "static void __p_sig_handler(int sig, siginfo_t* si, void* uc) {");
-    wln(self, "    (void)uc;");
     // no malloc/qsort inside the handler (VF14: TSan's signal-unsafe call)
     wln(self, "    __p_fn_linear = 1;");
     wln(self,
@@ -19665,8 +19691,11 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self,
         "    if ((sig == SIGSEGV || sig == SIGBUS) && strncmp(why, \"Stack\", 5) != 0) __p_dbg_print_frame();");
     wln(self, "#endif");
-    wln(self, "    __p_print_trace_ctx(NULL, 0);");
-    wln(self, "    __p_crash_report(why, NULL, 0);");
+    // BG522: hand the interrupted context to the walker. From the handler's
+    // own stack the walk stops at the signal trampoline (no FDE in a static
+    // musl build), and no frame would survive the name filter.
+    wln(self, "    __p_print_trace_ctx(uc, 1);");
+    wln(self, "    __p_crash_report(why, uc, 1);");
     wln(self, "    fflush(stderr);");
     wln(self, "    fflush(stdout);");
     wln(self, "    _exit(1);");
@@ -19809,7 +19838,7 @@ fn cg_emit_profile_sampler(self: &mut CCodeGen) {
     wln(self, "    (void)sig; (void)info;");
     wln(self, "    if (!__p_prof_on) return;");
     wln(self, "    uintptr_t f[P_PROF_DEPTH];");
-    wln(self, "    __p_prof_record(f, __p_signal_frames(context, f, P_PROF_DEPTH));");
+    wln(self, "    __p_prof_record(f, __p_signal_frames(context, f, NULL, P_PROF_DEPTH));");
     wln(self, "}");
     wln(self, "void __p_profile_start(void) {");
     wln(self,

@@ -3,7 +3,7 @@
 ;; Run by scripts/tl/editor-check.sh:
 ;;   emacs --batch -Q -l scripts/tl/emacs_check.el <config> <file.fd>
 ;; `fid' must be on PATH.  Checks, one "ok"/"FAIL" line each: .fd files open
-;; in fides-mode, eglot knows `fid lsp' for it, fides-mode-hook starts
+;; in fides-mode, eglot knows `fid lsp` for it, turning the mode on starts
 ;; eglot, the server connects and publishes diagnostics for the file's
 ;; error.  Exit status 1 on any FAIL.
 
@@ -28,14 +28,25 @@
   (ec-check (equal (alist-get 'fides-mode eglot-server-programs) '("fid" "lsp"))
             "eglot-server-programs runs `fid lsp' for fides-mode"
             (format "%S" (alist-get 'fides-mode eglot-server-programs)))
-  (ec-check (memq #'eglot-ensure fides-mode-hook) "fides-mode-hook starts eglot")
-  ;; eglot-ensure waits for a command loop that batch Emacs does not run:
-  ;; start the server the way it would
+  ;; Turning fides-mode on starts eglot: the mode's body or its hook calls
+  ;; eglot-ensure, which runs the `eglot' command when eglot is loaded and
+  ;; `fid' is on PATH.  Judged by that call, not by reading the mode's
+  ;; definition: walking that function object as a list found nothing on
+  ;; Emacs 30.2 (CI run 52635367998).  The command then waits for a command
+  ;; loop that batch Emacs does not run, so the server is started below the
+  ;; way it would be
+  (defvar ec-eglot-called nil)
+  (advice-add 'eglot :before (lambda (&rest _) (setq ec-eglot-called t)))
   (find-file file)
   (ec-check (eq major-mode 'fides-mode) "the file opens in fides-mode" (format "%S" major-mode))
-  (let ((server (condition-case err
-                    (progn (apply #'eglot (eglot--guess-contact)) (eglot-current-server))
-                  (error (ec-check nil "eglot starts the server" (error-message-string err)) nil))))
+  (ec-check ec-eglot-called "turning on fides-mode starts eglot"
+            (format "hook %S, eglot loaded %s, fid on PATH %s" fides-mode-hook
+                    (if (featurep 'eglot) "yes" "no")
+                    (if (executable-find fides-lsp-program) "yes" "no")))
+  (let ((server (or (eglot-current-server)
+                    (condition-case err
+                        (progn (apply #'eglot (eglot--guess-contact)) (eglot-current-server))
+                      (error (ec-check nil "eglot starts the server" (error-message-string err)) nil)))))
     (when server
       (ec-check (jsonrpc-running-p server) "server fid connected")
       (let ((deadline (+ (float-time) 30)))

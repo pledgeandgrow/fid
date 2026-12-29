@@ -79,7 +79,7 @@ same_output() {
     fi
     "$FID" run "$f" > "$TMP/$tag.run" 2>&1
     local rs=$?
-    if ! "$FID" ccompile "$f" "${target_flags[@]}" -o "$TMP/$tag$X" > "$TMP/$tag.cc" 2>&1; then
+    if ! "$FID" ccompile "$f" ${target_flags[@]+"${target_flags[@]}"} -o "$TMP/$tag$X" > "$TMP/$tag.cc" 2>&1; then
         bad "$tag: ccompile failed (pruned)"; head -5 "$TMP/$tag.cc"
         return 1
     fi
@@ -249,13 +249,20 @@ fn main() -> i64 {
 FD
 check_in "$TMP/irq.fd" zz_om9_on_int3 interrupt
 
-# --- 7. a global's initializer
+# --- 7. a global's initializer. The seed recurses, so the mid-end cannot
+# inline it into the initializer and the function has to be kept by name.
+# A small straight-line seed it does inline (the function then disappears
+# and the program still prints the right value): the second case asks
+# only for that output.
 cat > "$TMP/ginit.fd" <<'FD'
-fn zz_om9_seed() -> i64 {
+fn zz_om9_seed(n: i64) -> i64 {
+    if n > 0 {
+        return zz_om9_seed(n - 1);
+    }
     return 41;
 }
 
-var g_zz_seed: i64 = zz_om9_seed();
+var g_zz_seed: i64 = zz_om9_seed(3);
 
 fn main() -> i64 {
     println(g_zz_seed + 1);
@@ -264,6 +271,20 @@ fn main() -> i64 {
 FD
 check_in "$TMP/ginit.fd" zz_om9_seed global-init
 same_output "$TMP/ginit.fd" global-init
+
+cat > "$TMP/ginit-small.fd" <<'FD'
+fn zz_om9_small() -> i64 {
+    return 41;
+}
+
+var g_zz_small: i64 = zz_om9_small();
+
+fn main() -> i64 {
+    println(g_zz_small + 1);
+    return 0;
+}
+FD
+same_output "$TMP/ginit-small.fd" global-init-small
 
 # --- 8. negative: a dead function, and one named only by a string in a
 # program that looks nothing up by name (OM16)
@@ -341,7 +362,7 @@ else
 fi
 if [ "$NO_CC" != "1" ]; then
     "$FID" run "$TMP/built.fd" > "$TMP/built.run" 2>&1
-    if FID_C_REGISTER_ALL=1 "$FID" ccompile "$TMP/built.fd" "${target_flags[@]}" -o "$TMP/built$X" > "$TMP/built.cc" 2>&1 \
+    if FID_C_REGISTER_ALL=1 "$FID" ccompile "$TMP/built.fd" ${target_flags[@]+"${target_flags[@]}"} -o "$TMP/built$X" > "$TMP/built.cc" 2>&1 \
         && run_exe "$TMP/built$X" > "$TMP/built.out" 2>&1 && cmp -s "$TMP/built.run" "$TMP/built.out"; then
         ok "escape hatch: the register-all C build prints what fid run prints"
     else

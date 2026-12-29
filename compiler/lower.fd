@@ -834,6 +834,81 @@ pub struct OwnSlot {
 
 // --- Lowerer struct -------------------------------------------------------
 
+/// FC33: the mutable per-lowering state the old `g_lw_*` module globals
+/// held (the Dec 24 migration's remaining slice; `g_lw_own_type_keys`,
+/// the once-per-program type key list the C backend reads after lowering,
+/// stays module-level). Held by the Lowerer: two lowerers never share
+/// state, `fid serve`'s next program starts clean, and lowering a function
+/// writes no module global. The switches (`tag_once` .. `own_payload`)
+/// cache their environment probe, -1 not yet asked.
+pub struct LwState {
+    pub tq_depth: i64,
+    pub tq_bounds: Vec<str>,
+    pub hx_fn: Vec<str>,
+    pub hx_exit: Vec<i64>,
+    pub hx_slots: Vec<i64>,
+    pub hx_temps: Vec<i64>,
+    pub hx_rg: Vec<i64>,
+    pub hx_to: Vec<i64>,
+    pub hx_direct_conts: Vec<str>,
+    pub hx_direct_next: bool,
+    pub hx_hide_lo: Vec<i64>,
+    pub hx_hide_hi: Vec<i64>,
+    pub do_n: i64,
+    pub hx_inl_fn: Vec<str>,
+    pub hx_inl_rest: Vec<Vec<Stmt>>,
+    pub hx_inl_direct: Vec<i64>,
+    pub hx_inl_on: Vec<i64>,
+    pub hx_inl_hide: Vec<Vec<str>>,
+    pub hx_inl_hslot: Vec<Vec<i64>>,
+    pub hx_inl_hlocal: Vec<Vec<i64>>,
+    pub hx_inl_lv: Vec<i64>,
+    pub hx_inl_htype: Vec<Vec<Type>>,
+    pub hx_inl_bind: Vec<Vec<Stmt>>,
+    pub hx_inl_rvname: Vec<str>,
+    pub hx_inl_rvty: Vec<Type>,
+    pub hx_inl_mlo: Vec<Vec<i64>>,
+    pub hx_inl_mhi: Vec<Vec<i64>>,
+    pub hx_rx_fn: Vec<str>,
+    pub hx_rx_lv: Vec<i64>,
+    pub hx_rx_block: Vec<i64>,
+    pub hx_rx_slots: Vec<i64>,
+    pub hx_rx_temps: Vec<i64>,
+    pub hx_rx_rg: Vec<i64>,
+    pub hx_rx_to: Vec<i64>,
+    pub ss_fn: Vec<str>,
+    pub ss_loops: Vec<i64>,
+    pub send_used: bool,
+    pub spawn_unscoped: bool,
+    pub env_last: i64,
+    pub env_fn: str,
+    pub env_tys: Vec<Type>,
+    pub env_modes: Vec<i64>,
+    pub clenv_ix: i64,
+    pub clenv_tys: Vec<Vec<Type>>,
+    pub clenv_modes: Vec<Vec<i64>>,
+    pub clos_shape_ix: i64,
+    pub clos_shape_tys: Vec<Vec<Type>>,
+    pub clos_shape_modes: Vec<Vec<i64>>,
+    pub dyn_glue_pre: Vec<str>,
+    pub dyn_glue_trait: Vec<str>,
+    pub dyn_glue_sn: Vec<str>,
+    pub dyn_glue_ty: Vec<Type>,
+    pub tag_once: i64,
+    pub own_move: i64,
+    pub drop_early: i64,
+    pub upsert: i64,
+    pub scope_exec: i64,
+    pub own_payload: i64,
+    pub rc_send_mode: bool,
+}
+
+pub fn LwState_new() -> LwState {
+    return LwState {
+        tq_depth: 0, tq_bounds: Vec::new(), hx_fn: Vec::new(), hx_exit: Vec::new(), hx_slots: Vec::new(), hx_temps: Vec::new(), hx_rg: Vec::new(), hx_to: Vec::new(), hx_direct_conts: Vec::new(), hx_direct_next: false, hx_hide_lo: Vec::new(), hx_hide_hi: Vec::new(), do_n: 0, hx_inl_fn: Vec::new(), hx_inl_rest: Vec::new(), hx_inl_direct: Vec::new(), hx_inl_on: Vec::new(), hx_inl_hide: Vec::new(), hx_inl_hslot: Vec::new(), hx_inl_hlocal: Vec::new(), hx_inl_lv: Vec::new(), hx_inl_htype: Vec::new(), hx_inl_bind: Vec::new(), hx_inl_rvname: Vec::new(), hx_inl_rvty: Vec::new(), hx_inl_mlo: Vec::new(), hx_inl_mhi: Vec::new(), hx_rx_fn: Vec::new(), hx_rx_lv: Vec::new(), hx_rx_block: Vec::new(), hx_rx_slots: Vec::new(), hx_rx_temps: Vec::new(), hx_rx_rg: Vec::new(), hx_rx_to: Vec::new(), ss_fn: Vec::new(), ss_loops: Vec::new(), send_used: false, spawn_unscoped: false, env_last: -1, env_fn: "", env_tys: Vec::new(), env_modes: Vec::new(), clenv_ix: 0, clenv_tys: Vec::new(), clenv_modes: Vec::new(), clos_shape_ix: 0, clos_shape_tys: Vec::new(), clos_shape_modes: Vec::new(), dyn_glue_pre: Vec::new(), dyn_glue_trait: Vec::new(), dyn_glue_sn: Vec::new(), dyn_glue_ty: Vec::new(), tag_once: -1, own_move: -1, drop_early: -1, upsert: -1, scope_exec: -1, own_payload: -1, rc_send_mode: false,
+    };
+}
+
 pub struct Lowerer {
     pub module: IrModule,
     pub current_func: IrFunction,
@@ -1000,6 +1075,8 @@ pub struct Lowerer {
     /// overwrite another function's state.
     pub ref_taken: i64,
     pub closure_depth: i64,
+    /// FC33: the former `g_lw_*` lowering globals (LwState above)
+    pub st: LwState,
 }
 
 // --- Lowerer methods ------------------------------------------------------
@@ -1019,7 +1096,7 @@ pub fn c_vec2_i64(x: i64, y: i64) -> Vec<i64> {
 
 pub fn Lowerer_new() -> Lowerer {
     return Lowerer {
-        module: IrModule_new(), current_func: IrFunction_new("", IrType::Void), has_current_func: false, current_block: 0, loop_stack: Vec::new(), structs: Vec::new(), allocas: Vec::new(), alloca_types: Vec::new(), var_ast_types: Vec::new(), alloca_ix: HashMap_new(), var_ast_ix: HashMap_new(), alloca_type_ix: 0, match_scrutinee_ty: Type::I64, constants: Vec::new(), current_sret: OptValueId::None, enums: Vec::new(), enum_index: HashMap_new(), struct_index: HashMap_new(), impl_index: HashMap_new(), extern_index: HashMap_new(), impl_methods: Vec::new(), defer_stack: Vec::new(), current_captures: Vec::new(), try_stack: Vec::new(), effect_handler_stack: Vec::new(), global_inits: Vec::new(), global_ast_types: Vec::new(), global_ast_ix: HashMap_new(), handle_slot_fn: "", handle_slot: -1, scope_executor_stack: Vec::new(), current_line: OptU64::None, type_aliases: Vec::new(), current_self_type: OptStringLower::None, region_stack: Vec::new(), gpu_region_stack: Vec::new(), sandbox_depth: 0, func_ret_types: Vec::new(), async_funcs: Vec::new(), async_tasks: Vec::new(), async_adapted: Vec::new(), cur_body: Vec::new(), cur_has_defer: false, own_adopt: "", no_struct_share: false, rest_of: Vec::new(), rest_from: 0, fr_lists: Vec::new(), fr_idx: Vec::new(), fr_lu: Vec::new(), rest_lv: -1, fn_externs: Vec::new(), current_func_param_types: Vec::new(), vec_allocas: Vec::new(), linear_structs: Vec::new(), let_hint: OptType::None, func_param_names: Vec::new(), func_defaults: Vec::new(), func_info_at: HashMap_new(), func_param_asts: Vec::new(), continuation_counter: 0, to_toks: Vec::new(), to_loops: Vec::new(), to_trys: Vec::new(), to_base: 0, to_hit: -1, own_slots: Vec::new(), own_marks: Vec::new(), own_temps: Vec::new(), own_loop_slots: Vec::new(), own_loop_temps: Vec::new(), own_prologue: Vec::new(), txn_stack: Vec::new(), own_on: false, own_ret_ty: Type::Void, own_raw_ret: false, cur_line: 0, own_str_externs: Vec::new(), own_nomove: Vec::new(), own_types: Vec::new(), own_type_index: HashMap_new(), own_kind_cache: HashMap_new(), own_ret_index: HashMap_new(), rg_on: false, rg_fns: Vec::new(), rg_ids: Vec::new(), rg_loop_marks: Vec::new(), rg_keep_out: false, ref_taken: 0, closure_depth: 0,
+        module: IrModule_new(), current_func: IrFunction_new("", IrType::Void), has_current_func: false, current_block: 0, loop_stack: Vec::new(), structs: Vec::new(), allocas: Vec::new(), alloca_types: Vec::new(), var_ast_types: Vec::new(), alloca_ix: HashMap_new(), var_ast_ix: HashMap_new(), alloca_type_ix: 0, match_scrutinee_ty: Type::I64, constants: Vec::new(), current_sret: OptValueId::None, enums: Vec::new(), enum_index: HashMap_new(), struct_index: HashMap_new(), impl_index: HashMap_new(), extern_index: HashMap_new(), impl_methods: Vec::new(), defer_stack: Vec::new(), current_captures: Vec::new(), try_stack: Vec::new(), effect_handler_stack: Vec::new(), global_inits: Vec::new(), global_ast_types: Vec::new(), global_ast_ix: HashMap_new(), handle_slot_fn: "", handle_slot: -1, scope_executor_stack: Vec::new(), current_line: OptU64::None, type_aliases: Vec::new(), current_self_type: OptStringLower::None, region_stack: Vec::new(), gpu_region_stack: Vec::new(), sandbox_depth: 0, func_ret_types: Vec::new(), async_funcs: Vec::new(), async_tasks: Vec::new(), async_adapted: Vec::new(), cur_body: Vec::new(), cur_has_defer: false, own_adopt: "", no_struct_share: false, rest_of: Vec::new(), rest_from: 0, fr_lists: Vec::new(), fr_idx: Vec::new(), fr_lu: Vec::new(), rest_lv: -1, fn_externs: Vec::new(), current_func_param_types: Vec::new(), vec_allocas: Vec::new(), linear_structs: Vec::new(), let_hint: OptType::None, func_param_names: Vec::new(), func_defaults: Vec::new(), func_info_at: HashMap_new(), func_param_asts: Vec::new(), continuation_counter: 0, to_toks: Vec::new(), to_loops: Vec::new(), to_trys: Vec::new(), to_base: 0, to_hit: -1, own_slots: Vec::new(), own_marks: Vec::new(), own_temps: Vec::new(), own_loop_slots: Vec::new(), own_loop_temps: Vec::new(), own_prologue: Vec::new(), txn_stack: Vec::new(), own_on: false, own_ret_ty: Type::Void, own_raw_ret: false, cur_line: 0, own_str_externs: Vec::new(), own_nomove: Vec::new(), own_types: Vec::new(), own_type_index: HashMap_new(), own_kind_cache: HashMap_new(), own_ret_index: HashMap_new(), rg_on: false, rg_fns: Vec::new(), rg_ids: Vec::new(), rg_loop_marks: Vec::new(), rg_keep_out: false, ref_taken: 0, closure_depth: 0, st: LwState_new(),
     };
 }
 
@@ -4765,9 +4842,9 @@ fn lw_cn78_wrap_main(program_in: Program) -> Program {
 
 pub fn Lowerer_lower_program(self: &mut Lowerer, program_in: Program) -> IrModule {
     // BG431: this lowering's closure env shapes
-    lw_clos_shapes_reset();
+    Lowerer_clos_shapes_reset(self);
     // RC_DYN: this lowering's dyn types
-    lw_dyn_glue_reset();
+    Lowerer_dyn_glue_reset(self);
     // 0008: the parser's sequential vars (Vec<E..>) route to VecV_*
     g_lw_sequential_vars = Vec::new();
     var sv_i: i64 = 0;
@@ -5752,19 +5829,18 @@ fn lw_keep(key: str) -> bool {
 // 300k pushes through `v = grow(v)` copied the buffer every call: 82 s
 // against 0.35 s on fresh Vecs (evolution-roadmap EV8). FID_OWN_MOVE_OFF=1
 // keeps the plain call.
-var g_lw_own_move: i64 = -1;
 
-fn lw_own_move_on() -> bool {
-    if g_lw_own_move < 0 {
-        g_lw_own_move = 1;
+fn Lowerer_own_move_on(self: &mut Lowerer) -> bool {
+    if self.st.own_move < 0 {
+        self.st.own_move = 1;
         val ev: str = p_getenv("FID_OWN_MOVE_OFF");
         if (ev as i64) != 0 {
             if ev == "1" {
-                g_lw_own_move = 0;
+                self.st.own_move = 0;
             }
         }
     }
-    return g_lw_own_move == 1;
+    return self.st.own_move == 1;
 }
 
 /// EV8: whether a parameter type is a counted handle (str, Vec, HashMap).
@@ -6057,11 +6133,13 @@ pub fn lower_functions(program0: Program) -> IrModule {
     if LOWER_ASYNC_METHODS {
         program = lw_split_async_methods(program0);
     }
-    if lw_own_move_on() {
+    // FC33: the Lowerer exists before the EV8 transform so the probe reads
+    // the lowerer's own state (the old module global is gone)
+    var l: Lowerer = Lowerer_new();
+    if Lowerer_own_move_on(&mut l) {
         program = lw_own_variants(program);
     }
     irc_begin(program, g_lower_keep != 0);
-    var l: Lowerer = Lowerer_new();
     l.rg_on = lw_rg_env_on();
     var module: IrModule = Lowerer_lower_program(&mut l, program);
     irc_finish();
@@ -6975,9 +7053,7 @@ var g_lw_tq_types: Vec<str> = Vec::new();
 var g_lw_tq_alts: Vec<Vec<str>> = Vec::new();
 var g_lw_tq_alt_traits: Vec<Vec<str>> = Vec::new();
 /// [type, trait, type, trait, ...]: the bounds of the function being lowered
-var g_lw_tq_bounds: Vec<str> = Vec::new();
 /// functions being lowered, one inside another
-var g_lw_tq_depth: i64 = 0;
 
 /// Decides which trait impls of `program` have qualified method names.
 fn Lowerer_tq_setup(self: &mut Lowerer, program: Program) {
@@ -6987,7 +7063,7 @@ fn Lowerer_tq_setup(self: &mut Lowerer, program: Program) {
     g_lw_tq_types = Vec::new();
     g_lw_tq_alts = Vec::new();
     g_lw_tq_alt_traits = Vec::new();
-    g_lw_tq_bounds = Vec::new();
+    self.st.tq_bounds = Vec::new();
     var taken: i64 = HashMap_new();
     var i: i64 = 0;
     while i < program.impls.len() {
@@ -7088,8 +7164,8 @@ fn lw_tq_aliased(type_name: str, trait_name: str, method: str) -> bool {
 /// A method call's name `mangled` (`Type_method`): the bound trait's
 /// qualified method when the function being lowered has a bound of that
 /// type with a trait whose method of that name is qualified, else itself.
-fn lw_tq_resolve(mangled: str) -> str {
-    if g_lw_tq_plains.len() == 0 || g_lw_tq_bounds.len() == 0 {
+fn Lowerer_tq_resolve(self: &Lowerer, mangled: str) -> str {
+    if g_lw_tq_plains.len() == 0 || self.st.tq_bounds.len() == 0 {
         return mangled;
     }
     var pi: i64 = 0;
@@ -7099,11 +7175,11 @@ fn lw_tq_resolve(mangled: str) -> str {
             var alts: Vec<str> = g_lw_tq_alts.get(pi);
             var trs: Vec<str> = g_lw_tq_alt_traits.get(pi);
             var bi: i64 = 0;
-            while bi + 1 < g_lw_tq_bounds.len() {
-                if g_lw_tq_bounds.get(bi) == ty {
+            while bi + 1 < self.st.tq_bounds.len() {
+                if self.st.tq_bounds.get(bi) == ty {
                     var ai: i64 = 0;
                     while ai < alts.len() {
-                        if trs.get(ai) == g_lw_tq_bounds.get(bi + 1) {
+                        if trs.get(ai) == self.st.tq_bounds.get(bi + 1) {
                             return alts.get(ai);
                         }
                         ai = ai + 1;
@@ -7278,15 +7354,15 @@ fn Lowerer_lower_func_uncached(self: &mut Lowerer, func: Func) {
     self.to_base = self.to_toks.len();
     // BG144: the bounds a call of a trait's method follows (a closure or a
     // continuation keeps its enclosing function's)
-    var saved_tq_bounds: Vec<str> = g_lw_tq_bounds;
+    var saved_tq_bounds: Vec<str> = self.st.tq_bounds;
     var tq_fb: Vec<str> = lw_tq_func_bounds(func);
-    if tq_fb.len() > 0 || g_lw_tq_depth == 0 {
-        g_lw_tq_bounds = tq_fb;
+    if tq_fb.len() > 0 || self.st.tq_depth == 0 {
+        self.st.tq_bounds = tq_fb;
     }
-    g_lw_tq_depth = g_lw_tq_depth + 1;
+    self.st.tq_depth = self.st.tq_depth + 1;
     Lowerer_lower_func_body(self, func);
-    g_lw_tq_depth = g_lw_tq_depth - 1;
-    g_lw_tq_bounds = saved_tq_bounds;
+    self.st.tq_depth = self.st.tq_depth - 1;
+    self.st.tq_bounds = saved_tq_bounds;
     self.to_base = saved_to_base;
     self.cur_line = saved_fn_line;
     self.cur_body = saved_body;
@@ -8015,7 +8091,7 @@ fn Lowerer_lower_func_body(self: &mut Lowerer, func: Func) {
     }
     // OM158: an ordinary body has its own loop below rather than going
     // through Lowerer_lower_stmts_in; track the same last-use drops there.
-    val body_ed_on: bool = self.own_on && lw_drop_early_on() && self.effect_handler_stack.len() == 0 && func.body.len() <= LW_ED_MAX_STMTS;
+    val body_ed_on: bool = self.own_on && Lowerer_drop_early_on(self) && self.effect_handler_stack.len() == 0 && func.body.len() <= LW_ED_MAX_STMTS;
     var body_ed_slots: Vec<OwnSlot> = Vec::new();
     var body_ed_last: Vec<i64> = Vec::new();
     while i < func.body.len() {
@@ -8310,21 +8386,13 @@ pub fn Lowerer_lower_stmts(self: &mut Lowerer, stmts: Vec<Stmt>) {
 // in the continuation that holds the rest of the handle block, a return
 // from it. One entry per effect_handler_stack level (the Handle arm of
 // Lowerer_lower_stmt_inner pushes and pops both).
-var g_lw_hx_fn: Vec<str> = Vec::new();
 // the handle's end block, -1 when its block has no nested `do`
-var g_lw_hx_exit: Vec<i64> = Vec::new();
 // own_slots / own_temps lengths, open regions and timeout blocks at its start
-var g_lw_hx_slots: Vec<i64> = Vec::new();
-var g_lw_hx_temps: Vec<i64> = Vec::new();
-var g_lw_hx_rg: Vec<i64> = Vec::new();
-var g_lw_hx_to: Vec<i64> = Vec::new();
 // The continuations that hold the rest of a handle block (made at a `do`
 // of the block's own level): leaving the block from one is returning.
-var g_lw_hx_direct_conts: Vec<str> = Vec::new();
 // Set just before lowering a list whose own `do`s capture the rest of the
 // handle block (the handle body, or the body of such a continuation);
 // Lowerer_lower_stmts_in takes it at entry.
-var g_lw_hx_direct_next: bool = false;
 
 /// Whether `stmts` holds a `do` below its own level (in an `if`, a loop, a
 /// `match`, an inner block); `top` is false for an inner list.
@@ -8628,7 +8696,7 @@ fn lw_hx_expr_may_resume(e: Expr) -> bool {
 /// closure lowered inside the block, a region or a timeout block opened
 /// since the handle began) the old behaviour stays: the block goes on.
 fn Lowerer_hx_abort(self: &mut Lowerer, lv: i64, h_body: Vec<Stmt>) {
-    if lv < 0 || lv >= g_lw_hx_exit.len() {
+    if lv < 0 || lv >= self.st.hx_exit.len() {
         return;
     }
     if lw_hx_may_resume(h_body) || Lowerer_current_block_has_terminator(self) {
@@ -8639,22 +8707,22 @@ fn Lowerer_hx_abort(self: &mut Lowerer, lv: i64, h_body: Vec<Stmt>) {
     if Lowerer_hx_abort_in_place(self, lv) {
         return;
     }
-    if g_lw_hx_fn.get(lv) == self.current_func.name {
-        val exit_bb: i64 = g_lw_hx_exit.get(lv);
+    if self.st.hx_fn.get(lv) == self.current_func.name {
+        val exit_bb: i64 = self.st.hx_exit.get(lv);
         if exit_bb < 0 {
             return;
         }
-        if Lowerer_rg_open(self) != g_lw_hx_rg.get(lv) || self.to_toks.len() != g_lw_hx_to.get(lv) {
+        if Lowerer_rg_open(self) != self.st.hx_rg.get(lv) || self.to_toks.len() != self.st.hx_to.get(lv) {
             return;
         }
         if self.own_on {
-            Lowerer_rc_drop_temps(self, g_lw_hx_temps.get(lv));
-            Lowerer_rc_drop_slots(self, g_lw_hx_slots.get(lv));
+            Lowerer_rc_drop_temps(self, self.st.hx_temps.get(lv));
+            Lowerer_rc_drop_slots(self, self.st.hx_slots.get(lv));
         }
         Lowerer_emit_terminator(self, Inst::Jump(exit_bb));
         return;
     }
-    if lw_c_str_vec_contains(g_lw_hx_direct_conts, self.current_func.name) {
+    if lw_c_str_vec_contains(self.st.hx_direct_conts, self.current_func.name) {
         Lowerer_lower_stmt(self, Stmt::Return(OptBoxExpr::Some(Box::new(Expr::IntLit(0))), 0));
     }
 }
@@ -8665,11 +8733,11 @@ fn Lowerer_lower_stmts_in(self: &mut Lowerer, stmts: Vec<Stmt>) {
     // handler runs with resume(cont, value) (src/lower.rs lower_stmts).
     // `hx_direct`: this list is a handle block's own level (or the rest of
     // one), so a `do` here captures the rest of the handle block
-    val hx_direct: bool = g_lw_hx_direct_next;
-    g_lw_hx_direct_next = false;
+    val hx_direct: bool = self.st.hx_direct_next;
+    self.st.hx_direct_next = false;
     // OM158: the owners this list declares that are dropped after their
     // last use, and the statement that use is in
-    val ed_on: bool = self.own_on && lw_drop_early_on() && self.effect_handler_stack.len() == 0 && stmts.len() <= LW_ED_MAX_STMTS;
+    val ed_on: bool = self.own_on && Lowerer_drop_early_on(self) && self.effect_handler_stack.len() == 0 && stmts.len() <= LW_ED_MAX_STMTS;
     var ed_slots: Vec<OwnSlot> = Vec::new();
     var ed_last: Vec<i64> = Vec::new();
     var i: i64 = 0;
@@ -8762,21 +8830,20 @@ fn Lowerer_early_drop_after_stmt(self: &mut Lowerer, stmts: Vec<Stmt>, i: i64, e
 }
 
 // --- OM141: one read of an enum's tag per match ---------------------------
-var g_lw_tag_once: i64 = -1;
 
 /// Whether a match reads its enum's tag once (FID_MATCH_TAG_ONCE=0: each
 /// arm reads it, as before).
-fn lw_match_tag_once() -> bool {
-    if g_lw_tag_once < 0 {
-        g_lw_tag_once = 1;
+fn Lowerer_match_tag_once(self: &mut Lowerer) -> bool {
+    if self.st.tag_once < 0 {
+        self.st.tag_once = 1;
         val ev: str = p_getenv("FID_MATCH_TAG_ONCE");
         if (ev as i64) != 0 {
             if ev == "0" {
-                g_lw_tag_once = 0;
+                self.st.tag_once = 0;
             }
         }
     }
-    return g_lw_tag_once == 1;
+    return self.st.tag_once == 1;
 }
 
 fn lw_arms_have_guard(arms: Vec<MatchArm>) -> bool {
@@ -8817,19 +8884,18 @@ fn lw_arms_have_guard(arms: Vec<MatchArm>) -> bool {
 //     a continuation), and no region is open where the drop would go.
 // Off by default until the suites and the fixpoint have run with it.
 const LW_ED_MAX_STMTS: i64 = 600;
-var g_lw_drop_early: i64 = -1;
 
-pub fn lw_drop_early_on() -> bool {
-    if g_lw_drop_early < 0 {
-        g_lw_drop_early = 0;
+pub fn Lowerer_drop_early_on(self: &mut Lowerer) -> bool {
+    if self.st.drop_early < 0 {
+        self.st.drop_early = 0;
         val ev: str = p_getenv("FID_DROP_EARLY");
         if (ev as i64) != 0 {
             if ev == "1" {
-                g_lw_drop_early = 1;
+                self.st.drop_early = 1;
             }
         }
     }
-    return g_lw_drop_early == 1;
+    return self.st.drop_early == 1;
 }
 
 /// Whether a function's result type is a view of something else: a
@@ -9129,7 +9195,7 @@ fn Lowerer_lower_do_with_continuation(self: &mut Lowerer, effect: str, op: str, 
     // that handle (g_lw_hx_hide_*)
     var stack_idx: i64 = self.effect_handler_stack.len() - 1;
     while stack_idx >= 0 && !found {
-        if lw_hx_level_visible(stack_idx) {
+        if Lowerer_hx_level_visible(self, stack_idx) {
             var handlers: Vec<EffectHandler> = self.effect_handler_stack.get(stack_idx);
             var hi: i64 = 0;
             while hi < handlers.len() && !found {
@@ -9191,8 +9257,8 @@ fn Lowerer_lower_do_with_continuation(self: &mut Lowerer, effect: str, op: str, 
         }
         ci = ci + 1;
     }
-    g_lw_do_n = g_lw_do_n + 1;
-    val do_id: str = int_to_str(g_lw_do_n);
+    self.st.do_n = self.st.do_n + 1;
+    val do_id: str = int_to_str(self.st.do_n);
     var bind_args: Vec<Expr> = Vec::new();
     ci = 0;
     while ci < n_bind {
@@ -9307,17 +9373,17 @@ fn Lowerer_lower_do_with_continuation(self: &mut Lowerer, effect: str, op: str, 
             }
         }
     }
-    lw_hx_inl_push(self.current_func.name, remaining, inl_direct, inl_on, hide, hslot, hlocal, found_lv);
-    lw_hx_inl_push2(htype, bind_stmt, rv_name, rv_ty, g_lw_hx_hide_lo, g_lw_hx_hide_hi);
+    Lowerer_hx_inl_push(self, self.current_func.name, remaining, inl_direct, inl_on, hide, hslot, hlocal, found_lv);
+    Lowerer_hx_inl_push2(self, htype, bind_stmt, rv_name, rv_ty, self.st.hx_hide_lo, self.st.hx_hide_hi);
     // the handler's own handle block is not around its body
-    var saved_lo: Vec<i64> = g_lw_hx_hide_lo;
-    var saved_hi: Vec<i64> = g_lw_hx_hide_hi;
-    g_lw_hx_hide_lo.push(found_lv);
-    g_lw_hx_hide_hi.push(self.effect_handler_stack.len());
+    var saved_lo: Vec<i64> = self.st.hx_hide_lo;
+    var saved_hi: Vec<i64> = self.st.hx_hide_hi;
+    self.st.hx_hide_lo.push(found_lv);
+    self.st.hx_hide_hi.push(self.effect_handler_stack.len());
     Lowerer_lower_stmts(self, h_body);
-    g_lw_hx_hide_lo = saved_lo;
-    g_lw_hx_hide_hi = saved_hi;
-    lw_hx_inl_pop();
+    self.st.hx_hide_lo = saved_lo;
+    self.st.hx_hide_hi = saved_hi;
+    Lowerer_hx_inl_pop(self);
     // a `do` below the handle block's own level: a handler that does not
     // resume ends the handle block (reference section 9.4)
     if !direct {
@@ -9331,15 +9397,12 @@ fn Lowerer_lower_do_with_continuation(self: &mut Lowerer, effect: str, op: str, 
 
 // CN69: the handle levels hidden from a `do` (a handler's own handle while
 // its body is lowered): level k is hidden when lo[i] <= k < hi[i] for some i
-var g_lw_hx_hide_lo: Vec<i64> = Vec::new();
-var g_lw_hx_hide_hi: Vec<i64> = Vec::new();
 // a counter naming the variables a `do` makes
-var g_lw_do_n: i64 = 0;
 
-fn lw_hx_level_visible(k: i64) -> bool {
+fn Lowerer_hx_level_visible(self: &Lowerer, k: i64) -> bool {
     var i: i64 = 0;
-    while i < g_lw_hx_hide_lo.len() {
-        if g_lw_hx_hide_lo.get(i) <= k && k < g_lw_hx_hide_hi.get(i) {
+    while i < self.st.hx_hide_lo.len() {
+        if self.st.hx_hide_lo.get(i) <= k && k < self.st.hx_hide_hi.get(i) {
             return false;
         }
         i = i + 1;
@@ -9392,7 +9455,7 @@ fn Lowerer_hx_mark_at(self: &mut Lowerer, stmts: Vec<Stmt>, i: i64) {
 fn Lowerer_create_continuation_hx(self: &mut Lowerer, remaining: Vec<Stmt>, direct: bool) -> i64 {
     if direct && remaining.len() > 0 {
         // the name Lowerer_create_continuation gives it
-        g_lw_hx_direct_conts.push("__cont_" + int_to_str(self.continuation_counter + 1));
+        self.st.hx_direct_conts.push("__cont_" + int_to_str(self.continuation_counter + 1));
         var has_do: bool = false;
         var i: i64 = 0;
         while i < remaining.len() {
@@ -9403,10 +9466,10 @@ fn Lowerer_create_continuation_hx(self: &mut Lowerer, remaining: Vec<Stmt>, dire
         }
         // Lowerer_lower_func lowers a body with a `do` of its own level
         // through Lowerer_lower_stmts, which takes the flag
-        g_lw_hx_direct_next = has_do;
+        self.st.hx_direct_next = has_do;
     }
     var cont_val: i64 = Lowerer_create_continuation(self, remaining);
-    g_lw_hx_direct_next = false;
+    self.st.hx_direct_next = false;
     return cont_val;
 }
 
@@ -9485,26 +9548,12 @@ fn Lowerer_create_continuation(self: &mut Lowerer, remaining: Vec<Stmt>) -> i64 
 // 1 when its continuation runs in place. The handler's own names (its
 // parameters, bound over the handle block's) are hidden again while the
 // statements after the `do` are lowered: the do-site slot (or -1) and
-// local value (or -1) of each, in g_lw_hx_inl_hide*.
-var g_lw_hx_inl_fn: Vec<str> = Vec::new();
-var g_lw_hx_inl_rest: Vec<Vec<Stmt>> = Vec::new();
-var g_lw_hx_inl_direct: Vec<i64> = Vec::new();
-var g_lw_hx_inl_on: Vec<i64> = Vec::new();
-var g_lw_hx_inl_hide: Vec<Vec<str>> = Vec::new();
-var g_lw_hx_inl_hslot: Vec<Vec<i64>> = Vec::new();
-var g_lw_hx_inl_hlocal: Vec<Vec<i64>> = Vec::new();
+// local value (or -1) of each, in self.st.hx_inl_hide*.
 // the handle level (effect_handler_stack) of the `do`'s handler
-var g_lw_hx_inl_lv: Vec<i64> = Vec::new();
 // CN69: the do-site type of each hidden name (Type::Infer: none), the
 // statement giving the `do`'s value to its name in the rest (none for a
 // `do` statement), the handler variable that holds the value and its type,
 // and the handle levels hidden at the `do` (g_lw_hx_hide_*)
-var g_lw_hx_inl_htype: Vec<Vec<Type>> = Vec::new();
-var g_lw_hx_inl_bind: Vec<Vec<Stmt>> = Vec::new();
-var g_lw_hx_inl_rvname: Vec<str> = Vec::new();
-var g_lw_hx_inl_rvty: Vec<Type> = Vec::new();
-var g_lw_hx_inl_mlo: Vec<Vec<i64>> = Vec::new();
-var g_lw_hx_inl_mhi: Vec<Vec<i64>> = Vec::new();
 
 /// BG197: whether a handler body's `cont` can run in place: it is named
 /// only as the first argument of `resume` statements, none of them inside
@@ -9586,7 +9635,7 @@ fn lw_hx_stmt_resume_plain(s: Stmt) -> bool {
 /// evaluated, then the statements after the `do` are lowered here. false
 /// when the resume is a call of the continuation closure.
 fn Lowerer_hx_resume_inline(self: &mut Lowerer, cont: Expr, value: Expr) -> bool {
-    var n: i64 = g_lw_hx_inl_fn.len();
+    var n: i64 = self.st.hx_inl_fn.len();
     if n == 0 {
         return false;
     }
@@ -9600,22 +9649,22 @@ fn Lowerer_hx_resume_inline(self: &mut Lowerer, cont: Expr, value: Expr) -> bool
             return false;
         }
     }
-    if g_lw_hx_inl_on.get(n - 1) == 0 || g_lw_hx_inl_fn.get(n - 1) != self.current_func.name {
+    if self.st.hx_inl_on.get(n - 1) == 0 || self.st.hx_inl_fn.get(n - 1) != self.current_func.name {
         return false;
     }
-    var e_fn: str = g_lw_hx_inl_fn.get(n - 1);
-    var e_rest: Vec<Stmt> = g_lw_hx_inl_rest.get(n - 1);
-    var e_direct: i64 = g_lw_hx_inl_direct.get(n - 1);
-    var e_hide: Vec<str> = g_lw_hx_inl_hide.get(n - 1);
-    var e_hslot: Vec<i64> = g_lw_hx_inl_hslot.get(n - 1);
-    var e_hlocal: Vec<i64> = g_lw_hx_inl_hlocal.get(n - 1);
-    var e_lv: i64 = g_lw_hx_inl_lv.get(n - 1);
-    var e_htype: Vec<Type> = g_lw_hx_inl_htype.get(n - 1);
-    var e_bind: Vec<Stmt> = g_lw_hx_inl_bind.get(n - 1);
-    var e_rvname: str = g_lw_hx_inl_rvname.get(n - 1);
-    var e_rvty: Type = g_lw_hx_inl_rvty.get(n - 1);
-    var e_mlo: Vec<i64> = g_lw_hx_inl_mlo.get(n - 1);
-    var e_mhi: Vec<i64> = g_lw_hx_inl_mhi.get(n - 1);
+    var e_fn: str = self.st.hx_inl_fn.get(n - 1);
+    var e_rest: Vec<Stmt> = self.st.hx_inl_rest.get(n - 1);
+    var e_direct: i64 = self.st.hx_inl_direct.get(n - 1);
+    var e_hide: Vec<str> = self.st.hx_inl_hide.get(n - 1);
+    var e_hslot: Vec<i64> = self.st.hx_inl_hslot.get(n - 1);
+    var e_hlocal: Vec<i64> = self.st.hx_inl_hlocal.get(n - 1);
+    var e_lv: i64 = self.st.hx_inl_lv.get(n - 1);
+    var e_htype: Vec<Type> = self.st.hx_inl_htype.get(n - 1);
+    var e_bind: Vec<Stmt> = self.st.hx_inl_bind.get(n - 1);
+    var e_rvname: str = self.st.hx_inl_rvname.get(n - 1);
+    var e_rvty: Type = self.st.hx_inl_rvty.get(n - 1);
+    var e_mlo: Vec<i64> = self.st.hx_inl_mlo.get(n - 1);
+    var e_mhi: Vec<i64> = self.st.hx_inl_mhi.get(n - 1);
     // the statements lowered here: the rest, after the binding of the value
     var l_rest: Vec<Stmt> = e_rest;
     if e_bind.len() > 0 {
@@ -9639,7 +9688,7 @@ fn Lowerer_hx_resume_inline(self: &mut Lowerer, cont: Expr, value: Expr) -> bool
         var _rv: i64 = Lowerer_lower_expr(self, value);
     }
     // a resume in the statements after the `do` is an enclosing handler's
-    lw_hx_inl_pop();
+    Lowerer_hx_inl_pop(self);
     var sa: i64 = self.allocas.len();
     var sv: i64 = self.var_ast_types.len();
     var sl: i64 = self.current_func.locals.len();
@@ -9657,36 +9706,36 @@ fn Lowerer_hx_resume_inline(self: &mut Lowerer, cont: Expr, value: Expr) -> bool
         hi = hi + 1;
     }
     // CN69: the rest sees the handle blocks the `do` saw
-    var r_lo: Vec<i64> = g_lw_hx_hide_lo;
-    var r_hi: Vec<i64> = g_lw_hx_hide_hi;
-    g_lw_hx_hide_lo = e_mlo;
-    g_lw_hx_hide_hi = e_mhi;
+    var r_lo: Vec<i64> = self.st.hx_hide_lo;
+    var r_hi: Vec<i64> = self.st.hx_hide_hi;
+    self.st.hx_hide_lo = e_mlo;
+    self.st.hx_hide_hi = e_mhi;
     // where the handler goes on after the resume; a handler of a `do` in
     // the rest that ends the handle block (Lowerer_hx_abort) jumps here,
     // as it returned from the continuation closure
     var rx: i64 = Lowerer_new_block(self);
-    g_lw_hx_rx_fn.push(self.current_func.name);
-    g_lw_hx_rx_lv.push(e_lv);
-    g_lw_hx_rx_block.push(rx);
-    g_lw_hx_rx_slots.push(self.own_slots.len());
-    g_lw_hx_rx_temps.push(self.own_temps.len());
-    g_lw_hx_rx_rg.push(Lowerer_rg_open(self));
-    g_lw_hx_rx_to.push(self.to_toks.len());
+    self.st.hx_rx_fn.push(self.current_func.name);
+    self.st.hx_rx_lv.push(e_lv);
+    self.st.hx_rx_block.push(rx);
+    self.st.hx_rx_slots.push(self.own_slots.len());
+    self.st.hx_rx_temps.push(self.own_temps.len());
+    self.st.hx_rx_rg.push(Lowerer_rg_open(self));
+    self.st.hx_rx_to.push(self.to_toks.len());
     Lowerer_hx_lower_rest(self, l_rest, e_direct != 0);
-    g_lw_hx_rx_fn.pop();
-    g_lw_hx_rx_lv.pop();
-    g_lw_hx_rx_block.pop();
-    g_lw_hx_rx_slots.pop();
-    g_lw_hx_rx_temps.pop();
-    g_lw_hx_rx_rg.pop();
-    g_lw_hx_rx_to.pop();
+    self.st.hx_rx_fn.pop();
+    self.st.hx_rx_lv.pop();
+    self.st.hx_rx_block.pop();
+    self.st.hx_rx_slots.pop();
+    self.st.hx_rx_temps.pop();
+    self.st.hx_rx_rg.pop();
+    self.st.hx_rx_to.pop();
     self.allocas.truncate(sa);
     self.var_ast_types.truncate(sv);
     self.current_func.locals.truncate(sl);
-    g_lw_hx_hide_lo = r_lo;
-    g_lw_hx_hide_hi = r_hi;
-    lw_hx_inl_push(e_fn, e_rest, e_direct, 1, e_hide, e_hslot, e_hlocal, e_lv);
-    lw_hx_inl_push2(e_htype, e_bind, e_rvname, e_rvty, e_mlo, e_mhi);
+    self.st.hx_hide_lo = r_lo;
+    self.st.hx_hide_hi = r_hi;
+    Lowerer_hx_inl_push(self, e_fn, e_rest, e_direct, 1, e_hide, e_hslot, e_hlocal, e_lv);
+    Lowerer_hx_inl_push2(self, e_htype, e_bind, e_rvname, e_rvty, e_mlo, e_mhi);
     // (a rest that returned or left a loop: what the handler does after the
     // resume is reached only from such a handler)
     if !Lowerer_current_block_has_terminator(self) {
@@ -9699,30 +9748,23 @@ fn Lowerer_hx_resume_inline(self: &mut Lowerer, cont: Expr, value: Expr) -> bool
 // BG197: the resume points of the continuations being lowered in place
 // (Lowerer_hx_resume_inline): function, handle level, block, and the
 // own_slots / own_temps lengths, open regions and timeout blocks there.
-var g_lw_hx_rx_fn: Vec<str> = Vec::new();
-var g_lw_hx_rx_lv: Vec<i64> = Vec::new();
-var g_lw_hx_rx_block: Vec<i64> = Vec::new();
-var g_lw_hx_rx_slots: Vec<i64> = Vec::new();
-var g_lw_hx_rx_temps: Vec<i64> = Vec::new();
-var g_lw_hx_rx_rg: Vec<i64> = Vec::new();
-var g_lw_hx_rx_to: Vec<i64> = Vec::new();
 
 /// BG197: Lowerer_hx_abort inside a continuation lowered in place for
 /// handle level `lv`: what the rest made is dropped and control goes to the
 /// resume point (the handler that resumed goes on). false when there is no
 /// such resume point here.
 fn Lowerer_hx_abort_in_place(self: &mut Lowerer, lv: i64) -> bool {
-    var i: i64 = g_lw_hx_rx_block.len() - 1;
+    var i: i64 = self.st.hx_rx_block.len() - 1;
     while i >= 0 {
-        if g_lw_hx_rx_lv.get(i) == lv && g_lw_hx_rx_fn.get(i) == self.current_func.name {
-            if Lowerer_rg_open(self) != g_lw_hx_rx_rg.get(i) || self.to_toks.len() != g_lw_hx_rx_to.get(i) {
+        if self.st.hx_rx_lv.get(i) == lv && self.st.hx_rx_fn.get(i) == self.current_func.name {
+            if Lowerer_rg_open(self) != self.st.hx_rx_rg.get(i) || self.to_toks.len() != self.st.hx_rx_to.get(i) {
                 return false;
             }
             if self.own_on {
-                Lowerer_rc_drop_temps(self, g_lw_hx_rx_temps.get(i));
-                Lowerer_rc_drop_slots(self, g_lw_hx_rx_slots.get(i));
+                Lowerer_rc_drop_temps(self, self.st.hx_rx_temps.get(i));
+                Lowerer_rc_drop_slots(self, self.st.hx_rx_slots.get(i));
             }
-            Lowerer_emit_terminator(self, Inst::Jump(g_lw_hx_rx_block.get(i)));
+            Lowerer_emit_terminator(self, Inst::Jump(self.st.hx_rx_block.get(i)));
             return true;
         }
         i = i - 1;
@@ -9730,43 +9772,43 @@ fn Lowerer_hx_abort_in_place(self: &mut Lowerer, lv: i64) -> bool {
     return false;
 }
 
-fn lw_hx_inl_push(f: str, rest: Vec<Stmt>, direct: i64, on: i64, hide: Vec<str>, hslot: Vec<i64>, hlocal: Vec<i64>, lv: i64) {
-    g_lw_hx_inl_fn.push(f);
-    g_lw_hx_inl_rest.push(rest);
-    g_lw_hx_inl_direct.push(direct);
-    g_lw_hx_inl_on.push(on);
-    g_lw_hx_inl_hide.push(hide);
-    g_lw_hx_inl_hslot.push(hslot);
-    g_lw_hx_inl_hlocal.push(hlocal);
-    g_lw_hx_inl_lv.push(lv);
+fn Lowerer_hx_inl_push(self: &mut Lowerer, f: str, rest: Vec<Stmt>, direct: i64, on: i64, hide: Vec<str>, hslot: Vec<i64>, hlocal: Vec<i64>, lv: i64) {
+    self.st.hx_inl_fn.push(f);
+    self.st.hx_inl_rest.push(rest);
+    self.st.hx_inl_direct.push(direct);
+    self.st.hx_inl_on.push(on);
+    self.st.hx_inl_hide.push(hide);
+    self.st.hx_inl_hslot.push(hslot);
+    self.st.hx_inl_hlocal.push(hlocal);
+    self.st.hx_inl_lv.push(lv);
 }
 
-fn lw_hx_inl_pop() {
-    g_lw_hx_inl_fn.pop();
-    g_lw_hx_inl_rest.pop();
-    g_lw_hx_inl_direct.pop();
-    g_lw_hx_inl_on.pop();
-    g_lw_hx_inl_hide.pop();
-    g_lw_hx_inl_hslot.pop();
-    g_lw_hx_inl_hlocal.pop();
-    g_lw_hx_inl_lv.pop();
-    g_lw_hx_inl_htype.pop();
-    g_lw_hx_inl_bind.pop();
-    g_lw_hx_inl_rvname.pop();
-    g_lw_hx_inl_rvty.pop();
-    g_lw_hx_inl_mlo.pop();
-    g_lw_hx_inl_mhi.pop();
+fn Lowerer_hx_inl_pop(self: &mut Lowerer) {
+    self.st.hx_inl_fn.pop();
+    self.st.hx_inl_rest.pop();
+    self.st.hx_inl_direct.pop();
+    self.st.hx_inl_on.pop();
+    self.st.hx_inl_hide.pop();
+    self.st.hx_inl_hslot.pop();
+    self.st.hx_inl_hlocal.pop();
+    self.st.hx_inl_lv.pop();
+    self.st.hx_inl_htype.pop();
+    self.st.hx_inl_bind.pop();
+    self.st.hx_inl_rvname.pop();
+    self.st.hx_inl_rvty.pop();
+    self.st.hx_inl_mlo.pop();
+    self.st.hx_inl_mhi.pop();
 }
 
-/// CN69: the rest of an entry lw_hx_inl_push began (every push is followed
-/// by this one).
-fn lw_hx_inl_push2(htype: Vec<Type>, bind: Vec<Stmt>, rvname: str, rvty: Type, mlo: Vec<i64>, mhi: Vec<i64>) {
-    g_lw_hx_inl_htype.push(htype);
-    g_lw_hx_inl_bind.push(bind);
-    g_lw_hx_inl_rvname.push(rvname);
-    g_lw_hx_inl_rvty.push(rvty);
-    g_lw_hx_inl_mlo.push(mlo);
-    g_lw_hx_inl_mhi.push(mhi);
+/// CN69: the rest of an entry Lowerer_hx_inl_push began (every push is
+/// followed by this one).
+fn Lowerer_hx_inl_push2(self: &mut Lowerer, htype: Vec<Type>, bind: Vec<Stmt>, rvname: str, rvty: Type, mlo: Vec<i64>, mhi: Vec<i64>) {
+    self.st.hx_inl_htype.push(htype);
+    self.st.hx_inl_bind.push(bind);
+    self.st.hx_inl_rvname.push(rvname);
+    self.st.hx_inl_rvty.push(rvty);
+    self.st.hx_inl_mlo.push(mlo);
+    self.st.hx_inl_mhi.push(mhi);
 }
 
 /// BG197: the statements after a `do`, lowered in place. At the handle
@@ -9792,9 +9834,9 @@ fn Lowerer_hx_lower_rest(self: &mut Lowerer, rest: Vec<Stmt>, direct: bool) {
                     k = k + 1;
                 }
                 if !head_do {
-                    g_lw_hx_direct_next = true;
+                    self.st.hx_direct_next = true;
                     Lowerer_lower_stmts(self, head);
-                    g_lw_hx_direct_next = false;
+                    self.st.hx_direct_next = false;
                     if !Lowerer_current_block_has_terminator(self) {
                         var hval: i64 = Lowerer_lower_expr(self, last);
                         Lowerer_emit_inst(self, Inst::Store(hslot, hval, OptIrType::None));
@@ -9806,16 +9848,14 @@ fn Lowerer_hx_lower_rest(self: &mut Lowerer, rest: Vec<Stmt>, direct: bool) {
             }
         }
     }
-    g_lw_hx_direct_next = direct;
+    self.st.hx_direct_next = direct;
     Lowerer_lower_stmts(self, rest);
-    g_lw_hx_direct_next = false;
+    self.st.hx_direct_next = false;
 }
 
 // --- BG199: leaving a `spawn scope` early -----------------------------------
 // The function each open `spawn scope` (an entry of scope_executor_stack)
 // is lowered in, and the loop depth at its start.
-var g_lw_ss_fn: Vec<str> = Vec::new();
-var g_lw_ss_loops: Vec<i64> = Vec::new();
 
 /// BG199: a `return` or `?` (`loop_exit` false) leaves every `spawn scope`
 /// of this function it is in, a `break` or `continue` (`loop_exit` true)
@@ -9825,8 +9865,8 @@ var g_lw_ss_loops: Vec<i64> = Vec::new();
 fn Lowerer_ss_join_exits(self: &mut Lowerer, loop_exit: bool) {
     var i: i64 = self.scope_executor_stack.len() - 1;
     while i >= 0 {
-        if i < g_lw_ss_fn.len() && g_lw_ss_fn.get(i) == self.current_func.name {
-            if !loop_exit || g_lw_ss_loops.get(i) >= self.loop_stack.len() {
+        if i < self.st.ss_fn.len() && self.st.ss_fn.get(i) == self.current_func.name {
+            if !loop_exit || self.st.ss_loops.get(i) >= self.loop_stack.len() {
                 var _j: i64 = Lowerer_emit_inst(self, lw_rt_call("p_executor_run_all", lw_c_vec1_i64(self.scope_executor_stack.get(i)), IrType::I64, EffectSet_new()));
             }
         }
@@ -10298,11 +10338,9 @@ fn Lowerer_lift_parallel_branch(self: &mut Lowerer, branch: Vec<Stmt>) -> i64 {
 /// Whether the program hands a value to another thread: then the copies
 /// for a thread of its struct and enum types are generated
 /// (Lowerer_rc_gen_send_fns).
-var g_lw_send_used: bool = false;
 
 /// While __send_dup_<i> is built: Lowerer_rc_gen_field copies a string or
 /// collection whole (p_send_copy) instead of counting one more owner.
-var g_lw_rc_send_mode: bool = false;
 
 /// Replace the bodies of core's `__p_mem_send(tid, p)` (the struct at p,
 /// its bytes just copied, gets whole copies of what it owns) and
@@ -11120,7 +11158,7 @@ fn Lowerer_send_word_plain(self: &mut Lowerer, e: Expr, sv: i64) -> i64 {
     Lowerer_emit_inst(self, Inst::StructCopy(sheap, sv, sagg));
     var t: Type = Lowerer_rc_value_type(self, e, sv);
     if Lowerer_rc_kind(self, t) == RC_MEM {
-        g_lw_send_used = true;
+        self.st.send_used = true;
         var moved: bool = false;
         if Lowerer_su_send_unique(self, e, t) {
             moved = Lowerer_rc_claim(self, sv);
@@ -11379,31 +11417,29 @@ fn Lowerer_spawn_call(self: &mut Lowerer, callee: str, args: Vec<Expr>, vals: Ve
 // thread started since it opened (a thread another thread started meanwhile
 // was joined too; codegen_c.fd __p_ft_scan, interp.fd p_executor_run_all).
 // FID_SCOPE_EXEC_OFF=1: p_thread_spawn, as before.
-var g_lw_scope_exec: i64 = -1;
 // FC35: set while a `spawn detached` lowers its spawn (Lowerer_lower_spawn_detached)
-var g_lw_spawn_unscoped: bool = false;
 
-fn lw_scope_exec_on() -> bool {
-    if g_lw_scope_exec < 0 {
-        g_lw_scope_exec = 1;
+fn Lowerer_scope_exec_on(self: &mut Lowerer) -> bool {
+    if self.st.scope_exec < 0 {
+        self.st.scope_exec = 1;
         val ev: str = p_getenv("FID_SCOPE_EXEC_OFF");
         if (ev as i64) != 0 {
             if ev == "1" {
-                g_lw_scope_exec = 0;
+                self.st.scope_exec = 0;
             }
         }
     }
-    return g_lw_scope_exec == 1;
+    return self.st.scope_exec == 1;
 }
 
 /// FC35: the executor of the innermost open `spawn scope` when it was
 /// opened in the function being lowered, else -1.
 fn Lowerer_ss_exec_here(self: &Lowerer) -> i64 {
     val top: i64 = self.scope_executor_stack.len() - 1;
-    if top < 0 || top >= g_lw_ss_fn.len() {
+    if top < 0 || top >= self.st.ss_fn.len() {
         return -1;
     }
-    if g_lw_ss_fn.get(top) != self.current_func.name {
+    if self.st.ss_fn.get(top) != self.current_func.name {
         return -1;
     }
     return self.scope_executor_stack.get(top);
@@ -11476,7 +11512,7 @@ fn Lowerer_spawn_call_ex(self: &mut Lowerer, callee: str, args: Vec<Expr>, vals:
                     }
                 }
             }
-            g_lw_send_used = true;
+            self.st.send_used = true;
             any = true;
         }
         // BG385: a struct, enum or fixed array passed by value is a heap
@@ -11533,7 +11569,7 @@ fn Lowerer_spawn_call_ex(self: &mut Lowerer, callee: str, args: Vec<Expr>, vals:
                 // and this statement's to give, else the copy gets whole
                 // copies of its own (__send_dup_<i>); the wrapper drops them
                 if Lowerer_rc_kind(self, t) == RC_MEM {
-                    g_lw_send_used = true;
+                    self.st.send_used = true;
                     var smoved: bool = false;
                     if i < args.len() && Lowerer_su_send_unique(self, args.get(i), t) {
                         smoved = Lowerer_rc_claim(self, v);
@@ -11671,7 +11707,7 @@ fn Lowerer_spawn_call_ex(self: &mut Lowerer, callee: str, args: Vec<Expr>, vals:
         i = i + 1;
     }
     // FC35: through the executor of the `spawn scope` around it
-    if scoped && lw_scope_exec_on() {
+    if scoped && Lowerer_scope_exec_on(self) {
         val ss_exec: i64 = Lowerer_ss_exec_here(self);
         if ss_exec >= 0 {
             var ex_args: Vec<i64> = Vec::new();
@@ -11709,10 +11745,10 @@ fn Lowerer_lower_spawn_detached(self: &mut Lowerer, sp: Expr) -> i64 {
     }
     // FC35: a detached thread is no task of the scope around it (it is let
     // go at once): started with p_thread_spawn, not the scope's executor
-    val saved_unscoped: bool = g_lw_spawn_unscoped;
-    g_lw_spawn_unscoped = true;
+    val saved_unscoped: bool = self.st.spawn_unscoped;
+    self.st.spawn_unscoped = true;
     var handle: i64 = Lowerer_lower_expr(self, sp);
-    g_lw_spawn_unscoped = saved_unscoped;
+    self.st.spawn_unscoped = saved_unscoped;
     var h64: i64 = handle;
     match Lowerer_get_value_type(self, handle) {
         IrType::I64 => {
@@ -15483,19 +15519,18 @@ fn Lowerer_await_keep_declare(self: &mut Lowerer, name: str, line: i64) {
 // the key once more, or the operand before the insert, changes nothing, and
 // a panic in either comes before the map changes, as in the statement.
 // FID_UPSERT_OFF=1: the statement as written (two probes).
-var g_lw_upsert: i64 = -1;
 
-fn lw_upsert_on() -> bool {
-    if g_lw_upsert < 0 {
-        g_lw_upsert = 1;
+fn Lowerer_upsert_on(self: &mut Lowerer) -> bool {
+    if self.st.upsert < 0 {
+        self.st.upsert = 1;
         val ev: str = p_getenv("FID_UPSERT_OFF");
         if (ev as i64) != 0 {
             if ev == "1" {
-                g_lw_upsert = 0;
+                self.st.upsert = 0;
             }
         }
     }
-    return g_lw_upsert == 1;
+    return self.st.upsert == 1;
 }
 
 /// FC119: `e` is a name or a field of one (`m`, `self.counts`).
@@ -15635,7 +15670,7 @@ fn lw_upsert_op(op: BinOp) -> bool {
 /// `m.insert(k, m.get_or(k, d) <op> x)` (or `x <op> m.get_or(k, d)`);
 /// false (nothing emitted) when it is not.
 fn Lowerer_fc119_upsert(self: &mut Lowerer, e: Expr) -> bool {
-    if !lw_upsert_on() {
+    if !Lowerer_upsert_on(self) {
         return false;
     }
     var recv: Expr = Expr::IntLit(0);
@@ -17232,12 +17267,12 @@ fn Lowerer_lower_stmt_inner(self: &mut Lowerer, stmt: Stmt) {
             if lw_hx_nested_do(body, true) {
                 hx_exit = Lowerer_new_block(self);
             }
-            g_lw_hx_fn.push(self.current_func.name);
-            g_lw_hx_exit.push(hx_exit);
-            g_lw_hx_slots.push(self.own_slots.len());
-            g_lw_hx_temps.push(self.own_temps.len());
-            g_lw_hx_rg.push(Lowerer_rg_open(self));
-            g_lw_hx_to.push(self.to_toks.len());
+            self.st.hx_fn.push(self.current_func.name);
+            self.st.hx_exit.push(hx_exit);
+            self.st.hx_slots.push(self.own_slots.len());
+            self.st.hx_temps.push(self.own_temps.len());
+            self.st.hx_rg.push(Lowerer_rg_open(self));
+            self.st.hx_to.push(self.to_toks.len());
             var hslot: i64 = Lowerer_handle_target(self);
             var has_do_in: bool = false;
             var hi: i64 = 0;
@@ -17257,7 +17292,7 @@ fn Lowerer_lower_stmt_inner(self: &mut Lowerer, stmt: Stmt) {
                             rest.push(body.get(hi));
                             hi = hi + 1;
                         }
-                        g_lw_hx_direct_next = true;
+                        self.st.hx_direct_next = true;
                         Lowerer_lower_stmts(self, rest);
                         var hval: i64 = Lowerer_lower_expr(self, last);
                         Lowerer_emit_inst(self, Inst::Store(hslot, hval, OptIrType::None));
@@ -17268,22 +17303,22 @@ fn Lowerer_lower_stmt_inner(self: &mut Lowerer, stmt: Stmt) {
                 }
             }
             if !stored {
-                g_lw_hx_direct_next = true;
+                self.st.hx_direct_next = true;
                 Lowerer_lower_stmts(self, body);
             }
-            g_lw_hx_direct_next = false;
+            self.st.hx_direct_next = false;
             if hx_exit >= 0 {
                 if !Lowerer_current_block_has_terminator(self) {
                     Lowerer_emit_terminator(self, Inst::Jump(hx_exit));
                 }
                 Lowerer_set_current_block(self, hx_exit);
             }
-            g_lw_hx_fn.pop();
-            g_lw_hx_exit.pop();
-            g_lw_hx_slots.pop();
-            g_lw_hx_temps.pop();
-            g_lw_hx_rg.pop();
-            g_lw_hx_to.pop();
+            self.st.hx_fn.pop();
+            self.st.hx_exit.pop();
+            self.st.hx_slots.pop();
+            self.st.hx_temps.pop();
+            self.st.hx_rg.pop();
+            self.st.hx_to.pop();
             self.effect_handler_stack.pop();
         }
         Stmt::Do(effect, op, args, _line) => {
@@ -17320,15 +17355,15 @@ fn Lowerer_lower_stmt_inner(self: &mut Lowerer, stmt: Stmt) {
             self.scope_executor_stack.push(exec);
             // BG199: a return, break, continue or `?` that leaves the body
             // joins too (Lowerer_ss_join_exits)
-            g_lw_ss_fn.push(self.current_func.name);
-            g_lw_ss_loops.push(self.loop_stack.len());
+            self.st.ss_fn.push(self.current_func.name);
+            self.st.ss_loops.push(self.loop_stack.len());
             var lss_a: i64 = self.allocas.len();
             var lss_t: i64 = self.alloca_types.len();
             var lss_v: i64 = self.var_ast_types.len();
             var lss_l: i64 = self.current_func.locals.len();
             Lowerer_lower_stmts(self, body);
-            g_lw_ss_fn.pop();
-            g_lw_ss_loops.pop();
+            self.st.ss_fn.pop();
+            self.st.ss_loops.pop();
             self.scope_executor_stack.pop();
             // (a body that ended with a return has joined already)
             if !Lowerer_current_block_has_terminator(self) {
@@ -18145,7 +18180,7 @@ pub fn Lowerer_lower_method_call(self: &mut Lowerer, receiver: Box<Expr>, method
     var mangled_name: str = Lowerer_mangle_method(self, method, recv_ty, receiver);
     // BG144: through a generic bound, the bound trait's method where the
     // type has another of that name
-    mangled_name = lw_tq_resolve(mangled_name);
+    mangled_name = Lowerer_tq_resolve(self, mangled_name);
 
     // Fallback: if mangled_name is still just the method name, try common prefixes
     if mangled_name == method {
@@ -18790,7 +18825,7 @@ fn Lowerer_lower_box_new_rc(self: &mut Lowerer, arg_expr: Expr, val: i64) -> i64
 /// (a method call passed the raw words: `ns` was the first of them). `args`
 /// as they are for any other method.
 fn Lowerer_method_call_args(self: &mut Lowerer, method: str, recv_ty: IrType, receiver: Box<Expr>, args: Vec<Expr>) -> Vec<Expr> {
-    var mname: str = lw_tq_resolve(Lowerer_mangle_method(self, method, recv_ty, receiver));
+    var mname: str = Lowerer_tq_resolve(self, Lowerer_mangle_method(self, method, recv_ty, receiver));
     var suffix: str = "_" + method;
     if mname == method || !str_ends_with(mname, suffix) {
         return args;
@@ -18817,7 +18852,7 @@ fn Lowerer_method_call_args(self: &mut Lowerer, method: str, recv_ty: IrType, re
 /// else the user method's parameter (Infer when not known; a reference's
 /// referent).
 fn Lowerer_method_arg_ast(self: &mut Lowerer, method: str, recv_ty: IrType, receiver: Box<Expr>, ai: i64, n: i64) -> Type {
-    var mname: str = lw_tq_resolve(Lowerer_mangle_method(self, method, recv_ty, receiver));
+    var mname: str = Lowerer_tq_resolve(self, Lowerer_mangle_method(self, method, recv_ty, receiver));
     if mname == method {
         if Lowerer_has_function(self, "Vec_" + method) {
             mname = "Vec_" + method;
@@ -23200,7 +23235,7 @@ fn Lowerer_lower_match_expr(self: &mut Lowerer, e: Box<Expr>, arms0: Vec<MatchAr
     // yet). Shared by the arms unless one has a guard (a guard runs
     // between two tests and could change the value matched).
     var om141_tag: i64 = -1;
-    val om141_share: bool = lw_match_tag_once() && !lw_arms_have_guard(arms);
+    val om141_share: bool = Lowerer_match_tag_once(self) && !lw_arms_have_guard(arms);
     while i < arms.len() {
         var arm: MatchArm = arms.get(i);
         var arm_block: i64 = Lowerer_new_block(self);
@@ -23902,20 +23937,26 @@ fn Lowerer_try_value_type(self: &Lowerer, stmts: Vec<Stmt>) -> Type {
 // Closures being lowered right now, one inside another, are tracked by
 // Lowerer.closure_depth (FC33): see Lowerer_lower_closure_expr.
 
+/// The name of a closure numbered `id` at nesting `depth` (0: top level).
+/// A closure joins module.functions once its body is lowered, so one made
+/// inside it saw the same count and would take the same name (a call
+/// through the inner one, dispatched by name, ran the outer one). A
+/// nested closure's name says its depth: siblings at one depth start
+/// after the previous one joined, so the count differs between them.
+pub fn lw_closure_name(id: i64, depth: i64) -> str {
+    var name: str = str_concat("__closure_", int_to_str(id));
+    if depth > 0 {
+        name = name + "_" + int_to_str(depth);
+    }
+    return name;
+}
+
 fn Lowerer_lower_closure_expr(self: &mut Lowerer, params: Vec<Param>, body: Vec<Stmt>, ret_ty: OptType) -> i64 {
     var closure_id: i64 = self.module.functions.len();
     if g_pl_make {
         closure_id = closure_id + PL_NAME_BASE;
     }
-    var closure_name: str = str_concat("__closure_", int_to_str(closure_id));
-    // A closure joins module.functions once its body is lowered, so one
-    // made inside it saw the same count and took the same name (a call
-    // through the inner one, dispatched by name, ran the outer one). A
-    // nested closure's name says its depth: siblings at one depth start
-    // after the previous one joined, so the count differs between them.
-    if self.closure_depth > 0 {
-        closure_name = closure_name + "_" + int_to_str(self.closure_depth);
-    }
+    var closure_name: str = lw_closure_name(closure_id, self.closure_depth);
 
     var param_names: Vec<str> = Vec::new();
     var pi: i64 = 0;
@@ -25115,7 +25156,7 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                     // of its own (Chan<T>, stdlib/channel.fd)
                     return Lowerer_send_word_plain(self, args.get(0), sv);
                 }
-                g_lw_send_used = true;
+                self.st.send_used = true;
                 // EV6: moved as it is when proved unique at compile time
                 // and this statement's to give; otherwise copied whole (a
                 // consumed temporary is dropped at the statement's end)
@@ -25375,7 +25416,7 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                         // RC_DYN: the box is this statement's until kept (the
                         // value it holds is not copied: nothing else to free)
                         if Lowerer_dyn_own_on(self) {
-                            lw_dyn_glue_note(gdyn, trait_name, "", Type::Infer);
+                            Lowerer_dyn_glue_note(self, gdyn, trait_name, "", Type::Infer);
                             Lowerer_rc_temp(self, gdv, Type::Dyn(trait_name));
                         }
                         return gdv;
@@ -25431,7 +25472,7 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                     // RC_DYN: the value and its heap copy are this
                     // statement's until kept (a let, an argument kept, ...)
                     if Lowerer_dyn_own_on(self) {
-                        lw_dyn_glue_note(lw_tq_prefix(type_name, trait_name), trait_name, dcopied, dcopy_ty);
+                        Lowerer_dyn_glue_note(self, lw_tq_prefix(type_name, trait_name), trait_name, dcopied, dcopy_ty);
                         Lowerer_rc_temp(self, dv, Type::Dyn(trait_name));
                     }
                     return dv;
@@ -26932,7 +26973,7 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                         }
                     }
                     // FC35: inside a `spawn scope`, through its executor
-                    return Lowerer_spawn_call_ex(self, entry, sargs, svals, !g_lw_spawn_unscoped);
+                    return Lowerer_spawn_call_ex(self, entry, sargs, svals, !self.st.spawn_unscoped);
                 }
                 _ => {
                     // Non-call spawn - fall back to eager evaluation
@@ -27601,19 +27642,12 @@ fn lw_ident_safe(s: str) -> bool {
 // owns the env: at its scope's end (and on return, break, continue) the
 // captures are dropped and the env freed, as an owned slot of the pseudo
 // type `__clenv#<n>` (RC_CLOS), n indexing the capture types and how each
-// env word is released (g_lw_clenv_tys / g_lw_clenv_modes). A closure that
+// env word is released (self.st.clenv_tys / self.st.clenv_modes). A closure that
 // escapes (returned, stored, passed, captured) is left as before.
 const RC_CLOS: i64 = 6;
 /// The heap env made last (Lowerer_make_fn_env), its captures' types and
 /// release modes: 0 nothing, 1 a drop of the owned value, 2 the drop of a
 /// heap struct copy's fields and the copy freed, 3 the heap copy freed.
-var g_lw_env_last: i64 = -1;
-var g_lw_env_fn: str = "";
-var g_lw_env_tys: Vec<Type> = Vec::new();
-var g_lw_env_modes: Vec<i64> = Vec::new();
-var g_lw_clenv_tys: Vec<Vec<Type>> = Vec::new();
-var g_lw_clenv_modes: Vec<Vec<i64>> = Vec::new();
-var g_lw_clenv_ix: i64 = 0;
 
 // --- BG431: counted closure envs ---------------------------------------------
 //
@@ -27632,18 +27666,15 @@ const LOWER_CLOS_RC: bool = true;
 const RC_FN: i64 = 7;
 /// The release modes and capture types of each env shape (shape = index +
 /// 1), and their index by key (lw_clos_shape_key).
-var g_lw_clos_shape_ix: i64 = 0;
-var g_lw_clos_shape_tys: Vec<Vec<Type>> = Vec::new();
-var g_lw_clos_shape_modes: Vec<Vec<i64>> = Vec::new();
 
 /// A new lowering's shapes start empty (also after one that stopped early).
-fn lw_clos_shapes_reset() {
-    if g_lw_clos_shape_ix != 0 {
-        HashMap_drop(g_lw_clos_shape_ix);
+fn Lowerer_clos_shapes_reset(self: &mut Lowerer) {
+    if self.st.clos_shape_ix != 0 {
+        HashMap_drop(self.st.clos_shape_ix);
     }
-    g_lw_clos_shape_ix = 0;
-    g_lw_clos_shape_tys = Vec::new();
-    g_lw_clos_shape_modes = Vec::new();
+    self.st.clos_shape_ix = 0;
+    self.st.clos_shape_tys = Vec::new();
+    self.st.clos_shape_modes = Vec::new();
 }
 
 /// Whether function values are counted in this lowering: core has the
@@ -27654,7 +27685,7 @@ fn Lowerer_clos_rc_on(self: &Lowerer) -> bool {
 
 /// The shape of an env whose captures are released as `modes` says (types
 /// `tys`): 0 when none needs releasing, else its number (1 and up).
-fn lw_clos_shape(tys: Vec<Type>, modes: Vec<i64>) -> i64 {
+fn Lowerer_clos_shape(self: &mut Lowerer, tys: Vec<Type>, modes: Vec<i64>) -> i64 {
     var any: bool = false;
     var key: str = "";
     var i: i64 = 0;
@@ -27668,17 +27699,17 @@ fn lw_clos_shape(tys: Vec<Type>, modes: Vec<i64>) -> i64 {
     if !any {
         return 0;
     }
-    if g_lw_clos_shape_ix == 0 {
-        g_lw_clos_shape_ix = HashMap_new();
+    if self.st.clos_shape_ix == 0 {
+        self.st.clos_shape_ix = HashMap_new();
     }
-    var at: i64 = HashMap_get(g_lw_clos_shape_ix, key);
+    var at: i64 = HashMap_get(self.st.clos_shape_ix, key);
     if at > 0 {
         return at;
     }
-    g_lw_clos_shape_tys.push(tys);
-    g_lw_clos_shape_modes.push(modes);
-    HashMap_insert(g_lw_clos_shape_ix, key, g_lw_clos_shape_tys.len());
-    return g_lw_clos_shape_tys.len();
+    self.st.clos_shape_tys.push(tys);
+    self.st.clos_shape_modes.push(modes);
+    HashMap_insert(self.st.clos_shape_ix, key, self.st.clos_shape_tys.len());
+    return self.st.clos_shape_tys.len();
 }
 
 /// Release the captures of env `ev` (an i64) as `modes` says: 1 a drop of
@@ -27714,8 +27745,8 @@ fn Lowerer_clos_release(self: &mut Lowerer, ev: i64, tys: Vec<Type>, modes: Vec<
 /// type there).
 fn Lowerer_rc_gen_clos_fn(self: &mut Lowerer) {
     var fname: str = "__p_clos_drop";
-    if g_lw_clos_shape_tys.len() == 0 || !Lowerer_has_function(self, fname) {
-        lw_clos_shapes_reset();
+    if self.st.clos_shape_tys.len() == 0 || !Lowerer_has_function(self, fname) {
+        Lowerer_clos_shapes_reset(self);
         return;
     }
     var f: IrFunction = IrFunction_new(fname, IrType::Void);
@@ -27737,14 +27768,14 @@ fn Lowerer_rc_gen_clos_fn(self: &mut Lowerer) {
     self.current_block = 0;
     self.current_func.current_block_idx = 0;
     var i: i64 = 0;
-    while i < g_lw_clos_shape_tys.len() {
+    while i < self.st.clos_shape_tys.len() {
         var here: i64 = Lowerer_new_block(self);
         var next: i64 = Lowerer_new_block(self);
         var want: i64 = Lowerer_emit_inst(self, Inst::ConstInt(i + 1, IrType::I64));
         var is_it: i64 = Lowerer_emit_inst(self, Inst::BinOp(BinOp::Eq, shape, want, IrType::Bool));
         Lowerer_emit_terminator(self, Inst::Branch(is_it, here, next));
         Lowerer_set_current_block(self, here);
-        Lowerer_clos_release(self, e, g_lw_clos_shape_tys.get(i), g_lw_clos_shape_modes.get(i));
+        Lowerer_clos_release(self, e, self.st.clos_shape_tys.get(i), self.st.clos_shape_modes.get(i));
         Lowerer_emit_terminator(self, Inst::Return(OptValueId::None));
         Lowerer_set_current_block(self, next);
         i = i + 1;
@@ -27758,14 +27789,14 @@ fn Lowerer_rc_gen_clos_fn(self: &mut Lowerer) {
     self.has_current_func = prev_has;
     self.current_block = prev_block;
     self.own_on = prev_on;
-    lw_clos_shapes_reset();
+    Lowerer_clos_shapes_reset(self);
 }
 
 /// BG431: `val name = <closure>` lowered to env `v`, kept in `slot`: the
 /// slot owns the env when the closure only gets called in the rest of its
 /// block and some capture needs releasing.
 fn Lowerer_rc_note_closure_var(self: &mut Lowerer, name: str, expr: Expr, v: i64, slot: i64) {
-    if !self.own_on || g_lw_env_last < 0 || v != g_lw_env_last || g_lw_env_fn != self.current_func.name {
+    if !self.own_on || self.st.env_last < 0 || v != self.st.env_last || self.st.env_fn != self.current_func.name {
         return;
     }
     match expr {
@@ -27777,8 +27808,8 @@ fn Lowerer_rc_note_closure_var(self: &mut Lowerer, name: str, expr: Expr, v: i64
     }
     var need: bool = false;
     var mi: i64 = 0;
-    while mi < g_lw_env_modes.len() {
-        if g_lw_env_modes.get(mi) != 0 {
+    while mi < self.st.env_modes.len() {
+        if self.st.env_modes.get(mi) != 0 {
             need = true;
         }
         mi = mi + 1;
@@ -27818,14 +27849,14 @@ fn Lowerer_rc_note_closure_var(self: &mut Lowerer, name: str, expr: Expr, v: i64
     if cow_uses_stmts(rest, name) != 0 {
         return;
     }
-    if g_lw_clenv_ix == 0 {
-        g_lw_clenv_ix = HashMap_new();
+    if self.st.clenv_ix == 0 {
+        self.st.clenv_ix = HashMap_new();
     }
-    var key: str = "__clenv#" + int_to_str(g_lw_clenv_tys.len());
-    HashMap_insert(g_lw_clenv_ix, key, g_lw_clenv_tys.len() + 1);
-    g_lw_clenv_tys.push(g_lw_env_tys);
-    g_lw_clenv_modes.push(g_lw_env_modes);
-    g_lw_env_last = -1;
+    var key: str = "__clenv#" + int_to_str(self.st.clenv_tys.len());
+    HashMap_insert(self.st.clenv_ix, key, self.st.clenv_tys.len() + 1);
+    self.st.clenv_tys.push(self.st.env_tys);
+    self.st.clenv_modes.push(self.st.env_modes);
+    self.st.env_last = -1;
     Lowerer_rc_add_slot(self, slot, Type::Named(key));
 }
 
@@ -27841,15 +27872,15 @@ fn Lowerer_rc_drop_env(self: &mut Lowerer, v: i64, t: Type) {
             return;
         }
     }
-    if g_lw_clenv_ix == 0 {
+    if self.st.clenv_ix == 0 {
         return;
     }
-    var at: i64 = HashMap_get(g_lw_clenv_ix, key) - 1;
-    if at < 0 || at >= g_lw_clenv_tys.len() {
+    var at: i64 = HashMap_get(self.st.clenv_ix, key) - 1;
+    if at < 0 || at >= self.st.clenv_tys.len() {
         return;
     }
-    var tys: Vec<Type> = g_lw_clenv_tys.get(at);
-    var modes: Vec<i64> = g_lw_clenv_modes.get(at);
+    var tys: Vec<Type> = self.st.clenv_tys.get(at);
+    var modes: Vec<i64> = self.st.clenv_modes.get(at);
     var ev: i64 = Lowerer_rc_as_i64(self, v);
     var zero: i64 = Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64));
     var is_null: i64 = Lowerer_emit_inst(self, Inst::BinOp(BinOp::Eq, ev, zero, IrType::Bool));
@@ -27948,7 +27979,7 @@ fn lw_ir_ptr_inner(t: IrType) -> IrType {
 
 pub fn Lowerer_make_fn_env(self: &mut Lowerer, fn_name: str, captures: Vec<StringTypeEntry>) -> i64 {
     // BG431: no env of this call is known yet
-    g_lw_env_last = -1;
+    self.st.env_last = -1;
     // A function value may be duplicated or dropped even when it is static.
     // clos_hdr probes the three words before the environment, so make those
     // words real, zeroed storage rather than reading adjacent globals. The
@@ -28099,18 +28130,18 @@ pub fn Lowerer_make_fn_env(self: &mut Lowerer, fn_name: str, captures: Vec<Strin
     Lowerer_set_value_type(self, env_ptr, IrType::Opaque("closure"));
     if shape_c >= 0 {
         // the shape the last owner releases (0: only the env)
-        var shp: i64 = lw_clos_shape(env_tys, env_modes);
+        var shp: i64 = Lowerer_clos_shape(self, env_tys, env_modes);
         if shp != 0 {
             IrFunction_set_inst(&mut self.current_func, shape_c, Inst::ConstInt(shp, IrType::I64));
         }
         // owned as a function value, not as a `__clenv` slot
-        g_lw_env_last = -1;
+        self.st.env_last = -1;
         return env_ptr;
     }
-    g_lw_env_last = env_ptr;
-    g_lw_env_fn = self.current_func.name;
-    g_lw_env_tys = env_tys;
-    g_lw_env_modes = env_modes;
+    self.st.env_last = env_ptr;
+    self.st.env_fn = self.current_func.name;
+    self.st.env_tys = env_tys;
+    self.st.env_modes = env_modes;
     return env_ptr;
 }
 
@@ -28886,7 +28917,7 @@ pub fn Lowerer_lower_match(self: &mut Lowerer, expr: Expr, arms: Vec<MatchArm>) 
     // yet). Shared by the arms unless one has a guard (a guard runs
     // between two tests and could change the value matched).
     var om141_tag: i64 = -1;
-    val om141_share: bool = lw_match_tag_once() && !lw_arms_have_guard(arms);
+    val om141_share: bool = Lowerer_match_tag_once(self) && !lw_arms_have_guard(arms);
     while i < arms.len() {
         var arm: MatchArm = arms.get(i);
         var arm_block: i64 = Lowerer_new_block(self);
@@ -31379,16 +31410,16 @@ fn Lowerer_defer_own_keep(self: &mut Lowerer, keep: i64, t: Type) {
         i = i + 1;
     }
     i = 0;
-    while i < g_lw_hx_slots.len() && i < g_lw_hx_fn.len() {
-        if g_lw_hx_fn.get(i) == self.current_func.name {
-            g_lw_hx_slots.set(i, g_lw_hx_slots.get(i) + 1);
+    while i < self.st.hx_slots.len() && i < self.st.hx_fn.len() {
+        if self.st.hx_fn.get(i) == self.current_func.name {
+            self.st.hx_slots.set(i, self.st.hx_slots.get(i) + 1);
         }
         i = i + 1;
     }
     i = 0;
-    while i < g_lw_hx_rx_slots.len() {
-        if g_lw_hx_rx_fn.get(i) == self.current_func.name {
-            g_lw_hx_rx_slots.set(i, g_lw_hx_rx_slots.get(i) + 1);
+    while i < self.st.hx_rx_slots.len() {
+        if self.st.hx_rx_fn.get(i) == self.current_func.name {
+            self.st.hx_rx_slots.set(i, self.st.hx_rx_slots.get(i) + 1);
         }
         i = i + 1;
     }
@@ -32497,7 +32528,7 @@ fn Lowerer_enum_lit_temp_type(self: &mut Lowerer, en: str, variant: str, args: V
                                 var ok: i64 = Lowerer_rc_kind(self, owned.get(pi));
                                 // (a plain struct payload too, with
                                 // FID_OWN_PAYLOAD: the literal owns its copy)
-                                var ok_box: bool = lw_own_payload_on() && Lowerer_rc_is_mem_type(self, Lowerer_resolve_type(self, owned.get(pi)));
+                                var ok_box: bool = Lowerer_own_payload_on(self) && Lowerer_rc_is_mem_type(self, Lowerer_resolve_type(self, owned.get(pi)));
                                 if ok == RC_STR || ok == RC_VEC || ok == RC_MAP || ok == RC_FN || ok_box {
                                     match ps.get(pi).ty {
                                         Type::Named(pn) => {
@@ -33689,7 +33720,7 @@ pub fn Lowerer_rc_kind(self: &mut Lowerer, t0: Type) -> i64 {
     // A struct held where an enum's type parameter goes (`Option<P>`) is a
     // heap copy the enum's word points at (Expr::EnumLit): the enum owns
     // that copy even when P itself owns nothing (lw_own_payload_on)
-    if k == RC_NONE && lw_own_payload_on() && Lowerer_rc_boxed_payload(self, t) {
+    if k == RC_NONE && Lowerer_own_payload_on(self) && Lowerer_rc_boxed_payload(self, t) {
         k = RC_MEM;
     }
     HashMap_insert(self.own_kind_cache, key, k + 1);
@@ -33702,19 +33733,18 @@ pub fn Lowerer_rc_kind(self: &mut Lowerer, t0: Type) -> i64 {
 /// copy was left allocated (16 bytes for an `Option::Some(p)` of a two-word
 /// struct). On by default since Dec 18 (verify-selfhost.sh gave the same
 /// failures with it on and off); FID_OWN_PAYLOAD=0 turns it off.
-var g_lw_own_payload: i64 = -1;
 
-fn lw_own_payload_on() -> bool {
-    if g_lw_own_payload < 0 {
-        g_lw_own_payload = 1;
+fn Lowerer_own_payload_on(self: &mut Lowerer) -> bool {
+    if self.st.own_payload < 0 {
+        self.st.own_payload = 1;
         val ev: str = p_getenv("FID_OWN_PAYLOAD");
         if (ev as i64) != 0 {
             if ev == "0" {
-                g_lw_own_payload = 0;
+                self.st.own_payload = 0;
             }
         }
     }
-    return g_lw_own_payload == 1;
+    return self.st.own_payload == 1;
 }
 
 /// Whether enum type `t` has a payload declared as one of its type
@@ -34868,7 +34898,7 @@ fn Lowerer_rc_gen_field(self: &mut Lowerer, p: i64, off: i64, t: Type, dup: bool
         var prefix: str = "__own_drop_";
         if dup {
             prefix = "__own_dup_";
-            if g_lw_rc_send_mode {
+            if self.st.rc_send_mode {
                 prefix = "__send_dup_";
             }
         }
@@ -34939,7 +34969,7 @@ fn Lowerer_rc_gen_field(self: &mut Lowerer, p: i64, off: i64, t: Type, dup: bool
     }
     // EV6: a copy for another thread shares no string or collection (core
     // p_send_copy)
-    if g_lw_rc_send_mode && (k == RC_STR || k == RC_VEC || k == RC_MAP) {
+    if self.st.rc_send_mode && (k == RC_STR || k == RC_VEC || k == RC_MAP) {
         un = "p_send_copy";
         fargs.push(Lowerer_emit_inst(self, Inst::ConstInt(Lowerer_rc_tid(self, t), IrType::I64)));
     }
@@ -34966,7 +34996,7 @@ fn Lowerer_rc_gen_param_payload(self: &mut Lowerer, p: i64, off: i64, t: Type, d
     if dup {
         var dupf: str = "vec_elem_dup";
         // EV6: a heap copy for another thread
-        if g_lw_rc_send_mode {
+        if self.st.rc_send_mode {
             dupf = "__p_elem_send";
         }
         var nb: i64 = Lowerer_emit_inst(self, Inst::Call(dupf, args, IrType::I64, lw_rc_eff()));
@@ -35117,7 +35147,7 @@ fn Lowerer_rc_gen_body(self: &mut Lowerer, p: i64, t: Type, dup: bool) {
                             }
                             // a plain struct in a type parameter's place:
                             // its heap copy (Lowerer_rc_boxed_payload)
-                            if lw_own_payload_on() && lw_rc_is_param(ps.get(pi).ty, ed.type_params) && Lowerer_rc_is_mem_type(self, Lowerer_resolve_type(self, lw_rc_subst(ps.get(pi).ty, ed.type_params, args))) {
+                            if Lowerer_own_payload_on(self) && lw_rc_is_param(ps.get(pi).ty, ed.type_params) && Lowerer_rc_is_mem_type(self, Lowerer_resolve_type(self, lw_rc_subst(ps.get(pi).ty, ed.type_params, args))) {
                                 any = true;
                             }
                             pi = pi + 1;
@@ -35286,27 +35316,23 @@ fn Lowerer_rc_gen_elem_fn(self: &mut Lowerer, dup: bool) {
 /// trait, the struct a dyn value of that type holds a heap copy of ("" when
 /// it holds the value's own word: a generic instance's forwarders) and the
 /// AST type of that struct when it owns something (else Infer).
-var g_lw_dyn_glue_pre: Vec<str> = Vec::new();
-var g_lw_dyn_glue_trait: Vec<str> = Vec::new();
-var g_lw_dyn_glue_sn: Vec<str> = Vec::new();
-var g_lw_dyn_glue_ty: Vec<Type> = Vec::new();
 
-fn lw_dyn_glue_reset() {
-    g_lw_dyn_glue_pre = Vec::new();
-    g_lw_dyn_glue_trait = Vec::new();
-    g_lw_dyn_glue_sn = Vec::new();
-    g_lw_dyn_glue_ty = Vec::new();
+fn Lowerer_dyn_glue_reset(self: &mut Lowerer) {
+    self.st.dyn_glue_pre = Vec::new();
+    self.st.dyn_glue_trait = Vec::new();
+    self.st.dyn_glue_sn = Vec::new();
+    self.st.dyn_glue_ty = Vec::new();
 }
 
 /// Dyn type `prefix` is made (first time: its glue is written at the end).
-fn lw_dyn_glue_note(prefix: str, trait_name: str, sn: str, t: Type) {
-    if lw_c_str_vec_contains(g_lw_dyn_glue_pre, prefix) {
+fn Lowerer_dyn_glue_note(self: &mut Lowerer, prefix: str, trait_name: str, sn: str, t: Type) {
+    if lw_c_str_vec_contains(self.st.dyn_glue_pre, prefix) {
         return;
     }
-    g_lw_dyn_glue_pre.push(prefix);
-    g_lw_dyn_glue_trait.push(trait_name);
-    g_lw_dyn_glue_sn.push(sn);
-    g_lw_dyn_glue_ty.push(t);
+    self.st.dyn_glue_pre.push(prefix);
+    self.st.dyn_glue_trait.push(trait_name);
+    self.st.dyn_glue_sn.push(sn);
+    self.st.dyn_glue_ty.push(t);
 }
 
 /// Whether trait objects are owned in this lowering (core has the box's
@@ -35381,7 +35407,7 @@ fn Lowerer_dyn_glue_call(self: &mut Lowerer, v: i64, trait_name: str, dup: bool)
 /// The glue of every dyn type made in this lowering.
 fn Lowerer_dyn_gen_glue(self: &mut Lowerer) {
     var i: i64 = 0;
-    while i < g_lw_dyn_glue_pre.len() {
+    while i < self.st.dyn_glue_pre.len() {
         Lowerer_dyn_gen_glue_fn(self, i, false);
         Lowerer_dyn_gen_glue_fn(self, i, true);
         i = i + 1;
@@ -35393,10 +35419,10 @@ fn Lowerer_dyn_gen_glue(self: &mut Lowerer) {
 /// `<type>___dyndup(env, data) -> dyn`: a new dyn value of that type
 /// holding a new copy whose fields have one more owner each.
 fn Lowerer_dyn_gen_glue_fn(self: &mut Lowerer, gi: i64, dup: bool) {
-    var pre: str = g_lw_dyn_glue_pre.get(gi);
-    var tr: str = g_lw_dyn_glue_trait.get(gi);
-    var sn: str = g_lw_dyn_glue_sn.get(gi);
-    var gt: Type = g_lw_dyn_glue_ty.get(gi);
+    var pre: str = self.st.dyn_glue_pre.get(gi);
+    var tr: str = self.st.dyn_glue_trait.get(gi);
+    var sn: str = self.st.dyn_glue_sn.get(gi);
+    var gt: Type = self.st.dyn_glue_ty.get(gi);
     var fname: str = pre + "___dyndrop";
     var ret: IrType = IrType::Void;
     if dup {
@@ -35485,16 +35511,16 @@ pub fn Lowerer_rc_gen_types(self: &mut Lowerer) {
             Lowerer_rc_gen_fn(self, "__own_dup_" + int_to_str(i), ot.ty, true);
         }
         // EV6: the copy for another thread (__send_dup_<i>)
-        if g_lw_send_used && !pl_has("__send_dup_" + int_to_str(i)) {
-            g_lw_rc_send_mode = true;
+        if self.st.send_used && !pl_has("__send_dup_" + int_to_str(i)) {
+            self.st.rc_send_mode = true;
             Lowerer_rc_gen_fn(self, "__send_dup_" + int_to_str(i), ot.ty, true);
-            g_lw_rc_send_mode = false;
+            self.st.rc_send_mode = false;
         }
         i = i + 1;
     }
     Lowerer_rc_gen_elem_fn(self, false);
     Lowerer_rc_gen_elem_fn(self, true);
-    if g_lw_send_used {
+    if self.st.send_used {
         Lowerer_rc_gen_send_fns(self);
     }
     Lowerer_rc_gen_mem_drop_fn(self, false);
@@ -38782,7 +38808,6 @@ fn lw_rc_cancel_param_slots(f: &mut IrFunction, module: &IrModule, dead: &mut Ve
     if f.params.len() == 0 || f.blocks.len() == 0 {
         return;
     }
-    g_lw_ps_fn = f.name;
     // the counts of a parameter or a variable at all (most functions have
     // none)
     var cands: Vec<i64> = Vec::new();
@@ -38917,13 +38942,11 @@ fn lw_rc_cancel_param_slots(f: &mut IrFunction, module: &IrModule, dead: &mut Ve
 
 /// LF15: FID_PS_WHY=1 prints why a count was not cancelled (a diagnostic
 /// of lw_ps_try_slot, never a gate).
-var g_lw_ps_fn: str = "";
-
-fn lw_ps_why(why: str) {
+fn lw_ps_why(fn_name: str, why: str) {
     match env_var("FID_PS_WHY") {
         Option::Some(v) => {
             if str_len(v) > 0 {
-                p_eprint_str("ps [" + g_lw_ps_fn + "]: " + why + "
+                p_eprint_str("ps [" + fn_name + "]: " + why + "
 ");
             }
         }
@@ -38936,17 +38959,17 @@ fn lw_ps_try_slot(f: &mut IrFunction, module: &IrModule, c: i64, blk_of: Vec<i64
     var none: Vec<i64> = Vec::new();
     var nv: i64 = blk_of.len();
     if c < 0 || c >= nv || blk_of.get(c) < 0 {
-        lw_ps_why("1:none");
+        lw_ps_why(f.name, "1:none");
         return none;
     }
     var kind: i64 = lw_ps_count_kind(f, c);
     if kind == 0 {
-        lw_ps_why("2:none");
+        lw_ps_why(f.name, "2:none");
         return none;
     }
     var a: i64 = lw_ps_count_arg(f, c, kind);
     if a < 0 || a >= nv {
-        lw_ps_why("3:none");
+        lw_ps_why(f.name, "3:none");
         return none;
     }
     // the parameter itself is never dropped, freed or grown in place here;
@@ -38957,16 +38980,16 @@ fn lw_ps_try_slot(f: &mut IrFunction, module: &IrModule, c: i64, blk_of: Vec<i64
     var src_kills: Vec<i64> = Vec::new();
     if is_param {
         if !lw_ps_param_untouched(f, a, ustart, ulist, 0) {
-            lw_ps_why("4:drops, stores, moves, changes) runs");
+            lw_ps_why(f.name, "4:drops, stores, moves, changes) runs");
             return none;
         }
     } else {
         if !LOWER_CANCEL_LOCAL_SLOTS || lw_ps_local_kind(f, a) != kind {
-            lw_ps_why("5:drops, stores, moves, changes) runs");
+            lw_ps_why(f.name, "5:drops, stores, moves, changes) runs");
             return none;
         }
         if !lw_ps_local_src_ok(f, module, kind, a, ustart, ulist, &mut src_kills) {
-            lw_ps_why("6:none");
+            lw_ps_why(f.name, "6:none");
             return none;
         }
     }
@@ -38989,7 +39012,7 @@ fn lw_ps_try_slot(f: &mut IrFunction, module: &IrModule, c: i64, blk_of: Vec<i64
         // store's value
         var wrap_shape: bool = ustart.get(c + 1) - ustart.get(c) == 1;
         if !wrap_shape && ustart.get(c + 1) != ustart.get(c) {
-            lw_ps_why("7:store's value");
+            lw_ps_why(f.name, "7:store's value");
             return none;
         }
         if wrap_shape {
@@ -39006,7 +39029,7 @@ fn lw_ps_try_slot(f: &mut IrFunction, module: &IrModule, c: i64, blk_of: Vec<i64
                 }
             }
             if !w_of_c {
-                lw_ps_why("8:none");
+                lw_ps_why(f.name, "8:none");
                 return none;
             }
             wrap = w;
@@ -39035,7 +39058,7 @@ fn lw_ps_try_slot(f: &mut IrFunction, module: &IrModule, c: i64, blk_of: Vec<i64
     } else {
         // the share is used once: stored, later in its block
         if ustart.get(c + 1) - ustart.get(c) != 1 {
-            lw_ps_why("9:the share is used once: stored, later in its block");
+            lw_ps_why(f.name, "9:the share is used once: stored, later in its block");
             return none;
         }
         var su: i64 = ulist.get(ustart.get(c));
@@ -39045,21 +39068,21 @@ fn lw_ps_try_slot(f: &mut IrFunction, module: &IrModule, c: i64, blk_of: Vec<i64
         }
     }
     if st < 0 || slot < 0 || slot >= nv || slot == a || slot == c {
-        lw_ps_why("10:the share is used once: stored, later in its block");
+        lw_ps_why(f.name, "10:the share is used once: stored, later in its block");
         return none;
     }
     // a local source: read just before the store, in its block, with no
     // kill of the source in between (the slot gets a live value)
     if !is_param {
         if slot == lw_ps_load_ptr(f, a) || blk_of.get(a) != cb || pos_of.get(a) >= pos_of.get(st) {
-            lw_ps_why("11:kill of the source in between ");
+            lw_ps_why(f.name, "11:kill of the source in between ");
             return none;
         }
         var sd: i64 = 0;
         while sd < src_kills.len() {
             var sdi: i64 = src_kills.get(sd);
             if blk_of.get(sdi) == cb && pos_of.get(sdi) > pos_of.get(a) && pos_of.get(sdi) < pos_of.get(st) {
-                lw_ps_why("12:kill of the source in between ");
+                lw_ps_why(f.name, "12:kill of the source in between ");
                 return none;
             }
             sd = sd + 1;
@@ -39068,7 +39091,7 @@ fn lw_ps_try_slot(f: &mut IrFunction, module: &IrModule, c: i64, blk_of: Vec<i64
     // the slot is a variable, only loaded and stored; besides our store it
     // is only stored literals (null, zero, a string literal)
     if !lw_ps_is_alloca(f, slot) {
-        lw_ps_why("13:is only stored literals ");
+        lw_ps_why(f.name, "13:is only stored literals ");
         return none;
     }
     var loads: Vec<i64> = Vec::new();
@@ -39082,7 +39105,7 @@ fn lw_ps_try_slot(f: &mut IrFunction, module: &IrModule, c: i64, blk_of: Vec<i64
             var sp: i64 = lw_ps_store_ptr(f, u);
             var sv: i64 = lw_ps_store_val(f, u);
             if sp != slot || sv == slot || !lw_rc_is_literal_value(f, sv) {
-                lw_ps_why("14:none");
+                lw_ps_why(f.name, "14:none");
                 return none;
             }
             lits.push(u);
@@ -39102,7 +39125,7 @@ fn lw_ps_try_slot(f: &mut IrFunction, module: &IrModule, c: i64, blk_of: Vec<i64
             var q2: i64 = ustart.get(l);
             while q2 < ustart.get(l + 1) {
                 if !lw_ps_use_ok(f, module, kind, ulist.get(q2), l, ustart, ulist, 0) {
-                    lw_ps_why("15:none");
+                    lw_ps_why(f.name, "15:none");
                     return none;
                 }
                 q2 = q2 + 1;
@@ -39115,7 +39138,7 @@ fn lw_ps_try_slot(f: &mut IrFunction, module: &IrModule, c: i64, blk_of: Vec<i64
     var li2: i64 = 0;
     while li2 < lits.len() {
         if !lw_ps_lit_store_ok(f, lits.get(li2), st, loads, drops, blk_of, pos_of, ustart, ulist) {
-            lw_ps_why("16:clears it right after a drop of what it held");
+            lw_ps_why(f.name, "16:clears it right after a drop of what it held");
             return none;
         }
         li2 = li2 + 1;
@@ -39129,7 +39152,7 @@ fn lw_ps_try_slot(f: &mut IrFunction, module: &IrModule, c: i64, blk_of: Vec<i64
         var rd: i64 = 0;
         while rd < src_kills.len() {
             if lw_ps_reaches(f, src_kills.get(rd), st, loads, blk_of, pos_of) {
-                lw_ps_why("17:move, a change) unless our store gave the slot a new value f");
+                lw_ps_why(f.name, "17:move, a change) unless our store gave the slot a new value f");
                 return none;
             }
             rd = rd + 1;
@@ -39137,12 +39160,12 @@ fn lw_ps_try_slot(f: &mut IrFunction, module: &IrModule, c: i64, blk_of: Vec<i64
     }
     // one role per slot (lw_rc_cancel_param_slots)
     if slot >= roles.len() || roles.get(slot) != 0 {
-        lw_ps_why("18:one role per slot ");
+        lw_ps_why(f.name, "18:one role per slot ");
         return none;
     }
     if src >= 0 {
         if src >= roles.len() || roles.get(src) == 1 {
-            lw_ps_why("19:one role per slot ");
+            lw_ps_why(f.name, "19:one role per slot ");
             return none;
         }
         roles.set(src, 2);

@@ -135,48 +135,6 @@ without a documented reason is also not done.
       harness besides. Left: a frame and a place for a function the C
       compiler inlines, and the size mode (OM76).
 
-- [~] OM9. Dynamic and indirect reachability behavior is gated (M).
-      Dec 4, sixth batch (written, not yet built or run):
-      tests/tooling/om9-dynamic-reach-check.sh: positive cases, through `fid
-      explain --reach` and a ccompile build compared with `fid run`, for an
-      executor spawn by a constant name, a function reference, a dyn trait
-      call, a C callback (test_c_callback.fd), an @export, an @interrupt
-      handler, a global's initializer and a string seen before a live lookup
-      (OM16); negative cases for a dead function and a string with no lookup;
-      FID_C_STR_ROOTS=all restores the old rule; FID_C_REGISTER_ALL=1, the
-      escape hatch, runs a program that builds a function's name at run time.
-      Left: running it; trait objects in a library.
-      Today: spawn-by-name, executors, function references, dynamic trait
-      calls, C callbacks, exports, interrupt handlers and string-named
-      functions are easy to lose silently.
-      Done when: positive and negative tests for each mechanism pass; a
-      documented whole-program escape hatch remains for genuinely dynamic
-      names.
-      Dec 25 (release/fid.exe): `NO_CC=1 bash tests/tooling/
-      om9-dynamic-reach-check.sh` passed every reachability assertion,
-      including the new imported-library trait-object case. The Linux GCC
-      lane passed all ordinary compiled cases: spawn-by-name, function
-      reference, local and imported-library dynamic calls, C callbacks,
-      global initialization, negative cases and late string lookup. The sole
-      failure was the `FID_C_REGISTER_ALL=1` runtime-built-name build: this
-      Dec 24 release emits `_mm_mul_epi64` in `p_simd_i64_mul`, which GCC
-      rejects; current `codegen_c.fd` already has the scalar/SSE2 fix, but
-      that current-tree change is not in this binary. Left: rerun the full
-      escape-hatch lane with a current compiler, and the Windows C lane when
-      a Windows C toolchain is available.
-      Dec 29 (a compiler emitted from a clean worktree of b3933302,
-      build/fc137/fid-head.exe; zig cc on Windows): the gate has 23 ok
-      and 0 failed with FID_C_IROPT=0, the Windows C lane and the
-      FID_C_REGISTER_ALL=1 escape hatch among them. With the default
-      pipeline it has 21 ok and 2 failed. `export`: the mid-end's
-      dead-function elimination drops a function that only `@export`
-      keeps, and a `--lib` build loses its exports (BG520).
-      `global-init`: the mid-end folds the call in the global's
-      initializer, the output is right, the function no longer exists,
-      and the gate wants it named. The Linux GCC lane was not run
-      again. The gate is in no CI workflow. Left: BG520, a decision
-      for `global-init`, then both lanes with the default pipeline.
-
 - [>] OM10. Optimization performance is measured, not assumed (M). → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
 
 ## B. Precise reachability (OM11–OM20)
@@ -661,37 +619,6 @@ without a documented reason is also not done.
       Dec 25 local blocker: neither Zig nor a WASI runtime is installed, so
       the wasm corpus and before/after execution/size lane cannot run here.
 
-- [~] OM57. Unwinding, exceptions and panic metadata survive GC (M).
-      Today: PE `.pdata`/`.xdata`, ELF unwind frames, logical trace tables and
-      crash handlers may carry implicit references that naive GC can break.
-      Done when: panic, crash, foreign-thread and unwind tests pass with GC;
-      required metadata sections are retained or explicitly grouped; failures
-      are diagnosed before release.
-      Dec 25 (release/fid.exe, Linux x86_64 through GCC 13.3.0):
-      `tests/tooling/om57-gc-metadata-check.sh` passed with zero failures.
-      Nested-panic and spawned-thread panic exit status, stdout and stderr
-      were identical with and without GC, including deep `deep`/`work` frames;
-      the stack-overflow crash handler retained its report and `deep` frame;
-      ELF inspection retained `.eh_frame`, `__p_fns` and `__p_lt`. Left: the
-      Windows PE `.pdata`/`.xdata` and execution half, blocked locally by the
-      absence of a Windows C toolchain.
-      Dec 29 (release/fid-dev.exe built from the tree at 14:07, zig
-      cc): the Windows half holds. tests/tooling/
-      om57-gc-metadata-check.sh passes 3 of 3: the nested panic, the
-      foreign thread's panic and the stack overflow give the same
-      status, output and trace with GC and without. The gate's panic
-      program built with FID_C_GC=1 and with FID_C_GC=0 has the same
-      sections: .pdata 6,336 bytes (528 RUNTIME_FUNCTION entries) and
-      .xdata 6,500 bytes, in both. The Linux leg run from Windows
-      (TARGET=x86_64-linux, zig cc, WSL) has 3 ok and 1 failed: the
-      stack-overflow report of the static musl build has no frame,
-      with or without GC (BG522). The C of that build, linked by gcc
-      13.3.0 in WSL, prints "deep at overflow.fd:2 (60 times)" with
-      and without section GC, and keeps .eh_frame, __p_fns and
-      __p_lt, so the Dec 25 GCC result still holds for today's C. The
-      gate is in no CI workflow. Left: BG522 for the zig lane, and
-      the gate in a workflow.
-
 - [~] OM60. Linker GC delivers a sustained size reduction (M).
       Today: the manual minimal-hello experiment is a 65% reduction versus
       manual normal output.
@@ -1074,65 +1001,6 @@ trustworthy". They close before OM31–OM40 may flip to `[x]`.
       1,021 functions where the pruned whole-program C defines 489 (the 538
       more are core's API; six ownership helpers are typed-named in the
       units). The C of a unit is written without the pruning. Left: that.
-
-- [~] OM118. Pruning is tier-one cross-platform (M).
-      Today: `om118-corpus-check.py` and `om118/corpus.json` define eight
-      programs (hello, strings, maps, a global-initializer root, generic
-      instances, dynamic dispatch, extern/callback roots and runtime-called Vec
-      helpers). Exact sorted generated-C definition sets and exact status,
-      stdout and stderr are checked in once and consumed by both the existing
-      Windows x64 and Linux x86_64 tier-one jobs. Missing and extra functions
-      fail; binary size is not used. The fake-compiler self-test exercises
-      those failures and Windows/Linux sidecar naming without claiming target
-      execution.
-      Dec 26: the current-source OM35 dynamic-dispatch and OM36 extern pruning
-      units pass; their generated Linux C builds with GCC and produces exact
-      interpreter/expected output (`7` and `5\n432103`). These supplement the
-      Windows results recorded in OM35/OM36. For the new corpus, dual-target
-      `dump-c` probes with the available `release/fid.exe` (built Dec 24) gave
-      equal Windows/Linux live sets for all eight programs: respectively 639,
-      641, 683, 640, 641, 644, 645 and 645 functions. The real Linux x86_64/GCC
-      driver run with `release/fid-dev` (built Dec 22) passed seven cases;
-      the earlier OM36-based extern-callbacks case did not compile because
-      that older compiler emitted the dead `om36_dead_only.h` include. `python3
-      tests/tooling/om118-corpus-check.py --self-test`, `python3
-      scripts/ci-job-count-check.py` (exactly 24 jobs) and `bash
-      scripts/ci-wiring-check.sh` pass. A later full Windows Clang run used
-      `release/fid-dev.exe` (`exe:4016d4f5321dd162`, built Dec 25). The driver
-      now resolves both `hello.c` and `hello.exe.c`; the portable OM118 stdlib
-      qsort/bsearch fixture replaces OM36's non-portable `m.lib` edge.
-      Extern-callbacks passes with 648 functions, exit 0, stdout `432103` and
-      empty stderr. Review of the other seven live-set deltas found that the
-      three `p_fc70_vec_*` adapters occur in generated C's conditional
-      `FIDES_COLLECTIONS_EXTERNAL` branches; the contract deliberately counts
-      generated definitions whether or not the preprocessor selects their
-      branch, so all eight shared sets now name them. Removing `Dead_area`
-      agrees with OM35's closed-world dynamic-pruning regression. On Dec 26
-      the self-test and real Windows Clang driver passed all eight cases with
-      exact behavior: 642, 644, 686, 643, 644, 646, 648 and 648 functions.
-      The Linux driver with `release/fid-dev` (built Dec 22) fails because
-      that older binary lacks the FC70 and OM35 changes, so it is not
-      current-source validation. Neither hosted CI lane has run. Left: build
-      a current-source Linux compiler and obtain green current-compiler
-      Windows and Linux runs; this remains partial.
-      Done when: the same corpus produces identical live sets and semantically
-      correct binaries on Windows x64 and Linux x86_64, wired into the tier-one CI
-      lanes.
-      Dec 29 (a compiler emitted from a clean worktree of b3933302,
-      build/fc137/fid-head.exe; zig cc): the Windows driver fails 8 of
-      8 on live sets alone, with the behavior exact in all 8. Every
-      case has 6 extra always-written runtime functions
-      (__p_fn_start_at, __p_malloc_known, p_print_bool_line,
-      p_print_float_line, p_print_int_line, p_print_str_line) and 1
-      to 25 missing ones, because the mid-end (the default since Dec
-      26) prunes more: `measure` in dynamic-dispatch, `slot` in
-      extern-callbacks, `identity__i64` and `max_value__i64` in
-      generic-instances, and 25 `Rc_*`, `Arc_*`, `Clos_*` and `hm_*`
-      helpers in global-initializer and runtime-vec-helpers. The
-      corpus is the record of Dec 26, made before the mid-end ran
-      here. Left: judge the new sets (those four user functions
-      first), re-record the corpus, then the Linux x86_64 run with a
-      current compiler.
 
 - [ ] OM120. OM31–OM40 close only on evidence (S).
       Today: OM31–OM40 are all `[~]` with implementation but incomplete proof.
