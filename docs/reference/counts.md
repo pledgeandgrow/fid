@@ -7,7 +7,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 
 | Component | Files | Lines |
 |-----------|-------|-------|
-| Self-hosted compiler (`compiler/*.fd`) | 108 | 450,588 |
+| Self-hosted compiler (`compiler/*.fd`) | 108 | 450,620 |
 | Rust bootstrap compiler (`src/*.rs`, frozen) | 57 | 116,580 |
 | Standard library (`stdlib/*.fd`, top level) | 487 | 364,664 |
 | Native PE runtime (`stdlib/pe_runtime/*.fd`) | 4 | 14,726 |
@@ -37,7 +37,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 | `aiml-roadmap.md` | 46 | 54 | 2 |
 | `bugs-roadmap.md` | 504 | 0 | 0 |
 | `competitive-roadmap.md` | 117 | 0 | 0 |
-| `compiler-roadmap.md` | 127 | 62 | 5 |
+| `compiler-roadmap.md` | 129 | 62 | 3 |
 | `complaint-roadmap.md` | 92 | 0 | 0 |
 | `cons-roadmap.md` | 41 | 0 | 0 |
 | `end-roadmap.md` | 6 | 52 | 15 |
@@ -45,7 +45,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 | `inc-roadmap.md` | 29 | 0 | 0 |
 | `llvm-roadmap.md` | 172 | 37 | 0 |
 | `mature-roadmap.md` | 10 | 90 | 0 |
-| `optimisation-roadmap.md` | 96 | 125 | 1 |
+| `optimisation-roadmap.md` | 99 | 122 | 1 |
 | `optional-roadmap.md` | 0 | 0 | 0 |
 | `release-roadmap.md` | 138 | 0 | 0 |
 | `roadmap.md` | 607 | 2 | 0 |
