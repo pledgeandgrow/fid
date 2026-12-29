@@ -63,7 +63,8 @@ FEATURES = [
               'p_stdin', '__p_stdin', 'p_tempfile', 'p_tmp']),
     ('ml', ['p_ag_', 'p_grad', 'p_requires_grad', 'p_checkpoint', 'p_gaussian', '__p_tp_', 'p_broadcast', 'p_all_gather', 'p_scatter', 'kv_cache', 'p_tensor', '__p_tensor', 'ag_', 'p_autograd', 'p_tp_', 'p_dp_', 'p_kv_', 'p_quant', 'p_dequant',
             'p_qmatmul', 'p_find_quant', 'p_matmul', 'p_relu', 'p_sigmoid', 'p_softmax', 'p_dropout',
-            'p_send_tensor', 'p_recv_tensor', 'p_all_reduce', 'p_gpu', 'p_onnx', 'p_model', 'p_infer']),
+            'p_send_tensor', 'p_recv_tensor', 'p_all_reduce', 'p_gpu', 'p_onnx', 'p_model', 'p_infer',
+            'p_qm_']),
     ('net', ['init_winsock', 'ws_initialized', 'p_socket', '__p_socket', 'p_net', '__p_net', 'p_http', 'p_tls', 'p_dns', 'p_udp', 'p_tcp',
              'p_ws_', 'p_websocket', 'p_url', 'p_ip', 'p_poll', '__p_poll', 'p_iocp', '__p_iocp', 'p_epoll',
              'p_kqueue', 'p_wsa', '__p_wsa', 'p_inet', 'p_listen', 'p_accept', 'p_connect', 'p_send', 'p_recv']),
@@ -106,6 +107,9 @@ C_DEF = re.compile(r'^(?:static\s+|inline\s+|extern\s+|const\s+|unsigned\s+|sign
                    r'[A-Za-z_][A-Za-z0-9_]*[\s\*]+\**\s*([A-Za-z_][A-Za-z0-9_]*)\s*\((.*)\)\s*(\{|[A-Z_]+\s*\{)?\s*(.*)$')
 C_VAR = re.compile(r'^(?:static\s+|const\s+|volatile\s+|_Thread_local\s+|__thread\s+)*'
                    r'[A-Za-z_][A-Za-z0-9_]*[\s\*]+\**\s*([A-Za-z_][A-Za-z0-9_]*)\s*(\[[^\]]*\])?\s*(=|;)')
+# a definition led by an attribute: `static __attribute__((target("avx2,f16c")))
+# inline float f(..) {`; the attribute is not the function's name
+ATTR = re.compile(r'^((?:static\s+)?)__attribute__\s*\(\((?:[^()]|\([^()]*\))*\)\)\s*')
 KEYWORDS = {'if', 'while', 'for', 'switch', 'return', 'else', 'do', 'sizeof', 'case', 'typedef', 'goto'}
 STR = re.compile(r'"((?:[^"\\]|\\.)*)"')
 
@@ -198,6 +202,9 @@ def main():
             continue
         if not c or c[0] in ' \t#/}' or cs.startswith('typedef'):
             continue
+        ma = ATTR.match(c)
+        if ma:
+            c = ma.group(1) + c[ma.end():]
         md = C_DEF.match(c)
         if md and md.group(1) not in KEYWORDS:
             name = md.group(1)
