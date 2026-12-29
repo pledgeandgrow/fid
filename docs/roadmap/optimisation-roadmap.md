@@ -164,6 +164,18 @@ without a documented reason is also not done.
       that current-tree change is not in this binary. Left: rerun the full
       escape-hatch lane with a current compiler, and the Windows C lane when
       a Windows C toolchain is available.
+      Dec 29 (a compiler emitted from a clean worktree of b3933302,
+      build/fc137/fid-head.exe; zig cc on Windows): the gate has 23 ok
+      and 0 failed with FID_C_IROPT=0, the Windows C lane and the
+      FID_C_REGISTER_ALL=1 escape hatch among them. With the default
+      pipeline it has 21 ok and 2 failed. `export`: the mid-end's
+      dead-function elimination drops a function that only `@export`
+      keeps, and a `--lib` build loses its exports (BG520).
+      `global-init`: the mid-end folds the call in the global's
+      initializer, the output is right, the function no longer exists,
+      and the gate wants it named. The Linux GCC lane was not run
+      again. The gate is in no CI workflow. Left: BG520, a decision
+      for `global-init`, then both lanes with the default pipeline.
 
 - [>] OM10. Optimization performance is measured, not assumed (M). → moved to end-roadmap.md (partly done; continuing obligation), Dec 20 2026.
 
@@ -663,6 +675,22 @@ without a documented reason is also not done.
       ELF inspection retained `.eh_frame`, `__p_fns` and `__p_lt`. Left: the
       Windows PE `.pdata`/`.xdata` and execution half, blocked locally by the
       absence of a Windows C toolchain.
+      Dec 29 (release/fid-dev.exe built from the tree at 14:07, zig
+      cc): the Windows half holds. tests/tooling/
+      om57-gc-metadata-check.sh passes 3 of 3: the nested panic, the
+      foreign thread's panic and the stack overflow give the same
+      status, output and trace with GC and without. The gate's panic
+      program built with FID_C_GC=1 and with FID_C_GC=0 has the same
+      sections: .pdata 6,336 bytes (528 RUNTIME_FUNCTION entries) and
+      .xdata 6,500 bytes, in both. The Linux leg run from Windows
+      (TARGET=x86_64-linux, zig cc, WSL) has 3 ok and 1 failed: the
+      stack-overflow report of the static musl build has no frame,
+      with or without GC (BG522). The C of that build, linked by gcc
+      13.3.0 in WSL, prints "deep at overflow.fd:2 (60 times)" with
+      and without section GC, and keeps .eh_frame, __p_fns and
+      __p_lt, so the Dec 25 GCC result still holds for today's C. The
+      gate is in no CI workflow. Left: BG522 for the zig lane, and
+      the gate in a workflow.
 
 - [~] OM60. Linker GC delivers a sustained size reduction (M).
       Today: the manual minimal-hello experiment is a 65% reduction versus
@@ -1090,6 +1118,21 @@ trustworthy". They close before OM31–OM40 may flip to `[x]`.
       Done when: the same corpus produces identical live sets and semantically
       correct binaries on Windows x64 and Linux x86_64, wired into the tier-one CI
       lanes.
+      Dec 29 (a compiler emitted from a clean worktree of b3933302,
+      build/fc137/fid-head.exe; zig cc): the Windows driver fails 8 of
+      8 on live sets alone, with the behavior exact in all 8. Every
+      case has 6 extra always-written runtime functions
+      (__p_fn_start_at, __p_malloc_known, p_print_bool_line,
+      p_print_float_line, p_print_int_line, p_print_str_line) and 1
+      to 25 missing ones, because the mid-end (the default since Dec
+      26) prunes more: `measure` in dynamic-dispatch, `slot` in
+      extern-callbacks, `identity__i64` and `max_value__i64` in
+      generic-instances, and 25 `Rc_*`, `Arc_*`, `Clos_*` and `hm_*`
+      helpers in global-initializer and runtime-vec-helpers. The
+      corpus is the record of Dec 26, made before the mid-end ran
+      here. Left: judge the new sets (those four user functions
+      first), re-record the corpus, then the Linux x86_64 run with a
+      current compiler.
 
 - [ ] OM120. OM31–OM40 close only on evidence (S).
       Today: OM31–OM40 are all `[~]` with implementation but incomplete proof.

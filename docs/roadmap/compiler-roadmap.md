@@ -115,6 +115,16 @@ programs today. Fix them first.
       About 55 `g_lw_*` globals are written while lowering (:8639-9410, :7553-7566, :24954-24981, …) plus `g_irc_*` in ir_ser.fd; lowering is the biggest front-end phase (11.8 of 43.5 s of self dump-c) and the only one SP9 does not parallelize.
       Done when: no `g_lw_` global is written during `Lowerer_lower_func`, and FID_PAR=4 lowering gives byte-identical C. Related: CS5, SP9.
       Dec 24: reference-taking and closure depth moved from g_lw_ref_taken, g_lw_roots_loop and g_lw_closure_depth into Lowerer fields. Reference/await traversal carries loop depth in its result map, restores it after nested loops, and retains the +2 loop / +1 non-loop await accounting; nested closure names use per-lowerer depth. `tests/tooling/fc33_lower_state_unit.fd`: PASS (independent analyses, loop-depth restoration, await count 5 versus 1, root isolation); `check compiler/lower.fd`: no errors. Left: migrate the other mutable lowering globals, add a nested-closure naming assertion, then compare FID_PAR=4 C byte-for-byte.
+      Dec 29 (release/fid-dev.exe built from the tree at 14:07, caches
+      off): `Lowerer_lower_func` (compiler/lower.fd 7168-7228) writes
+      no `g_lw_` global, so the first clause holds as written. The
+      second does not: with FID_PAR=4 the C of 2 of 7 programs differs
+      from FID_PAR=1 (tools/onnx2fd.fd and tests/ml/test_qmatmul.fd:
+      temporaries renumbered, some `void*` where `int64_t` stood; the
+      other 5 are byte-identical), and two FID_PAR=4 runs agree with
+      each other, so the order of parallel lowering leaks into the
+      names. Left: a naming rule that does not depend on that order
+      (or a per-function sort before codegen), then compare again.
 
 ## The checkers (typechecker, borrowck, escape, secrecy, cowcheck, lockcheck, mono, checks)
 
@@ -187,6 +197,14 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       `itask_mode` (interp.fd:12186-12217) interleaves only when the host answers `p_thread_spawn("__p_co_stack")`; the native runtimes return -2 (stdlib/pe_runtime/conc.fd:2303-2309), so an `emit`-built fid runs every interpreted task to its end and the reference oracle prints different output for test_task_interleave, test_chan_send_waits_full and test_async_first_wait.
       Done when: test_task_interleave prints the same under a C-built and an emit-built fid (the suite reference no longer has to be C-built), and any eager fallback warns on stderr.
       Dec 24: the PE and Linux native runtimes now answer the interpreter's worker/stack handshake. `fc74_native_handshake.fd` was emitted and executed on Windows x86-64 and Linux x86-64 (under WSL), with identical results: workers before 1, stack 0, task output a1/b1/a2, workers after 1, stack again 268435456; with `FC74_MULTI=1 FIDES_WORKERS=2`, stack multi was -2 and workers multi was 2. Left: compare `test_task_interleave` under C-built and emit-built fid; no full compiler was built in this lane.
+      Dec 29: a full compiler was built both ways from b3933302, and
+      the comparison fails before any order of tasks is judged: the
+      emit-built one (release/fid-dev.exe emit compiler/main.fd
+      --memory=low, build/fc137/fid-head.exe, 98 s) prints `a1`, `b1`,
+      `a2` and then "Panic: Vec index out of bounds at
+      compiler/interp.fd:898 in Memory_alloc_in", and stays alive; the
+      C-built one (release/fid-dev.exe of 14:07) prints the 11 lines
+      and exits 0. That is BG523. Left: BG523, then this comparison.
 - [~] FC78. Call `extern "C"` functions under `fid run` through the host loader (L, feature).
       Any extern without a stub is the FFI panic (interp.fd:9680-9700); `p_dl_call` (:13430) takes one integer argument while `p_dl_load`/`p_dl_find` already reach the host loader (:13446-13470).
       Done when: `sys_cpu_count()` and a libm call give native results under `fid run`, the panic left only for by-value struct signatures.
@@ -508,6 +526,25 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       scripts/tl/lsp_tl4_features.py, lsp_tl4_gaps.py, lsp_bug_fixes.py, tests/tooling/fid-debug-session-check.sh and test-coverage-check.sh are in no workflow and neither tier script; only lsp_probe.py runs (editors.yml).
       Done when: a deliberate regression in `handle_inlay_hints` fails a CI job.
       Dec 7: editors.yml now runs all 7 FC137 checks as separate CI steps (editors.yml:96-122) on a built release/fid-dev — the CI run exists. The deliberate-regression confirmation (modify handle_inlay_hints, confirm the job goes red, revert) needs a compiler build and is deferred so it does not share the commit limit with the other session's build.
+      Dec 29: the regression half is proved; the job still cannot run
+      it. Two compilers emitted from a clean worktree of b3933302
+      (--memory=low, into build/fc137): fid-head.exe (98 s) passes
+      scripts/tl/lsp_tl4_gaps.py with 5 ok and exit 0; the same tree
+      with one token of `handle_inlay_hints` regressed (its type-hint
+      call gets an empty statement list; in the scratch copy only, the
+      working tree untouched) gives fid-reg.exe (105 s), and the CI
+      step's own command prints 2 FAIL and exits 1, which fails a step
+      that has no continue-on-error. The job: editors.yml runs on
+      workflow_dispatch only and had not run since Dec 20. Dispatched
+      twice: 52605320080 stopped at the static step, on a check stale
+      since Dec 26 (the Emacs eglot entry; fixed in cba3d75c);
+      52608188584, on cba3d75c, stopped at the Zed check: the
+      committed grammar src is tree-sitter 0.25.10's (3acf7ebf, Dec
+      20) and the workflow pins tree-sitter-cli 0.27.2, which
+      zed-check.sh diffs it against. No FC137 step has run in CI
+      since Dec 20. Left: regenerate editors/tree-sitter-fides/src
+      with 0.27.2 and commit it, a dispatched run that is green
+      through the seven steps, and a trigger for the job.
 - [~] FC144. Sign and verify the ark registry index (M, feature).
       `ark_update_index` (ark.fd:1474-1486) trusts whatever git returns; index lines (`ark_index_line`, :1510) carry no signature.
       Done when: a fixture with one tampered line is rejected with a clear error and a signed fixture passes. Related: N6, CD6.
@@ -1443,6 +1480,14 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       Each needs `arg_at`/`env_var` or an `unsafe` cast before the
       relaxation can go. (2) The lint fix for `@unsafe` alone on a line is
       in the source, not yet in a built fid.
+      Dec 29: (2) is in a built fid. tests/tooling/
+      cn55-safety-lint-check.sh passes with release/fid-dev.exe, built
+      from the tree at 14:07, so its sweep finds no `@unsafe` taken for
+      a block. (1) is still open: `FID_UNSAFE_COMPILER=2 release/
+      fid-dev.exe check compiler/main.fd` reports word-as-string sites
+      (the first at compiler/parser.fd:13958, `val ev: str =
+      p_getenv("FID_ENSURE_OFF")`), so the relaxation cannot go and
+      the count above was not taken again. Left: (1).
 
 ### H. Developer experience (CN81–CN90) (cons)
 
@@ -1580,3 +1625,108 @@ While closing small goals with a compiler built from the working tree
   Related: RA1 and RA9 (the allocator's ranges and segments in
   llvm-roadmap.md), AI31 (its runner reads its inputs from a file
   since Dec 29, so it no longer meets this).
+- [ ] BG520. A library build emits none of its `@export` functions
+  (S, bug, a regression of Dec 26). Found Dec 29 by running
+  tests/tooling/om9-dynamic-reach-check.sh with a compiler built
+  from the tree: its `export` case fails (`zz_om9_exported` is not
+  in the C) where the Dec 24 release and the pinned stage 0 keep
+  it. Since the validated mid-end runs by default on the C path
+  (5edac635, the first bad commit that builds from a clean
+  checkout; bd656f96 of Dec 26 07:12 is good),
+  `IrModule_dead_function_elimination` (compiler/ir.fd) removes
+  every function that only `@export` keeps: its roots are main,
+  the interrupt and kernel entries, runtime names, C callbacks,
+  externs and the functions the module's data names. reach.fd
+  still roots the export (`[reach] root zz_om9_exported`) and
+  lowering still records it in `g_ir_exports`; the pass runs
+  before codegen's own export root rule sees either. So
+  `fid ccompile <f> --lib` on a program with one uncalled `@export`
+  function writes a library whose C does not define it (0
+  occurrences; 16 with the Dec 24 release) and a header that does
+  not declare it. tests/verify/bugs/bg520_export_dropped.py prints
+  FAIL. FID_C_IROPT=0 is the workaround: 14 occurrences and
+  `FIDES_API int64_t zz_bg520_exported(int64_t a);` in the header.
+  The same gate's `global-init` case fails for a second reason
+  that is not a miscompile: the mid-end folds the call in the
+  global's initializer, the function no longer exists, `explain
+  --reach` says so, and the program prints the right value.
+  Done when: a `--lib` build defines and declares every `@export`
+  function with the mid-end on and with it off, the repro prints
+  PASS, and om9-dynamic-reach-check.sh passes with the default
+  pipeline (its `global-init` case then names what it expects).
+  Fix, one of two: give IrFunction an `is_export` flag set beside
+  `g_ir_exports` in lower.fd and root it as REACH_ROOT_EXPORT (the
+  flag must survive IR serialization, or a warm cache prunes
+  differently from a cold one); or have the mid-end keep every
+  name in `g_ir_exports`. A `--lib` build should then be checked
+  in CI for exporting what its header declares.
+  Related: OM9 (its gate), OM30 (the mid-end by default), CI7
+  (`@export` names), XT69 and XT70 (library and JNI exports).
+- [ ] BG521. The default (parallel) Windows self-emit panics in the
+  PE generator (S, bug). `release/fid-dev.exe emit compiler/main.fd
+  --no-cache` (the Windows x64 backend, its parallel workers on)
+  stops after about 90 s with exit 1 and "Panic: a str without a
+  string header (a C string or a raw word made a str without
+  p_str_from_ptr; `as str` needs unsafe)", from every worker at
+  once: Str_dup <- __own_dup_221 <- PeirGen_resolve_call__own1
+  (compiler/pe_ir_stubs.fd:908) <- PeirGen_gen_inst
+  (compiler/pe_ir.fd:5879) in PeirGen_gen_function,
+  PeirGen_par_job and pe_par_worker. Two of two runs on Dec 29
+  (fid-dev built from the tree at 14:07), and again in the repro
+  below (91 s). `--memory=low` (one worker) builds the same
+  compiler in 103 to 116 s. AGENTS.md tells every session to build
+  `fid emit compiler/main.fd` this way, and the panic has no error
+  code.
+  Done when: the default emit of compiler/main.fd succeeds on
+  this machine in repeated runs, a raw word that reaches a str is
+  reported with a code and a Fix line (or accepted as the C string
+  it is), and the repro prints "not reproduced".
+  Repro: `bash tests/verify/bugs/bg521_par_emit_panic.sh
+  release/fid-dev.exe` (and `--serial` for the working path).
+  Related: MI14 (pe_ir through MIR), BG519 (the other backend's
+  allocator).
+- [ ] BG522. A Linux cross build linked by zig cc reports a stack
+  overflow without a frame (S, bug). `fid ccompile <f> --target
+  x86_64-linux` from Windows links a static musl executable; when
+  it overflows its stack the guard-page handler prints "Panic:
+  Stack overflow" and nothing else (one line, exit 1), so the
+  report does not name the recursion. The same C linked against
+  glibc prints "stack trace:" and "deep at overflow.fd:2 (60
+  times)": with gcc 13.3.0 in WSL, and with zig cc -target
+  x86_64-linux-gnu -pie. Both walkers lose the frames in the
+  static build, the signal-context one (-DP_HAVE_LIBUNWIND=1,
+  unw_init_local) and the `_Unwind_Backtrace` fallback;
+  -Wl,--eh-frame-hdr does not help. Not section GC (FID_C_GC=0 is
+  the same) and not new (the Dec 24 release builds the same), but
+  tests/tooling/om57-gc-metadata-check.sh's Linux leg needs
+  `deep` in that report and fails on it with zig cc, where it
+  passed with GCC on Dec 25.
+  Done when: the static cross build names the recursive function
+  in its stack-overflow report, the repro prints PASS, and
+  om57-gc-metadata-check.sh passes for x86_64-linux from Windows
+  with the default CC.
+  Repro: `python tests/verify/bugs/
+  bg522_static_musl_overflow_frames.py --fid release/fid-dev.exe`
+  (`--gcc-control` shows the frames glibc gives).
+  Related: OM57 (its gate).
+- [ ] BG523. The interpreter of an emit-built fid panics on
+  test_task_interleave, and then does not exit (S, bug). `fid run
+  tests/bootstrap/test_task_interleave.fd` under a compiler built
+  with `fid emit compiler/main.fd` prints `a1`, `b1`, `a2` and then
+  "Panic: Vec index out of bounds at compiler/interp.fd:898 in
+  Memory_alloc_in" (Interpreter_execute_inst at interp.fd:4041,
+  Interpreter_run_function at interp.fd:3410), and the process
+  stays alive after its trace. The C-built fid of the same tree
+  prints the 11 interleaved lines and exits 0. Dec 29 with two
+  compilers of b3933302: emit-built in 98 s with --memory=low
+  (build/fc137/fid-head.exe), and release/fid-dev.exe, C-built from
+  the tree at 14:07; the same panic with an emit of the tree at
+  19:00. FC74 is built on this comparison and cannot close while
+  it holds, and AGENTS.md's rule that the suite's reference must be
+  a C-built fid rests on it.
+  Done when: the emit-built fid runs the test to the end with the
+  C-built fid's 11 lines, the repro prints "not reproduced", and a
+  panicking interpreter exits with status 1.
+  Repro: `bash tests/verify/bugs/bg523_emit_fid_interp_oob.sh
+  <emit-built fid> release/fid-dev.exe`.
+  Related: FC74 (task interleaving under `fid run`).
