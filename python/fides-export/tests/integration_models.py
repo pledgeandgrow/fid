@@ -232,14 +232,21 @@ def check_model(family: str, fid: str, target: str, interpret: bool, converter: 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("families", nargs="*", choices=FACTORIES, default=list(FACTORIES))
+    # No choices= on a "*" positional with a list default: given no family,
+    # argparse holds the default itself against choices and raises
+    # "unhashable type: 'list'" (the first CI run of AI31 did).
+    parser.add_argument("families", nargs="*", metavar="FAMILY",
+                        help=", ".join(FACTORIES) + "; every family when none is given")
     parser.add_argument("--fid", default="release/fid.exe")
     parser.add_argument("--target", default="x86_64-windows")
     parser.add_argument("--converter", help="native onnx2fd executable (otherwise use FIDES_ONNX2FD_NATIVE or discovery)")
     parser.add_argument("--interpret", action="store_true")
     args = parser.parse_args()
+    unknown = [family for family in args.families if family not in FACTORIES]
+    if unknown:
+        parser.error(f"unknown family {unknown[0]!r}; choose from {', '.join(FACTORIES)}")
     (ROOT / "build").mkdir(exist_ok=True)
-    for family in args.families:
+    for family in args.families or list(FACTORIES):
         check_model(family, args.fid, args.target, args.interpret, args.converter)
 
 

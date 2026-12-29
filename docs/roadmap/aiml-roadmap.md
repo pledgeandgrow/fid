@@ -670,14 +670,23 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       the tree installs on Windows with its dependencies and imports from
       site-packages, and the unit tests pass against the installed package;
       a WSL install without dependencies works too. main.yml gains two
-      jobs, python-export (ubuntu) and python-export-macos (macos-15): each
-      builds the wheel, installs CPU torch and the wheel, imports it, runs
-      the unit tests against the installed package and the four model
-      comparisons with the compiler its platform's build job built and a
-      native converter built beside it
+      jobs, python-export (ubuntu-latest) and python-export-macos (macos-15,
+      ARM64): each builds fid as the platform's build job does
+      (scripts/ci/build-fid.sh) and a native converter beside it, builds
+      the wheel, installs CPU torch and the wheel, imports it, runs the unit
+      tests against the installed package and the four model comparisons
       (scripts/ci-job-count-check.py now pins 26 jobs). The page is
-      docs/reference/pytorch-exporter.md. Not yet met: a green run of the
-      two jobs (they first run on the push of this note), and
+      docs/reference/pytorch-exporter.md. First run (52550871710): on
+      Ubuntu with Python 3.12 the wheel builds, installs with torch,
+      imports, and its unit tests pass from site-packages; the comparisons
+      stopped before the first model on an argument-parsing bug of the test
+      (no family on the command line raised TypeError under 3.12; fixed and
+      checked under 3.12.3), and that job had started 80 minutes after the
+      push because it waited for linux-build's suite lanes, so the two jobs
+      build their own compiler now. The macOS job was cancelled: GitHub
+      assigned no ARM64 macOS runner ("The job was not acquired by Runner
+      of type hosted even after multiple attempts"), as in that morning's
+      run. Not yet met: a green run of the two jobs, and
       `pip install fides-export` by name, which needs publication to PyPI
       under the owner's account.
 

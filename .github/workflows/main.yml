@@ -110,29 +110,29 @@ jobs:
   # the wheel built from this tree and installed with CPU torch, the unit
   # tests against the installed package (not the source tree), and the model
   # comparisons (integration_models.py: torch against fid, 20 inputs a
-  # model) with the compiler the platform's own build job built. No
-  # toolchain of its own: each waits for that job's artifact. The build job
-  # uploads the compiler right after building it; a suite lane of its own
-  # that fails later does not skip these jobs (!cancelled()).
+  # model) with a compiler each job builds itself, the way the platform's
+  # build job does (scripts/ci/build-fid.sh). It used to wait for that job's
+  # artifact, which arrived only after its hour-long suite lanes.
   python-export:
-    needs: linux-build
-    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
     steps:
     - uses: actions/checkout@v4
+    - uses: ./.github/actions/fid-toolchain
+    - name: Build fid (one stage)
+      timeout-minutes: 20
+      env:
+        CC: zig cc
+        FID_BUILD_REQUIRE_O2: '1'
+      run: bash scripts/ci/build-fid.sh
+    - name: The compiler runs
+      run: release/fid-dev version
     - uses: actions/setup-python@v5
       with:
         python-version: '3.12'
-    - uses: actions/download-artifact@v4
-      with:
-        name: fid-linux-x64
-        path: release
-    - name: Restore the compiler
-      run: chmod +x release/fid-dev && release/fid-dev version
     - name: The native ONNX converter beside the compiler (the interpreted one is bounded by the interpreter heap; ResNet-18 does not fit)
       run: release/fid-dev emit tools/onnx2fd.fd --target x86_64-linux -o release/onnx2fd
     - name: Build the wheel (pure Python, no compiler and no torch at build time)
@@ -156,24 +156,29 @@ jobs:
     - name: Model comparisons, torch against fid (20 inputs a model)
       run: python python/fides-export/tests/integration_models.py --fid "$GITHUB_WORKSPACE/release/fid-dev" --target x86_64-linux
   python-export-macos:
-    needs: macos-arm64-c
-    if: ${{ !cancelled() }}
     runs-on: macos-15
-    timeout-minutes: 40
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
+    env:
+      RUST_MIN_STACK: '268435456'
     steps:
     - uses: actions/checkout@v4
+    - uses: ./.github/actions/fid-toolchain
+    - name: Build the Rust bootstrap compiler (stage 0)
+      run: cargo build --release
+    - name: Build fid (one stage)
+      timeout-minutes: 20
+      env:
+        CC: zig cc
+        FID_BUILD_REQUIRE_O2: '1'
+      run: ./scripts/build-selfhost.sh
+    - name: The compiler runs
+      run: test -x release/fid-dev && release/fid-dev version
     - uses: actions/setup-python@v5
       with:
         python-version: '3.12'
-    - uses: actions/download-artifact@v4
-      with:
-        name: fid-macos-arm64
-        path: release
-    - name: Restore the compiler
-      run: chmod +x release/fid-dev && release/fid-dev version
     - name: The native ONNX converter beside the compiler (the interpreted one is bounded by the interpreter heap; ResNet-18 does not fit)
       run: release/fid-dev emit tools/onnx2fd.fd --target aarch64-macos -o release/onnx2fd
     - name: Build the wheel (pure Python, no compiler and no torch at build time)

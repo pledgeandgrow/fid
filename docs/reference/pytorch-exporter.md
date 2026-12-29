@@ -9,7 +9,7 @@ stages four files that are published together or not at all:
 `model.fd` (Fides source), `model.safetensors` (the weights), the
 intermediate `model.onnx`, and a `config.json` describing all of it. The
 guide "Train in PyTorch, run and serve in Fides" in
-[docs/guides/from-python.md](../guides/from-python.md) is written around it.
+[docs/guides/migrating.md](../guides/migrating.md#coming-from-python) is written around it.
 
 ## The API
 
@@ -70,8 +70,8 @@ Install evidence (Dec 29):
   and the 11 dependency-free unit tests pass against the installed package.
   That box had no network, so torch/onnx/onnxscript were not installed
   there; a networked Linux follows the Windows recipe.
-- **macOS**: no local machine; evidence comes only from the `python-export`
-  CI job until it has run green.
+- **macOS**: no local machine; evidence comes only from the
+  `python-export-macos` CI job, which has not had a runner yet (Dec 29).
 
 ## Verified model families
 
@@ -122,14 +122,24 @@ in-tree in the `static-rust` job.
 
 ## CI
 
-The `python-export` job in [.github/workflows/main.yml](../../.github/workflows/main.yml)
-runs on ubuntu-latest, macos-15 and windows-latest with Python 3.12: it
-builds the wheel (no compiler involved), installs CPU torch and the wheel
-with its dependencies into a fresh venv, imports `fides`, and runs the 11
-unit tests against the installed package. It has no `needs:` on the build
-jobs and uploads nothing. Note that `scripts/ci-job-count-check.py` still
-pins `main.yml` at exactly 24 jobs and rejects matrices; updating that gate
-for this job is a `scripts/` change to do alongside it.
+Two jobs in [.github/workflows/main.yml](../../.github/workflows/main.yml)
+check the package as a pip user meets it, with Python 3.12:
+`python-export` on ubuntu-latest and `python-export-macos` on macos-15
+(ARM64). Each builds `fid` as the platform's build job does
+(`scripts/ci/build-fid.sh`) and a native `onnx2fd` beside it, builds the
+wheel (no compiler and no torch at build time), installs CPU torch and the
+wheel with its dependencies, imports `fides` from site-packages, runs the
+unit tests against the installed package, and the four model comparisons
+(`tests/integration_models.py`, every family when none is named). Neither
+depends on another job; the first version waited for the platform's build
+job and started 80 minutes after the push. `scripts/ci-job-count-check.py`
+pins `main.yml` at exactly 26 jobs and rejects matrices.
+
+Dec 29: on Ubuntu the build, the install, the import and the unit tests
+have passed in CI; the comparisons stopped before the first model on a bug
+of the test's argument parsing (no family given raised `TypeError` under
+3.12; fixed), so a green run is still open. The macOS job has not run:
+GitHub assigned no ARM64 macOS runner that day.
 
 ## What is not done
 
