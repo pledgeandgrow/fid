@@ -303,12 +303,12 @@ clang, zig cc).
 
 - `tests/tooling/build-no-toolchain-check.sh`: `fid build` with no cc, gcc,
   clang, zig or ld on PATH; on Linux or macOS also `--target windows-x64`,
-  run under wine (ci.yml `selfhost`, `REQUIRE_WINE=1`).
+  run under wine (main.yml `linux-core`, `REQUIRE_WINE=1`).
 - `scripts/cross-from-linux.sh`: builds a Linux `fid` with `fid emit
   compiler/main.fd --target x86_64-linux`, uses it to build the suite for
   Windows, runs every PE on Windows (or under wine) and compares with
   `fid run`.
 - `scripts/cross-test.sh x86_64-windows-pe` / `x86_64-windows` with
-  `NATIVE=1` on Linux or macOS: the suite as Windows PEs under wine (ci.yml
-  `natgate`). `tests/tooling/tl6-cross-route-check.sh` checks the routing.
+  `NATIVE=1` on Linux or macOS: the suite as Windows PEs under wine (main.yml
+  `wine-pe`). `tests/tooling/tl6-cross-route-check.sh` checks the routing.
 - `scripts/tl-check.sh`: hello built for each OS-first target name.
