@@ -37,7 +37,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 | `aiml-roadmap.md` | 46 | 54 | 2 |
 | `bugs-roadmap.md` | 504 | 0 | 0 |
 | `competitive-roadmap.md` | 117 | 0 | 0 |
-| `compiler-roadmap.md` | 127 | 62 | 1 |
+| `compiler-roadmap.md` | 127 | 62 | 5 |
 | `complaint-roadmap.md` | 92 | 0 | 0 |
 | `cons-roadmap.md` | 41 | 0 | 0 |
 | `end-roadmap.md` | 6 | 52 | 15 |
