@@ -618,8 +618,8 @@ accounting on a directed leaky program.
    known environment becomes a direct call), `hofspec` (higher-order
    functions cloned per closure), `dynspec` (a function cloned per
    concrete type of a `dyn` argument), `fielddevirt` (a trait or closure
-   call on a field every store of which stores one target), then the
-   opt-in `soleown` / `vecsroa`.
+   call on a field every store of which stores one target), then
+   `soleown` / `vecsroa` (default-on since Dec 24).
 2. **Inlining:** `inline` (small single-block callees, up to
    `IRO_INLINE_MAX` instructions), then `inline2` (bottom-up across
    functions; when it is off, `inlineclo` inlines once-called closures).
@@ -671,12 +671,13 @@ On by default: every iropt.fd pass named above except the opt-in ones,
 and iropt_me.fd's `IME_DEFAULT_ON` list (`loops`, `sra`, `loadhoist`,
 `forward`, `matchfacts`, `inline2`, `inlineclo`, `lendref`, `unroll`,
 `linear`, `placefwd`, `vecalias`, `version`, `ssa`, `ssaexit`,
-`licmguard`, `vecdata`). `FID_IROPT_OFF=<a,b>` (or `--no-pass=<a,b>`)
-turns any of them off.
+`licmguard`, `vecdata`, and since Dec 24 `vecloop`, `slp`, `soleown` and
+`vecsroa`). `FID_IROPT_OFF=<a,b>` (or `--no-pass=<a,b>`) turns any of
+them off.
 
 Opt-in, on only when `FID_IROPT_ON=<a,b>` (or `all`) names them:
-`switch`, `ivsr`, `rotate`, `branchfold`, `ipcp`, `simplify`, `soleown`,
-`vecsroa` and a named `promote`. An opt-in pass is unfinished work: it
+`switch`, `ivsr`, `rotate`, `storesink`, `branchfold`, `ipcp`, `simplify`
+and a named `promote`. An opt-in pass is unfinished work: it
 graduates under the checklist of section 7 or is retired. Why some stayed
 off: [miscompile-log.md](../verification/miscompile-log.md) (M9 ipcp and
 `&mut Vec`, M10 dead-function elimination and runtime aliases, M11

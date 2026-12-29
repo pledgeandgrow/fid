@@ -14,8 +14,8 @@ unknown flag is an error naming the closest known one.
 | Command | What it does |
 |---|---|
 | `run <file> [args]` | Interpret the program. `--leaks` / `--checked-alloc` rebuild it through C with the debug allocator; `--record <trace>` records it for `replay`; `--trace f,g` prints each call of `f` and `g` with arguments and result; `--timeout`, `--max-recursion` |
-| `ccompile` (`compile`) `<file> -o <out>` | Through C and a C compiler (`CC`: zig cc, cl, gcc, clang, tcc). `--target`, `--cc-opt 0\|1\|2\|3\|s`, `--debug`, `--release`, `--size`, `--inc` (`--lto` enables cross-unit optimization except on TCC), `--profile`, `--coverage`, `--leaks`, `--checked-alloc` |
-| `emit` / `build <file> -o <out>` | Native, no C compiler: pe_ir on Windows; `--nat` and `--target aarch64-linux\|riscv64-linux\|x86_64-linux\|aarch64-macos\|…` the machine layer (OS-first spellings such as `linux-arm64` also work); `--bare`, `--boot`, `--uefi`, `--elf`; `--via-c` goes through C. `-g`, `--profile-use`, `--validate`, `--checked-alloc`, `--leaks` |
+| `ccompile` (`compile`) `<file> -o <out>` | Through C and a C compiler (`CC`: zig cc, cl, gcc, clang, tcc). `--target`, `--cc-opt 0\|1\|2\|3\|s`, `--debug`, `--release`, `--size`, `--inc` (`--lto` enables cross-unit optimization except on TCC), `--iropt` / `--no-iropt` (the IR optimizer on the C path: on by default), `--lib` (a shared library; `--dll`, `--so`, `--dylib` name the format, and `--lib` writes the import library beside a DLL), `--profile`, `--coverage`, `--leaks`, `--checked-alloc` |
+| `emit` / `build <file> -o <out>` | Native, no C compiler: pe_ir on Windows; `--nat` and `--target aarch64-linux\|riscv64-linux\|x86_64-linux\|aarch64-macos\|…` the machine layer (OS-first spellings such as `linux-arm64` also work); `--bare`, `--boot`, `--uefi`, `--elf`; `--via-c` goes through C. `--shared` writes an ELF shared library (machine layer, Linux and Android targets); `--lib` / `--dll` / `--so` / `--dylib` are the C route to one ([shared-library-abi.md](../guides/shared-library-abi.md)); `--pyext [--name N] [--wheel]` an abi3 Python extension; `--obj` an object file; `--quick` a quicker build of a slower program. `-g`, `--profile-use`, `--validate`, `--checked-alloc`, `--leaks` |
 | `wasm <file> [-o <out>] [--wat]` | WebAssembly (WASI) |
 | `gpu <file> --target spirv\|ptx` | GPU code |
 | `build-x86 <file>` | Compatibility alias for `emit --target x86_64-linux` (machine layer) |
@@ -28,7 +28,7 @@ unknown flag is an error naming the closest known one.
 | Command | What it does |
 |---|---|
 | `check <file> [--time] [--json]` | Front end only: types, borrows, effects, escapes |
-| `test [<file>]` | A file's `test_*`, `@test` and `bench_*` functions, or the whole `tests/bootstrap/` suite. `--filter`, `--jobs`, `-run <test>/<row>`, `--coverage`, `--fail`; each test runs with `FIDES_TEST_NOW` and `FIDES_TEST_SEED` fixed (`--real-clock` opts out) |
+| `test [<file>]` | A file's `test_*`, `@test` and `bench_*` functions, or the whole `tests/bootstrap/` suite. `--filter`, `--jobs`, `-run <test>/<row>`, `--row`, `--update`, `--backends`, `--coverage`, `--fail`; each test runs with `FIDES_TEST_NOW` and `FIDES_TEST_SEED` fixed (`--real-clock` opts out) |
 | `fuzz <file> [--seeds N]` | The file's `fuzz_*(data: Vec<u8>)` targets on N inputs (1000), coverage-guided; failing inputs are kept under `testdata/fuzz/<target>/` and replayed by `fid test` ([fuzzing.md](../guides/fuzzing.md)) |
 | `doctest <file\|dir> [--emit]` | The `/// Example:` blocks as programs |
 | `lint <file> [--perf]` | Unused functions and imports, `unwrap()` outside tests; `--perf`: quadratic loop patterns and avoidable ownership/whole-value copies |
@@ -36,7 +36,7 @@ unknown flag is an error naming the closest known one.
 | `fmt <file> [--check] [-w]` | Formatter |
 | `explain <file> [<fn>]` | Runtime checks the optimizer removed or kept, and why; `--alloc`: where a function allocates |
 | `explain-error <code>` | An error code: meaning, example, fix |
-| `audit <file> [--stdlib] [--strict]` | The unsafe code a program reaches and its `// SAFETY:` comments |
+| `audit <file> [--stdlib] [--strict]` | The unsafe code a program reaches and its `// SAFETY:` comments; `audit --model <FILE>` audits a model without running it ([internal-tools.md](internal-tools.md)) |
 | `qualify <file> [-o out.json]` | Safety evidence as JSON: `QUALIFIED`, or `NOT_QUALIFIED` with the reasons. Not a certificate |
 | `privacy-report <file>` | Where its `@sensitive` data goes (a GDPR Article 30 record) |
 | `test-rules [--smt <dir>]` | Check the IR rewrite rules on values; with `--smt`, write their SMT-LIB obligations |
@@ -56,7 +56,7 @@ unknown flag is an error naming the closest known one.
 | `profile <file>` | Build with `--profile`, run, print the top functions; `--pid` samples a running program |
 | `bench <file> [-n N]` | Run an executable N times |
 | `tokens`, `ast` (`--json`), `ir`, `dump-c`, `sourcemap` | Front-end dumps; `dump-*` aliases (`dump-tokens`, `dump-ast`, `dump-ir`) |
-| `opt <file> [--fn f] [--pipeline native\|pe\|c\|wasm] [--generics]` | The IR after the selected backend's IR optimizer; default `native`; `--generics` reports per-origin instance and IR-instruction costs on stderr |
+| `opt <file> [--fn f] [--pipeline native\|pe\|c\|wasm] [--generics] [--fixpoint]` | The IR after the selected backend's IR optimizer; default `native`; `--generics` reports per-origin instance and IR-instruction costs on stderr; `--fixpoint` runs the optimizer until nothing changes |
 | `dump-mir`, `disasm <file\|exe>`, `codegen` | Machine IR after allocation; machine code as instructions; `codegen --elf\|--coff\|--macho <o>` writes an object |
 | `emit-ir <f.fir>` | The machine layer on saved IR |
 | `split-c <c> <prefix> <n>` | Cut generated C into a header and n units (the bootstrap uses it) |
@@ -70,6 +70,8 @@ unknown flag is an error naming the closest known one.
 | `veil <file>` | Coverage report, text or HTML; `--files` adds a table per file of the program, `--fail-under N` exits 1 under N percent of its lines |
 | `notebook <file>` | The file as an HTML page, its `///` comments as text (evaluates nothing) |
 | `parse-header <h> [--link lib]` | Fides bindings from a C header |
+| `service <file.fd> [--schema out.json] [--client out.fd] [--server out.fd]` | From one top-level `service` declaration: its schema (version 1: unary operations over `i64`, `bool` and `str` with a `str` application error), a typed client and a server |
+| `onnx2fd <MODEL.onnx> <OUT.fd> [OUT.safetensors]` | An ONNX model to Fides source (a `model` whose `forward` is the graph as straight-line code over `stdlib/onnx_run.fd`) and its weights; `--ref <MODEL.onnx>` prints what `stdlib/onnx.fd` computes for the same deterministic inputs, to compare byte for byte ([internal-tools.md](internal-tools.md)) |
 | `ark <command>` | Package manager (below) |
 
 `fidesc`, the frozen Rust compiler, also has `autopsy` (ptrace debugger,

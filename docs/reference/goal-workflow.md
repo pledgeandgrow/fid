@@ -28,7 +28,7 @@ night run that this page was written for are in git history.
    overlap each other or another session's build. The limit on this machine
    is the commit limit, not free RAM: compare `CommitLimit - CommittedBytes`
    before a build (AGENTS.md); `fid emit compiler/main.fd` peaks at about
-   5.4 GiB of commit.
+   2.7 GB of commit (5.4 GiB before Dec 25).
 6. **A result under pressure is not a result.** "out of memory" in a
    compiler log, a build that dies with no error text, a shell `fork`
    failure: wait for memory and run it once more before recording anything.

@@ -8,6 +8,13 @@ step runnable. -->
 
 ## Installation
 
+The one-line installers of the README's [Install](../../README.md#install)
+section (`scripts/install.sh` for Linux and macOS, `scripts/install.ps1` for
+Windows) download the newest release, check it against `SHA256SUMS` and put
+`fid` on `PATH`; `FID_VERSION` and `FID_INSTALL_DIR` choose the release and
+the directory. A release that ships only the Windows installer leaves Linux
+and macOS to build from source (below).
+
 ### Windows
 
 1. Download the newest `Fid-Setup-<version>.exe` from the

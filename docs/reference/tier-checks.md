@@ -66,9 +66,9 @@ each kind:
   Without it such a test is `SKIP (dynamic: needs /lib/ld-linux-aarch64.so.1
   ...)`. On an ARM64 Linux host (the tier1 CI job) it runs natively; in
   WSL, install `libc6-arm64-cross` for a run with no such skips. In CI,
-  ci.yml's natgate job (x86_64-linux) runs `scripts/nat-gate.sh` with
-  `REQUIRE_LOADER=1`, which fails the gate on any such SKIP, and
-  suite-all.yml's riscv64 job installs `libc6-riscv64-cross`.
+  main.yml's `linux-native` job (x86_64-linux) runs `scripts/nat-gate.sh` with
+  `REQUIRE_LOADER=1`, which fails the gate on any such SKIP, and its
+  `qemu-riscv64` job installs `libc6-riscv64-cross`.
 - A binary that imports one of the runtime's own names (`nat_*`, `pert_*`,
   `pe_*`, `p_*`) from a shared library is never skipped: every executable
   defines those (nat_ir binds only real C functions dynamically), so such
@@ -114,13 +114,14 @@ lane's directory there (under a checkout, same path), run
 COMPARE_ONLY=1 OUT=build/tier2/lanes/c-x86_64-freebsd bash scripts/cross-test.sh x86_64-freebsd
 ```
 
-`.github/workflows/tier2.yml` does exactly that: job `build-only` builds the
+The tier-2 jobs of `.github/workflows/main.yml` do exactly that:
+`linux-build` builds the
 Windows ARM64 and FreeBSD lanes on ubuntu-latest, `windows-arm64` runs them
 on a windows-11-arm runner (`HOST_ARCH=aarch64` tells `cross-test.sh` the
 host's architecture when an emulated shell cannot), and `freebsd` in a
-FreeBSD VM (vmactions/freebsd-vm). Its `tier2` job builds and runs
-macOS x64 on macos-15-intel (C and `emit`). The riscv64 lanes run in
-suite-all.yml (below).
+FreeBSD VM (vmactions/freebsd-vm). `macos-x64-c` builds and runs
+macOS x64 on macos-15-intel (C and `emit`). The riscv64 lanes run in its
+`qemu-riscv64` job (below).
 
 ## What the C runtime does per target
 
@@ -150,16 +151,16 @@ The generated C (compiler/codegen_c.fd) picks per platform:
 scripts/suite-all.sh` prints them). Each runs on every push and pull
 request to main:
 
-| Lanes | Workflow, job |
+| Lanes | Workflow, job (all in `.github/workflows/main.yml`) |
 |-------|---------------|
-| `c:x86_64-windows native:x86_64-windows-pe native:x86_64-windows` | tier1.yml, windows-x64 |
-| `c:x86_64-linux native:x86_64-linux` | tier1.yml, linux-x64 |
-| `c:aarch64-linux native:aarch64-linux` | tier1.yml, linux-arm64 (ARM64 runner) |
-| `c:riscv64-linux native:riscv64-linux` | suite-all.yml, riscv64 (qemu-riscv64, `FID_VERIFY=1`) |
-| `c:wasm32-wasi` (and `fid wasm`, scripts/wasm-test.sh) | suite-all.yml, wasm32 (Node's WASI) |
+| `c:x86_64-windows native:x86_64-windows-pe native:x86_64-windows` | `windows-core`, `windows-native` |
+| `c:x86_64-linux native:x86_64-linux` | `linux-tier1`, `linux-native` |
+| `c:aarch64-linux native:aarch64-linux` | `linux-arm64` (ARM64 runner), `qemu-aarch64` |
+| `c:riscv64-linux native:riscv64-linux` | `qemu-riscv64` (`FID_VERIFY=1`) |
+| `c:wasm32-wasi` (and `fid wasm`, scripts/wasm-test.sh) | `wasm-c`, `wasm-node`, `wasm-wasmtime`, `wasm-browser` (Node's WASI) |
 
-`scripts/suite-lanes-check.sh` (run by ci-wiring-check.sh in ci.yml's
-`gates` job) fails when a lane `suite-all.sh` lists is run by no workflow
+`scripts/suite-lanes-check.sh` (run by ci-wiring-check.sh in main.yml's
+`static-rust` job) fails when a lane `suite-all.sh` lists is run by no workflow
 triggered on both push and pull_request; `SELFTEST=1` checks that a
 dropped lane and a push-only workflow are caught. Locally, `bash
 scripts/suite-all.sh` runs every lane the host can run (Linux lanes in WSL

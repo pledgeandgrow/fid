@@ -9,11 +9,12 @@ needs which toolchain, and the details of each target, are in
 ## What decides a platform's tier
 
 - **Tier 1**: CI runs the whole suite on every commit and a failure blocks
-  the change (tier1.yml, `scripts/tier1.sh`). A platform counts once its job
+  the change (the tier-1 jobs of `.github/workflows/main.yml`,
+  `scripts/tier1.sh`). A platform counts once its job
   is green.
 - **Tier 2**: the compiler builds and programs compile; the suite or a
-  sample runs on the platform at release time (tier2.yml and the per-target
-  workflows), not on every commit.
+  sample runs on the platform at release time (the tier-2 jobs of
+  `main.yml` and the per-target workflows), not on every commit.
 - **Tier 3**: code in the tree that is not checked by running it.
 
 A platform moves up a tier only when the tests of that tier pass on it.
@@ -25,7 +26,8 @@ A platform moves up a tier only when the tests of that tier pass on it.
 | Windows x64 | interpreter, C, pe_ir (`fid emit`), machine layer (`--nat`) | the suite on each backend, expected failures, every stdlib module, the native fixpoint, an installed `fid` |
 | Linux x64 | interpreter, C | the suite, expected failures, `fid` bootstrapping itself, the release archive on a clean Ubuntu |
 
-tier1.yml also runs on ubuntu-24.04-arm and macos-15. See
+`main.yml` also runs `scripts/tier1.sh` on ubuntu-24.04-arm, macos-15 (ARM64)
+and macos-15-intel. See
 [status.md](status.md) for which jobs are green now. As of Dec 26, macOS ARM64
 and native WASI remain candidates here, not newly verified tier-1 platforms:
 their required complete native/multi-runtime suite evidence is still absent.

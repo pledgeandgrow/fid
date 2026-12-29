@@ -22,8 +22,9 @@ documents and modules is [INDEX.md](INDEX.md).
   bug fixes, not renewed development.
 - **On this dev machine the commit limit, not free RAM, is the build wall.**
   Compare `CommitLimit - CommittedBytes` before a build. `fid emit
-  compiler/main.fd` peaks at about 5.4 GiB of commit (Dec 4: 499 s), so do
-  not run another large build beside it.
+  compiler/main.fd` peaks at about 2.7 GB of commit since Dec 25, when it
+  began to free syntax trees and IR as it goes (5.4 GiB and 499 s on Dec 4),
+  so do not run another large build beside it.
 - **Build `fid` from the current tree before you self-compile the tree.** An
   older `fid` can reject it: for example, a fid from before the `unsafe { }`
   exemption for race-checked global reads fails with E082.
@@ -55,11 +56,11 @@ RELEASE=1 CC="zig cc" ./scripts/bootstrap.sh
 #   The scripts also run on the bash 3.2 of macOS: no "${A[@]}" of an array
 #   that may be empty (write ${A[@]+"${A[@]}"}).
 #   STAGE0=release/fid.exe is the fast path (an -O2 fid).
-#   Windows: tracked .sh files may check out CRLF (core.autocrlf) and
-#   bash then dies with `$'\r'` errors (seen in stage0-check.sh and
-#   suite-all.sh). Convert the offenders to LF before building; the
-#   content is unchanged against the index. A permanent fix is a
-#   .gitattributes with `*.sh text eol=lf`.
+#   Windows: .gitattributes pins *.sh (Dec 21) and *.fd (Dec 27) to LF, so
+#   a fresh clone is safe. A file checked out before that can still be CRLF
+#   in the worktree, and bash then dies with `$'\r'` errors (seen in
+#   stage0-check.sh and suite-all.sh). Convert such a file to LF before
+#   building; its content is unchanged against the index.
 #   Windows: bare `bash` here is WSL's (System32 comes before Git Bash on
 #   PATH), and a WSL run dumps Windows-targeted C yet links it with
 #   Ubuntu gcc — it dies at the link with undefined GetProcessTimes. Run
@@ -67,7 +68,7 @@ RELEASE=1 CC="zig cc" ./scripts/bootstrap.sh
 #   there both the WinLibs gcc and zig cc link fine). tcc is not
 #   installed, so the script's first choice is missing.
 
-# Native, no C compiler: about 5-9 minutes, same compiler
+# Native, no C compiler: about 2.5-5 minutes (Dec 25, 150-300 s: docs/benchmarks.md)
 # (scripts/native-fixpoint.sh BACKEND=pe: stage 2 == stage 3)
 .\release\fid.exe emit compiler/main.fd -o build/<dir>/fid.exe
 
@@ -89,6 +90,8 @@ NATIVE=1 FID=release/fid.exe JOBS=4 bash scripts/cross-test.sh x86_64-windows
 FID=release/fid.exe JOBS=4 bash scripts/cross-test.sh aarch64-linux   # C lane, qemu
 NATIVE=1 FID=release/fid.exe JOBS=4 bash scripts/cross-test.sh riscv64-linux
 bash scripts/nattools-gates.sh # machine-layer gates (tests/nattools)
+bash scripts/miscompile-gate.sh --run   # every fixed miscompile names a passing test
+python3 scripts/diag-coverage.py         # every diagnostic: a test, a Fix line, a code
 python3 scripts/enc-oracle.py --fid release/fid.exe   # encoders vs clang
 bash scripts/rules-smt.sh release/fid.exe             # rewrite rules proved by z3
 NATIVE=1 bash scripts/pass-matrix.sh aarch64-linux    # each pass off: same results

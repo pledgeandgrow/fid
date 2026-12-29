@@ -76,7 +76,8 @@ too. A new test of that kind goes into `scripts/long-tests.txt`.
 | `scripts/enc-oracle.py` | The encoders against clang's assembler |
 | `scripts/compile-gate.sh` | Compile time per stage against the base commit |
 | `scripts/sanitize.sh` | The tests through C under ASan/UBSan (clang) |
-| `scripts/fuzz/nightly.sh` | Program generators against C, front-end and parser fuzzing |
+| `scripts/fuzz/nightly.sh` | Program generators against C, front-end and parser fuzzing. Two campaigns have their own drivers: `scripts/fuzz/cn20_release.py` (the strict 24-hour release campaign) and `scripts/fuzz/end_om92_c_fuzz.py` (whole versus optimized C, each difference attributed to a pass with `FID_IROPT_OFF`) |
+| `scripts/cons-check.sh` | CN100: one OK/OPEN line per consistency indicator (tools, CI runs, benchmark comparisons, suite results); a missing input is OPEN, never skipped ([cons-check.md](../verification/cons-check.md)) |
 | `scripts/crater.sh` | Every known Fides project still builds |
 | `scripts/tooling-check.sh`, `scripts/tl-check.sh` | `explain --stages`, `--remarks`, `--time`, `serve`; `fuzz`, did-you-mean, `fix`, the LSP's hints and code actions |
 | `scripts/diag-coverage.py` | Every diagnostic has a test, a Fix line and a code |

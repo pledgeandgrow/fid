@@ -145,7 +145,10 @@ Read [AGENTS.md](AGENTS.md) and [architecture.md](docs/reference/architecture.md
 | [Cargo.toml](Cargo.toml) | Rust package manifest (`fidesc` v1.0.0). |
 | [Cargo.lock](Cargo.lock) | Pinned dependency versions. |
 | [verify.sh](verify.sh) | Full verification: build + test + compare to baseline. `--save` updates baseline, `--quick` is build-only. |
+| [llms.txt](llms.txt) | Short digest of the project for language models; points at docs/reference/reference.md as the spec. |
+| [remaining-goals.md](remaining-goals.md), [remaining-non-end-goals.md](remaining-non-end-goals.md) | Lists of the open and partly done roadmap goals with their source lines. The live files under [docs/roadmap/](docs/roadmap/) are the truth; these two go stale as soon as a roadmap changes. |
 | [.gitignore](.gitignore) | Git ignore rules. |
+| [.gitattributes](.gitattributes) | Pins `*.sh` and `*.fd` to LF in the worktree (bash and the compiler sources break on CRLF checkouts). |
 
 ---
 
@@ -453,7 +456,7 @@ The scripts you reach for first:
 
 | File | Description |
 |------|-------------|
-| [verify.sh](verify.sh) | *(root)* Full verification: build + test + compare to baseline. `--save` updates baseline, `--quick` is build-only. `--golden` is currently broken (the helper script it calls is missing). |
+| [verify.sh](verify.sh) | *(root)* Full verification: build + test + compare to baseline. `--save` updates baseline, `--quick` is build-only. `--golden` is gone (CN10): it says so and exits 2. |
 | [verify-selfhost.sh](verify-selfhost.sh) | *(root)* tests/selfhost/ on 3 backends (interp, in-process C, in-process PE). |
 | [bootstrap.sh](scripts/bootstrap.sh) | Multi-stage bootstrap: builds c1…cN and checks the C fixpoint. `RELEASE=1` builds 3 stages, installs `release/fid.exe` and smoke-tests it from an installed layout. |
 | [build-selfhost.sh](scripts/build-selfhost.sh) | Builds in ignored `build/selfhost/`, publishes only `release/fid-dev(.exe)`. |
