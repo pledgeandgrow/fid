@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -15,6 +17,24 @@ import fides
 
 
 ROOT = Path(__file__).resolve().parents[3]
+
+# Part of every generated runner: the inputs as one text file of floats.
+READ_INPUTS = """\
+/// The comparison's inputs: a text file of space-separated floats.
+fn read_inputs(path: str) -> Vec<f64> {
+    val text: str = read_file(path) ?? "";
+    val parts: Vec<str> = str_split_char(text, 32);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < parts.len() {
+        if str_len(parts.get(i)) > 0 {
+            out.push(str_parse_float(parts.get(i)));
+        }
+        i = i + 1;
+    }
+    return out;
+}
+"""
 
 
 class Encoder(torch.nn.Module):
@@ -186,8 +206,11 @@ def run_checked(command: list[str]) -> subprocess.CompletedProcess[str]:
 def check_model(family: str, fid: str, target: str, interpret: bool, converter: str | None) -> None:
     torch.manual_seed(20261223)
     model, sample = FACTORIES[family]()
-    with tempfile.TemporaryDirectory(prefix=f"ai31-{family}-", dir=ROOT / "build") as temporary:
-        directory = Path(temporary)
+    # FIDES_AI31_KEEP=1 keeps the generated files (to run a cross-compiled
+    # runner elsewhere, for example).
+    keep = bool(os.environ.get("FIDES_AI31_KEEP"))
+    directory = Path(tempfile.mkdtemp(prefix=f"ai31-{family}-", dir=ROOT / "build"))
+    try:
         result = fides.export(model, sample, directory / "model", fid=fid, converter=converter, name="Model")
         inputs = tuple(torch.randn(20, *tensor.shape) for tensor in sample)
         if family == "gpt2-block":
@@ -197,8 +220,22 @@ def check_model(family: str, fid: str, target: str, interpret: bool, converter: 
             for case in range(20):
                 expected.extend(model(*(tensor[case] for tensor in inputs)).detach().numpy().reshape(-1))
 
-        runner = [result.source.read_text(encoding="utf-8"), "\nfn main() -> i64 {"]
+        # The inputs are a text file the runner reads at run time. One push
+        # statement per value made main 61,440 statements for ResNet-18, and
+        # the Linux machine layer's register allocator grows quadratically
+        # with a function: 34 GiB of commit there, then a 16 GiB request
+        # (which took CI's 16 GB runner down three times on Dec 29).
+        values = []
+        for case in range(20):
+            for tensor in inputs:
+                values.extend(float(value) for value in tensor[case].detach().numpy().reshape(-1))
+        inputs_path = directory / "inputs.txt"
+        inputs_path.write_text(" ".join(repr(value) for value in values), encoding="utf-8")
+
+        runner = [result.source.read_text(encoding="utf-8"), READ_INPUTS, "\nfn main() -> i64 {"]
         runner.append(f"    var m: Model = model_load({fides_string(result.weights)});")
+        runner.append(f"    val vals: Vec<f64> = read_inputs({fides_string(inputs_path)});")
+        runner.append("    var pos: i64 = 0;")
         for case in range(20):
             arguments = []
             for index, tensor in enumerate(inputs):
@@ -207,8 +244,12 @@ def check_model(family: str, fid: str, target: str, interpret: bool, converter: 
                 shape = " ".join(str(dimension) for dimension in tensor.shape[1:])
                 runner.append(f"    val sh{case}_{index}: Vec<i64> = og_parse_ints({json.dumps(shape)});")
                 runner.append(f"    var {name}: RTen = RTen {{ shape: sh{case}_{index}, data: Vec::new() }};")
-                for value in tensor[case].detach().numpy().reshape(-1):
-                    runner.append(f"    {name}.data.push({float(value)!r});")
+                runner.append(f"    var k{case}_{index}: i64 = 0;")
+                runner.append(f"    while k{case}_{index} < {tensor[case].numel()} {{")
+                runner.append(f"        {name}.data.push(vals.get(pos));")
+                runner.append("        pos = pos + 1;")
+                runner.append(f"        k{case}_{index} = k{case}_{index} + 1;")
+                runner.append("    }")
             runner.append(f"    val out{case}: Vec<RTen> = m.forward({', '.join(arguments)});")
             runner.append(f"    og_print(\"actual\", &out{case}.get(0));")
         runner.extend(("    return 0;", "}"))
@@ -228,6 +269,11 @@ def check_model(family: str, fid: str, target: str, interpret: bool, converter: 
         if worst > 1e-4:
             raise AssertionError(f"{family}: maximum error {worst}")
         print(f"PASS AI31 {family}: 20 inputs, max error {worst:.3g}", flush=True)
+    finally:
+        if keep:
+            print(f"kept {directory}", flush=True)
+        else:
+            shutil.rmtree(directory, ignore_errors=True)
 
 
 def main() -> None:

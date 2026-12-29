@@ -1552,3 +1552,31 @@ While closing small goals with a compiler built from the working tree
   to a gate.
 
       Dec 26 validation: the known-good compiler passes `bg516-trace-rows-check.sh` under WSL/GCC with the exact panic and four frames. The rebuilt compiler instead panics with `Integer overflow on addition` in `trace_state_new` while running the unit, before generating the probe. The complete OM8 matrix and gate wiring remain, so this stays partial.
+
+- [ ] BG519. The machine layer's register allocator is quadratic in the
+  size of one function (M, bug). Found Dec 29 through AI31's model
+  comparison: its runner was one `main` of 61,440 `push` statements
+  (one per input value), and `fid emit --target x86_64-linux` of it
+  (fid-dev of Dec 29, Windows host, cold, --no-cache) reached a peak
+  commit of 34 GiB in 48 s and then stopped with "Panic: out of
+  memory (17179869192 bytes requested)": one block of 16 GiB, and a
+  panic, not an error with a code and a Fix line. GitHub's 16 GB
+  runner lost its agent at that point in three runs (exit 143, "The
+  runner has received a shutdown signal"). The default Windows
+  backend compiles the same program in 2.2 s at 0.25 GiB. One
+  function of N `Vec::push` calls
+  (tests/verify/bugs/bg519_nat_ra_quadratic.py writes it), x86_64-linux:
+  N = 4,000 in 3.4 s at 0.89 GiB, N = 8,000 in 8.6 s at 1.62 GiB,
+  N = 16,000 in 28.3 s at 4.36 GiB; pe_ir for the same three: 1.1, 1.4
+  and 2.2 s at 0.11, 0.18 and 0.25 GiB. For N = 16,000 the compiler's
+  own profile puts 23.7 s of the 27.9 s in "native allocation:
+  default allocator"; lexing, parsing, checking and the mid-end take
+  under 1.5 s together.
+  Done when: those three programs compile for x86_64-linux in time
+  and memory that grow linearly with N (16,000 statements under
+  1 GiB), the 61,440-statement runner compiles on a 16 GB machine,
+  and a compiler that cannot get memory reports an error with a code
+  and a Fix line.
+  Related: RA1 and RA9 (the allocator's ranges and segments in
+  llvm-roadmap.md), AI31 (its runner reads its inputs from a file
+  since Dec 29, so it no longer meets this).

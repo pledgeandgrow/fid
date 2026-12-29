@@ -91,29 +91,33 @@ a Dec 27 C-built `fid`, the native converter built with
 
 The drivers are
 [python/fides-export/tests/integration_models.py](../../python/fides-export/tests/integration_models.py)
-(`cnn`, `resnet18`, `transformer`, `gpt2-block` as arguments; `--interpret`
-runs the generated model under `fid run` instead of `emit`; `--target`
-cross-compiles the runner) and
+(the families `cnn`, `resnet18`, `transformer`, `gpt2-block` as arguments,
+every family when none is given; `--interpret` runs the generated model
+under `fid run` instead of `emit`; `--target` cross-compiles the runner;
+`FIDES_AI31_KEEP=1` keeps the generated files; the four families take
+83 s on Windows) and
 [python/fides-export/tests/integration_mlp.py](../../python/fides-export/tests/integration_mlp.py)
 for the MLP. Both accept `--fid` and `--converter`:
 
 ```bash
 python python/fides-export/tests/integration_models.py \
-    cnn resnet18 transformer gpt2-block \
-    --fid build/selfhost-om166-v3/fid-dev.exe \
-    --converter build/ai31/onnx2fd.exe
+    --fid release/fid-dev.exe --converter build/onnx2fd.exe
 ```
 
 The comparison harness appends a `main` to the generated `model.fd` that
-loads the weights with the generated loader, pushes each input into an
-`RTen`, calls `forward`, and prints the output as hex f64; the driver
-unpacks and compares. All five families pass with the native converter and
-a compiled runner. ResNet-18 needs that path: the interpreter's default
-133 MiB heap cannot hold the 89 MB safetensors (pass `--heap`), and
-interpreting 20 ResNet-18 forwards is far slower than the ~65 s the
-compiled runner already takes. Conversion itself is seconds; ResNet-18's
+loads the weights with the generated loader, reads the inputs from a text
+file, fills each `RTen`, calls `forward`, and prints the output as hex f64;
+the driver unpacks and compares. All five families pass with the native
+converter and a compiled runner. ResNet-18 needs that path: the
+interpreter's default 133 MiB heap cannot hold the 89 MB safetensors (pass
+`--heap`), and interpreting 20 ResNet-18 forwards is far slower than the
+~65 s the compiled runner takes. Conversion itself is seconds; ResNet-18's
 wall time is the generated runner's 20 forwards through the one-node-graph
-kernels.
+kernels. The inputs are a file because one `push` per value made `main`
+61,440 statements long, which the Linux machine layer's register allocator
+grows quadratically with (34 GiB of commit, then a 16 GiB request; BG519):
+with the file the runner is 762 lines and compiles for x86_64-linux in
+3.3 s at 1.08 GiB.
 
 The 11 dependency-free unit tests (transaction, rollback, native dispatch,
 discovery, AI30 hand-off) run with
@@ -136,12 +140,15 @@ job and started 80 minutes after the push. `scripts/ci-job-count-check.py`
 pins `main.yml` at exactly 26 jobs and rejects matrices.
 
 Dec 29: on Ubuntu the build, the install, the import and the unit tests
-have passed in CI, and in a second run the CNN comparison passed there too
-(20 inputs, max error 6.65e-08) on the compiler the job built; that run
-lost its runner to a shutdown signal in the middle of the ResNet-18
-comparison, so a green run is still open. The macOS job has not completed:
-GitHub assigned no ARM64 macOS runner that day (cancelled after 15 minutes
-in the queue).
+have passed in CI, and the CNN comparison too (max error 6.65e-08 and
+7.68e-08 in two runs) on the compiler the job built. Three runs then lost
+their runner in the ResNet-18 comparison: the compile of a `main` with one
+`push` per input value took the Linux machine layer's register allocator
+past the runner's 16 GB (BG519). The runner reads its inputs from a file
+now; cross-compiled for x86_64-linux it compiles in 3.3 s at 1.08 GiB and,
+run under WSL, matches torch within 1.29e-08. A green run is still open.
+The macOS job has not completed: GitHub assigned no ARM64 macOS runner
+that day (cancelled after 15 minutes in the queue).
 
 ## What is not done
 

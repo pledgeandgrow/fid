@@ -685,8 +685,20 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       push because it waited for linux-build's suite lanes, so the two jobs
       build their own compiler now. A second run (52568503725) passed the
       CNN comparison on the compiler the job built (6.65e-08) and lost its
-      Linux runner to a shutdown signal in the ResNet-18 comparison. In the
-      first run the macOS job was cancelled: GitHub
+      Linux runner to a shutdown signal in the ResNet-18 comparison, and a
+      third the same way. The cause was the compile of the runner, not its
+      run: its `main` held one `push` per input value (61,440 for
+      ResNet-18), and the Linux machine layer's register allocator grows
+      quadratically with a function (34 GiB of commit, then one request of
+      16 GiB: BG519), which took the 16 GB runner down. The runner reads
+      its inputs from a text file at run time now (`read_inputs` in
+      integration_models.py): 762 lines instead of 61,525. The ResNet-18
+      runner compiles for x86_64-linux in 3.3 s at 1.08 GiB of peak commit
+      (was 48 s and 34 GiB), and that binary, cross-compiled on Windows and
+      run under WSL, gives torch's 200 outputs within 1.29e-08 in 2 min at
+      428 MB. The four families pass on Windows again with the same
+      errors, 83 s for all four. In the first run the macOS job was
+      cancelled: GitHub
       assigned no ARM64 macOS runner ("The job was not acquired by Runner
       of type hosted even after multiple attempts"), as in that morning's
       run. Not yet met: a green run of the two jobs, and
