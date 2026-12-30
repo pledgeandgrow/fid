@@ -78,7 +78,7 @@ rc=$?
 if [ "$rc" -eq 1 ] && grep -q 'bare.fd:3: an `unsafe` block without a `// SAFETY:` comment' "$OUT/bare.scan"; then
   ok "the scan reports the block fid lint reported"
 else
-  fail "scan of bare.fd: exit $rc, $(head -3 "$OUT/bare.scan" | tr '\n' ' ')"
+  fail "scan of bare.fd: exit $rc, $(tail -3 "$OUT/bare.scan" | tr '\n' ' ')"
 fi
 
 "$PY" "$SCAN" "$OUT/justified.fd" > "$OUT/justified.scan" 2>&1

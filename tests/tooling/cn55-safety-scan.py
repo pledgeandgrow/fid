@@ -98,6 +98,15 @@ def targets(argv):
             + sorted(glob.glob(os.path.join(ROOT, 'tools', '*.fd'))))
 
 
+def shown(path):
+    """The path as this tree names it; a file on another drive (CI's temp
+    directory beside a repository on D:) as it was given."""
+    try:
+        return os.path.relpath(path, ROOT).replace('\\', '/')
+    except ValueError:
+        return path.replace('\\', '/')
+
+
 def main():
     args = [a for a in sys.argv[1:] if a != '--count']
     count = '--count' in sys.argv
@@ -107,11 +116,11 @@ def main():
         for no, ok in blocks(p):
             if not ok:
                 bad += 1
-                print(f'{os.path.relpath(p, ROOT).replace(chr(92), "/")}:{no}: an `unsafe` block without a `// SAFETY:` comment')
+                print(f'{shown(p)}:{no}: an `unsafe` block without a `// SAFETY:` comment')
     if count:
         groups = {}
         for p in files:
-            rel = os.path.relpath(p, ROOT).replace('\\', '/')
+            rel = shown(p)
             g = ('compiler/*.fd' if rel.startswith('compiler/') else
                  'trusted base' if is_base(p) else
                  'stdlib/*.fd outside the base' if rel.startswith('stdlib/') else

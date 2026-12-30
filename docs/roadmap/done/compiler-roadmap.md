@@ -1789,3 +1789,13 @@ the trusted base 499 in 9 (core.fd 403, pe_runtime 40, linux_runtime
 56); tools/*.fd 50 in 12; 0 without a comment. Left, and not this
 entry's: the trusted base stays exempt (safety-rules.md, "Not checked"),
 and the raw-address APIs CM10 names are still not `@unsafe`.
+Dec 30, after the push: the windows-core step failed on its first run
+(52740817822, step 10; the steps after it, OM9 and OM57 included, were
+skipped). The tree scan passed (660 files, 0); the scan of the fixture
+in the temp directory crashed: the runner's temp directory is on C:, the
+repository on D:, and `os.path.relpath` raises across drives (locally
+both are on C:, so the check had passed). cn55-safety-scan.py names a
+file outside the tree as it was given now (`shown`), and the check
+script prints the last lines of a failed scan, where a traceback names
+its error. Checked with a path on another mount (a UNC path): the report
+line, exit 1; the script: 5 ok.
