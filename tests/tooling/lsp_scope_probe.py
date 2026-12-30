@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TL4 (docs/roadmap/competitive-roadmap.md): drive `fid lsp` over stdio and
+"""TL4 (docs/roadmap/done/competitive-roadmap.md): drive `fid lsp` over stdio and
 check what compiler/lsp.fd added on Nov 16:
   - rename and references of a local stay in its scope (another function's
     local of the same name, a string and a comment are not touched);

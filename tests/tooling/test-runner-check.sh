@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # test-runner-check.sh — `fid test` (the suite runner and `fid test <file>`)
-# and `fid repl` (docs/roadmap/bugs-roadmap.md):
+# and `fid repl` (docs/roadmap/done/bugs-roadmap.md):
 #   BG410  on Windows the suite's programs ran as "tests/_fides_test_tmp.exe",
 #          which cmd.exe reads as the command `tests`: every test failed
 #   BG454  on POSIX `ls tests/bootstrap/*.fd` names each file with its

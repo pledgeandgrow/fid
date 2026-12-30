@@ -905,7 +905,10 @@ A function is reachable when a call names it. A function reached only by
 its name at run time (a string given to a lookup) is not: pruning removes
 it. A program that looks functions up by name must keep them:
 
-- export it (`@export`), which makes it a root on every path;
+- export it (`@export`), which makes it a root on every path (since Dec 30,
+  BG520, also for the validated mid-end's dead-function elimination, which
+  dropped the exports of a library built with `fid ccompile --lib`;
+  `tests/tooling/om9-dynamic-reach-check.sh` holds the roots);
 - or build with `FID_C_REGISTER_ALL=1` on the C path, which keeps and
   registers every function (larger).
 

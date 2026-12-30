@@ -1,5 +1,5 @@
 #!/bin/bash
-# CO9 (docs/roadmap/complaint-roadmap.md): a panic under `fid run
+# CO9 (docs/roadmap/done/complaint-roadmap.md): a panic under `fid run
 # --crash-file <file>` (or FID_CRASH_REPORT=<file>) writes a report with the
 # panic message, the trace and the build; `fid inspect <file>` prints it
 # (compiler/interp.fd interp_write_crash_report, compiler/main.fd

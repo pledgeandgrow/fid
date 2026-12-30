@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks of the machine-layer goals MI4/RA10, WP11, CT9 and CI2
-# (docs/roadmap/llvm-roadmap.md, docs/roadmap/complaint-roadmap.md), run
+# (docs/roadmap/llvm-roadmap.md, docs/roadmap/done/complaint-roadmap.md), run
 # after the compiler is built:
 #   bash tests/nattools/machine_goals_check.sh [fid]   (default release/fid.exe)
 # Linux executables run directly on Linux, through WSL on Windows

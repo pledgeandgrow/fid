@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# D9 (docs/roadmap/release-roadmap.md): `fid emit` of hello world in under
+# D9 (docs/roadmap/end-roadmap.md): `fid emit` of hello world in under
 # 0.5 s. What this checks:
 #   1. the cache key (inc.fd inc_compiler_hash). A release build (scripts/
 #      build-info.sh wrote compiler/build_info.fd fid_build_source) keys the

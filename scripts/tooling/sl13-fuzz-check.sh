@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sl13-fuzz-check.sh -- SL13 (docs/roadmap/competitive-roadmap.md):
+# sl13-fuzz-check.sh -- SL13 (docs/roadmap/done/competitive-roadmap.md):
 # `fid test --fuzz` is coverage-guided and keeps its failures, as Go does.
 # Input: scripts/tooling/sl13_fuzz_tests.fd (copied into the work
 # directory, so its testdata/ is made there and not in the repository).

@@ -1,5 +1,5 @@
 #!/bin/bash
-# BG428 (docs/roadmap/bugs-roadmap.md): under `fid run`, env_var of a
+# BG428 (docs/roadmap/done/bugs-roadmap.md): under `fid run`, env_var of a
 # variable set to the empty string and arg_at of an empty argument are
 # Some(""), as on C and both native backends (compiler/interp.fd p_getenv /
 # p_argv give interp_empty_read's string, which does not compare equal to

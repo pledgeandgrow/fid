@@ -1,5 +1,5 @@
 #!/bin/bash
-# CN67 (docs/roadmap/cons-roadmap.md): `fid fix <file.fd>` writes a method's
+# CN67 (docs/roadmap/done/cons-roadmap.md): `fid fix <file.fd>` writes a method's
 # receiver `self: &T` as `&self` and `self: &mut T` as `&mut self` when T is
 # the type of its `impl` block (or `Self`, or the method is a `cap`
 # declaration's) (main.fd cmd_fix, compiler/lsp.fd fix_ref_self_fixes).

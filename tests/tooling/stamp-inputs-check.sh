@@ -1,5 +1,5 @@
 #!/bin/bash
-# BG51 (docs/roadmap/bugs-roadmap.md): a build's stamp (<output>.fides-stamp,
+# BG51 (docs/roadmap/done/bugs-roadmap.md): a build's stamp (<output>.fides-stamp,
 # compiler/inc.fd) records the inputs read besides the sources: the
 # `--profile-use` profile (compiler/pgo.fd), ark_modules/.features and
 # ark.toml (compiler/compiler.fd cfg_features_file, cc_manifest_edition).

@@ -1,5 +1,5 @@
 #!/bin/bash
-# CE5 (docs/roadmap/complaint-roadmap.md): `fid fix` applies more of the
+# CE5 (docs/roadmap/done/complaint-roadmap.md): `fid fix` applies more of the
 # `Fix:` lines (compiler/lsp.fd fix_for_more): an unused variable or
 # parameter named _x, a group of use lines sorted, a borrowed string
 # returned or passed as an owned one copied with str_clone, and a missing

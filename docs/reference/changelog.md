@@ -6,7 +6,7 @@ test counts are in [counts.md](counts.md); the full history is `git log`.
 `scripts/release-notes.py` prints the first section below as the release
 notes of the newest release.
 
-## v0.8.9-unstable.1, cross-platform repairs, compiler maturity and faster, smaller builds (Dec 10–27, 2026)
+## v0.8.9-unstable.1, cross-platform repairs, compiler maturity and faster, smaller builds (Dec 10–30, 2026)
 
 <!-- In preparation: not tagged or published as of Dec 27. The Packages entry says what it is to ship. -->
 
@@ -44,6 +44,29 @@ replaces it.
   and panic traces lost the names of functions whose unwind entries the linker
   had merged (this one is not confirmed on a Mac yet). Tests:
   `test_match_float_value`, `test_i128_deref_assign`.
+- **Reachability, unwinding and tasks (Dec 29–30):** with the validated
+  mid-end on, the `@export` functions of a library were eliminated as dead
+  code (BG520). They are roots now, and
+  `tests/tooling/om9-dynamic-reach-check.sh` holds every indirect root to
+  that (24 cases; a CI step of the Windows job). A Linux build linked by
+  zig cc (static musl) reported a stack overflow without a frame (BG522):
+  the crash handler walks from the interrupted context, and
+  `tests/tooling/om57-gc-metadata-check.sh` is a CI step too. The pruning
+  corpus of OM118 was re-recorded on that mid-end. Under an emit-built
+  `fid`, the runtime's worker threads corrupted the interpreter of a
+  program with tasks (BG523): one interpreted chain holds the interpreter
+  at a time, and the suite gives the same verdicts with an emit-built
+  reference as with a C-built one (FC74). Two things are left there and
+  are in [known-bugs.md](known-bugs.md): the order of many panic traces
+  under `fid run` (BG525), and on Linux both that and a scoped task's
+  panic ending the program (BG524, fixed on Windows: the panic report of
+  a native build is printed under a mutex). The lowering state lives in
+  the `Lowerer` now, no longer in about 60 globals (the first clause of
+  FC33). New bugs are filed in `docs/roadmap/compiler-roadmap.md`.
+- **Checks (Dec 30):** the Editors job runs the LSP feature, inlay-hint,
+  bug-fix, debugger, coverage and scribe checks against the commit's own
+  `fid lsp` (FC137), and the tree-sitter grammar is what the pinned
+  0.27.2 generates.
 - **Building `fid` through C takes far less memory (Dec 26):** `zig cc`
   adds debug information by itself, and tracking it through a few giant
   functions took clang to its 13 GB limit, so the hosted Linux builds ran out of

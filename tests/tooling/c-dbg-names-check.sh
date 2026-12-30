@@ -1,5 +1,5 @@
 #!/bin/bash
-# BG244 (docs/roadmap/bugs-roadmap.md): `fid ccompile -g` names the C
+# BG244 (docs/roadmap/done/bugs-roadmap.md): `fid ccompile -g` names the C
 # variables after the Fides ones (compiler/codegen_c.fd cg_dbg_c_names), so
 # a C debugger (gdb, lldb, Visual Studio on the C build) shows `acc`, not
 # v12; without -g the C stays what it was.

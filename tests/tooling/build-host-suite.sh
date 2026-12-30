@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # build-host-suite.sh -- `fid build` with no flags over the test suite on a
-# Linux or macOS host (docs/roadmap/complaint-roadmap.md CB4).
+# Linux or macOS host (docs/roadmap/compiler-roadmap.md CB4).
 #
 # On such a host `fid build <file>` builds for this machine through the
 # machine layer (compiler/nat_ir.fd + nat_enc.fd: no C compiler, no linker)

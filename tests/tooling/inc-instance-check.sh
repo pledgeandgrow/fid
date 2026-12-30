@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# B3 (docs/roadmap/inc-roadmap.md): with `fid ccompile --inc`, a generic
+# B3 (docs/roadmap/done/inc-roadmap.md): with `fid ccompile --inc`, a generic
 # instance is placed in the unit of its caller (compiler/compiler.fd
 # c_place_instances_at_callers), not in the unit of the generic's module.
 # A fixture whose lib1 calls core's assert_eq<T>; lib1 then calls it with a

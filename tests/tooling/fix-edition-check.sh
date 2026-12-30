@@ -1,5 +1,5 @@
 #!/bin/bash
-# TL3 (docs/roadmap/competitive-roadmap.md): `fid fix <file.fd> --edition N`
+# TL3 (docs/roadmap/done/competitive-roadmap.md): `fid fix <file.fd> --edition N`
 # upgrades a file to edition N (main.fd cmd_fix, compiler/lsp.fd
 # fix_set_edition / fix_restore_edition and the fix engine's edition-2027
 # deprecated case): it applies the fixes edition N asks for (in 2027 a call

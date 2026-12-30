@@ -1,6 +1,6 @@
 #!/bin/bash
 # vf7-record.sh — the recorded run of VF7 (mutation testing of the
-# compiler, docs/roadmap/competitive-roadmap.md): every source mutant of
+# compiler, docs/roadmap/end-roadmap.md): every source mutant of
 # scripts/verify/variants.py, each a compiler built by build-variant.sh,
 # over the VF5 tests (test_opt_*), every test_verify_* test and 20
 # generated programs of each fuzzer; the report goes to

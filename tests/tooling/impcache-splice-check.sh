@@ -1,5 +1,5 @@
 #!/bin/bash
-# BG35 (docs/roadmap/bugs-roadmap.md): the import cache (CB1) keeps no
+# BG35 (docs/roadmap/done/bugs-roadmap.md): the import cache (CB1) keeps no
 # parse of a module with a `comptime splice` (compiler/compiler.fd
 # cached_parse). The parser flag that tells process_gen to expand splices
 # (parser.fd g_saw_splice) is set only by a parse, so a second build that

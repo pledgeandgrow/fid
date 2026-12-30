@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # fmt-flag-order-check.sh — `fid fmt` takes its flags before or after the
-# file (BG237, docs/roadmap/bugs-roadmap.md): `fid fmt --check file.fd` read
+# file (BG237, docs/roadmap/done/bugs-roadmap.md): `fid fmt --check file.fd` read
 # the flag as the file name ("could not read file: --check").
 #
 #   FID=release/fid.exe bash tests/tooling/fmt-flag-order-check.sh

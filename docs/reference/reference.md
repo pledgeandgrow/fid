@@ -2727,7 +2727,8 @@ with the rules and tests in [safety-rules.md](safety-rules.md).
 
 Where another document disagrees with this reference, this reference and
 the conformance suite (`tests/conformance/`) win, and the other document is
-the one to fix. `docs/reference/features.md` is a status page, not a
+the one to fix. The feature status table of
+[positioning.md](positioning.md) is a status page, not a
 definition of the language: rows that differ between the compilers say so
 (§14).
 

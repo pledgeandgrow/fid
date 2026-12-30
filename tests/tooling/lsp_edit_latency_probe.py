@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CN42 (docs/roadmap/cons-roadmap.md): how long the language server takes
+"""CN42 (docs/roadmap/llvm-roadmap.md): how long the language server takes
 to publish diagnostics after an edit that changes one function, on a large
 program.
 

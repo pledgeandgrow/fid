@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # cd1-direct-caps-check.sh -- ark.toml's [capabilities] hold for `fid run`,
 # `fid check` and `fid build` run directly in a project, not only for `ark`
-# (docs/roadmap/complaint-roadmap.md CD1; compiler/compiler.fd section
+# (docs/roadmap/done/complaint-roadmap.md CD1; compiler/compiler.fd section
 # "CD1: per-dependency capabilities in a direct build").
 #
 # A project with two pacts in ark_modules/:

@@ -1,5 +1,5 @@
 #!/bin/bash
-# BG37 (docs/roadmap/bugs-roadmap.md): the lowered-IR cache (`emit
+# BG37 (docs/roadmap/done/bugs-roadmap.md): the lowered-IR cache (`emit
 # --ir-cache`, FID_IRCACHE) is salted with the program's constants and
 # type aliases, and with the compiler (compiler/ir_ser.fd irc_salt).
 # Before, a function reading a `const` was replayed from the cache with the

@@ -1,5 +1,5 @@
 #!/bin/bash
-# TL11 (docs/roadmap/competitive-roadmap.md): `fid doc stdlib` writes a site
+# TL11 (docs/roadmap/done/competitive-roadmap.md): `fid doc stdlib` writes a site
 # whose links all resolve, with links between types and to the source.
 # Checks over the generated site (python3):
 #   1. every relative href names a file of the site, and its #fragment an

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# B8 (docs/roadmap/inc-roadmap.md): a program built per module (`fid
+# B8 (docs/roadmap/compiler-roadmap.md): a program built per module (`fid
 # ccompile --inc`) prints what the same program built whole prints. Two
 # bugs of compiler/compiler.fd split_c_units broke every program with a
 # module-level global:

@@ -1,6 +1,6 @@
 #!/bin/bash
 # ark-safety.sh -- what a manifest can make `ark install` do, and what
-# `ark remove` leaves (docs/roadmap/bugs-roadmap.md):
+# `ark remove` leaves (docs/roadmap/done/bugs-roadmap.md):
 #   BG285  a git branch, tag, commit or URL in an ark.toml is not shell
 #          syntax: `branch = "x & echo INJECTED> inj.txt & rem"` (cmd.exe) or
 #          `"x; echo INJECTED > inj.txt"` (sh) is refused, nothing runs

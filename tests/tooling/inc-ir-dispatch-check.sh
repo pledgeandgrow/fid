@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# inc-ir-dispatch-check.sh — 2g.92 (docs/roadmap/inc-roadmap.md B1): on the
+# inc-ir-dispatch-check.sh — 2g.92 (docs/roadmap/done/inc-roadmap.md B1): on the
 # IR-unit path of `fid ccompile --inc` (compiler/compiler.fd
 # ccompile_inc_prepare), a unit's dynamic calls and calls through a
 # function value dispatch over functions that other units define. The C

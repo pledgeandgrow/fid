@@ -1,5 +1,5 @@
 #!/bin/bash
-# TL5 (docs/roadmap/competitive-roadmap.md): `fid debug` end to end. Pipes
+# TL5 (docs/roadmap/llvm-roadmap.md): `fid debug` end to end. Pipes
 # fixed command lists into `fid debug <file> --echo` (compiler/debugger.fd:
 # commands from standard input, one per line; --echo prints each command
 # after the prompt, so the transcript reads as a terminal session) and

@@ -480,6 +480,14 @@ retains the former transient string-keyed set for output and memory A/B runs.
 After compaction, the module replaces `functions` and clears `fn_index`; old
 ids must not be retained across that boundary.
 
+Its roots are the entry points (`main`, `main_entry`), interrupt and kernel
+functions, and the functions named in `g_ir_exports` (every `@export`
+function; BG520, Dec 30: a library's surface is made of functions nothing in
+the program calls, and they were eliminated before that), then what
+`ir_dfe_root` names: the runtime's functions (`p_`, `__`, `nat_`, the native
+runtimes and their alias targets), the collection printers and the bare
+image's syscall entry points.
+
 Direct `Inst::Call`, `ConstFnRef`, dynamic calls, callbacks, and backend symbol
 references still carry names. Function ids are therefore a transient analysis
 representation, not yet a replacement of every string reference in IR.

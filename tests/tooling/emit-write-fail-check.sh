@@ -1,5 +1,5 @@
 #!/bin/bash
-# BG52 (docs/roadmap/bugs-roadmap.md): `fid emit` and `fid build` fail when
+# BG52 (docs/roadmap/done/bugs-roadmap.md): `fid emit` and `fid build` fail when
 # the output cannot be written (here: -o into a directory that does not
 # exist), with an error naming the file, instead of printing that they
 # built it (compiler/main.fd write_output_vec).

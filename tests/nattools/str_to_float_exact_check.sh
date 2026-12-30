@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # str_to_float_exact_check.sh — the Linux runtime's pert_str_to_float is
-# correctly rounded (BG206, docs/roadmap/bugs-roadmap.md): builds
+# correctly rounded (BG206, docs/roadmap/done/bugs-roadmap.md): builds
 # tests/nattools/str_to_float_exact.fd with `fid emit --nat` and compares its
 # output with tests/nattools/str_to_float_exact.expected (Python's float()).
 #

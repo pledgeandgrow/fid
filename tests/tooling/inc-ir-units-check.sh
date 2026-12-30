@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# B1 (docs/roadmap/inc-roadmap.md): `fid ccompile --inc` generates C per
+# B1 (docs/roadmap/done/inc-roadmap.md): `fid ccompile --inc` generates C per
 # IrUnit (compiler/compiler.fd ccompile_inc_prepare, incu_unit_c; main.fd
 # build_c_units_ir) and keys each object by the unit's IR, so a unit whose
 # IR did not change is neither generated nor compiled. Before B1 the whole

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The DWARF sections of a machine-layer image, whatever its format (CT9,
-docs/roadmap/complaint-roadmap.md): an ELF (`.debug_info`, nat_enc.fd
+docs/roadmap/done/complaint-roadmap.md): an ELF (`.debug_info`, nat_enc.fd
 nat_elf_debug), a `--nat` PE (COFF sections named "/<n>" in the string
 table, nat_pe_debug) or a Mach-O (`__debug_info` in the __DWARF segment,
 nat_macho_debug_cfi). Used by dbg_names_check.py and dbg_vars_check.py.

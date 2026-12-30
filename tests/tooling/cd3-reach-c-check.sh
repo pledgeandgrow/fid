@@ -1,5 +1,5 @@
 #!/bin/bash
-# CD3 (docs/roadmap/complaint-roadmap.md): only the functions a program
+# CD3 (docs/roadmap/done/complaint-roadmap.md): only the functions a program
 # uses end up in the binary, on the C path too. `fid emit` lowers only what
 # compiler/reach.fd finds reachable; `fid ccompile` / `fid dump-c` must do
 # the same (compiler.fd lower_to_ir_module_with_path, by default for the C

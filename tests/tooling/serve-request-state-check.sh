@@ -1,5 +1,5 @@
 #!/bin/bash
-# BG50, BG70 (docs/roadmap/bugs-roadmap.md): one `fid serve` request does
+# BG50, BG70 (docs/roadmap/done/bugs-roadmap.md): one `fid serve` request does
 # not change how the next one builds.
 #   1. BG50: after a `ccompile --leaks` request, a `ccompile` request
 #      without it generates C without the debug allocator (P_LEAKS), and

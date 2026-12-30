@@ -1,5 +1,5 @@
 #!/bin/bash
-# BG71 (docs/roadmap/bugs-roadmap.md): `fid ccompile --inc --target <t>`
+# BG71 (docs/roadmap/done/bugs-roadmap.md): `fid ccompile --inc --target <t>`
 # compiles and links its units for <t> (the one-unit build's flags and
 # system libraries, compiler/main.fd inc_link_mode / inc_system_libs), not
 # for the host: a Linux target from a Windows host got -lws2_32 and no

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The LSP bugs of docs/roadmap/bugs-roadmap.md fixed in compiler/lsp.fd,
+"""The LSP bugs of docs/roadmap/done/bugs-roadmap.md fixed in compiler/lsp.fd,
 driven over stdio like lsp_probe.py:
 
   BG325  rename and references see the names inside an f-string's `{...}`

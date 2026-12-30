@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# B6 (docs/roadmap/inc-roadmap.md): the stdlib ships prebuilt. An installed
+# B6 (docs/roadmap/done/inc-roadmap.md): the stdlib ships prebuilt. An installed
 # toolchain has a read-only seeded store of unit objects, `cache/` beside
 # fid.exe (compiler.fd fid_seed_store_dir), looked up after the local
 # `.fidcache` and before FIDES_CAS (inc.fd inc_artifact_get,

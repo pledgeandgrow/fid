@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# BG207 (docs/roadmap/bugs-roadmap.md): on --nat Windows, console input. The
+# BG207 (docs/roadmap/done/bugs-roadmap.md): on --nat Windows, console input. The
 # runtime's read on a console handle (stdlib/linux_runtime/win.fd
 # pe_win_read) drops the CR of each CR LF, and read_line reads one byte at a
 # time, so the CR of "abc\r\n" came back as a read of 0 bytes: the end of

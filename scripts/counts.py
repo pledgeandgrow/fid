@@ -202,7 +202,7 @@ def audit(d):
     """
     docs = [
         "README.md", "INDEX.md", "AGENTS.md", "docs/reference/status.md",
-        "docs/reference/selfhost.md", "docs/reference/features.md",
+        "docs/reference/selfhost.md", "docs/reference/positioning.md",
     ]
     volatile = [
         ("compiler_lines", "compiler lines"), ("rust_lines", "Rust lines"),

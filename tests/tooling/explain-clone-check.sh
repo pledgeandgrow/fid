@@ -1,5 +1,5 @@
 #!/bin/bash
-# CP4 (docs/roadmap/complaint-roadmap.md): `fid explain --alloc` says why
+# CP4 (docs/roadmap/done/complaint-roadmap.md): `fid explain --alloc` says why
 # each clone the compiler inserted was required, with its source line.
 #   FID=release/fid.exe bash tests/tooling/explain-clone-check.sh
 # Exit 0 when every expected line is there, 1 otherwise.

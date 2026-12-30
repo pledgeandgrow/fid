@@ -173,7 +173,7 @@ for n, t in enumerate(texts):
     lit = t.replace("\n", "\\n").replace("\t", "\\t")
     lines.append('    show("%s");' % lit)
 
-header = '''// BG206 (docs/roadmap/bugs-roadmap.md): the Linux runtime's
+header = '''// BG206 (docs/roadmap/done/bugs-roadmap.md): the Linux runtime's
 // pert_str_to_float is correctly rounded. For the machine layer's runtime
 // only (`fid emit --nat`): tests/nattools/str_to_float_exact_check.sh builds
 // and compares with str_to_float_exact.expected, made by Python's float()
@@ -243,7 +243,7 @@ io.open(OUT_FD, "w", encoding="utf-8", newline="\n").write(header % len(texts) +
 io.open(OUT_EXP, "w", encoding="utf-8", newline="\n").write("roundtrip 2000 0\n" + "\n".join(expected) + "\n")
 script = '''#!/usr/bin/env bash
 # str_to_float_exact_check.sh — the Linux runtime's pert_str_to_float is
-# correctly rounded (BG206, docs/roadmap/bugs-roadmap.md): builds
+# correctly rounded (BG206, docs/roadmap/done/bugs-roadmap.md): builds
 # tests/nattools/str_to_float_exact.fd with `fid emit --nat` and compares its
 # output with tests/nattools/str_to_float_exact.expected (Python's float()).
 #

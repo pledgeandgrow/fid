@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # fmt-guard-check.sh — `fid fmt` refuses what it must not format and
-# reports what it could not do (docs/roadmap/bugs-roadmap.md):
+# reports what it could not do (docs/roadmap/done/bugs-roadmap.md):
 #   BG364  a file that does not lex or parse: an error, exit 1, the file
 #          unchanged (`-w` reindented it and said "formatted"; `--check`
 #          said "would reformat")

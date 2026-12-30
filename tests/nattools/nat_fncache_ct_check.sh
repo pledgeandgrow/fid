@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# BG44 (docs/roadmap/bugs-roadmap.md): the machine layer's function cache
+# BG44 (docs/roadmap/done/bugs-roadmap.md): the machine layer's function cache
 # (compiler/nat_ir.fd nc_skel_fn) replayed a @constant_time function
 # without putting its label in the set of @constant_time labels
 # (ng_gen_function's ct_labels), so a @constant_time caller compiled again

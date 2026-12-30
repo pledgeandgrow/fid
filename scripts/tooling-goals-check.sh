@@ -1,6 +1,6 @@
 #!/bin/bash
-# tooling-goals-check.sh -- the tool goals of docs/roadmap/release-roadmap.md
-# (track N) and docs/roadmap/complaint-roadmap.md done on Nov 15:
+# tooling-goals-check.sh -- the tool goals of docs/roadmap/done/release-roadmap.md
+# (track N) and docs/roadmap/done/complaint-roadmap.md done on Nov 15:
 #   N7   fid lsp: references, formatting, signature help (scripts/tl/lsp_probe.py)
 #   N12  fid --version (and fid version) names the exact build: exe:<hash>
 #   CT10 fid run --trace f,g: each call of f and g with its arguments and

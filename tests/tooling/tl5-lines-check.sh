@@ -1,5 +1,5 @@
 #!/bin/bash
-# TL5 (docs/roadmap/competitive-roadmap.md): line tables on every path, for
+# TL5 (docs/roadmap/llvm-roadmap.md): line tables on every path, for
 # a program of two files (tests/projects/tl5_lines: main.fd uses shapes.fd).
 #   1. `fid ccompile -g`: the C has `#line N ".../main.fd"` and `#line N
 #      ".../shapes.fd"` (compiler/codegen_c.fd cg_lines_file_for: the

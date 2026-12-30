@@ -1,5 +1,5 @@
 #!/bin/bash
-# CO5 (docs/roadmap/complaint-roadmap.md), competitive SL15: `fid profile
+# CO5 (docs/roadmap/compiler-roadmap.md), competitive SL15: `fid profile
 # --pid <N> [--seconds S]` attaches to a program that is already running
 # (built through C), samples every thread and writes the same collapsed
 # stacks as `fid profile <file.fd>` (compiler/codegen_c.fd cg_prof_attach,

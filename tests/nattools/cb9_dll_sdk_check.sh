@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 2g.106 (docs/reference/known-bugs.md; CB9 in
-# docs/roadmap/complaint-roadmap.md): `--nat` Windows and the macOS targets
+# docs/roadmap/done/complaint-roadmap.md): `--nat` Windows and the macOS targets
 # of the machine layer must report a C function no library the program
 # links defines, as x86_64-linux and ccompile do:
 #

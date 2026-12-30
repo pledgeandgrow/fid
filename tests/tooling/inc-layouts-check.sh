@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # inc-layouts-check.sh — per-unit struct layouts in `fid ccompile --inc`
-# (docs/roadmap/inc-roadmap.md B2; compiler/compiler.fd split_c_units).
+# (docs/roadmap/done/inc-roadmap.md B2; compiler/compiler.fd split_c_units).
 #
 # Before B2 every unit carried every struct definition of the program in
 # its prelude, so a struct added to one module changed the text (and the

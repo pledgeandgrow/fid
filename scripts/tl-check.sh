@@ -1,5 +1,5 @@
 #!/bin/bash
-# tl-check.sh — the tools of docs/roadmap/competitive-roadmap.md track TL:
+# tl-check.sh — the tools of docs/roadmap/done/competitive-roadmap.md track TL:
 #   TL1  fid fuzz <file.fd> [--seeds N]: the fuzz targets of a test file
 #   TL2  an undefined name gets "did you mean" (tests/bootstrap/
 #        test_tooling_did_you_mean_fail.fd)

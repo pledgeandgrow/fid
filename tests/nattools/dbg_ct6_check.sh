@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CT6 / DB4 / CT9 (docs/roadmap/complaint-roadmap.md, llvm-roadmap.md):
+# CT6 / DB4 / CT9 (docs/roadmap/done/complaint-roadmap.md, llvm-roadmap.md):
 # what a debugger sees in native Linux builds, on the three targets, in
 # the optimized build and in the debug build (`fid emit --debug`).
 #

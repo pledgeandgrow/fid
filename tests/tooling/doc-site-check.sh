@@ -1,5 +1,5 @@
 #!/bin/bash
-# TL11 (docs/roadmap/competitive-roadmap.md): what `fid doc <dir>` puts on a
+# TL11 (docs/roadmap/done/competitive-roadmap.md): what `fid doc <dir>` puts on a
 # site besides links (doc-links-check.sh checks those):
 #   1. index.html carries a version label (FID_DOC_VERSION when set, else the
 #      package's ark.toml, else the fid version);

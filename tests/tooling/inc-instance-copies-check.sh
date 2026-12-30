@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# inc-instance-copies-check.sh — B3 (docs/roadmap/inc-roadmap.md,
+# inc-instance-copies-check.sh — B3 (docs/roadmap/done/inc-roadmap.md,
 # docs/reference/incremental.md): with `fid ccompile --inc`, a generic instance that
 # two or more units call, and that its generic's own unit does not call,
 # has its definition in the calling unit first by name and a `static` copy

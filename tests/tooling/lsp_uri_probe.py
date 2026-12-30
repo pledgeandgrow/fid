@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BG53 (docs/roadmap/bugs-roadmap.md): `fid lsp` decodes a document's URI
+"""BG53 (docs/roadmap/done/bugs-roadmap.md): `fid lsp` decodes a document's URI
 (`file:///c%3A/my%20dir/main.fd`, as VS Code sends it) before using it as
 a path (compiler/lsp.fd lsp_uri_path). Before, the diagnostics took the
 raw URI text as the file's path, so every `use` of a sibling module was

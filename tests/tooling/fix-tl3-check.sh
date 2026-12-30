@@ -1,5 +1,5 @@
 #!/bin/bash
-# TL3 (docs/roadmap/competitive-roadmap.md): `fid fix` repairs two more
+# TL3 (docs/roadmap/done/competitive-roadmap.md): `fid fix` repairs two more
 # diagnostics (compiler/lsp.fd fix_for_more, fix_param_copy, fix_for_clone):
 #   a by-value parameter changed   -> `var p = p;` first in the body
 #   a Vec changed while a `for` loop iterates over it (a borrow error)

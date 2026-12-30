@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run-cli-check.sh — `fid run`'s command line (docs/roadmap/bugs-roadmap.md):
+# run-cli-check.sh — `fid run`'s command line (docs/roadmap/done/bugs-roadmap.md):
 #   BG329  `fid run loop.fd --timeout 2` (and `fid --timeout 2 run ...`)
 #          stops an endless program after about 2 s, exit 124 (the flag was
 #          accepted and never enforced)

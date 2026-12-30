@@ -1,5 +1,5 @@
 #!/bin/bash
-# BG362 (docs/roadmap/bugs-roadmap.md): `fid run`'s panic trace and the
+# BG362 (docs/roadmap/done/bugs-roadmap.md): `fid run`'s panic trace and the
 # --crash-file report `fid inspect` prints name each function with the line
 # it is at (compiler/interp.fd Interpreter_format_call_stack_at): the
 # innermost frame at the panicking line, each caller at the line of its

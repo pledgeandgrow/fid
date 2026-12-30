@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TL4 (docs/roadmap/competitive-roadmap.md): the three inlay-hint gaps —
+"""TL4 (docs/roadmap/done/competitive-roadmap.md): the three inlay-hint gaps —
 a type hint on a turbofish call `f::<T>(..)`, the methods of a type from an
 imported module, and a local that shadows a function name taking its calls.
 

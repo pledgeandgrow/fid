@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CT9 (docs/roadmap/complaint-roadmap.md): debug info names Fides functions
+# CT9 (docs/roadmap/done/complaint-roadmap.md): debug info names Fides functions
 # and types as written, with variables and their locations, in every image
 # the machine layer writes: Linux ELF (checked by dbg_ct6_check.sh too),
 # macOS Mach-O (__DWARF segment, compiler/nat_enc.fd nat_macho_debug_cfi)

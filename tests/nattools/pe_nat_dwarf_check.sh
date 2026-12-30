@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CT6 (docs/roadmap/complaint-roadmap.md; llvm DB3/DB4, release N9): DWARF
+# CT6 (docs/roadmap/done/complaint-roadmap.md; llvm DB3/DB4, release N9): DWARF
 # in `--nat` Windows images, so gdb and lldb on Windows show lines,
 # functions and variables of an optimized build (compiler/nat_enc.fd
 # nat_pe_debug; compiler/nat_ir.fd ng_dbg_win_dwarf).

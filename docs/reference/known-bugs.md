@@ -26,6 +26,41 @@ bytes of `runtime/c/collections.c` become a 1.7 MB C function
 time for that unit in one pass (SROA). The result is right; it costs compile
 time. Seen Dec 26, not fixed: emit the bytes as a constant.
 
+**BG521 — the parallel Windows self-emit panics (Dec 29, 2026).** `fid emit
+compiler/main.fd`, the Windows x64 backend with its parallel workers on,
+stops after about 90 s with "Panic: a str without a string header", from
+every worker at once (`PeirGen_resolve_call__own1`). `--memory=low` (one
+worker) builds the same compiler in about 100 s. Until it is fixed, pass
+`--memory=low` to every `emit` of the compiler. The repro is
+`tests/verify/bugs/bg521_par_emit_panic.sh`; the entry is BG521 in
+`docs/roadmap/compiler-roadmap.md`.
+
+**BG524, the Linux half — panic reports interleave, and a scoped task's
+panic ends the program (Dec 30, 2026).** In a Windows `fid emit` build the
+report is printed under a mutex since Dec 30 (101 reports on 101 lines in
+every run of `test_task_panic_many`). With the Linux machine layer
+(`emit --target x86_64-linux`), the same test prints 12 to 33 of its 101
+reports on a line with another's, and it exits with status 1 before
+"after scope": a panic in a `spawn scope` is not contained there, where
+Windows and `fid run` contain it.
+
+**BG525 — the order of many panic traces under `fid run` is not fixed
+(Dec 30, 2026).** With an emit-built `fid` the worker threads race for the
+interpreter's turn, so `test_task_panic_many` prints its 100 traces in a
+different order each run; stdout, the exit status and the first trace are
+stable. With a C-built `fid` the order is the queue's on an idle machine
+and changes under load. The suite compares the first `Panic:` line of a
+test without an expected-output block, so no verdict depends on it.
+
+**Stale tests in `tests/selfhost` (Dec 30, 2026).** `verify-selfhost.sh`
+reports ten regressions against its baseline, all of them the same under
+the tree's C-built and emit-built compilers: `test_irverify` (the IR
+verifier's messages carry a phase prefix the test's strings lack, 15 of
+20 sub-checks), `test_lower` and `test_mut` (they call
+`Lowerer_add_extern_1`, removed from `lower.fd` on Dec 17), and
+`test_parse_par` (it times out under the interpreter). The comptime oracle
+is 40 of 40 twice.
+
 **Stdlib quadratic string builders — Dec 21, 2026, no goal ID yet (the
 roadmap files were under edit by another session).** `fid lint --perf`
 flags loop-concat accumulation across the 468 modules; the ratchet

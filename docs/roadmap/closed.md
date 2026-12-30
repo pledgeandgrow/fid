@@ -1159,7 +1159,8 @@ Nothing here is ready to protect real data yet. Do not write new primitives.
 
 ### Track K — Language soundness
 
-**Acceptance:** every line in `docs/reference/features.md` has a test proving it,
+**Acceptance:** every line of the feature status table in
+`docs/reference/positioning.md` has a test proving it,
 and a test proving what it rejects.
 
 ### Track L — Safety-critical

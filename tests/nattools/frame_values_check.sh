@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CE8 (docs/roadmap/complaint-roadmap.md): a panic in a debug build prints
+# CE8 (docs/roadmap/compiler-roadmap.md): a panic in a debug build prints
 # the failing frame's word-sized parameters and locals before the trace.
 #   FID=release/fid.exe bash tests/nattools/frame_values_check.sh
 # Run from the repository root (Git Bash on Windows with WSL, or Linux).

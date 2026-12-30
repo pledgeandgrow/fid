@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TL4 (docs/roadmap/competitive-roadmap.md): the features a complete LSP
+"""TL4 (docs/roadmap/done/competitive-roadmap.md): the features a complete LSP
 needs that lsp_probe.py, lsp_tl4_gaps.py and tests/tooling/lsp-scope-check.sh
 do not exercise — completion (global and after `.`), hover, go-to-definition
 (a function, a local, a method, a function of an imported module), document

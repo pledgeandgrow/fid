@@ -1,5 +1,5 @@
 #!/bin/bash
-# vf8-run.sh — VF8 (docs/roadmap/competitive-roadmap.md): line and branch
+# vf8-run.sh — VF8 (docs/roadmap/end-roadmap.md): line and branch
 # coverage of compiler/*.fd from the suite, per module, recorded.
 #
 #   bash scripts/verify/vf8-run.sh

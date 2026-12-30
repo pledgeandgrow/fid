@@ -28,12 +28,21 @@ night run that this page was written for are in git history.
    overlap each other or another session's build. The limit on this machine
    is the commit limit, not free RAM: compare `CommitLimit - CommittedBytes`
    before a build (AGENTS.md); `fid emit compiler/main.fd` peaks at about
-   2.7 GB of commit (5.4 GiB before Dec 25).
+   2.7 GB of commit (5.4 GiB before Dec 25), and it needs `--memory=low`
+   until BG521 is fixed.
 6. **A result under pressure is not a result.** "out of memory" in a
    compiler log, a build that dies with no error text, a shell `fork`
    failure: wait for memory and run it once more before recording anything.
 7. **Time.** A scheduled run works for at most 80 minutes: it finishes the
    goal in its hands, writes its notes, and stops.
+8. **A step for a lane this machine cannot run is proved on a branch
+   first.** The macOS lanes (bash 3.2, BSD tools) and the Editors job (no
+   Emacs here) exist in CI only. Dispatch the workflow on a branch
+   (`gh workflow run editors.yml --ref <branch>`; `main.yml` accepts
+   `workflow_dispatch` too) and read its log before the step goes to main,
+   or leave that lane out and say so in the entry. On Dec 30 two steps
+   wired in without that stopped in CI: one on a bash 3.2 array, one on an
+   Emacs check written from memory.
 
 ## Which compiler validates what
 

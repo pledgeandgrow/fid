@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # inc-check.sh — per-module C units (`fid ccompile --inc`) stay correct and
-# rebuild only what changed (docs/roadmap/inc-roadmap.md B7, B8, B9).
+# rebuild only what changed (docs/roadmap/done/inc-roadmap.md B7, B8, B9).
 #
 # Always (a 4-module fixture in a temporary directory):
 #   1. a cold `--inc` build links and prints what a single-TU build prints.

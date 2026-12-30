@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TL4 (docs/roadmap/competitive-roadmap.md): drive `fid lsp` over stdio and
+"""TL4 (docs/roadmap/done/competitive-roadmap.md): drive `fid lsp` over stdio and
 check the requests the roadmap names: inlay hints (parameter names) and code
 actions (quick fixes), beside references, rename, formatting and signature
 help, which were there before (release-roadmap N7: references, signature

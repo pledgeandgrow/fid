@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # disasm-forms-check.sh — `fid disasm --raw` on byte sequences, for rows no
-# suite program reaches (docs/roadmap/bugs-roadmap.md):
+# suite program reaches (docs/roadmap/done/bugs-roadmap.md):
 #   BG233 and BG208 (x86_64): the 0x66 operand-size prefix, REX.B and F3 on
 #     the one-byte forms the decoder names itself, and VEX 0F 77, which has
 #     no ModRM byte (the decoder took the next byte for one);

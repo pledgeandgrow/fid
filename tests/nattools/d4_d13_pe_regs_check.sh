@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# D4 and D13 (docs/roadmap/release-roadmap.md, Track D) on pe_ir, the
+# D4 and D13 (docs/roadmap/done/release-roadmap.md, Track D) on pe_ir, the
 # default Windows `fid emit` (compiler/pe_ir.fd, pe_ir_enc.fd):
 #   r89    D4: r8 and r9 are value registers for live ranges that hold no
 #          call, start and end at no call and are not parameters

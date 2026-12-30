@@ -1,5 +1,5 @@
 #!/bin/bash
-# TL4 (docs/roadmap/competitive-roadmap.md): scope-aware rename and
+# TL4 (docs/roadmap/done/competitive-roadmap.md): scope-aware rename and
 # references, references across files, method/imported/type inlay hints of
 # `fid lsp` (tests/tooling/lsp_scope_probe.py drives the server).
 #   FID=release/fid.exe bash tests/tooling/lsp-scope-check.sh

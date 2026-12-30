@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # doc-cli-check.sh — the documentation and evidence commands report
-# failures and write what they say (docs/roadmap/bugs-roadmap.md):
+# failures and write what they say (docs/roadmap/done/bugs-roadmap.md):
 #   BG321  `fid doc` / `fid scribe` of an input that cannot be read: the
 #          message on stderr, exit 1 (it was stdout, exit 0)
 #   BG361  `fid doc m.fd -o <dir> -f markdown`: scribe's short options are

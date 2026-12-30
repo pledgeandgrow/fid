@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ir-unit-layout-key-check.sh — the per-unit layout key of the lowered IR
-# (docs/roadmap/inc-roadmap.md B2; compiler/lower.fd lw_unit_layout_key).
+# (docs/roadmap/done/inc-roadmap.md B2; compiler/lower.fd lw_unit_layout_key).
 #
 # FID_IR_UNITS=<dir> splits the lowered program into one IrUnit per source
 # module and writes the link table to <dir>/link.txt: a line

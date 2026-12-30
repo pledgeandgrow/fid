@@ -1,5 +1,5 @@
 #!/bin/bash
-# BG54, BG36 (docs/roadmap/bugs-roadmap.md): paths in the command lines fid
+# BG54, BG36 (docs/roadmap/done/bugs-roadmap.md): paths in the command lines fid
 # runs are quoted (compiler/main.fd shell_word), and a binary taken from
 # the artifact store is executable.
 #   1. `fid ccompile` of a program in a directory with a space, the output

@@ -1,5 +1,5 @@
 #!/bin/bash
-# BG467 (docs/roadmap/bugs-roadmap.md): under `fid run`, p_file_read_at
+# BG467 (docs/roadmap/done/bugs-roadmap.md): under `fid run`, p_file_read_at
 # reads only the bytes asked for (compiler/interp.fd, through the host's
 # p_file_read_at). Before, it read the whole file into an i64 per byte:
 # 10 bytes near the end of a 3 GiB file panicked "out of memory". The file

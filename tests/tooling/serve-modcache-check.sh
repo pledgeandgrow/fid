@@ -1,5 +1,5 @@
 #!/bin/bash
-# CB2 (docs/roadmap/complaint-roadmap.md): a long-lived checker (`fid
+# CB2 (docs/roadmap/compiler-roadmap.md): a long-lived checker (`fid
 # serve`, also `fid fix` and `fid lsp`) does not lex or parse again an
 # imported module whose file has not changed since the last request
 # (compiler/compiler.fd modcache_get); a changed one is parsed again.

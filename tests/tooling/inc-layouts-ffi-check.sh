@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # inc-layouts-ffi-check.sh — per-unit FFI externs and `==` helpers in
-# `fid ccompile --inc` (docs/roadmap/inc-roadmap.md B2; compiler/compiler.fd
+# `fid ccompile --inc` (docs/roadmap/done/inc-roadmap.md B2; compiler/compiler.fd
 # split_c_units, record_func_modules).
 #
 # The fixture: lib2 already declares an extern from <math.h> (so the

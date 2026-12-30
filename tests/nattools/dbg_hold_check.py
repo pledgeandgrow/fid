@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BG245 (docs/roadmap/bugs-roadmap.md): the machine layer's DWARF location
+"""BG245 (docs/roadmap/done/bugs-roadmap.md): the machine layer's DWARF location
 lists cover a value held in a register past its last use, until something
 writes the register (compiler/nat_ir.fd ng_dbg_live_ranges,
 ng_dbg_clobbers), not only where it is live (which gave most variables a

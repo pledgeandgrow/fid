@@ -4,7 +4,7 @@ The one page for where the project stands. Counts of files, lines and tests
 are generated in [counts.md](counts.md); benchmark results are in
 [benchmarks.md](../benchmarks.md); history is in [changelog.md](changelog.md);
 open goals are in the [roadmap index](../roadmap/roadmap.md). Other pages link
-here instead of repeating it. Updated Dec 29, 2026.
+here instead of repeating it. Updated Dec 30, 2026.
 
 ## Release
 
@@ -83,8 +83,9 @@ For the Dec 1 Windows suites above, most of the remaining failures fall into thr
 - programs that need a system library (SDL2, sqlite3) or sockets and
   signals under QEMU;
 - programs compared against the wrong reference: the suite's reference
-  must be a C-built `fid`, because a natively built one runs interpreted
-  tasks to completion;
+  had to be a C-built `fid`, because a natively built one ran interpreted
+  tasks to their end (not so since FC74, Dec 30: an emit-built one gives
+  the same verdicts);
 - pe_ir gaps that 0.8.7 has too.
 
 RISC-V was not run on v0.8.8.
@@ -129,9 +130,27 @@ failed `fuzz`, the four `sanitize-asan` jobs and `gates`; `opt`,
 was still running at noon: `opt` and `sanitize-asan (0)` had failed,
 `sanitize-thread` and `soak` had passed.
 
+**Checked Dec 30.** The push run of `1ce5bb93`
+([52647373194](https://github.com/pledgeandgrow/fid/actions/runs/52647373194))
+built `fid` on every platform. `windows-core` passes its two new steps, the
+reachability gate (OM9) and the unwinding gate (OM57), and stops at the
+exact-IR assertions of OM132, as since Dec 26. `linux-build` fails at the
+aarch64-windows suite (4 tests do not build), which skips `linux-core` and
+with it its own OM9 and OM57 steps. The macOS lanes reached their suites for
+the first time: x86_64-macos through C 1,679 passed and 14 failed;
+aarch64-macos through C 1,679 and 12, native 1,627 and 9. aarch64-linux
+through C 1,677 and 11, native 1,643 and 8. Three tests fail in all three of
+those jobs (`test_bg418_c_global_array`, `test_i128_basic`,
+`test_midend_inline_closure`), and the four function-value tests on the two
+aarch64 jobs; the names are in PL2's entry of
+[end-roadmap.md](../roadmap/end-roadmap.md). The Editors job
+([52667511353](https://github.com/pledgeandgrow/fid/actions/runs/52667511353))
+is green on `8d35be0e`: the seven checks of FC137 run against the commit's
+own `fid lsp`.
+
 Nothing is confirmed on a Mac: the v0.8.9 release's macOS x64 package job
-failed, its macOS ARM64 job was cancelled, and the macOS lanes have never gone
-green.
+failed, its macOS ARM64 job was cancelled, and the macOS lanes are not
+green; on Dec 30 both ran to their suites and failed 14 and 12 tests there.
 
 ## Bugs
 

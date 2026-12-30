@@ -3,7 +3,7 @@
 # native build (compiler/pe_ir.fd, Inst::Asm in bare mode): an in() or out()
 # operand that names no 64-bit general register is an error of
 # `fid emit --bare`, with the function and the register named
-# (docs/roadmap/complaint-roadmap.md CE4: a test for each error message).
+# (docs/roadmap/done/complaint-roadmap.md CE4: a test for each error message).
 #
 # They come from code generation, not from the checks `fid check`/`fid run`
 # make, so they cannot be expected-fail tests of tests/bootstrap (tier1

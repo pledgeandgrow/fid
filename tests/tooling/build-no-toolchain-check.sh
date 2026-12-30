@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # build-no-toolchain-check.sh — `fid build` needs no C compiler or linker
-# (docs/roadmap/complaint-roadmap.md CB4, CB5).
+# (docs/roadmap/compiler-roadmap.md CB4, CB5).
 #
 # On a Linux or macOS host, with a PATH that holds no cc/gcc/clang/zig/ld:
 #   1. `fid build hello.fd` (no --target) writes a running executable for

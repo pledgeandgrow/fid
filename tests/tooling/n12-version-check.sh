@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# N12 (docs/roadmap/release-roadmap.md): `fid version` and `fid --version`
+# N12 (docs/roadmap/done/release-roadmap.md): `fid version` and `fid --version`
 # name the version from compiler/build_info.fd (fid_version: a release
 # build's exact version, else "<fid_version_base>+dev"), never the old
 # literal "0.8.0-unstable"; scripts/build-info.sh writes the release's

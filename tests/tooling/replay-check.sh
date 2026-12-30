@@ -1,5 +1,5 @@
 #!/bin/bash
-# CT7 (docs/roadmap/complaint-roadmap.md): record what a run's effects
+# CT7 (docs/roadmap/done/complaint-roadmap.md): record what a run's effects
 # bring in, replay the run exactly in the interpreter. `fid run <file>
 # --record <trace>` logs each effect call (compiler/interp.fd
 # Interpreter_rr_call); `fid replay <trace>` runs the program again with

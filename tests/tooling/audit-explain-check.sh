@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # audit-explain-check.sh — the reports about a program say what it does
-# (docs/roadmap/bugs-roadmap.md):
+# (docs/roadmap/done/bugs-roadmap.md):
 #   BG459  `fid audit --strict` lists an `unsafe{` block written without a
 #          space (and with a tab) — it reported "0 unsafe site(s)", exit 0
 #   BG481  `fid explain --alloc` lists a string `+` (p_str_concat /

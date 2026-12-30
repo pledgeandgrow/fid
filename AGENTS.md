@@ -69,8 +69,10 @@ RELEASE=1 CC="zig cc" ./scripts/bootstrap.sh
 #   installed, so the script's first choice is missing.
 
 # Native, no C compiler: about 2.5-5 minutes (Dec 25, 150-300 s: docs/benchmarks.md)
-# (scripts/native-fixpoint.sh BACKEND=pe: stage 2 == stage 3)
-.\release\fid.exe emit compiler/main.fd -o build/<dir>/fid.exe
+# (scripts/native-fixpoint.sh BACKEND=pe: stage 2 == stage 3).
+# --memory=low until BG521 is fixed: without it the parallel workers of the
+# Windows x64 backend panic on a compiler-sized program (one worker: 97-116 s).
+.\release\fid.exe emit compiler/main.fd --memory=low -o build/<dir>/fid.exe
 
 .\release\fid.exe run      tests/bootstrap/hello.fd      # interpreter
 .\release\fid.exe ccompile tests/bootstrap/hello.fd -o hello.exe   # needs a C compiler
@@ -270,6 +272,13 @@ documents can refer to them.
 31. **A runtime builtin that core also defines as a Fides function**
     (`p_mem_copy`) gets its arguments with the `__env` word first: read the
     last N.
+32. **A runtime function that a pe_ir stub calls by label is kept by three
+    hand-written lists**, and by nothing else: the predicate in `reach.fd`
+    and the same one in `main.fd` (`pert_panic_tail` is on that line) and
+    the roots of `IrModule_dead_function_elimination` (`ir.fd`). A new one
+    missing there is never lowered, the stub's
+    `HashMap_contains(self.func_labels, ...)` is false, and the build
+    succeeds with the call silently left out (the first two tries of BG524).
 
 ## Never do these
 

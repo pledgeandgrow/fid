@@ -1,5 +1,5 @@
 #!/bin/bash
-# CT8 (docs/roadmap/complaint-roadmap.md): `fid test <file> --coverage` on a
+# CT8 (docs/roadmap/done/complaint-roadmap.md): `fid test <file> --coverage` on a
 # suite with a panicking test prints the test results and veil's report, and
 # does not crash (compiler/main.fd cmd_test_file runs the coverage in a child
 # `fid veil`; known-bugs 2g.30 was the in-process double free).

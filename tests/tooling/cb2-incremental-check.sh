@@ -1,5 +1,5 @@
 #!/bin/bash
-# CB2 (docs/roadmap/complaint-roadmap.md): `fid serve` checks again only the
+# CB2 (docs/roadmap/compiler-roadmap.md): `fid serve` checks again only the
 # bodies an edit since its last clean check can reach (compiler/compiler.fd
 # cb2_skip_set), and stops after the borrow check. docs/reference/incremental.md.
 #

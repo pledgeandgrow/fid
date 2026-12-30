@@ -1,5 +1,5 @@
 #!/bin/bash
-# CN73 (docs/roadmap/cons-roadmap.md): a panic names its place on every
+# CN73 (docs/roadmap/done/cons-roadmap.md): a panic names its place on every
 # backend, with no external tool: "Panic: <message> at <file>:<line> in
 # <function>", then "stack trace:" and a line per frame,
 # "    <function> at <file>:<line>". The four programs of tests/tooling/cn73

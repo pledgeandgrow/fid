@@ -1,5 +1,5 @@
 #!/bin/bash
-# N5 (docs/roadmap/release-roadmap.md): `fid lint` resolves `use` imports
+# N5 (docs/roadmap/done/release-roadmap.md): `fid lint` resolves `use` imports
 # (compiler/compiler.fd lint_with_imports), so a module that needs another
 # is linted instead of failing on the other module's names ("unchecked" in
 # scripts/lint-check.sh). Fixture: tests/projects/n5_lint_import.
