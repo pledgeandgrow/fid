@@ -90,6 +90,10 @@ replaces it.
   frame and `k = g` made `k` a second name of `g`. An assignment to an
   array global copies the elements now
   (`test_bg527_global_array_storage.fd`), on every backend.
+- **A global array of structs compiles through C (Dec 30, BG530):**
+  `__init_globals` wrote an array global's elements from the AST, with no
+  form for a struct literal. It writes none now; the lowered program copies
+  the array (`test_bg530_global_array_of_structs.fd`).
 - **Building `fid` through C takes far less memory (Dec 26):** `zig cc`
   adds debug information by itself, and tracking it through a few giant
   functions took clang to its 13 GB limit, so the hosted Linux builds ran out of

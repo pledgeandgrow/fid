@@ -1600,24 +1600,29 @@ While closing small goals with a compiler built from the working tree
       stdlib/ only).
       Done when: the space is kept, and a fixture in tests/fmt/ (one
       small function) formats to itself with `return [` kept.
-- [ ] BG530. The C backend does not compile a global array of structs:
-  `_g_gs[0] = (void*)__ginit_P;` and a second definition of
-  `__ginit_P` (M, bug).
-      Dec 30: `struct P { x: i64, y: i64 }` and `var gs: [P; 2] = [P {
-      x: 1, y: 2 }, P { x: 3, y: 4 }];` fail under `ccompile` ("error:
-      incompatible types when assigning to type 'struct P_s' from
-      type 'void *'", "redefinition of '__ginit_P'") with stage0, the
-      Dec 24 release/fid.exe and the compilers of today; `fid run`
-      prints the values (garbage with the two old ones: BG527). Cause:
-      codegen_c.fd `emit_global_init_function` writes an array
-      global's elements from the AST (`_g_X[k] = ` +
-      gen_global_runtime_expr), a form that has no struct literal.
-      Since BG527 the lowered program copies the whole array at the top
-      of main (`p_mem_copy`), so those stores are redundant, and for an
-      expression element they were wrong (`2 * 3` became 0 in
-      test_bg418_c_global_array).
-      Done when: the program compiles and prints `1 2 3 4` through C,
-      with a test.
+Dec 30, fixed (codegen_c.fd `emit_global_init_function`): an array
+global gets no element stores in `__init_globals` any more; the lowered
+program copies the array at the top of main (BG527), and a static
+initialiser of plain numbers stays (BG418). Test:
+tests/bootstrap/test_bg530_global_array_of_structs.fd. Checked with
+build/bg530/fid.exe (emit-built by release/fid-dev.exe from the tree,
+123 s): the four array tests of tests/bootstrap (BG418, BG526, BG527,
+BG530) print their Expected output on run, ccompile and emit; a probe of
+other shapes of array global (an f64 array, a 5-byte u8 array, an array
+of arrays, an array of structs) compiles through C now and prints what
+it prints under `fid run`; examples/tinyml/kws_cnn.fd prints through C
+what it prints with build/bg527/fid.exe; `__init_globals` of test_bg418
+is empty now. The C of the 1,807 bootstrap tests of tests/bootstrap
+(dump-c) differs from build/bg527/fid.exe's in four, the ones with an
+array global whose initialiser is not plain numbers (ai97_tinyml_host,
+bg418, bg526, bg530). The C of the previous commit's compiler sources is
+byte-identical to build/bg527/fid.exe's, except for the source paths the
+C carries (the worktree's; of the tree's own sources it differs in
+`emit_global_init_function` itself and in the source line numbers the C
+carries, shifted by the 11 lines this fix removed from codegen_c.fd).
+`check compiler/main.fd` with build/bg530/fid.exe: no errors. The
+miscompile gate: the test fails with build/bg527/fid.exe and passes with
+build/bg530/fid.exe.
 - [ ] BG531. The C of `compiler/main.fd` is not the same from one run
   to the next: one `dump-c` in a few differs in one function, by an
   equivalent return (S, bug; AGENTS.md's trap 2).

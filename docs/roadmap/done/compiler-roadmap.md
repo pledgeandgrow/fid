@@ -1904,3 +1904,26 @@ lane cuts at 120 s (9 lines with one compiler, 8 with the other; the
 built program's output is the same). Left, BG530: the C backend's
 `__init_globals` still writes an array global's elements from the AST,
 which compiles for no array of structs.
+
+<!-- archived Dec 30 2026 by scripts/roadmap-archive.py -->
+
+## Found by the Dec 18 pass on the small roadmap goals
+
+- [x] BG530. The C backend does not compile a global array of structs:
+  `_g_gs[0] = (void*)__ginit_P;` and a second definition of
+  `__ginit_P` (M, bug).
+      Dec 30: `struct P { x: i64, y: i64 }` and `var gs: [P; 2] = [P {
+      x: 1, y: 2 }, P { x: 3, y: 4 }];` fail under `ccompile` ("error:
+      incompatible types when assigning to type 'struct P_s' from
+      type 'void *'", "redefinition of '__ginit_P'") with stage0, the
+      Dec 24 release/fid.exe and the compilers of today; `fid run`
+      prints the values (garbage with the two old ones: BG527). Cause:
+      codegen_c.fd `emit_global_init_function` writes an array
+      global's elements from the AST (`_g_X[k] = ` +
+      gen_global_runtime_expr), a form that has no struct literal.
+      Since BG527 the lowered program copies the whole array at the top
+      of main (`p_mem_copy`), so those stores are redundant, and for an
+      expression element they were wrong (`2 * 3` became 0 in
+      test_bg418_c_global_array).
+      Done when: the program compiles and prints `1 2 3 4` through C,
+      with a test.
