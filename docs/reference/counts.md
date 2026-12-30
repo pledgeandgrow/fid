@@ -35,18 +35,13 @@ it changes only when the counted files change. Live GitHub release and workflow 
 | Roadmap file | Done | Partial | Open |
 |--------------|------|---------|------|
 | `aiml-roadmap.md` | 46 | 54 | 2 |
-| `bugs-roadmap.md` | 504 | 0 | 0 |
-| `competitive-roadmap.md` | 117 | 0 | 0 |
+| `closed.md` | 0 | 0 | 0 |
 | `compiler-roadmap.md` | 132 | 61 | 3 |
-| `complaint-roadmap.md` | 92 | 0 | 0 |
-| `cons-roadmap.md` | 41 | 0 | 0 |
 | `end-roadmap.md` | 6 | 52 | 15 |
 | `evolution-roadmap.md` | 11 | 24 | 0 |
-| `inc-roadmap.md` | 29 | 0 | 0 |
 | `llvm-roadmap.md` | 172 | 37 | 0 |
 | `mature-roadmap.md` | 10 | 90 | 0 |
 | `optimisation-roadmap.md` | 99 | 122 | 1 |
 | `optional-roadmap.md` | 0 | 0 | 0 |
-| `release-roadmap.md` | 138 | 0 | 0 |
 | `roadmap.md` | 607 | 2 | 0 |
 | `target-roadmap.md` | 28 | 78 | 1 |
