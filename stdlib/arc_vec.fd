@@ -74,6 +74,7 @@ pub fn arc_vec_cap<T>(v: &ArcVec<T>) -> i64 {
 /// element). Starts with one owner and capacity 4.
 pub fn arc_vec_new<T>(code: i64) -> ArcVec<T> {
     var hdr: i64;
+    // SAFETY: the 40-byte header of an ArcVec, as every reader of one assumes.
     unsafe {
         hdr = p_malloc(40);
     }
@@ -82,6 +83,7 @@ pub fn arc_vec_new<T>(code: i64) -> ArcVec<T> {
     p_atomic_store(hdr + 16, 4);  // cap
     p_atomic_store(hdr + 24, code);  // code
     var buf: i64;
+    // SAFETY: four element words: the starting capacity of 4.
     unsafe {
         buf = p_malloc(4 * 8);
     }
@@ -127,6 +129,7 @@ fn arc_vec_grow_if_needed<T>(v: &mut ArcVec<T>) {
     var ncap: i64 = cap * 2;
     var code: i64 = arc_vec_code_hdr(hdr);
     var nd: i64;
+    // SAFETY: ncap words, the doubled capacity the elements are copied into below.
     unsafe {
         nd = p_malloc(ncap * 8);
     }
@@ -148,6 +151,8 @@ fn arc_vec_grow_if_needed<T>(v: &mut ArcVec<T>) {
     // multi-threaded use needs deferred reclamation here.)
     p_atomic_store(hdr + 32, nd);
     p_atomic_store(hdr + 16, ncap);  // cap
+    // SAFETY: NOT sound with concurrent readers: old_buf was this header's buffer until the store above.
+    // ArcVec has one thread until deferred reclamation exists (the note above).
     unsafe {
         p_free(old_buf);
     }
@@ -206,6 +211,7 @@ fn arc_vec_own_if_shared<T>(v: &mut ArcVec<T>) {
     p_atomic_store(nhdr + 16, cap);  // cap
     p_atomic_store(nhdr + 24, code);  // code
     var nd: i64;
+    // SAFETY: cap words for the cap elements copied below.
     unsafe {
         nd = p_malloc(cap * 8);
     }
@@ -213,6 +219,7 @@ fn arc_vec_own_if_shared<T>(v: &mut ArcVec<T>) {
     while i < len {
         var dst: *mut i64 = (nd + i * 8) as *mut i64;
         var src: *mut i64 = (old_buf + i * 8) as *mut i64;
+        // SAFETY: i < len <= cap, so both addresses are within the old and the new buffer.
         unsafe {
             *dst = *src;
         }

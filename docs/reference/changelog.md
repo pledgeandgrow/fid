@@ -67,6 +67,16 @@ replaces it.
   bug-fix, debugger, coverage and scribe checks against the commit's own
   `fid lsp` (FC137), and the tree-sitter grammar is what the pinned
   0.27.2 generates.
+- **The compiler's modules live by the `unsafe` rules, with no switch
+  (Dec 30, CN55):** `check compiler/main.fd` holds `compiler/*.fd` to them.
+  A raw word is not a `str` there (`E044`, `test_unsafe_word_as_str_fail.fd`):
+  the 212 reads of `p_getenv`, `p_argv` and str-valued maps that relied on
+  the conversion go through `p_str_take` now, and every `unsafe` block of
+  `compiler/`, `stdlib/` and `tools/` carries a `// SAFETY:` comment
+  (36 were added; tests/tooling/cn55-safety-scan.py checks the tree and runs
+  in the windows-core job). `FID_UNSAFE_COMPILER=0` restores the old
+  behaviour (kill-switches.md). The 212 sites changed no generated code:
+  the C of 98 programs is byte-identical.
 - **Building `fid` through C takes far less memory (Dec 26):** `zig cc`
   adds debug information by itself, and tracking it through a few giant
   functions took clang to its 13 GB limit, so the hosted Linux builds ran out of

@@ -10775,7 +10775,7 @@ fn interp_args_detect() {
     var start: i64 = 1;
     var a0: str = "";
     if n > 0 {
-        a0 = str_replace(p_argv(0), "\\", "/");
+        a0 = str_replace(p_str_take(p_argv(0)), "\\", "/");
     }
     var sl: i64 = str_len(a0) - 1;
     while sl >= 0 && str_byte_at(a0, sl) != 47 {
@@ -10793,7 +10793,7 @@ fn interp_args_detect() {
     }
     var c: i64 = start;
     while c < n {
-        if !str_starts_with(p_argv(c), "--") {
+        if !str_starts_with(p_str_take(p_argv(c)), "--") {
             break;
         }
         // a global flag's value (`fid --timeout 5 run x.fd`)
@@ -13130,8 +13130,8 @@ fn itask_mode() -> i64 {
 /// when it is spawned, so task order differs from a C-built fid's. Said
 /// once on stderr; FID_ITASK_QUIET=1 keeps it quiet.
 fn itask_eager_warn(why: str) {
-    var q: str = p_getenv("FID_ITASK_QUIET");
-    if (q as i64) != 0 && q == "1" {
+    var q: str = p_str_take(p_getenv("FID_ITASK_QUIET"));
+    if q == "1" {
         return;
     }
     interp_err_str("note: fid run runs each task to its end when it is spawned: this fid's runtime cannot interleave them (" + why + "); output that depends on task order can differ from a C-built fid\n");
@@ -15509,12 +15509,12 @@ pub fn Interpreter_call_runtime2(self: &mut Interpreter, name: str, args: &mut V
             eoi = eoi + 1;
         }
         if str_len(en2) > 0 {
-            var ev2: str = p_getenv(en2);
-            var evp: i64 = ev2 + 0;
-            if evp != 0 {
-                // BG428: a Str "" compares equal to 0, so core's env_var took
-                // a variable set to the empty string for unset: give the
-                // empty text interp_empty_read's string (as p_file_read, 2g.42)
+            var ev_raw: i64 = p_getenv(en2);
+            if ev_raw != 0 {
+                // BG428: a variable set to "" is set (Some("")), not null
+                // (as p_file_read, 2g.42); p_str_take copies the C string
+                // into a str of its own
+                var ev2: str = p_str_take(ev_raw);
                 if str_len(ev2) == 0 {
                     return ExecOutcome::Value(Value::Str(interp_empty_read()));
                 }
@@ -15534,7 +15534,7 @@ pub fn Interpreter_call_runtime2(self: &mut Interpreter, name: str, args: &mut V
                 if real_ai >= 0 && real_ai < p_argc() {
                     // BG428: an empty argument is Some(""), not None (core's
                     // arg_at tests `r == 0`, which a Str "" passes)
-                    val av: str = p_argv(real_ai);
+                    val av: str = p_str_take(p_argv(real_ai));
                     if str_len(av) == 0 {
                         return ExecOutcome::Value(Value::Str(interp_empty_read()));
                     }

@@ -112,9 +112,9 @@ pub fn ime_on_for(name: str, wasm: bool) -> bool {
         return false;
     }
     if wasm && (name == "inline2" || name == "unroll") {
-        var won: str = p_getenv("FID_IROPT_ON");
+        var won: str = p_str_take(p_getenv("FID_IROPT_ON"));
         var wlist: str = ",";
-        if (won as i64) != 0 && str_len(won) > 0 {
+        if str_len(won) > 0 {
             wlist = "," + won + ",";
         }
         if !str_contains(wlist, "," + name + ",") && !str_contains(wlist, ",all,") {
@@ -127,10 +127,10 @@ pub fn ime_on_for(name: str, wasm: bool) -> bool {
     // exit status. unroll (OP11) and version (ME25) are on by default
     // since Nov 17 (see IME_DEFAULT_ON).
     if str_contains(IME_DEFAULT_ON, "," + name + ",") {
-        return !iro_named_off(p_getenv("FID_IROPT_OFF"), name);
+        return !iro_named_off(p_str_take(p_getenv("FID_IROPT_OFF")), name);
     }
-    var on: str = p_getenv("FID_IROPT_ON");
-    if (on as i64) == 0 || str_len(on) == 0 {
+    var on: str = p_str_take(p_getenv("FID_IROPT_ON"));
+    if str_len(on) == 0 {
         return false;
     }
     var list: str = "," + on + ",";
@@ -138,7 +138,7 @@ pub fn ime_on_for(name: str, wasm: bool) -> bool {
         return false;
     }
     // FID_IROPT_OFF or `--no-pass` (ME5) still turns it off
-    return !iro_named_off(p_getenv("FID_IROPT_OFF"), name);
+    return !iro_named_off(p_str_take(p_getenv("FID_IROPT_OFF")), name);
 }
 
 /// The mid-end passes on by default (a comma list with a comma at each
@@ -854,7 +854,7 @@ fn ime_panic_frame(callee: str, called: str) -> bool {
     if callee != "panic" && called != "panic" {
         return false;
     }
-    return !iro_named_off(p_getenv("FID_IROPT_OFF"), "panicframe");
+    return !iro_named_off(p_str_take(p_getenv("FID_IROPT_OFF")), "panicframe");
 }
 
 /// Copy `g` into `f` at the call `call_id`, position `k` of block index
@@ -1119,9 +1119,9 @@ var g_ime_trace: i64 = 0 - 1;
 
 pub fn ime_trace(pass: str, fn_name: str) {
     if g_ime_trace < 0 {
-        var t: str = p_getenv("FID_CRASH_TRACE");
+        var t: str = p_str_take(p_getenv("FID_CRASH_TRACE"));
         g_ime_trace = 0;
-        if (t as i64) != 0 && str_len(t) > 0 {
+        if str_len(t) > 0 {
             g_ime_trace = 1;
         }
     }
@@ -1129,8 +1129,8 @@ pub fn ime_trace(pass: str, fn_name: str) {
         return;
     }
     p_eprint_str("[iropt] " + pass + " " + fn_name + "\n");
-    var ct: str = p_getenv("FID_CRASH_TEST");
-    if (ct as i64) != 0 && str_len(ct) > 0 {
+    var ct: str = p_str_take(p_getenv("FID_CRASH_TEST"));
+    if str_len(ct) > 0 {
         if ct == "iropt:" + pass || ct == "iropt:" + pass + ":" + fn_name {
             panic("FID_CRASH_TEST: a deliberate crash in iropt pass " + pass + " on " + fn_name);
         }
@@ -1213,13 +1213,13 @@ fn ime_lim_num(list: str, key: str, dflt: i64) -> i64 {
 /// ME20: set inline2's limits: the constants, FID_INLINE2_LIMITS's values,
 /// or --fid-inline-limits's values where they name them (CLI wins).
 pub fn ime_inline_limits_load() {
-    var env: str = p_getenv("FID_INLINE2_LIMITS");
+    var env: str = p_str_take(p_getenv("FID_INLINE2_LIMITS"));
     var list: str = ",";
     if g_ime_lim_cli_max == 0 && g_ime_lim_cli_once == 0 && g_ime_lim_cli_caller == 0 &&
         g_ime_lim_cli_sites == 0 && g_ime_lim_cli_flat == 0 && g_ime_lim_cli_bonus == 0 &&
         g_ime_lim_cli_growpct == 0 && g_ime_lim_cli_growmin == 0 && g_ime_lim_cli_slack == 0
     {
-        if (env as i64) != 0 && str_len(env) > 0 {
+        if str_len(env) > 0 {
             list = "," + env + ",";
         }
     }
@@ -1320,7 +1320,7 @@ fn ime_inline_function(module: &IrModule, f: &mut IrFunction, names: i64, sites:
     // to the entry block, so the sites inlined are the same, in the same
     // order. FID_IROPT_OFF=inlinescan rescans from the first block (as
     // before), to compare: tests/tooling/inline2-limits-check.sh.
-    var rescan: bool = iro_named_off(p_getenv("FID_IROPT_OFF"), "inlinescan");
+    var rescan: bool = iro_named_off(p_str_take(p_getenv("FID_IROPT_OFF")), "inlinescan");
     var from_b: i64 = 0;
     while again && done < g_ime_lim_sites {
         again = false;
@@ -1429,7 +1429,7 @@ fn ime_inline_function(module: &IrModule, f: &mut IrFunction, names: i64, sites:
 /// The nominal allowance retains the callsite shape and constant-arg
 /// bonuses; the shared policy then applies summary/profile multipliers.
 fn ime_inline_weigh(callee: str, cost: i64, nominal: i64, caller: str, site: i64) -> bool {
-    var profile_enabled: bool = pgo_count("main") > 0 && !iro_named_off(p_getenv("FID_IROPT_OFF"), "inlinepgo");
+    var profile_enabled: bool = pgo_count("main") > 0 && !iro_named_off(p_str_take(p_getenv("FID_IROPT_OFF")), "inlinepgo");
     var calls: i64 = 0;
     if profile_enabled {
         calls = pgo_site_calls(caller, site, callee);
@@ -1812,7 +1812,7 @@ fn ime_unroll_one(f: &mut IrFunction, cfg: &IroCfg, plain: Vec<i64>, h: i64, lat
     // OP30: a loop whose body the profiled run (`--profile-use` with block
     // counts, pgo.fd pgo_block_cold) never or rarely entered is left as it
     // is: its copies would only cost code (FID_IROPT_OFF=unrollpgo: no)
-    if pgo_block_cold(f.name, bid) && !iro_named_off(p_getenv("FID_IROPT_OFF"), "unrollpgo") {
+    if pgo_block_cold(f.name, bid) && !iro_named_off(p_str_take(p_getenv("FID_IROPT_OFF")), "unrollpgo") {
         g_ime_unroll_cold_n = g_ime_unroll_cold_n + 1;
         return false;
     }

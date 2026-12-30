@@ -65,6 +65,37 @@ else
   fail "justified: exit $rc, $(head -3 "$OUT/justified.out" | tr '\n' ' ')"
 fi
 
+# CN55 (Dec 30): the rule over the tree. `fid lint` lints one file, and the
+# compiler's modules type-check only as a whole, so the scan
+# (cn55-safety-scan.py) is what holds them to it. On the two files above it
+# must say what `fid lint` said; then compiler/*.fd, stdlib/*.fd, tools/*.fd.
+# PYTHON: the interpreter (python3 in CI; Windows may have only `python`).
+PY=${PYTHON:-python3}
+SCAN=tests/tooling/cn55-safety-scan.py
+
+"$PY" "$SCAN" "$OUT/bare.fd" > "$OUT/bare.scan" 2>&1
+rc=$?
+if [ "$rc" -eq 1 ] && grep -q 'bare.fd:3: an `unsafe` block without a `// SAFETY:` comment' "$OUT/bare.scan"; then
+  ok "the scan reports the block fid lint reported"
+else
+  fail "scan of bare.fd: exit $rc, $(head -3 "$OUT/bare.scan" | tr '\n' ' ')"
+fi
+
+"$PY" "$SCAN" "$OUT/justified.fd" > "$OUT/justified.scan" 2>&1
+if [ $? -eq 0 ]; then
+  ok "the scan passes the file fid lint passed"
+else
+  fail "scan of justified.fd: $(head -3 "$OUT/justified.scan" | tr '\n' ' ')"
+fi
+
+"$PY" "$SCAN" > "$OUT/tree.scan" 2>&1
+if [ $? -eq 0 ]; then
+  ok "every unsafe block of compiler/, stdlib/ and tools/ has a SAFETY comment ($(tail -1 "$OUT/tree.scan"))"
+else
+  fail "unsafe blocks without a SAFETY comment: $(tail -1 "$OUT/tree.scan")"
+  sed -n '1,20p' "$OUT/tree.scan"
+fi
+
 if [ "$bad" -eq 0 ]; then
   echo "cn55-safety-lint-check: all passed"
   exit 0

@@ -625,6 +625,8 @@ fn ir_type_intern_enabled() -> bool {
     // and its owned Option<str> initialization explicitly single-threaded.
     p_mutex_lock(g_ir_type_lock);
     var state: i64 = 0;
+    // SAFETY: g_ir_type_state is read only here and written only below, both
+    // under g_ir_type_lock; ir_type_intern_close resets it under that lock.
     unsafe {
         state = g_ir_type_state;
     }
@@ -639,6 +641,8 @@ fn ir_type_intern_enabled() -> bool {
             Option::None => {
             }
         }
+        // SAFETY: the lock is still held, so the read above and this write
+        // are one critical section.
         unsafe {
             g_ir_type_state = state;
         }
@@ -4144,10 +4148,7 @@ pub fn IrModule_fn_name(self: &IrModule, id: i64) -> str {
 /// MM33 A/B switch: numeric DFE membership is the default; zero retains the
 /// former transient string-keyed set for output and memory comparisons.
 fn ir_fn_ids_on() -> bool {
-    var v: str = p_getenv("FID_IR_FN_IDS");
-    if (v as i64) == 0 {
-        return true;
-    }
+    var v: str = p_str_take(p_getenv("FID_IR_FN_IDS"));
     return v != "0";
 }
 
@@ -6475,13 +6476,13 @@ pub fn ir_fn_file(name: str) -> str {
     unsafe {
         if g_ir_fn_files != 0 {
             if HashMap_contains(g_ir_fn_files, name) {
-                var p: str = HashMap_get(g_ir_fn_files, name);
+                var p: str = p_str_take(HashMap_get(g_ir_fn_files, name));
                 return p;
             }
         }
         if g_ir_lib_files != 0 {
             if HashMap_contains(g_ir_lib_files, name) {
-                var lp: str = HashMap_get(g_ir_lib_files, name);
+                var lp: str = p_str_take(HashMap_get(g_ir_lib_files, name));
                 return lp;
             }
         }
@@ -6630,7 +6631,7 @@ pub fn ir_lib_fn_file(name: str) -> str {
     if !HashMap_contains(g_ir_lib_files, name) {
         return "";
     }
-    var p: str = HashMap_get(g_ir_lib_files, name);
+    var p: str = p_str_take(HashMap_get(g_ir_lib_files, name));
     return p;
 }
 
@@ -6661,7 +6662,7 @@ pub fn ir_fn_alias_of(name: str) -> str {
         if !HashMap_contains(g_ir_fn_alias, name) {
             return "";
         }
-        var o: str = HashMap_get(g_ir_fn_alias, name);
+        var o: str = p_str_take(HashMap_get(g_ir_fn_alias, name));
         return o;
     }
 }
@@ -6722,7 +6723,7 @@ pub fn ir_value_file_rec(fname: str, id: i64) -> str {
         while depth < 8 {
             var key: str = cur + "@" + int_to_str(id);
             if HashMap_contains(g_ir_val_files, key) {
-                var p: str = HashMap_get(g_ir_val_files, key);
+                var p: str = p_str_take(HashMap_get(g_ir_val_files, key));
                 return p;
             }
             var orig: str = ir_fn_alias_of(cur);
@@ -6868,7 +6869,7 @@ const IR_SWITCH_MIN: i64 = 4;
 pub fn ir_switch_on() -> bool {
     if g_ir_switch_state == 0 {
         g_ir_switch_state = 1;
-        var e: str = p_getenv("FID_SWITCH");
+        var e: str = p_str_take(p_getenv("FID_SWITCH"));
         if (e as i64) != 0 && (e == "off" || e == "0") {
             g_ir_switch_state = 2;
         }

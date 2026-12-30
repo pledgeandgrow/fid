@@ -94,12 +94,24 @@ An `@unsafe` function's body is one `unsafe` block. A safe function that
 calls one inside `unsafe` is a safe wrapper and keeps the contract. Every
 `unsafe` block needs a `// SAFETY:` comment on its line or right above it;
 `fid lint` fails without one (compiler.fd `lint_unsafe_safety`;
-tests/tooling/cn55-safety-lint-check.sh).
+tests/tooling/cn55-safety-lint-check.sh). `fid lint` reads one file, and the
+compiler's modules type-check only as a whole, so over `compiler/`,
+`stdlib/` and `tools/` the same rule is read by
+tests/tooling/cn55-safety-scan.py (the check script runs it on the two
+files `fid lint` saw, then over the tree; the windows-core job runs that).
 
 **Checked:** the program (with or without a `module x;` declaration), the
 modules it imports, the standard library's modules, and the compiler's own
 modules (`FID_UNSAFE_COMPILER=0` exempts those again;
-[kill-switches.md](../verification/kill-switches.md)). **Not checked: the
+[kill-switches.md](../verification/kill-switches.md)). In the compiler's
+own modules a raw word is not a `str` either (Dec 30: `E044`,
+`TypeChecker_types_compatible`); it becomes one through `p_str_take`, which
+gives a counted string an owner and copies a C string, with 0 as `""`.
+That conversion was "casting an integer to `str`" without `unsafe`, by
+another road, at 212 sites (119 `p_getenv`, 53 `p_argv`, 33 map reads, 2
+raw reads, 5 helper signatures; the count of the switch when it still
+reported them), all rewritten; no site needed an `unsafe` cast. **Not
+checked: the
 trusted base** (`tc_path_is_trusted_base`), the code that implements the
 safe types and builtins on raw words and is merged into programs, not
 imported. Its `unsafe` blocks carry `// SAFETY:` comments all the same:
@@ -117,7 +129,8 @@ Tests: `test_frontend_unsafe_module_decl` / `_fail`,
 `test_frontend_unsafe_import_fail`, `test_unsafe_call_{user,method,static,qualified}_fail`,
 `test_unsafe_raw_apis` / `_fail`, `test_unsafe_call_ok`,
 `test_unsafe_call_fn_value_fail`, `test_unsafe_call_generic_method_fail`,
-and `fid check compiler/main.fd` (the compiler's own modules).
+`test_unsafe_word_as_str_fail`, and `fid check compiler/main.fd` (the
+compiler's own modules, with the rule on and no switch).
 
 ## Annotation rules and their evidence
 

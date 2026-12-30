@@ -912,8 +912,11 @@ where another is declared. It accepts:
 
 It rejects a float where an integer is expected
 (`safety/test_float_to_int_fail.fd`), and `str` against an integer
-(`test_str_int_fail.fd`); only the runtime layer and the compiler's own modules
-may treat `str` as an integer.
+(`test_str_int_fail.fd`). Only the modules that implement `str` and `Vec`
+(`core`, `vec`) may treat `str` as an integer; a raw word becomes a `str`
+in every other module through core's wrappers (`arg_at`, `env_var`,
+`read_file`, `read_line`) or `p_str_take`, and the compiler's own modules
+are held to that too (`test_unsafe_word_as_str_fail.fd`, Dec 30).
 
 ### 3.4 Integer literals and narrowing
 

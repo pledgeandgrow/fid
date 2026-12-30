@@ -120,7 +120,7 @@ pub fn main() -> i64 {
     var g_timeout: i64 = 0;
     var gi: i64 = start;
     while gi < n {
-        var garg: str = p_argv(gi);
+        var garg: str = p_str_take(p_argv(gi));
         // --debug: a debug build, where @cfg(debug) holds (the command
         // reads the flag too, for its own options)
         if garg == "--debug" {
@@ -134,7 +134,7 @@ pub fn main() -> i64 {
         }
         // --profile-use <file>: a profile from `fid run --profile` (OP30)
         if garg == "--profile-use" && gi + 1 < n {
-            g_pgo_use_path = p_argv(gi + 1);
+            g_pgo_use_path = p_str_take(p_argv(gi + 1));
         }
         // --borrowck=off|warn|on
         if str_starts_with(garg, "--borrowck=") {
@@ -172,7 +172,7 @@ pub fn main() -> i64 {
         // --timeout N (value is next arg)
         if garg == "--timeout" {
             if gi + 1 < n {
-                var tnext: str = p_argv(gi + 1);
+                var tnext: str = p_str_take(p_argv(gi + 1));
                 var tsecs2: i64 = c_str_parse_i64(tnext);
                 if tsecs2 > 0 {
                     g_timeout = tsecs2;
@@ -185,7 +185,7 @@ pub fn main() -> i64 {
     // Find the actual command (first non-flag argument)
     var cmd_idx: i64 = start;
     while cmd_idx < n {
-        var cmd_arg: str = p_argv(cmd_idx);
+        var cmd_arg: str = p_str_take(p_argv(cmd_idx));
         // N12: `fid --version` is `fid version` (it was skipped as a flag,
         // leaving no command)
         if cmd_arg == "--version" {
@@ -218,7 +218,7 @@ pub fn main() -> i64 {
     // --timeout: `fid run` enforces it in the interpreter (BG329,
     // run_wall_timeout); cmd_reduce bounds each child with it.
 
-    var command: str = p_argv(start);
+    var command: str = p_str_take(p_argv(start));
     if command == "help" {
         // FC69: `fid help <command>`: its flags (cli.fd)
         if start + 1 < n {
@@ -383,7 +383,7 @@ pub fn main() -> i64 {
             return cmd_rules_mine(n, start);
         }
         if start + 3 <= n && argv_at(start + 1) == "--smt" {
-            return rules_selftest() + rules_smt(p_argv(start + 2));
+            return rules_selftest() + rules_smt(p_str_take(p_argv(start + 2)));
         }
         return rules_selftest();
     }
@@ -486,7 +486,7 @@ fn main_args_start(n: i64) -> i64 {
     if n < 1 {
         return 1;
     }
-    var a0: str = str_replace(p_argv(0), "\\", "/");
+    var a0: str = str_replace(p_str_take(p_argv(0)), "\\", "/");
     val slash: i64 = str_rfind_char(a0, 47);
     if slash >= 0 {
         a0 = str_slice(a0, slash + 1, str_len(a0));
@@ -1458,7 +1458,7 @@ fn scratch_cleanup() {
     }
     val d: str = g_scratch_dir;
     val listing: str = p_dir_list(d);
-    if (listing as i64) != 0 && str_len(listing) > 0 {
+    if str_len(listing) > 0 {
         val names: Vec<str> = str_split(listing, "\n");
         var i: i64 = 0;
         while i < names.len() {
@@ -1625,12 +1625,12 @@ fn fid_hex16(h: i64) -> str {
 fn fid_build_id() -> str {
     var h: i64 = inc_exe_hash();
     if h == 0 {
-        return "unknown (cannot find the executable " + p_argv(0) + ")";
+        return "unknown (cannot find the executable " + p_str_take(p_argv(0)) + ")";
     }
     var id: str = "exe:" + fid_hex16(h);
     // A release build has a stamp beside it (scripts/release-fresh.sh
     // --write: `<exe>.stamp`, lines "commit <c>" and "built <date>")
-    var exe: str = p_argv(0);
+    var exe: str = p_str_take(p_argv(0));
     var stamp: str = "";
     match read_file(exe + ".stamp") {
         Option::Some(s) => {
@@ -1852,8 +1852,8 @@ fn cmd_split_c(n: i64, start: i64) -> i64 {
         return 1;
     }
     var in_c: str = argv_at(start + 1);
-    var prefix: str = p_argv(start + 2);
-    var parts_s: str = p_argv(start + 3);
+    var prefix: str = p_str_take(p_argv(start + 2));
+    var parts_s: str = p_str_take(p_argv(start + 3));
     var parts: i64 = str_parse_int(parts_s);
     return cs_split_files(in_c, prefix, parts);
 }
@@ -2255,7 +2255,7 @@ fn cmd_run(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
         if is_posix_host() {
             mexe = scratch_path("memcheck");
         }
-        if run_quoted_cmd("\"" + p_argv(0) + "\" ccompile " + shell_word(input) + " -o " + shell_word(mexe) + " --debug" + mem_flags + lim_args) != 0 {
+        if run_quoted_cmd("\"" + p_str_take(p_argv(0)) + "\" ccompile " + shell_word(input) + " -o " + shell_word(mexe) + " --debug" + mem_flags + lim_args) != 0 {
             eprint_str("run: the build failed\n");
             scratch_cleanup();
             return 1;
@@ -2935,7 +2935,7 @@ fn fz_corpus_files(cdir: str, part: str) -> Vec<str> {
         return out;
     }
     val listing: str = p_dir_list(cdir);
-    if (listing as i64) == 0 || str_len(listing) == 0 {
+    if str_len(listing) == 0 {
         return out;
     }
     val names: Vec<str> = str_split(listing, "\n");
@@ -3746,7 +3746,7 @@ fn cmd_test_file(n: i64, start: i64, fuzz_only: bool) -> i64 {
             cov_flags = " --fuzz-cov-std";
         }
     }
-    if run_quoted_cmd("\"" + p_argv(0) + "\" ccompile " + shell_word(main_fd) + " -o " + shell_word(exe) + " --dev-deps" + cov_flags) != 0 {
+    if run_quoted_cmd("\"" + p_str_take(p_argv(0)) + "\" ccompile " + shell_word(main_fd) + " -o " + shell_word(exe) + " --dev-deps" + cov_flags) != 0 {
         p_file_delete(main_fd);
         scratch_cleanup();
         eprint_str("fid test: the build failed\n");
@@ -3889,7 +3889,7 @@ fn cmd_test_file(n: i64, start: i64, fuzz_only: bool) -> i64 {
     // the report is printed whole after the child ends.
     if coverage {
         var cov_out: str = scratch_path("cov_out.txt");
-        var cov_rc: i64 = run_quoted_cmd("\"" + p_argv(0) + "\" veil " + shell_word(main_fd) + " --output coverage > \"" + cov_out + "\" 2>&1");
+        var cov_rc: i64 = run_quoted_cmd("\"" + p_str_take(p_argv(0)) + "\" veil " + shell_word(main_fd) + " --output coverage > \"" + cov_out + "\" 2>&1");
         match read_file(cov_out) {
             Option::Some(cov_text) => {
                 print(cov_text);
@@ -4091,7 +4091,7 @@ fn cmd_test(n: i64, start: i64) -> i64 {
         }
         if fail_only {
             var rargv: Vec<str> = Vec::new();
-            rargv.push(p_argv(0));
+            rargv.push(p_str_take(p_argv(0)));
             rargv.push("run");
             rargv.push(test_path);
             val rr: ChildResult = process_run_argv(rargv, Vec::new(), "", 120000);
@@ -4177,7 +4177,7 @@ fn test_backends(n: i64, start: i64) -> Vec<str> {
     var i: i64 = start + 1;
     while i + 1 < n {
         if p_argv(i) == "--backends" {
-            val parts: Vec<str> = str_split(p_argv(i + 1), ",");
+            val parts: Vec<str> = str_split(p_str_take(p_argv(i + 1)), ",");
             var k: i64 = 0;
             while k < parts.len() {
                 val b: str = str_trim(parts.get(k));
@@ -4312,14 +4312,14 @@ fn test_on_backend(backend: str, path: str, has_block: bool, want: Vec<str>, wan
     };
     if backend == "run" {
         var rargv: Vec<str> = Vec::new();
-        rargv.push(p_argv(0));
+        rargv.push(p_str_take(p_argv(0)));
         rargv.push("run");
         rargv.push(path);
         result = process_run_argv(rargv, Vec::new(), "", 120000);
     } else {
         p_file_delete(exe);
         var bargv: Vec<str> = Vec::new();
-        bargv.push(p_argv(0));
+        bargv.push(p_str_take(p_argv(0)));
         bargv.push(backend);
         bargv.push(path);
         bargv.push("-o");
@@ -4482,7 +4482,7 @@ fn cmd_bench(n: i64, start: i64) -> i64 {
     }
     var run_exe: str = "\"" + exe_name + "\"";
     var cc_opt: str = get_flag_value(n, start, "--cc-opt", "2");
-    var build: str = "\"" + p_argv(0) + "\" ccompile \"" + input + "\" -o " + shell_word(exe_name) + " --cc-opt " + cc_opt;
+    var build: str = "\"" + p_str_take(p_argv(0)) + "\" ccompile \"" + input + "\" -o " + shell_word(exe_name) + " --cc-opt " + cc_opt;
     var cc_env: str = env_or_empty("CC");
     eprint_str("bench: building " + input + " with ");
     if str_len(cc_env) > 0 {
@@ -4569,7 +4569,7 @@ fn cmd_watch(n: i64, start: i64) -> i64 {
     var got_cmd: bool = false;
     var wi: i64 = start + 2;
     while wi < n {
-        var a: str = p_argv(wi);
+        var a: str = p_str_take(p_argv(wi));
         if a == "--" {
             seen_dd = true;
         } else if seen_dd {
@@ -4654,7 +4654,7 @@ fn cmd_profile(n: i64, start: i64) -> i64 {
             exe = scratch_path("profile");
         }
         var run_exe: str = "\"" + exe + "\"";
-        var build: str = "\"" + p_argv(0) + "\" ccompile " + shell_word(input) + " -o " + shell_word(exe) + " --profile";
+        var build: str = "\"" + p_str_take(p_argv(0)) + "\" ccompile " + shell_word(input) + " -o " + shell_word(exe) + " --profile";
         if run_quoted_cmd(build) != 0 {
             eprint_str("profile: the build failed\n");
             scratch_cleanup();
@@ -5065,7 +5065,7 @@ fn cmd_repl() -> i64 {
                 }
                 val repl_fd: str = "_fides_repl_" + int_to_str(p_getpid()) + ".fd";
                 p_file_write(repl_fd, source);
-                if project_run("\"" + p_argv(0) + "\" ccompile " + repl_fd + " -o " + shell_word(exe_name)) != 0 {
+                if project_run("\"" + p_str_take(p_argv(0)) + "\" ccompile " + repl_fd + " -o " + shell_word(exe_name)) != 0 {
                     eprint_str("repl: the C build failed (`fid ccompile` needs a C compiler: set CC)\n");
                 } else {
                     run_quoted_cmd("\"" + exe_name + "\"");
@@ -5165,7 +5165,7 @@ fn cmd_notebook(n: i64, start: i64) -> i64 {
     }
     if run_it {
         var rargv: Vec<str> = Vec::new();
-        rargv.push(p_argv(0));
+        rargv.push(p_str_take(p_argv(0)));
         rargv.push("run");
         rargv.push(input);
         val rr: ChildResult = process_run_argv(rargv, Vec::new(), "", 60000);
@@ -5703,7 +5703,7 @@ fn serve_build(line: str) -> i64 {
         return 2;
     }
     var argv: Vec<str> = Vec::new();
-    argv.push(p_argv(0));
+    argv.push(p_str_take(p_argv(0)));
     var bmode: str = "on";
     var wi: i64 = 0;
     while wi < words.len() {
@@ -6189,8 +6189,8 @@ fn cmd_explain(n: i64, start: i64) -> i64 {
             } else if alloc_mode {
                 lines = explain_allocs(m, filt);
                 // OM133 (opt-in): each stack slot and what keeps it memory
-                var slots_env: str = p_getenv("FID_EXPLAIN_SLOTS");
-                if (slots_env as i64) != 0 && slots_env == "1" {
+                var slots_env: str = p_str_take(p_getenv("FID_EXPLAIN_SLOTS"));
+                if slots_env == "1" {
                     var slot_lines: Vec<str> = explain_slots(m, filt);
                     var sli: i64 = 0;
                     while sli < slot_lines.len() {
@@ -8576,7 +8576,7 @@ fn cmd_pyext(n: i64, start: i64) -> i64 {
     if str_len(python) == 0 {
         python = "python";
     }
-    var cmd: str = shell_word(python) + " " + shell_word(tool) + " --fid " + shell_word(p_argv(0));
+    var cmd: str = shell_word(python) + " " + shell_word(tool) + " --fid " + shell_word(p_str_take(p_argv(0)));
     var i: i64 = start + 1;
     while i < n {
         val arg: str = argv_at(i);
@@ -9116,7 +9116,7 @@ fn quick_make(path: str, key: i64) -> str {
         env = "set " + project_quote("FID_PRELIB_MAKE=" + path) + "&& set " + project_quote("FID_PRELIB_KEY=" + int_to_str(key)) + "&& ";
     }
     val log: str = own + ".log";
-    val rc: i64 = project_run(env + project_quote(p_argv(0)) + " emit " + project_quote(src) + " -o " + project_quote(own + ".exe") + " --no-cache > " + project_quote(log) + " 2>&1");
+    val rc: i64 = project_run(env + project_quote(p_str_take(p_argv(0))) + " emit " + project_quote(src) + " -o " + project_quote(own + ".exe") + " --no-cache > " + project_quote(log) + " 2>&1");
     p_file_delete(src);
     if rc != 0 || p_file_exists(path) == 0 {
         return "the library did not compile: see " + log;
@@ -9992,7 +9992,7 @@ fn project_needs_install() -> bool {
 /// `fid build`, ark_main would take its compiler from PATH) and reads its
 /// words from argv, also inside a `fid serve` request.
 fn project_build(n: i64, start: i64) -> i64 {
-    var self_exe: str = project_shell_word(p_argv(0));
+    var self_exe: str = project_shell_word(p_str_take(p_argv(0)));
     var flags: str = "";
     var dry: bool = false;
     var i: i64 = start + 1;
@@ -10168,7 +10168,7 @@ fn build_universal_macho(n: i64, start: i64) -> i64 {
     blog_str("[build] Target: universal (macOS): x86_64-macos and aarch64-macos slices\n");
     var part_x: str = output + ".x86_64.part";
     var part_a: str = output + ".arm64.part";
-    var base: str = project_shell_word(p_argv(0)) + pre + " " + command + " " + project_shell_word(input);
+    var base: str = project_shell_word(p_str_take(p_argv(0))) + pre + " " + command + " " + project_shell_word(input);
     var cmd_x: str = base + " --target x86_64-macos -o " + project_shell_word(part_x) + rest;
     if str_len(cpu_x) > 0 {
         cmd_x = cmd_x + " --cpu " + project_shell_word(cpu_x);
@@ -11923,7 +11923,7 @@ fn shell_word(a: str) -> str {
 
 /// The way to start this fid again on a command line.
 fn self_command() -> str {
-    return shell_word(p_argv(0));
+    return shell_word(p_str_take(p_argv(0)));
 }
 
 /// A text with its numbers blurred (line numbers move as lines go) and its
@@ -12967,15 +12967,15 @@ fn cmd_scribe(n: i64, start: i64) -> i64 {
     var output_dir: str = "docs";
     var si: i64 = start + 1;
     while si < n {
-        var a: str = p_argv(si);
+        var a: str = p_str_take(p_argv(si));
         if a == "--format" || a == "-f" {
             if si + 1 < n {
-                format = p_argv(si + 1);
+                format = p_str_take(p_argv(si + 1));
             }
             si = si + 1;
         } else if a == "--output" || a == "-o" {
             if si + 1 < n {
-                output_dir = p_argv(si + 1);
+                output_dir = p_str_take(p_argv(si + 1));
             }
             si = si + 1;
         } else if a == "--help" || a == "-h" {
@@ -13120,7 +13120,7 @@ fn cmd_doctest(n: i64, start: i64) -> i64 {
                 why = doctest_native(prog, emit_only);
             } else {
                 var runv: Vec<str> = Vec::new();
-                runv.push(p_argv(0));
+                runv.push(p_str_take(p_argv(0)));
                 runv.push("run");
                 runv.push(prog);
                 var r: ChildResult = process_run_argv(runv, Vec::new(), "", 60000);
@@ -13190,7 +13190,7 @@ fn doctest_native(prog: str, emit_only: bool) -> str {
         exe = exe + ".exe";
     }
     var bv: Vec<str> = Vec::new();
-    bv.push(p_argv(0));
+    bv.push(p_str_take(p_argv(0)));
     bv.push("emit");
     bv.push(prog);
     if is_posix_host() {
@@ -13203,7 +13203,7 @@ fn doctest_native(prog: str, emit_only: bool) -> str {
     if (b.timed_out || !b.started || b.code != 0 || p_file_exists(exe) == 0) && !emit_only {
         // the own backend lacks some runtime functions: the C route
         var cv: Vec<str> = Vec::new();
-        cv.push(p_argv(0));
+        cv.push(p_str_take(p_argv(0)));
         cv.push("ccompile");
         cv.push(prog);
         cv.push("-o");

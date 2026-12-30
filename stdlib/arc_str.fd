@@ -41,12 +41,14 @@ fn arc_str_len_hdr(hdr: i64) -> i64 {
 pub fn arc_str_new(s: str) -> ArcStr {
     var l: i64 = str_len(s);
     var hdr: i64;
+    // SAFETY: 24 bytes of header, then the text and its NUL: the ArcStr layout.
     unsafe {
         hdr = p_malloc(24 + l + 1);
     }
     p_atomic_store(hdr, 1);  // owners
     p_atomic_store(hdr + 8, l);  // len
     var text: i64 = hdr + 24;  // text follows the header
+    // SAFETY: l bytes of s into the l bytes that follow the header; the NUL goes into the byte after them.
     unsafe {
         p_str_copy_n(text, s as i64, l);
     }
@@ -55,6 +57,7 @@ pub fn arc_str_new(s: str) -> ArcStr {
     // store here wrote 8 bytes, seven past the end (perf batch Dec 20 —
     // the heap corruption behind the pe_ir panic on arc_str probes).
     var nul_ptr: *mut u8 = (text + l) as *mut u8;
+    // SAFETY: text + l is the last byte of the block (24 + l + 1 bytes), as the note above says.
     unsafe {
         *nul_ptr = 0;
     }

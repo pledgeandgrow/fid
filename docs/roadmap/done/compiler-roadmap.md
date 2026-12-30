@@ -1634,3 +1634,158 @@ compiler (2660278 against 2659119 bytes, and 1903527 against 1901876).
 diagnostics are the same as without FID_PAR and as under that compiler.
 Left for SP9, not here: a handoff that survives the process boundary,
 then the parallel round for the other commands again.
+
+## Moved here on Dec 4 2026 from cons-roadmap.md
+
+- [x] CN55. The `unsafe` rules hold in the standard library too (M).
+      Today: reference §8.5: the rules hold in the program and in imports
+      from outside the standard library; "the stdlib and the compiler's
+      own modules wait for M10". M10 is marked done as an audit (0 blocks
+      without a SAFETY comment, CM10), not as enforcement.
+      The holes the enforcement must close, beyond the stdlib exemption
+      (unsafe-calls.md, a page the Dec 29 cleanup folded into
+      docs/reference/safety-rules.md): a call through a function value is
+      not checked;
+      methods of generic structs are not checked (only `Type::Named`
+      receivers); the trusted base (`core.fd`, the runtimes) and the
+      compiler's own modules are exempt by construction, so the boundary
+      of what is trusted must shrink or be argued, not just commented.
+      CM10's leftover names the sites the SAFETY comments themselves mark
+      NOT checked or NOT sound: raw-address APIs that should be `@unsafe`
+      (volatile `ptr_read`/`ptr_write`, arena `mem_copy`, `net_recv`,
+      `ByteBuffer.write_bytes`, core's `pub` i64 entry points, raw
+      tls/sync handles) and `image_load_png`/`_jpg` passing values as
+      out-pointers.
+      Nov 29 (inventory notes for whoever implements): the @unsafe
+      mechanism already exists and the correct pattern is in the tree —
+      stdlib/volatile.fd marks the raw constructor `@unsafe` and keeps
+      load/store as safe methods on the wrapper, so the safe boundary
+      encapsulates the unsound core. The same reclassification shape fits
+      the other CM10 sites: the raw operation becomes @unsafe (or stays
+      private), a safe wrapper carries the contract. Fallout is small
+      per-site — ptr_read/ptr_write have exactly one stdlib caller
+      module each — but the reclassified APIs are used through function
+      values and generic methods too, which is why the lookup holes in
+      that page must close first or the enforcement is decorative.
+      The alloc.fd case is the archetype of what enforcement must end:
+      `__free` is a plain pub function whose SAFETY comment says the
+      caller must uphold the contract — a safe-named function with an
+      unsafe contract, invisible at every call site.
+      Done when: the type checker applies the `unsafe` rules to
+      `stdlib/*.fd` and `compiler/*.fd`; the number of `unsafe` blocks in
+      each is in this entry; a new one without a SAFETY comment is a lint
+      error.
+      Dec 1 (partly done): the compiler's own modules are held to the rule
+      (typechecker.fd tc_note_module_file / tc_module_needs_unsafe: the
+      `compiler::` exemption is gone, `compiler/main.fd` itself included;
+      FID_UNSAFE_COMPILER=0 is the kill switch, kill-switches.md). Before,
+      with the exemption dropped, `check compiler/main.fd` gave 22 errors in
+      8 modules (inc 9, interp 5, ast_ser 2, escape 2, borrowck, lexer,
+      nat_ir, parser 1 each); each is now in an `unsafe` block with a
+      `// SAFETY:` comment (or, in interp.fd, the pointer is made inside the
+      existing block), and a fid built from the tree (build/cn55, Dec 1)
+      says `compiler/main.fd: no errors` with the rule on; a `module
+      compiler::probe;` file calling p_malloc outside `unsafe` is rejected
+      (E097), and accepted with FID_UNSAFE_COMPILER=0. The two lookup holes
+      are closed (an @unsafe function taken as a value, an @unsafe method of
+      a generic struct: test_unsafe_call_fn_value_fail.fd,
+      test_unsafe_call_generic_method_fail.fd); the 14 test_unsafe_* and
+      test_frontend_unsafe_* tests keep their verdicts. `fid lint` reports
+      an `unsafe` block without `// SAFETY:` as an error and exits 1
+      (compiler.fd lint_unsafe_safety, tests/tooling/cn55-safety-lint-check.sh);
+      the sweep of all 564 files found 8 reports, all `@unsafe` alone on
+      its line taken for a block (framebuffer, regmap, vmm, x86_cpu): fixed
+      in lint_opens_unsafe and added to the check script.
+      The trusted base is argued file by file (in safety-rules.md, "Not
+      checked: the trusted base", since the cleanup), not shrunk;
+      linux_runtime/math.fd and pe_runtime/tensor.fd are named as the next
+      to leave it.
+      Counts of `unsafe { }` blocks (code only, not strings or comments;
+      every one with a `// SAFETY:` comment):
+      compiler/*.fd 145 in 11 files (122 in the 10 modules main.fd
+      reaches: nat_ir 40, borrowck 19, parser 18, interp 13, secrecy 9,
+      escape 8, inc 6, ast_ser 4, lexer 4, token 1; 23 in runtime.fd,
+      imported by nothing, whose comments say which are not sound as
+      written); stdlib/*.fd outside the base 681 in 443 files (most:
+      crypto_bind_unix 82, crypto_bind 79, tls_windows 64); trusted base
+      424 (core.fd 349, pe_runtime 36, linux_runtime 39); tools/*.fd 45.
+      Left: (1) the compiler's modules (and core/vec, is_runtime_layer)
+      still convert an i64 to a str without a cast, the word-as-string
+      rule older than M2 (typechecker.fd types_compatible). That is
+      "casting an integer to str" without `unsafe`, by another road:
+      FID_UNSAFE_COMPILER=2 counts it, 217 sites (81 in main.fd, mostly
+      p_argv/p_getenv words; nat_ir 37, iropt_me 11, iropt 10, tv 9,
+      checks 8, egraph 7, 54 more in 17 modules).
+      Each needs `arg_at`/`env_var` or an `unsafe` cast before the
+      relaxation can go. (2) The lint fix for `@unsafe` alone on a line is
+      in the source, not yet in a built fid.
+      Dec 29: (2) is in a built fid. tests/tooling/
+      cn55-safety-lint-check.sh passes with release/fid-dev.exe, built
+      from the tree at 14:07, so its sweep finds no `@unsafe` taken for
+      a block. (1) is still open: `FID_UNSAFE_COMPILER=2 release/
+      fid-dev.exe check compiler/main.fd` reports word-as-string sites
+      (the first at compiler/parser.fd:13958, `val ev: str =
+      p_getenv("FID_ENSURE_OFF")`), so the relaxation cannot go and
+      the count above was not taken again. Left: (1).
+      Dec 29, night: (1) is done in a patch that is not in the tree.
+      `FID_UNSAFE_COMPILER=2` listed 212 sites in 29 compiler files
+      (119 `p_getenv`, 53 `p_argv`, 33 `HashMap_get` on str-valued
+      maps, 2 raw reads, 5 helper signatures). Each now takes the word
+      through `p_str_take` (a counted str gets an owner, a C string is
+      copied, null becomes ""), with the null tests that depended on
+      the word rewritten; no site needed an `unsafe` cast. The
+      relaxation is an error by default in compiler modules (E044;
+      tests/bootstrap/test_unsafe_word_as_str_fail.fd), and
+      FID_UNSAFE_COMPILER=0 restores it (kill-switches.md). A stdlib
+      module outside the trusted base (core.fd, pe_runtime,
+      linux_runtime, vec) never had the conversion: a probe module
+      that calls p_malloc outside `unsafe` is rejected (E044) with and
+      without the switch. Checked with a compiler of that patch:
+      `check compiler/main.fd` clean with the rule on and
+      `FID_UNSAFE_COMPILER=2` finds nothing; 45 varied programs agree
+      with the reference; the 22 existing unsafe tests keep their
+      check and ccompile verdicts; cn55-safety-lint-check.sh passes.
+      The count above was taken again: `unsafe { }` blocks in code,
+      compiler/*.fd 275 in 20 files; stdlib outside the base 760 in 67
+      files; the trusted base 499 (core.fd 403, pe_runtime 40,
+      linux_runtime 56); tools/*.fd 50 in 12. Not in the tree:
+      compiler/typechecker.fd (the switch) and compiler/wasm.fd carry
+      another session's uncommitted edits. The patch is
+      build/cn55/fix.patch (32 files, with the new test). Left: land
+      it, then the count and this note go with it.
+
+Dec 30: landed, and done. The patch is in the tree: 29 modules of
+compiler/ (the 212 sites; the six reads of lower.fd the patch had left
+were rewritten by hand), and the strict rule is the default: an i64 is a
+str only in core and vec (is_runtime_layer); FID_UNSAFE_COMPILER=0
+restores the conversion and exempts the compiler's modules from the
+`unsafe` rule (kill-switches.md); 2 is the default now. A file that
+declares a `compiler::` module is held to it (E044,
+tests/bootstrap/test_unsafe_word_as_str_fail.fd) and accepted under the
+switch. Checked with build/cn55b/fid.exe, emit-built by
+release/fid-dev.exe from the tree of this commit: `check
+compiler/main.fd` with the rule on and no switch, no errors; the same
+under the switch; the compiler this one emits (build/cn55b/fid2.exe, 252
+s) checks compiler/main.fd clean too. The generated code did not change:
+`dump-c` of 98 programs (37 of them also with FID_PAR=4 and 8) is
+byte-identical to build/fc33b/fid.exe's; the emit lane
+(x86_64-windows-pe, 156 tests) gives build/fc33b/fid.exe's verdicts, 150
+passed and the same 4 failed (bg418, filed as BG526 in the live file;
+crypto_bind_rsa, kernel_serial, os_gaps), all 1,880 output files
+identical; 93 programs
+under `fid run` print the reference's output (one differs in the order
+of its panic traces, BG525); leak-check.sh: 56 programs, 0 leaks. Every
+`unsafe` block of the tree has its comment again: 36 had none (33 in
+stdlib: arc_str 3, arc_vec 6, core 10, dp_tcp 4, net 2, tcp_local 8;
+compiler/ir.fd 2, nat_ir.fd 1) and got one, each read in its context.
+tests/tooling/cn55-safety-lint-check.sh passes (5 ok) with the new
+compiler and runs in windows-core after the AI50 step; since `fid lint`
+lints one file and the compiler's modules type-check only as a whole,
+tests/tooling/cn55-safety-scan.py reads the same rule over compiler/,
+stdlib/ and tools/ (the script checks the scan against `fid lint` on the
+two fixtures first). Counts, code only (the scan's --count):
+compiler/*.fd 276 blocks in 20 files; stdlib outside the base 760 in 67;
+the trusted base 499 in 9 (core.fd 403, pe_runtime 40, linux_runtime
+56); tools/*.fd 50 in 12; 0 without a comment. Left, and not this
+entry's: the trusted base stays exempt (safety-rules.md, "Not checked"),
+and the raw-address APIs CM10 names are still not `@unsafe`.

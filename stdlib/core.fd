@@ -810,6 +810,7 @@ pub fn Vec_new_sso(data: i64, len: i64) -> i64 {
     var p16: *mut i64 = ptr + 16;
     var p24: *mut i64 = ptr + 24;
     var p32: *mut i64 = ptr + 32;
+    // SAFETY: the five words of the 40-byte header p_malloc_uninit made above (an SSO Vec's layout).
     unsafe {
         *p0 = data;        // inline bytes
         *p8 = len;         // actual length
@@ -823,6 +824,7 @@ pub fn Vec_new_sso(data: i64, len: i64) -> i64 {
 /// Return true when `v` is an SSO Vec (inline data, no heap buffer).
 pub fn Vec_is_sso(v: i64) -> i64 {
     var p16: *mut i64 = v + 16;
+    // SAFETY: word 2 of a Vec header (its cap word, which carries the SSO flag).
     unsafe {
         return ((*p16 & P_SSO_FLAG) != 0) as i64;
     }
@@ -831,6 +833,7 @@ pub fn Vec_is_sso(v: i64) -> i64 {
 /// Return the inline data word of an SSO Vec.
 pub fn Vec_sso_data(v: i64) -> i64 {
     var p0: *mut i64 = v;
+    // SAFETY: word 0 of a Vec header: the inline data of an SSO Vec.
     unsafe {
         return *p0;
     }
@@ -839,6 +842,7 @@ pub fn Vec_sso_data(v: i64) -> i64 {
 /// Return the length of an SSO Vec.
 pub fn Vec_sso_len(v: i64) -> i64 {
     var p8: *mut i64 = v + 8;
+    // SAFETY: word 1 of a Vec header: its length.
     unsafe {
         return *p8;
     }
@@ -849,6 +853,7 @@ pub fn Vec_sso_byte(v: i64, i: i64) -> i64 {
     var data: i64 = Vec_sso_data(v);
     // Extract byte i (little-endian) from the i64 data word
     var shift: i64 = i * 8;
+    // SAFETY: no memory is touched: a shift and a mask on a word already read.
     unsafe {
         return (data >> shift) & 255;
     }
@@ -879,6 +884,7 @@ pub fn byte_at_sso(s: i64, i: i64) -> i64 {
 /// Return true when `v` has stack-allocated data (must not be freed by Vec_drop).
 pub fn Vec_is_stack_data(v: i64) -> i64 {
     var p16: *mut i64 = v + 16;
+    // SAFETY: word 2 of a Vec header (its cap word, which carries the stack-data flag).
     unsafe {
         return ((*p16 & P_VEC_STACK_FLAG) != 0) as i64;
     }
@@ -887,6 +893,7 @@ pub fn Vec_is_stack_data(v: i64) -> i64 {
 /// Mark `v`'s data as stack-allocated (set P_VEC_STACK_FLAG in cap word).
 pub fn Vec_mark_stack_data(v: i64) {
     var p16: *mut i64 = v + 16;
+    // SAFETY: word 2 of a Vec header; its stack-data flag is set in it.
     unsafe {
         *p16 = *p16 | P_VEC_STACK_FLAG;
     }
@@ -1848,10 +1855,12 @@ pub fn ArcVec_drop_t(v: i64) {
         buf = *((v + 32) as *mut i64);
     }
     if buf != 0 {
+        // SAFETY: this thread took the last owner count above, so the buffer is no other thread's.
         unsafe {
             p_free(buf);
         }
     }
+    // SAFETY: the same last owner frees the header.
     unsafe {
         p_free(v);
     }
@@ -1874,6 +1883,7 @@ pub fn ArcStr_drop_t(s: i64) {
     if old <= 0 {
         return;
     }
+    // SAFETY: this thread took the last owner count above; the text is inside the block.
     unsafe {
         p_free(s);
     }

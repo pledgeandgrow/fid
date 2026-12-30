@@ -1731,22 +1731,23 @@ fn TypeChecker_check_must_use(self: &mut TypeChecker, expr: Expr, ty: Type) {
     }
     self.warnings.push("Warning (line " + int_to_str(self.current_line) + in_fn + "): " + what + " is ignored\n    Fix: handle it with `?` or `match`, or drop it on purpose with `val _ = " + callee + "(...);`.");
 }
-/// CN55: FID_UNSAFE_COMPILER (read once): unset or 1, the compiler's own
-/// modules are held to the `unsafe` rule; 0, they are exempt as before
-/// CN55 (a kill switch); 2, as 1, and a str and an i64 no longer convert
-/// into each other without a cast in them (to count those sites).
+/// CN55: FID_UNSAFE_COMPILER (read once). Unset or 1 (the default since
+/// Dec 29): the compiler's own modules are held to the `unsafe` rule, and a
+/// word does not become a str in them without a cast. 0: the kill switch,
+/// the acceptance before CN55 -- the compiler's modules are exempt from the
+/// `unsafe` rule and a str and an i64 convert freely in them again. 2: an
+/// accepted alias of the default (until Dec 29 it was the mode that only
+/// counted the word-as-string sites).
 var g_tc_unsafe_compiler: i64 = -1;
 
 fn tc_unsafe_compiler_mode() -> i64 {
     if g_tc_unsafe_compiler < 0 {
         g_tc_unsafe_compiler = 1;
-        val ev: str = p_getenv("FID_UNSAFE_COMPILER");
-        if (ev as i64) != 0 {
-            if ev == "0" {
-                g_tc_unsafe_compiler = 0;
-            } else if ev == "2" {
-                g_tc_unsafe_compiler = 2;
-            }
+        var ev: str = p_str_take(p_getenv("FID_UNSAFE_COMPILER"));
+        if ev == "0" {
+            g_tc_unsafe_compiler = 0;
+        } else if ev == "2" {
+            g_tc_unsafe_compiler = 2;
         }
     }
     return g_tc_unsafe_compiler;
@@ -21064,9 +21065,9 @@ var g_tc_loose: i64 = -1;
 
 fn tc_strict_generics(self: &TypeChecker) -> bool {
     if g_tc_loose < 0 {
-        val lv: str = p_getenv("FID_TC_LOOSE");
+        val lv: str = p_str_take(p_getenv("FID_TC_LOOSE"));
         g_tc_loose = 0;
-        if (lv as i64) != 0 {
+        if lv != "" {
             if lv == "1" {
                 g_tc_loose = 1;
             }
@@ -21498,12 +21499,22 @@ pub fn TypeChecker_types_compatible(self: &TypeChecker, declared: Type, actual: 
         }
     }
     // str <-> i64 (str is a pointer internally)
-    // str is a pointer, but only the runtime layer and the self-hosted compiler
-    // treat it as an integer (CN55: FID_UNSAFE_COMPILER=2 takes the
-    // integer-to-str direction away from the compiler's modules, to count
-    // the sites that make a str of a word without a cast)
+    // str is a pointer, but only the trusted base treats it as an integer:
+    // core and vec (is_runtime_layer), whose generic code works on the words
+    // of T. The compiler's own modules did too; CN55 (Dec 29) takes that
+    // direction away from them by default: a word becomes a str only with an
+    // explicit `unsafe` cast or through core's wrappers (arg_at, env_var,
+    // read_file, read_line, p_str_take). Any stdlib module outside the
+    // trusted base was never given the conversion -- the gate above reaches
+    // only the runtime layer and the compiler's modules, every other module
+    // (user or stdlib) errors on both directions at the callers.
+    // The other direction (declared i64, given a str) stays allowed:
+    // `(s as i64) == 0` is how a runtime str is tested for null (AGENTS.md
+    // trap 18). FID_UNSAFE_COMPILER=0, the kill switch, gives the compiler's
+    // modules the old acceptance back (kill-switches.md); =2 is an alias of
+    // the default.
     if (is_runtime_layer(self.current_module) || str_starts_with(self.current_module, "compiler")) && ((type_eq(decl, Type::I64) && type_eq(act, Type::Str)) || (type_eq(decl, Type::Str) && type_eq(act, Type::I64))) {
-        if !(type_eq(decl, Type::Str) && !is_runtime_layer(self.current_module) && tc_unsafe_compiler_mode() == 2) {
+        if !(type_eq(decl, Type::Str) && !is_runtime_layer(self.current_module) && tc_unsafe_compiler_mode() != 0) {
             return true;
         }
     }
@@ -23943,9 +23954,9 @@ var g_tc_cap_transitive: i64 = -1;
 
 fn tc_cap_transitive_on() -> bool {
     if g_tc_cap_transitive < 0 {
-        val lv: str = p_getenv("FID_CAP_TRANSITIVE");
+        val lv: str = p_str_take(p_getenv("FID_CAP_TRANSITIVE"));
         g_tc_cap_transitive = 1;
-        if (lv as i64) != 0 {
+        if lv != "" {
             if lv == "0" {
                 g_tc_cap_transitive = 0;
             }
