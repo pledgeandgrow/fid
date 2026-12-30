@@ -111,56 +111,6 @@ programs today. Fix them first.
       Focused evidence from build/selfhost-fc26-equality/fid-dev.exe: serial and FID_PAR=2 `check compiler/main.fd` pass; test_fc26_typed_expr.fd, test_fc26_typed_expr_handoff.fd, test_fc26_checked_consumers.fd and test_bg181_eq_parts.fd all pass on `run`. On compiled backends, the AST identity test passes on C and pe_ir, the handoff and generic-equality tests pass on C, pe_ir and --nat, and the consumer test passes on C and --nat. The consumer pe_ir invalid-memory panic is also reproduced with release/fid-dev.exe and is not newly introduced by the equality fix.
       Remaining integration work: the rebuilt compiler's --nat build of the AST identity test reports an unresolved `sub` runtime call, and a large inspector compiled by that compiler exposed invalid pointer/integer bitwise C. The same inspector built by release/fid-dev.exe runs the current source pipeline and shows ordinary integer IR for pe_wep_create, so this is a self-host integration/miscompile blocker, not evidence that the source-level runtime lowering is wrong. The separate large-harness global-initialization crash remains. Full conformance, fixpoint and leak gates are still unrun; the goal stays partial.
 
-- [~] FC33. Make lowering re-entrant so functions can be lowered in parallel (L, perf).
-      About 55 `g_lw_*` globals are written while lowering (:8639-9410, :7553-7566, :24954-24981, …) plus `g_irc_*` in ir_ser.fd; lowering is the biggest front-end phase (11.8 of 43.5 s of self dump-c) and the only one SP9 does not parallelize.
-      Done when: no `g_lw_` global is written during `Lowerer_lower_func`, and FID_PAR=4 lowering gives byte-identical C. Related: CS5, SP9.
-      Dec 24: reference-taking and closure depth moved from g_lw_ref_taken, g_lw_roots_loop and g_lw_closure_depth into Lowerer fields. Reference/await traversal carries loop depth in its result map, restores it after nested loops, and retains the +2 loop / +1 non-loop await accounting; nested closure names use per-lowerer depth. `tests/tooling/fc33_lower_state_unit.fd`: PASS (independent analyses, loop-depth restoration, await count 5 versus 1, root isolation); `check compiler/lower.fd`: no errors. Left: migrate the other mutable lowering globals, add a nested-closure naming assertion, then compare FID_PAR=4 C byte-for-byte.
-      Dec 29 (release/fid-dev.exe built from the tree at 14:07, caches
-      off): `Lowerer_lower_func` (compiler/lower.fd 7168-7228) writes
-      no `g_lw_` global, so the first clause holds as written. The
-      second does not: with FID_PAR=4 the C of 2 of 7 programs differs
-      from FID_PAR=1 (tools/onnx2fd.fd and tests/ml/test_qmatmul.fd:
-      temporaries renumbered, some `void*` where `int64_t` stood; the
-      other 5 are byte-identical), and two FID_PAR=4 runs agree with
-      each other, so the order of parallel lowering leaks into the
-      names. Left: a naming rule that does not depend on that order
-      (or a per-function sort before codegen), then compare again.
-      Dec 29, night: the migration is in the tree; the comparison still
-      fails, for a reason outside lowering. First, two sentences of the
-      note above were wrong. `Lowerer_lower_func`'s own body wrote no
-      `g_lw_`, but the functions it calls wrote about 60 of them
-      (`lw_own_move_on`, `Lowerer_lower_stmts_in`, the `hx_inl_*` stack,
-      `Lowerer_make_fn_env`, `Lowerer_rc_note_closure_var`, ...), and
-      the C did not differ through the order of a parallel lowering:
-      lowering is sequential in every mode. What `FID_PAR` switches on
-      is SP9's parallel body type-check. Its checked expression types
-      (FC26's handoff) are keyed by AST addresses in the worker
-      processes and never reach the parent, so the parent lowers with
-      an empty store and infers other types
-      (`FID_PAR=4 FID_TC_PAR_TEST_CORRUPT=1`, which forces the parent
-      to re-check the bodies itself, gives the default C byte for
-      byte). The migration: every global the per-function path wrote
-      now lives in one `LwState` held by the `Lowerer` (`self.st.*`),
-      and the 15 free helpers that wrote them became methods; 11 stay
-      at module level, each written once per program before or after
-      the function pass (the `tq_*` tables, `tl_names`, `tl_inits`,
-      `sequential_vars`, `wide_on`, `own_type_keys`).
-      tests/tooling/fc33_lower_state_unit.fd now also asserts the
-      nested-closure names (`__closure_4`, `__closure_4_1`; two
-      lowerers at different depths name differently) and passes under
-      both compilers. A pure refactor: `dump-c` is byte-identical to
-      the compiler before it, the build version line aside, on the
-      programs compared (61 in the migration's own comparison, one of
-      them differing only by a runtime change newer than that
-      reference; 42 against the compiler of cdbc15ed). Left: the
-      second clause. Its fix is one function,
-      `tc_par_command_allowed` (compiler/typechecker.fd): a compile
-      command skips the parallel round until the handoff survives the
-      process boundary, `check` keeps it; with it FID_PAR=4 and
-      FID_PAR=8 give the default C byte for byte on 61 programs. That
-      file carries another session's uncommitted edit, so the function
-      is not in the tree; the patch is build/fc33/fix.patch.
-
 ## The checkers (typechecker, borrowck, escape, secrecy, cowcheck, lockcheck, mono, checks)
 
 Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" means it compiled.

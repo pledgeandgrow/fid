@@ -1031,6 +1031,13 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       duplicate/cyclic inference. A rebuilt-fid run and performance evidence
       remain; imports, escape, and on-by-default all-core front ends are not
       completed by this slice. Still partly.
+Dec 30 (FC33): under FID_PAR the parallel body type-check runs for
+`check` alone now. Its handoff to lowering (the typed_expr store, keyed
+by AST allocation addresses) does not survive the worker process, so a
+compile command that skipped the body loop lowered with an empty store
+and its C differed (tools/onnx2fd.fd, tests/ml/test_qmatmul.fd). Left
+here: a handoff that crosses the process boundary, then the round for
+build, emit, ccompile, dump-c and run again.
 - [~] SP12. Self-compile under 60 s, then under 10 s (M, then L).
       Competitive CS4: `dump-c compiler/main.fd` ~25 s wall with the -O2
       compiler (under 60 s). Left: under 10 s (lowering and C generation
