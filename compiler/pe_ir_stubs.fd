@@ -4034,6 +4034,15 @@ pub fn PeirGen_gen_panic(self: &mut PeirGen) -> void {
     PeirEnc_call_rip(&mut self.enc, PeirGen_iat_off(self, PIAT_GET_STD_HANDLE));
     PeirEnc_mov_rr(&mut self.enc, PEIR_R13, PEIR_RAX);
 
+    // BG524: one report at a time. The runtime's pert_panic_begin takes the
+    // panic report's mutex before the first piece and pert_panic_tail
+    // releases it after the trace (pe_runtime/base.fd; the wait there is
+    // bounded). rsp is 16-aligned here, as for the WriteFile calls.
+    if HashMap_contains(self.func_labels, "pert_panic_begin") && !self.bare_mode {
+        PeirEnc_xor_rr(&mut self.enc, PEIR_RCX, PEIR_RCX);
+        PeirEnc_call_label(&mut self.enc, HashMap_get(self.func_labels, "pert_panic_begin"));
+    }
+
     // The prefix ("Panic: ") and the newline live in a stack slot (rbp-48)
     PeirEnc_mov_imm64(&mut self.enc, PEIR_RAX, 0x00203A63696E6150);
     PeirEnc_mov_mem_rbp_reg(&mut self.enc, -48, PEIR_RAX);

@@ -896,6 +896,19 @@ subject roadmaps.
       emit-built one, because the built program's stderr is garbled
       (BG524); windows-core runs its suite 19 steps after OM132, so CI
       has not shown it since Dec 26.
+      Dec 30, later: windows-core runs its OM9 and OM57 steps green
+      now (run 52647373194, steps 14 and 15) and stops at OM132 as
+      before; linux-core needs linux-build, which fails at its
+      aarch64-windows suite step, so its OM9 and OM57 steps have not
+      run in CI. BG524 is fixed on the Windows emit lane (its entry);
+      on x86_64-linux the same test garbles its reports and exits 1
+      without "after scope". verify-selfhost.sh against its baseline,
+      on the committed tree with either compiler: 10 regressions, all
+      stale tests. test_irverify: the IR verifier's messages carry a
+      phase prefix its strings lack (15 of 20 sub-checks). test_lower
+      and test_mut: they call Lowerer_add_extern_1, gone from lower.fd
+      since Dec 17. test_parse_par: it times out under the interpreter.
+      The comptime oracle is 40/40 twice.
 
 ### From external-roadmap.md
 

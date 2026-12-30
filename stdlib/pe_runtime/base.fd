@@ -3980,17 +3980,51 @@ fn pe_ln_walk(h: i64, scratch: i64, fp0: i64, pass: i64) -> bool {
     return false;
 }
 
+/// BG524: the panic report's lock. pe_ir's p_panic stub prints "Panic: ",
+/// the message and pert_panic_tail's place and trace as separate writes,
+/// so the reports of tasks panicking together ended up on one line. The
+/// stub calls pert_panic_begin before the first of them and the tail calls
+/// pert_panic_end after the last. A mutex with a name, as the scheduler's
+/// init locks (conc.fd): made by the first thread that panics, and threads
+/// that need it at once get handles of one object. The wait is bounded: a
+/// thread that died holding it costs at most that wait, and a mutex that
+/// could not be made costs the interleaving.
+var pe_panic_mtx: i64 = 0;  // HANDLE; 0 not made
+
+/// BG524: take the panic report's lock (pe_panic_mtx), for at most 2 s.
+pub fn pert_panic_begin() {
+    var h: i64 = pe_panic_mtx;
+    if h == 0 {
+        h = pe_k_create_mutex(0, 0, "fid_panic_report");
+        if h == 0 {
+            return;
+        }
+        pe_panic_mtx = h;
+    }
+    pe_k_wait(h, 2000);
+}
+
+/// BG524: release it. A thread whose wait ran out does not own it, and
+/// the call does nothing.
+pub fn pert_panic_end() {
+    if pe_panic_mtx != 0 {
+        pe_k_release_mutex(pe_panic_mtx);
+    }
+}
+
 /// CN73: called by pe_ir's p_panic stub (fp: its frame) after it printed
 /// "Panic: <message>": the place, the newline and the trace, on stderr.
 pub fn pert_panic_tail(fp: i64) {
     var err: i64 = pe_k_std_handle(-12);
     var scratch: i64 = p_malloc(128);
     if scratch == 0 {
+        pert_panic_end();
         return;
     }
     pe_ln_walk(err, scratch, fp, 0);
     pe_cr_puts(err, scratch, "\n" as i64);
     pe_ln_walk(err, scratch, fp, 1);
+    pert_panic_end();
 }
 
 // ─── Child processes (roadmap AD4) ──────────────────────────────────────

@@ -1672,7 +1672,7 @@ While closing small goals with a compiler built from the working tree
   release/fid-dev.exe` (and `--serial` for the working path).
   Related: MI14 (pe_ir through MIR), BG519 (the other backend's
   allocator).
-- [ ] BG524. In a native build, panic reports of tasks that panic
+- [~] BG524. In a native build, panic reports of tasks that panic
   together interleave on stderr (S, bug). `fid emit
   tests/bootstrap/test_task_panic_many.fd`: 101 tasks panic, four worker
   threads print their reports, and 10 to 22 of the lines carry two
@@ -1691,6 +1691,35 @@ While closing small goals with a compiler built from the working tree
   100 panics at once is not covered by it. Done when: a native build of
   the test prints its 101 reports on 101 lines in every run, and the emit
   lane passes it with either reference.
+  Dec 30, 04:00: fixed for Windows x64 `fid emit`. The p_panic stub
+  (compiler/pe_ir_stubs.fd) calls pert_panic_begin before "Panic: " and
+  pert_panic_tail (stdlib/pe_runtime/base.fd) calls pert_panic_end
+  after the trace: a mutex named fid_panic_report, made by the first
+  thread that panics, as the scheduler's init locks are (conc.fd); the
+  wait is bounded at 2 s. The two functions are named where
+  pert_panic_tail is (reach.fd, main.fd and ir.fd's roots); without
+  that they were never lowered, and the first two tries changed
+  nothing. With the compiler emitted from that tree
+  (build/bg524/fid.exe, 96 s): the test's program prints its 101
+  reports on 101 lines in 6 of 6 runs; lane x86_64-windows-pe of
+  scripts/cross-test.sh passes it with either reference; on 156 tests
+  (every test_panic_*, the 50 task programs, every 15th ordinary one)
+  the compiler of 1f29f594 gives 149 passed and 5 failed and this one
+  150 and 4, the one verdict that differs being this test. Nothing
+  else moved: dump-c is byte-identical on 37 programs; under `fid run`
+  44 of 45 task programs and 48 of 48 ordinary ones match the C-built
+  compiler, as before; the patched compiler emits the compiler again
+  (246 s) and that one checks the tree clean; cn73-panic-place,
+  crash-report, bg362-trace-lines and bg516-trace-rows pass with it;
+  leak-check 56 programs, 0 failed; verify-selfhost (4,025 s) fails
+  only test_irverify, test_lower, test_mut and test_parse_par, each
+  with the same bytes as under the compiler of 1f29f594 (stale tests
+  of the committed tree, see PL2). Left: Linux. x86_64-linux with the
+  machine layer (the compiler of 1f29f594, WSL), 4 runs: 12, 33, 22
+  and 23 garbled lines, and more than formatting: exit status 1 and no
+  "after scope", so there a panic in a scoped task ends the program,
+  where Windows and `fid run` contain it (CN74's scope end). Both are
+  in linux_runtime, not touched here.
 - [ ] BG525. Under `fid run` the order of many panicking tasks' traces
   is not fixed: racy with an emit-built fid, load-dependent with a C-built
   one (M, bug). tests/bootstrap/test_task_panic_many.fd under the
