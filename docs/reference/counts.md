@@ -7,10 +7,10 @@ it changes only when the counted files change. Live GitHub release and workflow 
 
 | Component | Files | Lines |
 |-----------|-------|-------|
-| Self-hosted compiler (`compiler/*.fd`) | 108 | 450,746 |
+| Self-hosted compiler (`compiler/*.fd`) | 108 | 450,763 |
 | Rust bootstrap compiler (`src/*.rs`, frozen) | 57 | 116,580 |
 | Standard library (`stdlib/*.fd`, top level) | 487 | 364,664 |
-| Native PE runtime (`stdlib/pe_runtime/*.fd`) | 4 | 14,726 |
+| Native PE runtime (`stdlib/pe_runtime/*.fd`) | 4 | 14,760 |
 | Native Linux runtime (`stdlib/linux_runtime/*.fd`) | 12 | 27,365 |
 | Tools (`tools/*.fd`) | 49 | 52,879 |
 
@@ -37,7 +37,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 | `aiml-roadmap.md` | 46 | 54 | 2 |
 | `bugs-roadmap.md` | 504 | 0 | 0 |
 | `competitive-roadmap.md` | 117 | 0 | 0 |
-| `compiler-roadmap.md` | 132 | 60 | 4 |
+| `compiler-roadmap.md` | 132 | 61 | 3 |
 | `complaint-roadmap.md` | 92 | 0 | 0 |
 | `cons-roadmap.md` | 41 | 0 | 0 |
 | `end-roadmap.md` | 6 | 52 | 15 |
