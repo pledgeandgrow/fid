@@ -16136,7 +16136,26 @@ fn Lowerer_lower_stmt_inner(self: &mut Lowerer, stmt: Stmt) {
                             if Lowerer_rc_kind(self, gty) != RC_NONE {
                                 gold = Lowerer_emit_inst(self, Inst::Load(addr, ir_ty));
                             }
-                            var _s: i64 = Lowerer_emit_inst(self, Inst::Store(addr, v_lw, OptIrType::None));
+                            // BG527: an array global's storage holds its
+                            // elements: the new value's bytes are copied
+                            // into them (as M5 copies into a local array's
+                            // buffer). The Store wrote the address of the
+                            // value's temporary into the first word, and a
+                            // temporary of another function was gone when
+                            // that function returned.
+                            match ir_ty {
+                                IrType::Array(_, _) => {
+                                    var ga_args: Vec<i64> = Vec::new();
+                                    ga_args.push(Lowerer_rc_env(self));
+                                    ga_args.push(Lowerer_rc_as_i64(self, addr));
+                                    ga_args.push(Lowerer_rc_as_i64(self, v_lw));
+                                    ga_args.push(Lowerer_emit_inst(self, Inst::ConstInt(IrModule_type_size(&self.module, ir_ty), IrType::I64)));
+                                    Lowerer_emit_inst(self, Inst::Call("p_mem_copy", ga_args, IrType::Void, lw_rc_eff()));
+                                }
+                                _ => {
+                                    var _s: i64 = Lowerer_emit_inst(self, Inst::Store(addr, v_lw, OptIrType::None));
+                                }
+                            }
                             if gold >= 0 {
                                 Lowerer_rc_drop(self, gold, gty);
                             }
@@ -24670,6 +24689,18 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                     // (matching the pattern for struct locals above).
                     match ir_ty {
                         IrType::Struct(_) => {
+                            return addr;
+                        }
+                        _ => {
+                        }
+                    }
+                    // BG527: an array global's storage holds its elements,
+                    // so its address is the array's value, as a local
+                    // array's value is the address of its data (M5). The
+                    // Load read a pointer the declaration had put in the
+                    // first word: the address of a temporary of main.
+                    match ir_ty {
+                        IrType::Array(_, _) => {
                             return addr;
                         }
                         _ => {

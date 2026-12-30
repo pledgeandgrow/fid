@@ -63,6 +63,19 @@ fixed.
 (Dec 30, 2026).** The tokens are the same and the program runs; a reader
 takes it for an index. Also in stage0. Not fixed.
 
+**BG530 — the C backend does not compile a global array of structs
+(Dec 30, 2026).** `var gs: [P; 2] = [P { x: 1, y: 2 }, P { x: 3, y: 4 }];`
+fails under `ccompile` ("incompatible types when assigning to type
+'struct P_s'", "redefinition of '__ginit_P'"): `__init_globals` writes an
+array global's elements from the AST and has no form for a struct literal.
+`fid run` and `emit` are right. Also in stage0. Not fixed.
+
+**BG531 — the C of `compiler/main.fd` is not the same from one run to the
+next (Dec 30, 2026).** One `dump-c` in a few differs in one function by an
+equivalent return (seen in `Option_unwrap`); the others are byte-identical,
+so the fixpoint holds on a retry. `RELEASE=1 scripts/bootstrap.sh` compares
+stage 2 C with stage 3 C and can fail for this alone. Not fixed.
+
 **Stale tests in `tests/selfhost` (Dec 30, 2026).** `verify-selfhost.sh`
 reports ten regressions against its baseline, all of them the same under
 the tree's C-built and emit-built compilers: `test_irverify` (the IR

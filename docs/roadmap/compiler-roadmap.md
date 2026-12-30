@@ -1576,29 +1576,6 @@ While closing small goals with a compiler built from the working tree
   a time, or the runtime gets a mode in which a one-worker scheduler runs
   tasks on the calling thread. Done when: 5 runs of the test under an
   emit-built fid print the same stderr, and it is the idle C-built order.
-- [ ] BG527. A global array is a pointer word: its declaration stored
-  the address of a temporary of main's frame in the global's first
-  word, so `g = [...]` in a function left g pointing into a frame that
-  was gone, and `k = g` made k a second name of g's elements (M, bug).
-      Dec 30: found while fixing BG526. The read of an array global is
-      `GlobalAddr` and then a `Load` of the array type (lower.fd, the
-      `Expr::Ident` arm: the first word, as the address of the
-      elements), and a declaration, lowered as an assignment at the top
-      of main (`global_inits`), builds the literal in an `Alloca` of
-      main and stores that address. Repro: tests/bootstrap/
-      test_bg527_global_array_storage.fd, with build/bg526/fid.exe:
-      `setg() { g = [-5, 7]; }` and then a call that uses the stack
-      gives `0 7` under `fid run`; `t = k; t[1] = 4;` changes k[1] on
-      run, ccompile and emit (`9 4 4` for `9 4 2`). With ccompile and
-      emit `setg` is inlined into main, so its temporary lives and the
-      first line is right there. Also in stage0 (`g = [-1, 5]` from a
-      function gives `0 5`). The C backend declares an array global
-      with its elements (`static int64_t _g_GA[4] = {1LL, 2LL, 3LL,
-      4LL};`, BG418) and `__init_globals` writes the literal's elements
-      from the AST; the program reads neither.
-      Done when: the elements live in the global's storage on every
-      backend; the test passes on run, ccompile, emit and `--nat`; the
-      C of the compiler itself (no array global) is byte-identical.
 - [ ] BG528. A global of a struct, array or `Vec` type cannot be declared
   without an initial value: `var a: P;`, `var b: [f64; 2];` and
   `var d: Vec<i64>;` are rejected (M, bug).
@@ -1623,3 +1600,41 @@ While closing small goals with a compiler built from the working tree
       stdlib/ only).
       Done when: the space is kept, and a fixture in tests/fmt/ (one
       small function) formats to itself with `return [` kept.
+- [ ] BG530. The C backend does not compile a global array of structs:
+  `_g_gs[0] = (void*)__ginit_P;` and a second definition of
+  `__ginit_P` (M, bug).
+      Dec 30: `struct P { x: i64, y: i64 }` and `var gs: [P; 2] = [P {
+      x: 1, y: 2 }, P { x: 3, y: 4 }];` fail under `ccompile` ("error:
+      incompatible types when assigning to type 'struct P_s' from
+      type 'void *'", "redefinition of '__ginit_P'") with stage0, the
+      Dec 24 release/fid.exe and the compilers of today; `fid run`
+      prints the values (garbage with the two old ones: BG527). Cause:
+      codegen_c.fd `emit_global_init_function` writes an array
+      global's elements from the AST (`_g_X[k] = ` +
+      gen_global_runtime_expr), a form that has no struct literal.
+      Since BG527 the lowered program copies the whole array at the top
+      of main (`p_mem_copy`), so those stores are redundant, and for an
+      expression element they were wrong (`2 * 3` became 0 in
+      test_bg418_c_global_array).
+      Done when: the program compiles and prints `1 2 3 4` through C,
+      with a test.
+- [ ] BG531. The C of `compiler/main.fd` is not the same from one run
+  to the next: one `dump-c` in a few differs in one function, by an
+  equivalent return (S, bug; AGENTS.md's trap 2).
+      Dec 30: `build/bg527/fid2.exe dump-c compiler/main.fd` (the
+      compiler emit-built by build/bg527/fid.exe) run twice: the second
+      is byte-identical to build/bg527/fid.exe's, so the fixpoint holds
+      on it; the first differs in `Option_unwrap` only. Its None path
+      returns a value zeroed in the entry block there (`v2 = 0;` ...
+      `v19 = v2; return v19;`, and `v2 = (int64_t)v15;` after the
+      panic), where the other two runs return the constant (`v17 =
+      0LL; return v17;`); every value of the function after it is
+      renumbered (147 lines of `diff`, at line 469027 of 184 MB). The
+      three files are build/bg527/self.new.c, self.new2.c and
+      self.new2b.c. Trap 2 describes the same instability as different
+      type or borrow errors from run to run; here no error, and
+      `RELEASE=1 scripts/bootstrap.sh` compares stage 2 C with stage 3
+      C, so a run of it can fail for this alone.
+      Done when: 5 runs of `dump-c compiler/main.fd` with one compiler
+      give the same bytes, and a test or gate repeats the function that
+      differed.

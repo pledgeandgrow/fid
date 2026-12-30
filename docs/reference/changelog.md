@@ -84,6 +84,12 @@ replaces it.
   of the literal. `test_bg418_c_global_array` printed 1791 for -1 on every
   backend, `fid run` included. The literal takes the type the checker gave
   it (`test_bg526_array_lit_elem_type.fd`).
+- **A global array's elements live in its own storage (Dec 30, BG527):**
+  a global array was a pointer word aimed at a temporary of `main`'s
+  frame, so `g = [...]` inside a function left it pointing into a dead
+  frame and `k = g` made `k` a second name of `g`. An assignment to an
+  array global copies the elements now
+  (`test_bg527_global_array_storage.fd`), on every backend.
 - **Building `fid` through C takes far less memory (Dec 26):** `zig cc`
   adds debug information by itself, and tracking it through a few giant
   functions took clang to its 13 GB limit, so the hosted Linux builds ran out of

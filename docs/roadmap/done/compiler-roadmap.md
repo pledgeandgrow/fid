@@ -1801,6 +1801,9 @@ its error. Checked with a path on another mount (a UNC path): the report
 line, exit 1; the script: 5 ok.
 
 <!-- archived Dec 30 2026 by scripts/roadmap-archive.py -->
+Dec 30, later: the step passes in CI (run 52745559091 of 51c91d93:
+windows-core step 10; the job went on through OM9 and OM57 to OM132,
+where it stops as before).
 
 ## Found by the Dec 18 pass on the small roadmap goals
 
@@ -1840,3 +1843,64 @@ line, exit 1; the script: 5 ok.
       1,878 output files identical.
       Left, BG527: a global array is a pointer word, so an assignment in
       a function leaves it pointing into a dead frame.
+
+<!-- archived Dec 30 2026 by scripts/roadmap-archive.py -->
+
+## Found by the Dec 18 pass on the small roadmap goals
+
+- [x] BG527. A global array is a pointer word: its declaration stored
+  the address of a temporary of main's frame in the global's first
+  word, so `g = [...]` in a function left g pointing into a frame that
+  was gone, and `k = g` made k a second name of g's elements (M, bug).
+      Dec 30: found while fixing BG526. The read of an array global is
+      `GlobalAddr` and then a `Load` of the array type (lower.fd, the
+      `Expr::Ident` arm: the first word, as the address of the
+      elements), and a declaration, lowered as an assignment at the top
+      of main (`global_inits`), builds the literal in an `Alloca` of
+      main and stores that address. Repro: tests/bootstrap/
+      test_bg527_global_array_storage.fd, with build/bg526/fid.exe:
+      `setg() { g = [-5, 7]; }` and then a call that uses the stack
+      gives `0 7` under `fid run`; `t = k; t[1] = 4;` changes k[1] on
+      run, ccompile and emit (`9 4 4` for `9 4 2`). With ccompile and
+      emit `setg` is inlined into main, so its temporary lives and the
+      first line is right there. Also in stage0 (`g = [-1, 5]` from a
+      function gives `0 5`). The C backend declares an array global
+      with its elements (`static int64_t _g_GA[4] = {1LL, 2LL, 3LL,
+      4LL};`, BG418) and `__init_globals` writes the literal's elements
+      from the AST; the program reads neither.
+      Done when: the elements live in the global's storage on every
+      backend; the test passes on run, ccompile, emit and `--nat`; the
+      C of the compiler itself (no array global) is byte-identical.
+Dec 30, fixed (lower.fd): an array global's storage holds its elements.
+The identifier gives the `GlobalAddr` itself (as a struct global's does,
+and as a local array's value is the address of its data, M5), and an
+assignment to one copies the value's bytes into it with `p_mem_copy`
+(`IrModule_type_size` of the array; the copy the native runtimes
+replace), so a declaration, a copy of another array and an assignment in
+a function take one road. The C backend's declaration of an array global
+with its elements (BG418) is what the program reads now. Checked with
+build/bg527/fid.exe (emit-built by release/fid-dev.exe from the tree,
+114 s): test_bg527_global_array_storage.fd, test_bg418_c_global_array.fd
+and test_bg526_array_lit_elem_type.fd print their Expected output on
+run, ccompile, emit, `--nat`, x86_64-linux (under WSL) and wasm32-wasi
+(wasmtime); a probe of other shapes (an f64 array, a 5-byte u8 array, an
+array of arrays, an array of structs, a global set from a function's
+result, `for` over a row, a local copy) gives the same on run, emit,
+`--nat` and x86_64-linux. examples/tinyml/kws_cnn.fd (12 array globals)
+prints what it does with build/bg526/fid.exe on run, ccompile and emit,
+and so does test_ai97_tinyml_host.fd (it fails before and after for its
+own reason: its Expected output has 36 lines, the program prints 8). The
+C of the 1,806 bootstrap tests of tests/bootstrap (dump-c) differs from
+build/bg526/fid.exe's in the four with an array global only; the C of
+compiler/main.fd (no array global) is byte-identical. `check
+compiler/main.fd`: no errors. The compiler this one emits
+(build/bg527/fid2.exe, 296 s) gives the same C for compiler/main.fd on
+its second run; its first differed in one function by an equivalent
+return (BG531). The emit lane (x86_64-windows-pe, 156 tests): 151 passed
+and the same 3 failed (crypto_bind_rsa, kernel_serial, os_gaps); 1,879
+of the 1,880 output files are identical to build/bg526/fid.exe's lane,
+and the other is the reference run of test_std_secure_store, which the
+lane cuts at 120 s (9 lines with one compiler, 8 with the other; the
+built program's output is the same). Left, BG530: the C backend's
+`__init_globals` still writes an array global's elements from the AST,
+which compiles for no array of structs.
