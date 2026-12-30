@@ -77,6 +77,13 @@ replaces it.
   in the windows-core job). `FID_UNSAFE_COMPILER=0` restores the old
   behaviour (kill-switches.md). The 212 sites changed no generated code:
   the C of 98 programs is byte-identical.
+- **An array literal with a negative first element is copied whole
+  (Dec 30, BG526):** outside a declaration such a literal took its element
+  type from its first element, and `-1` on its own is an `i8`, so
+  `a = [-1, 5]`, an argument, a field or a function's result copied 2 bytes
+  of the literal. `test_bg418_c_global_array` printed 1791 for -1 on every
+  backend, `fid run` included. The literal takes the type the checker gave
+  it (`test_bg526_array_lit_elem_type.fd`).
 - **Building `fid` through C takes far less memory (Dec 26):** `zig cc`
   adds debug information by itself, and tracking it through a few giant
   functions took clang to its 13 GB limit, so the hosted Linux builds ran out of

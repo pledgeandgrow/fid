@@ -141,7 +141,8 @@ the first time: x86_64-macos through C 1,679 passed and 14 failed;
 aarch64-macos through C 1,679 and 12, native 1,627 and 9. aarch64-linux
 through C 1,677 and 11, native 1,643 and 8. Three tests fail in all three of
 those jobs (`test_bg418_c_global_array`, `test_i128_basic`,
-`test_midend_inline_closure`), and the four function-value tests on the two
+`test_midend_inline_closure`; the first is fixed since, BG526), and the four
+function-value tests on the two
 aarch64 jobs; the names are in PL2's entry of
 [end-roadmap.md](../roadmap/end-roadmap.md). The Editors job
 ([52667511353](https://github.com/pledgeandgrow/fid/actions/runs/52667511353))

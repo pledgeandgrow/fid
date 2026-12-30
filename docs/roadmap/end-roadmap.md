@@ -922,6 +922,13 @@ subject roadmaps.
       test_fix_fnval_result, test_isel_fnval_sret,
       test_bg421_wasm_callptr_array) on the two aarch64 jobs.
 
+Dec 30, after the notes above: `test_bg418_c_global_array` is fixed
+(BG526): an array literal whose first element is negative was copied as
+the bytes of an `[i8; N]`, on every lane, `fid run` included; it passes
+on run, ccompile and emit here now, and the emit lane's other verdicts
+are unchanged (151 of 156, the same 3 failed). `test_i128_basic`,
+`test_midend_inline_closure` and the four function-value tests are as
+above.
 ### From external-roadmap.md
 
 - [ ] **AD18. A bug bounty** (from competitive "Set aside").

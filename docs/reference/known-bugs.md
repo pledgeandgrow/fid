@@ -52,6 +52,17 @@ stable. With a C-built `fid` the order is the queue's on an idle machine
 and changes under load. The suite compares the first `Panic:` line of a
 test without an expected-output block, so no verdict depends on it.
 
+**BG528 — a global of a struct, array or `Vec` type cannot be declared
+without an initial value (Dec 30, 2026).** `var a: P;` is rejected with
+"cannot assign i8 to global 'a' of type P", and so are `var b: [f64; 2];`
+and `var d: Vec<i64>;`, where reference §2.7 says the global holds the
+zero value of its type. `var g: str;` is accepted. Also in stage0. Not
+fixed.
+
+**BG529 — `fid fmt` prints `return[1, 2];` for `return [1, 2];`
+(Dec 30, 2026).** The tokens are the same and the program runs; a reader
+takes it for an index. Also in stage0. Not fixed.
+
 **Stale tests in `tests/selfhost` (Dec 30, 2026).** `verify-selfhost.sh`
 reports ten regressions against its baseline, all of them the same under
 the tree's C-built and emit-built compilers: `test_irverify` (the IR

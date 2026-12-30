@@ -1799,3 +1799,44 @@ file outside the tree as it was given now (`shown`), and the check
 script prints the last lines of a failed scan, where a traceback names
 its error. Checked with a path on another mount (a UNC path): the report
 line, exit 1; the script: 5 ok.
+
+<!-- archived Dec 30 2026 by scripts/roadmap-archive.py -->
+
+## Found by the Dec 18 pass on the small roadmap goals
+
+- [x] BG526. An array literal that nothing gave an element type took
+  its first element's, and a negative literal's own type is the narrowest
+  that holds it: `var GC: [i64; 2] = [-1, 2 * 3];` built an `[i8; 2]` and
+  copied its 2 bytes (M, bug, a regression of Dec 27-29).
+      Dec 30: found through tests/bootstrap/test_bg418_c_global_array.fd,
+      which prints 1791 (0x06FF: -1 and 6 as two bytes) where it expects
+      -1, on every lane: `fid run`, the reference oracle too, `ccompile`
+      and `emit`, in run 52647373194 (macos-x64-c, macos-arm64-c,
+      linux-arm64) and here with release/fid-dev.exe of Dec 29. The same
+      for an array literal whose first element is negative in every
+      place but a declaration: `a = [-1, 5]` for an array variable (1535,
+      1), a struct field (`s.a = [-1, 4]`), an argument (`f([-1, 7])`:
+      2048 for 6), a function's result (`return [-1, 10]`: garbage), and
+      `[x, 2]` after `var x = -1` (x's recorded type is i8). Cause:
+      lower.fd `Lowerer_lower_expr`, the `Expr::ArrayLit` arm: with no
+      written element type and no let hint (a declaration gives one)
+      CN58 takes the first element's type (`lw_array_lit_elem`), since
+      Dec 27-29; release/fid.exe of Dec 24 and stage0 allocate `[i64; 2]`.
+      The checker had typed every one of these literals `[i64; 2]`. Fix:
+      after the let hint the literal takes the type the checker gave it
+      (`Lowerer_checked_resolved_type` of the literal itself), before
+      CN58's rule. Test: tests/bootstrap/
+      test_bg526_array_lit_elem_type.fd (the places above; run, ccompile
+      and emit print its Expected output; release/fid-dev.exe of Dec 29
+      prints 1791 6616 on its first line).
+      Checked with build/bg526/fid.exe (emit-built by release/fid-dev.exe
+      from the tree, 103 s): test_bg418_c_global_array.fd prints its
+      Expected output on run, ccompile and emit; the C of every bootstrap
+      test that is not a must-fail is byte-identical to
+      build/cn55b/fid.exe's (dump-c) except those two tests' (1,805 programs);
+      the emit lane (x86_64-windows-pe, 156 tests) gives
+      build/cn55b/fid.exe's verdicts except that test: 151 passed and the
+      same 3 failed (crypto_bind_rsa, kernel_serial, os_gaps), the other
+      1,878 output files identical.
+      Left, BG527: a global array is a pointer word, so an assignment in
+      a function leaves it pointing into a dead frame.
