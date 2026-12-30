@@ -103,9 +103,10 @@ python3 scripts/builtin-coverage.py       # no new silent/unhandled interpreter 
 python3 scripts/stdlib-lint-gate.py       # stdlib lint ratchet: quadratic/unused counts vs scripts/stdlib-lint-baseline.txt (nightly VF15 job)
 ```
 
-The suite's reference (`fid run` of FID) must be a **C-built** `fid`. A
-natively built one runs interpreted tasks to completion, so every task-order
-test then "fails".
+The suite's reference (`fid run` of FID) is a **C-built** `fid` when a
+release is judged. An emit-built one gives the same verdicts on the task
+tests (FC74, Dec 30), but the order of many panic traces on stderr is not
+stable under it (BG525): compare full stderr only with a C-built one.
 
 ### Targets
 

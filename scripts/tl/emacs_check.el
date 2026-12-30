@@ -29,20 +29,25 @@
             "eglot-server-programs runs `fid lsp' for fides-mode"
             (format "%S" (alist-get 'fides-mode eglot-server-programs)))
   ;; Turning fides-mode on starts eglot: the mode's body or its hook calls
-  ;; eglot-ensure, which runs the `eglot' command when eglot is loaded and
-  ;; `fid' is on PATH.  Judged by that call, not by reading the mode's
-  ;; definition: walking that function object as a list found nothing on
-  ;; Emacs 30.2 (CI run 52635367998).  The command then waits for a command
-  ;; loop that batch Emacs does not run, so the server is started below the
-  ;; way it would be
-  (defvar ec-eglot-called nil)
-  (advice-add 'eglot :before (lambda (&rest _) (setq ec-eglot-called t)))
+  ;; eglot-ensure when eglot is loaded and `fid' is on PATH.  eglot-ensure
+  ;; only arms a buffer-local post-command-hook (Emacs 30); the command loop
+  ;; that would run it is what batch Emacs lacks, so the hook is run here.
+  ;; Not read from the mode's definition: walking that function object as a
+  ;; list found nothing on Emacs 30.2 (CI run 52635367998), and the `eglot'
+  ;; command is not what eglot-ensure runs (CI run 52641438239)
+  (defvar ec-ensure-called nil)
+  (advice-add 'eglot-ensure :before (lambda (&rest _) (setq ec-ensure-called t)))
   (find-file file)
   (ec-check (eq major-mode 'fides-mode) "the file opens in fides-mode" (format "%S" major-mode))
-  (ec-check ec-eglot-called "turning on fides-mode starts eglot"
-            (format "hook %S, eglot loaded %s, fid on PATH %s" fides-mode-hook
+  (ec-check (or ec-ensure-called (eglot-current-server)) "turning on fides-mode asks eglot to start"
+            (format "eglot-ensure called %s, hook %S, eglot loaded %s, fid on PATH %s"
+                    ec-ensure-called fides-mode-hook
                     (if (featurep 'eglot) "yes" "no")
                     (if (executable-find fides-lsp-program) "yes" "no")))
+  (when (local-variable-p 'post-command-hook)
+    (dolist (f (if (listp post-command-hook) post-command-hook (list post-command-hook)))
+      (when (functionp f) (funcall f))))
+  ;; no server from that path: start it as `M-x eglot' would
   (let ((server (or (eglot-current-server)
                     (condition-case err
                         (progn (apply #'eglot (eglot--guess-contact)) (eglot-current-server))

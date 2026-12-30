@@ -1508,3 +1508,57 @@
       reads that now (1f29f594). The job runs on workflow_dispatch
       only: nothing dispatches it on a push. For whoever wants more:
       a trigger, and deleting the probe branch.
+
+## Front end and interpreter (interp, parser, lexer, token, ast, ast_ser, flat_ast, fmt, comptime_eval)
+
+- [x] FC74. Make `fid run` task interleaving independent of how fid itself was built (M, bug).
+      Dec 4, second batch (written, not yet built or run): when the interpreter cannot interleave tasks (a natively built fid's runtime answers -2 for task stacks, or tasks already run on several workers) it says so once on stderr, that tasks run to their end and order-dependent output can differ from a C-built fid (interp.fd `itask_eager_warn`; FID_ITASK_QUIET=1 silences it). Left: the interleaving itself under an emit-built fid.
+      `itask_mode` (interp.fd:12186-12217) interleaves only when the host answers `p_thread_spawn("__p_co_stack")`; the native runtimes return -2 (stdlib/pe_runtime/conc.fd:2303-2309), so an `emit`-built fid runs every interpreted task to its end and the reference oracle prints different output for test_task_interleave, test_chan_send_waits_full and test_async_first_wait.
+      Done when: test_task_interleave prints the same under a C-built and an emit-built fid (the suite reference no longer has to be C-built), and any eager fallback warns on stderr.
+      Dec 24: the PE and Linux native runtimes now answer the interpreter's worker/stack handshake. `fc74_native_handshake.fd` was emitted and executed on Windows x86-64 and Linux x86-64 (under WSL), with identical results: workers before 1, stack 0, task output a1/b1/a2, workers after 1, stack again 268435456; with `FC74_MULTI=1 FIDES_WORKERS=2`, stack multi was -2 and workers multi was 2. Left: compare `test_task_interleave` under C-built and emit-built fid; no full compiler was built in this lane.
+      Dec 29: a full compiler was built both ways from b3933302, and
+      the comparison fails before any order of tasks is judged: the
+      emit-built one (release/fid-dev.exe emit compiler/main.fd
+      --memory=low, build/fc137/fid-head.exe, 98 s) prints `a1`, `b1`,
+      `a2` and then "Panic: Vec index out of bounds at
+      compiler/interp.fd:898 in Memory_alloc_in", and stays alive; the
+      C-built one (release/fid-dev.exe of 14:07) prints the 11 lines
+      and exits 0. That is BG523. Left: BG523, then this comparison.
+      Dec 29, night: BG523 is fixed (a turn lock in interp.fd) and the
+      comparison holds for test_task_interleave (the same 11 lines,
+      exit 0, five runs of five) and for 44 of 45 task programs under
+      `fid run`; the goal is not met yet. Under the emit-built fid
+      (build/int2/fid.exe) the order of the 100 panicking tasks of
+      test_task_panic_many.fd differs from the C-built fid's order and
+      from run to run, because the worker threads race for the
+      interpreter's turn. The eager fallback warns by construction
+      (`itask_mode` has two ways to choose "each task to its end" and
+      both call `itask_eager_warn`, which FID_ITASK_QUIET=1 silences);
+      no runtime built today makes it happen, so the note was not seen
+      at run time. Left: a first-in-first-out turn (tickets in task
+      creation order), then this comparison again, stderr included.
+Dec 30, done, with the definition above read as it is written.
+Compilers: emit-built build/int2/fid.exe (release/fid-dev.exe emit
+compiler/main.fd --memory=low, the compiler sources of 1f29f594) and
+C-built build/cbuild/out/fid-dev.exe (scripts/build-selfhost.sh from a
+clean worktree of 1f29f594, 495 s, 16 units at -O2). (1)
+test_task_interleave: the same 11 lines, exit 0, empty stderr, under
+both. (2) The suite with the emit-built fid as FID
+(scripts/cross-test.sh, the 50 task programs of tests/bootstrap): lane
+x86_64-windows (C, zig cc) 44 passed, 0 failed, 6 skipped by their `//@
+backends:` line; lane x86_64-windows-pe (`fid emit`) 43 passed, 1
+failed: test_task_panic_many, because the built program's own stderr is
+garbled (BG524). The C-built fid as FID gives the same verdicts on both
+lanes, the same test failing for the same reason in 3 of 3 reruns. So no
+verdict depends on how the reference was built. (3) Under `fid run`, 50
+task programs, 5 emit-built runs against 3 C-built ones: 49 identical in
+stdout, stderr and status; all 50 identical in status, stdout and the
+first Panic line, which is what cross-test compares. The one that
+differs beyond that is test_task_panic_many: only the order of its 100
+traces on stderr, run to run under the emit-built fid (BG525). (4) The
+eager fallback warns by construction (both ways of `itask_mode` call
+`itask_eager_warn`); no runtime built today takes it, so the warning was
+not seen at run time. A first-in-first-out turn was built to remove the
+order difference and is not in the tree: four variants stall under the
+emit-built runtime (BG525). AGENTS.md's rule that the suite's reference
+must be C-built is updated with this.

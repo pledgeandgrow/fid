@@ -227,32 +227,6 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
 
 ## Front end and interpreter (interp, parser, lexer, token, ast, ast_ser, flat_ast, fmt, comptime_eval)
 
-- [~] FC74. Make `fid run` task interleaving independent of how fid itself was built (M, bug).
-      Dec 4, second batch (written, not yet built or run): when the interpreter cannot interleave tasks (a natively built fid's runtime answers -2 for task stacks, or tasks already run on several workers) it says so once on stderr, that tasks run to their end and order-dependent output can differ from a C-built fid (interp.fd `itask_eager_warn`; FID_ITASK_QUIET=1 silences it). Left: the interleaving itself under an emit-built fid.
-      `itask_mode` (interp.fd:12186-12217) interleaves only when the host answers `p_thread_spawn("__p_co_stack")`; the native runtimes return -2 (stdlib/pe_runtime/conc.fd:2303-2309), so an `emit`-built fid runs every interpreted task to its end and the reference oracle prints different output for test_task_interleave, test_chan_send_waits_full and test_async_first_wait.
-      Done when: test_task_interleave prints the same under a C-built and an emit-built fid (the suite reference no longer has to be C-built), and any eager fallback warns on stderr.
-      Dec 24: the PE and Linux native runtimes now answer the interpreter's worker/stack handshake. `fc74_native_handshake.fd` was emitted and executed on Windows x86-64 and Linux x86-64 (under WSL), with identical results: workers before 1, stack 0, task output a1/b1/a2, workers after 1, stack again 268435456; with `FC74_MULTI=1 FIDES_WORKERS=2`, stack multi was -2 and workers multi was 2. Left: compare `test_task_interleave` under C-built and emit-built fid; no full compiler was built in this lane.
-      Dec 29: a full compiler was built both ways from b3933302, and
-      the comparison fails before any order of tasks is judged: the
-      emit-built one (release/fid-dev.exe emit compiler/main.fd
-      --memory=low, build/fc137/fid-head.exe, 98 s) prints `a1`, `b1`,
-      `a2` and then "Panic: Vec index out of bounds at
-      compiler/interp.fd:898 in Memory_alloc_in", and stays alive; the
-      C-built one (release/fid-dev.exe of 14:07) prints the 11 lines
-      and exits 0. That is BG523. Left: BG523, then this comparison.
-      Dec 29, night: BG523 is fixed (a turn lock in interp.fd) and the
-      comparison holds for test_task_interleave (the same 11 lines,
-      exit 0, five runs of five) and for 44 of 45 task programs under
-      `fid run`; the goal is not met yet. Under the emit-built fid
-      (build/int2/fid.exe) the order of the 100 panicking tasks of
-      test_task_panic_many.fd differs from the C-built fid's order and
-      from run to run, because the worker threads race for the
-      interpreter's turn. The eager fallback warns by construction
-      (`itask_mode` has two ways to choose "each task to its end" and
-      both call `itask_eager_warn`, which FID_ITASK_QUIET=1 silences);
-      no runtime built today makes it happen, so the note was not seen
-      at run time. Left: a first-in-first-out turn (tickets in task
-      creation order), then this comparison again, stderr included.
 - [~] FC78. Call `extern "C"` functions under `fid run` through the host loader (L, feature).
       Any extern without a stub is the FFI panic (interp.fd:9680-9700); `p_dl_call` (:13430) takes one integer argument while `p_dl_load`/`p_dl_find` already reach the host loader (:13446-13470).
       Done when: `sys_cpu_count()` and a libm call give native results under `fid run`, the panic left only for by-value struct signatures.
@@ -1698,3 +1672,42 @@ While closing small goals with a compiler built from the working tree
   release/fid-dev.exe` (and `--serial` for the working path).
   Related: MI14 (pe_ir through MIR), BG519 (the other backend's
   allocator).
+- [ ] BG524. In a native build, panic reports of tasks that panic
+  together interleave on stderr (S, bug). `fid emit
+  tests/bootstrap/test_task_panic_many.fd`: 101 tasks panic, four worker
+  threads print their reports, and 10 to 22 of the lines carry two
+  reports, e.g. `Panic: unit 1Panic: at
+  tests/bootstrap/test_task_panic_many.fd:20 in unit` (six runs on Dec 30:
+  15, 16, 16, 20, 22 and 10 garbled lines). Stdout and exit status are
+  right. pert_panic_tail (stdlib/pe_runtime/base.fd:3985) and the `Panic:
+  <message>` printed before it write the report piece by piece, with no
+  lock. The same with the compiler of Dec 29, 14:07 (release/fid-dev.exe:
+  16, 17 and 20 garbled lines in 3 runs) and with the one of 1f29f594, so
+  it is not new this week. Effect: the emit lane of the suite fails
+  test_task_panic_many with a C-built reference as with an emit-built one
+  (lane x86_64-windows-pe, 3 of 3 each). CI has not shown it: windows-core
+  runs the suite 19 steps after OM132, red since Dec 26. The C lane skips
+  this test (`//@ backends: run,emit`), so the C runtime's behaviour with
+  100 panics at once is not covered by it. Done when: a native build of
+  the test prints its 101 reports on 101 lines in every run, and the emit
+  lane passes it with either reference.
+- [ ] BG525. Under `fid run` the order of many panicking tasks' traces
+  is not fixed: racy with an emit-built fid, load-dependent with a C-built
+  one (M, bug). tests/bootstrap/test_task_panic_many.fd under the
+  emit-built fid: stdout, status and the first trace are the same in every
+  run, the other 99 come in a different order each time (5 runs, 5
+  orders), because the worker threads race for the interpreter's turn
+  (interp.fd `itask_turn_*`). Under the C-built fid on an idle machine the
+  order is the queue's (the tasks that yield panic in start order, then
+  those that sleep: 1 5 7 ... 199, 3 9 ... 195, then the scoped 1); under
+  load it changes too (two different orders in 3 runs while a compiler was
+  built beside it). A first-in-first-out ticket turn was built in
+  interp.fd and left out: four variants (no kick, a yield, a 0 ms and a 1
+  ms sleep as the kick) all stall under the emit-built runtime. The
+  instrumented run ends at `serving=201, next=467`, after which no take or
+  give completes: the yielders parked in `pert_co_yield` are not run again
+  while one chain holds the interpreter. Next mechanism, not tried: the
+  interpreter owns the queue of runnable tasks and drives one host task at
+  a time, or the runtime gets a mode in which a one-worker scheduler runs
+  tasks on the calling thread. Done when: 5 runs of the test under an
+  emit-built fid print the same stderr, and it is the idle C-built order.

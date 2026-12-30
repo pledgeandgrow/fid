@@ -57,8 +57,10 @@ night run that this page was written for are in git history.
   ```
 
   Run a new test through the interpreter once before writing its expected
-  output into it. The suite's reference (`fid run`) must be a C-built fid:
-  a natively built one runs interpreted tasks to completion.
+  output into it. The suite's reference (`fid run`) is a C-built fid when a
+  release is judged; an emit-built one gives the same verdicts on the task
+  tests (FC74, Dec 30), but not the same order of many panic traces on
+  stderr (BG525).
 
 ## Procedure for each goal
 

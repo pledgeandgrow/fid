@@ -886,6 +886,16 @@ subject roadmaps.
       aarch64-windows build failures; the eight aarch64-linux native
       failures (five are function-value and i128 code generation);
       then one uninterrupted run for the macOS lanes.
+      Dec 30: the first run with the OM9 and OM57 steps (52635353730)
+      showed two regressions of that wiring: the OM57 step stopped in
+      both macOS C lanes (bash 3.2; the step is out of those lanes
+      again, OM57's entry says why), and the Editors job's last step
+      failed on Emacs 30.2 (fixed; probe run 52643866644 is green).
+      Found locally, not in CI: the emit lane (`fid emit`) fails
+      test_task_panic_many with a C-built reference as with an
+      emit-built one, because the built program's stderr is garbled
+      (BG524); windows-core runs its suite 19 steps after OM132, so CI
+      has not shown it since Dec 26.
 
 ### From external-roadmap.md
 

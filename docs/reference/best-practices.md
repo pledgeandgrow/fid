@@ -40,9 +40,10 @@ register-allocation checker on the native paths. Shrink the program first
 
 `fid run` (compiler/interp.fd) is the reference the suites compare against.
 When it and a backend disagree, check the interpreter too: if it is wrong,
-every backend that "matches" it is wrong as well. The suite's reference must
-be a C-built `fid` (a natively built one runs interpreted tasks
-differently).
+every backend that "matches" it is wrong as well. The suite's reference is
+a C-built `fid` when a release is judged; an emit-built one gives the same
+verdicts on the task tests (FC74, Dec 30), but not the same order of many
+panic traces on stderr (BG525).
 
 ## A passing test is not a proof
 
