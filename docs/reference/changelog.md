@@ -94,6 +94,13 @@ replaces it.
   `__init_globals` wrote an array global's elements from the AST, with no
   form for a struct literal. It writes none now; the lowered program copies
   the array (`test_bg530_global_array_of_structs.fd`).
+- **A closure body's last statement is its value (Dec 30, BG532):** a body
+  that ends in an `if`/`else` or a `match` statement returned nothing since
+  Dec 27 (the lowerer read its type as void), a body with a statement before
+  the value returned nothing always, and the checker typed both that closure
+  and a block expression `{ if c { 1 } else { 2 } }` void. The trailing
+  statement is the body's value, as in a branch
+  (`test_bg532_closure_body_value.fd`).
 - **Building `fid` through C takes far less memory (Dec 26):** `zig cc`
   adds debug information by itself, and tracking it through a few giant
   functions took clang to its 13 GB limit, so the hosted Linux builds ran out of

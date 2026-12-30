@@ -1537,31 +1537,31 @@
       no runtime built today makes it happen, so the note was not seen
       at run time. Left: a first-in-first-out turn (tickets in task
       creation order), then this comparison again, stderr included.
-Dec 30, done, with the definition above read as it is written.
-Compilers: emit-built build/int2/fid.exe (release/fid-dev.exe emit
-compiler/main.fd --memory=low, the compiler sources of 1f29f594) and
-C-built build/cbuild/out/fid-dev.exe (scripts/build-selfhost.sh from a
-clean worktree of 1f29f594, 495 s, 16 units at -O2). (1)
-test_task_interleave: the same 11 lines, exit 0, empty stderr, under
-both. (2) The suite with the emit-built fid as FID
-(scripts/cross-test.sh, the 50 task programs of tests/bootstrap): lane
-x86_64-windows (C, zig cc) 44 passed, 0 failed, 6 skipped by their `//@
-backends:` line; lane x86_64-windows-pe (`fid emit`) 43 passed, 1
-failed: test_task_panic_many, because the built program's own stderr is
-garbled (BG524). The C-built fid as FID gives the same verdicts on both
-lanes, the same test failing for the same reason in 3 of 3 reruns. So no
-verdict depends on how the reference was built. (3) Under `fid run`, 50
-task programs, 5 emit-built runs against 3 C-built ones: 49 identical in
-stdout, stderr and status; all 50 identical in status, stdout and the
-first Panic line, which is what cross-test compares. The one that
-differs beyond that is test_task_panic_many: only the order of its 100
-traces on stderr, run to run under the emit-built fid (BG525). (4) The
-eager fallback warns by construction (both ways of `itask_mode` call
-`itask_eager_warn`); no runtime built today takes it, so the warning was
-not seen at run time. A first-in-first-out turn was built to remove the
-order difference and is not in the tree: four variants stall under the
-emit-built runtime (BG525). AGENTS.md's rule that the suite's reference
-must be C-built is updated with this.
+      Dec 30, done, with the definition above read as it is written.
+      Compilers: emit-built build/int2/fid.exe (release/fid-dev.exe emit
+      compiler/main.fd --memory=low, the compiler sources of 1f29f594) and
+      C-built build/cbuild/out/fid-dev.exe (scripts/build-selfhost.sh from a
+      clean worktree of 1f29f594, 495 s, 16 units at -O2). (1)
+      test_task_interleave: the same 11 lines, exit 0, empty stderr, under
+      both. (2) The suite with the emit-built fid as FID
+      (scripts/cross-test.sh, the 50 task programs of tests/bootstrap): lane
+      x86_64-windows (C, zig cc) 44 passed, 0 failed, 6 skipped by their `//@
+      backends:` line; lane x86_64-windows-pe (`fid emit`) 43 passed, 1
+      failed: test_task_panic_many, because the built program's own stderr is
+      garbled (BG524). The C-built fid as FID gives the same verdicts on both
+      lanes, the same test failing for the same reason in 3 of 3 reruns. So no
+      verdict depends on how the reference was built. (3) Under `fid run`, 50
+      task programs, 5 emit-built runs against 3 C-built ones: 49 identical in
+      stdout, stderr and status; all 50 identical in status, stdout and the
+      first Panic line, which is what cross-test compares. The one that
+      differs beyond that is test_task_panic_many: only the order of its 100
+      traces on stderr, run to run under the emit-built fid (BG525). (4) The
+      eager fallback warns by construction (both ways of `itask_mode` call
+      `itask_eager_warn`); no runtime built today takes it, so the warning was
+      not seen at run time. A first-in-first-out turn was built to remove the
+      order difference and is not in the tree: four variants stall under the
+      emit-built runtime (BG525). AGENTS.md's rule that the suite's reference
+      must be C-built is updated with this.
 
 ## Lowering and the IR (lower, ir, ssa, irverify, ir_ser)
 
@@ -1614,26 +1614,25 @@ must be C-built is updated with this.
       FID_PAR=8 give the default C byte for byte on 61 programs. That
       file carries another session's uncommitted edit, so the function
       is not in the tree; the patch is build/fc33/fix.patch.
-
-Dec 30, 11:20, done. The second clause holds now. What FID_PAR switches
-on is SP9's parallel body type-check (the note above); the checked
-expression types it hands to lowering are keyed by AST allocation
-addresses and die with the worker process, so the parent lowered with an
-empty store. `tc_par_command_allowed` (compiler/typechecker.fd) now lets
-the parallel round run for `check` alone, whose output is the merged
-diagnostics; a command whose output is lowered code takes the sequential
-body loop, so FID_PAR no longer buys the type-check there (SP9's entry
-says so). With the compiler emitted from that tree (build/fc33b/fid.exe,
-111 s): `dump-c` of 61 programs (tools/onnx2fd.fd,
-bench/size/fides/hello.fd, tests/ml/test_qmatmul.fd and every 27th
-bootstrap test) is the same byte for byte without FID_PAR, with
-FID_PAR=4 and with FID_PAR=8, and the same as the compiler of HEAD gives
-without it; the two that differed before still differ under that
-compiler (2660278 against 2659119 bytes, and 1903527 against 1901876).
-`FID_PAR=4 check compiler/main.fd`: no errors; on 40 must-fail tests the
-diagnostics are the same as without FID_PAR and as under that compiler.
-Left for SP9, not here: a handoff that survives the process boundary,
-then the parallel round for the other commands again.
+      Dec 30, 11:20, done. The second clause holds now. What FID_PAR switches
+      on is SP9's parallel body type-check (the note above); the checked
+      expression types it hands to lowering are keyed by AST allocation
+      addresses and die with the worker process, so the parent lowered with an
+      empty store. `tc_par_command_allowed` (compiler/typechecker.fd) now lets
+      the parallel round run for `check` alone, whose output is the merged
+      diagnostics; a command whose output is lowered code takes the sequential
+      body loop, so FID_PAR no longer buys the type-check there (SP9's entry
+      says so). With the compiler emitted from that tree (build/fc33b/fid.exe,
+      111 s): `dump-c` of 61 programs (tools/onnx2fd.fd,
+      bench/size/fides/hello.fd, tests/ml/test_qmatmul.fd and every 27th
+      bootstrap test) is the same byte for byte without FID_PAR, with
+      FID_PAR=4 and with FID_PAR=8, and the same as the compiler of HEAD gives
+      without it; the two that differed before still differ under that
+      compiler (2660278 against 2659119 bytes, and 1903527 against 1901876).
+      `FID_PAR=4 check compiler/main.fd`: no errors; on 40 must-fail tests the
+      diagnostics are the same as without FID_PAR and as under that compiler.
+      Left for SP9, not here: a handoff that survives the process boundary,
+      then the parallel round for the other commands again.
 
 ## Moved here on Dec 4 2026 from cons-roadmap.md
 
@@ -1753,57 +1752,56 @@ then the parallel round for the other commands again.
       another session's uncommitted edits. The patch is
       build/cn55/fix.patch (32 files, with the new test). Left: land
       it, then the count and this note go with it.
-
-Dec 30: landed, and done. The patch is in the tree: 29 modules of
-compiler/ (the 212 sites; the six reads of lower.fd the patch had left
-were rewritten by hand), and the strict rule is the default: an i64 is a
-str only in core and vec (is_runtime_layer); FID_UNSAFE_COMPILER=0
-restores the conversion and exempts the compiler's modules from the
-`unsafe` rule (kill-switches.md); 2 is the default now. A file that
-declares a `compiler::` module is held to it (E044,
-tests/bootstrap/test_unsafe_word_as_str_fail.fd) and accepted under the
-switch. Checked with build/cn55b/fid.exe, emit-built by
-release/fid-dev.exe from the tree of this commit: `check
-compiler/main.fd` with the rule on and no switch, no errors; the same
-under the switch; the compiler this one emits (build/cn55b/fid2.exe, 252
-s) checks compiler/main.fd clean too. The generated code did not change:
-`dump-c` of 98 programs (37 of them also with FID_PAR=4 and 8) is
-byte-identical to build/fc33b/fid.exe's; the emit lane
-(x86_64-windows-pe, 156 tests) gives build/fc33b/fid.exe's verdicts, 150
-passed and the same 4 failed (bg418, filed as BG526 in the live file;
-crypto_bind_rsa, kernel_serial, os_gaps), all 1,880 output files
-identical; 93 programs
-under `fid run` print the reference's output (one differs in the order
-of its panic traces, BG525); leak-check.sh: 56 programs, 0 leaks. Every
-`unsafe` block of the tree has its comment again: 36 had none (33 in
-stdlib: arc_str 3, arc_vec 6, core 10, dp_tcp 4, net 2, tcp_local 8;
-compiler/ir.fd 2, nat_ir.fd 1) and got one, each read in its context.
-tests/tooling/cn55-safety-lint-check.sh passes (5 ok) with the new
-compiler and runs in windows-core after the AI50 step; since `fid lint`
-lints one file and the compiler's modules type-check only as a whole,
-tests/tooling/cn55-safety-scan.py reads the same rule over compiler/,
-stdlib/ and tools/ (the script checks the scan against `fid lint` on the
-two fixtures first). Counts, code only (the scan's --count):
-compiler/*.fd 276 blocks in 20 files; stdlib outside the base 760 in 67;
-the trusted base 499 in 9 (core.fd 403, pe_runtime 40, linux_runtime
-56); tools/*.fd 50 in 12; 0 without a comment. Left, and not this
-entry's: the trusted base stays exempt (safety-rules.md, "Not checked"),
-and the raw-address APIs CM10 names are still not `@unsafe`.
-Dec 30, after the push: the windows-core step failed on its first run
-(52740817822, step 10; the steps after it, OM9 and OM57 included, were
-skipped). The tree scan passed (660 files, 0); the scan of the fixture
-in the temp directory crashed: the runner's temp directory is on C:, the
-repository on D:, and `os.path.relpath` raises across drives (locally
-both are on C:, so the check had passed). cn55-safety-scan.py names a
-file outside the tree as it was given now (`shown`), and the check
-script prints the last lines of a failed scan, where a traceback names
-its error. Checked with a path on another mount (a UNC path): the report
-line, exit 1; the script: 5 ok.
+      Dec 30: landed, and done. The patch is in the tree: 29 modules of
+      compiler/ (the 212 sites; the six reads of lower.fd the patch had left
+      were rewritten by hand), and the strict rule is the default: an i64 is a
+      str only in core and vec (is_runtime_layer); FID_UNSAFE_COMPILER=0
+      restores the conversion and exempts the compiler's modules from the
+      `unsafe` rule (kill-switches.md); 2 is the default now. A file that
+      declares a `compiler::` module is held to it (E044,
+      tests/bootstrap/test_unsafe_word_as_str_fail.fd) and accepted under the
+      switch. Checked with build/cn55b/fid.exe, emit-built by
+      release/fid-dev.exe from the tree of this commit: `check
+      compiler/main.fd` with the rule on and no switch, no errors; the same
+      under the switch; the compiler this one emits (build/cn55b/fid2.exe, 252
+      s) checks compiler/main.fd clean too. The generated code did not change:
+      `dump-c` of 98 programs (37 of them also with FID_PAR=4 and 8) is
+      byte-identical to build/fc33b/fid.exe's; the emit lane
+      (x86_64-windows-pe, 156 tests) gives build/fc33b/fid.exe's verdicts, 150
+      passed and the same 4 failed (bg418, filed as BG526 in the live file;
+      crypto_bind_rsa, kernel_serial, os_gaps), all 1,880 output files
+      identical; 93 programs
+      under `fid run` print the reference's output (one differs in the order
+      of its panic traces, BG525); leak-check.sh: 56 programs, 0 leaks. Every
+      `unsafe` block of the tree has its comment again: 36 had none (33 in
+      stdlib: arc_str 3, arc_vec 6, core 10, dp_tcp 4, net 2, tcp_local 8;
+      compiler/ir.fd 2, nat_ir.fd 1) and got one, each read in its context.
+      tests/tooling/cn55-safety-lint-check.sh passes (5 ok) with the new
+      compiler and runs in windows-core after the AI50 step; since `fid lint`
+      lints one file and the compiler's modules type-check only as a whole,
+      tests/tooling/cn55-safety-scan.py reads the same rule over compiler/,
+      stdlib/ and tools/ (the script checks the scan against `fid lint` on the
+      two fixtures first). Counts, code only (the scan's --count):
+      compiler/*.fd 276 blocks in 20 files; stdlib outside the base 760 in 67;
+      the trusted base 499 in 9 (core.fd 403, pe_runtime 40, linux_runtime
+      56); tools/*.fd 50 in 12; 0 without a comment. Left, and not this
+      entry's: the trusted base stays exempt (safety-rules.md, "Not checked"),
+      and the raw-address APIs CM10 names are still not `@unsafe`.
+      Dec 30, after the push: the windows-core step failed on its first run
+      (52740817822, step 10; the steps after it, OM9 and OM57 included, were
+      skipped). The tree scan passed (660 files, 0); the scan of the fixture
+      in the temp directory crashed: the runner's temp directory is on C:, the
+      repository on D:, and `os.path.relpath` raises across drives (locally
+      both are on C:, so the check had passed). cn55-safety-scan.py names a
+      file outside the tree as it was given now (`shown`), and the check
+      script prints the last lines of a failed scan, where a traceback names
+      its error. Checked with a path on another mount (a UNC path): the report
+      line, exit 1; the script: 5 ok.
 
 <!-- archived Dec 30 2026 by scripts/roadmap-archive.py -->
-Dec 30, later: the step passes in CI (run 52745559091 of 51c91d93:
-windows-core step 10; the job went on through OM9 and OM57 to OM132,
-where it stops as before).
+      Dec 30, later: the step passes in CI (run 52745559091 of 51c91d93:
+      windows-core step 10; the job went on through OM9 and OM57 to OM132,
+      where it stops as before).
 
 ## Found by the Dec 18 pass on the small roadmap goals
 
@@ -1871,39 +1869,39 @@ where it stops as before).
       Done when: the elements live in the global's storage on every
       backend; the test passes on run, ccompile, emit and `--nat`; the
       C of the compiler itself (no array global) is byte-identical.
-Dec 30, fixed (lower.fd): an array global's storage holds its elements.
-The identifier gives the `GlobalAddr` itself (as a struct global's does,
-and as a local array's value is the address of its data, M5), and an
-assignment to one copies the value's bytes into it with `p_mem_copy`
-(`IrModule_type_size` of the array; the copy the native runtimes
-replace), so a declaration, a copy of another array and an assignment in
-a function take one road. The C backend's declaration of an array global
-with its elements (BG418) is what the program reads now. Checked with
-build/bg527/fid.exe (emit-built by release/fid-dev.exe from the tree,
-114 s): test_bg527_global_array_storage.fd, test_bg418_c_global_array.fd
-and test_bg526_array_lit_elem_type.fd print their Expected output on
-run, ccompile, emit, `--nat`, x86_64-linux (under WSL) and wasm32-wasi
-(wasmtime); a probe of other shapes (an f64 array, a 5-byte u8 array, an
-array of arrays, an array of structs, a global set from a function's
-result, `for` over a row, a local copy) gives the same on run, emit,
-`--nat` and x86_64-linux. examples/tinyml/kws_cnn.fd (12 array globals)
-prints what it does with build/bg526/fid.exe on run, ccompile and emit,
-and so does test_ai97_tinyml_host.fd (it fails before and after for its
-own reason: its Expected output has 36 lines, the program prints 8). The
-C of the 1,806 bootstrap tests of tests/bootstrap (dump-c) differs from
-build/bg526/fid.exe's in the four with an array global only; the C of
-compiler/main.fd (no array global) is byte-identical. `check
-compiler/main.fd`: no errors. The compiler this one emits
-(build/bg527/fid2.exe, 296 s) gives the same C for compiler/main.fd on
-its second run; its first differed in one function by an equivalent
-return (BG531). The emit lane (x86_64-windows-pe, 156 tests): 151 passed
-and the same 3 failed (crypto_bind_rsa, kernel_serial, os_gaps); 1,879
-of the 1,880 output files are identical to build/bg526/fid.exe's lane,
-and the other is the reference run of test_std_secure_store, which the
-lane cuts at 120 s (9 lines with one compiler, 8 with the other; the
-built program's output is the same). Left, BG530: the C backend's
-`__init_globals` still writes an array global's elements from the AST,
-which compiles for no array of structs.
+      Dec 30, fixed (lower.fd): an array global's storage holds its elements.
+      The identifier gives the `GlobalAddr` itself (as a struct global's does,
+      and as a local array's value is the address of its data, M5), and an
+      assignment to one copies the value's bytes into it with `p_mem_copy`
+      (`IrModule_type_size` of the array; the copy the native runtimes
+      replace), so a declaration, a copy of another array and an assignment in
+      a function take one road. The C backend's declaration of an array global
+      with its elements (BG418) is what the program reads now. Checked with
+      build/bg527/fid.exe (emit-built by release/fid-dev.exe from the tree,
+      114 s): test_bg527_global_array_storage.fd, test_bg418_c_global_array.fd
+      and test_bg526_array_lit_elem_type.fd print their Expected output on
+      run, ccompile, emit, `--nat`, x86_64-linux (under WSL) and wasm32-wasi
+      (wasmtime); a probe of other shapes (an f64 array, a 5-byte u8 array, an
+      array of arrays, an array of structs, a global set from a function's
+      result, `for` over a row, a local copy) gives the same on run, emit,
+      `--nat` and x86_64-linux. examples/tinyml/kws_cnn.fd (12 array globals)
+      prints what it does with build/bg526/fid.exe on run, ccompile and emit,
+      and so does test_ai97_tinyml_host.fd (its 8 expected lines; a first check of
+      mine read 28 later comment lines of the file as expected output). The
+      C of the 1,806 bootstrap tests of tests/bootstrap (dump-c) differs from
+      build/bg526/fid.exe's in the four with an array global only; the C of
+      compiler/main.fd (no array global) is byte-identical. `check
+      compiler/main.fd`: no errors. The compiler this one emits
+      (build/bg527/fid2.exe, 296 s) gives the same C for compiler/main.fd on
+      its second run; its first differed in one function by an equivalent
+      return (BG531). The emit lane (x86_64-windows-pe, 156 tests): 151 passed
+      and the same 3 failed (crypto_bind_rsa, kernel_serial, os_gaps); 1,879
+      of the 1,880 output files are identical to build/bg526/fid.exe's lane,
+      and the other is the reference run of test_std_secure_store, which the
+      lane cuts at 120 s (9 lines with one compiler, 8 with the other; the
+      built program's output is the same). Left, BG530: the C backend's
+      `__init_globals` still writes an array global's elements from the AST,
+      which compiles for no array of structs.
 
 <!-- archived Dec 30 2026 by scripts/roadmap-archive.py -->
 
@@ -1927,3 +1925,79 @@ which compiles for no array of structs.
       test_bg418_c_global_array).
       Done when: the program compiles and prints `1 2 3 4` through C,
       with a test.
+      Dec 30, fixed (codegen_c.fd `emit_global_init_function`): an array
+      global gets no element stores in `__init_globals` any more; the lowered
+      program copies the array at the top of main (BG527), and a static
+      initialiser of plain numbers stays (BG418). Test:
+      tests/bootstrap/test_bg530_global_array_of_structs.fd. Checked with
+      build/bg530/fid.exe (emit-built by release/fid-dev.exe from the tree,
+      123 s): the four array tests of tests/bootstrap (BG418, BG526, BG527,
+      BG530) print their Expected output on run, ccompile and emit; a probe of
+      other shapes of array global (an f64 array, a 5-byte u8 array, an array
+      of arrays, an array of structs) compiles through C now and prints what
+      it prints under `fid run`; examples/tinyml/kws_cnn.fd prints through C
+      what it prints with build/bg527/fid.exe; `__init_globals` of test_bg418
+      is empty now. The C of the 1,807 bootstrap tests of tests/bootstrap
+      (dump-c) differs from build/bg527/fid.exe's in four, the ones with an
+      array global whose initialiser is not plain numbers (ai97_tinyml_host,
+      bg418, bg526, bg530). The C of the previous commit's compiler sources is
+      byte-identical to build/bg527/fid.exe's, except for the source paths the
+      C carries (the worktree's; of the tree's own sources it differs in
+      `emit_global_init_function` itself and in the source line numbers the C
+      carries, shifted by the 11 lines this fix removed from codegen_c.fd).
+      `check compiler/main.fd` with build/bg530/fid.exe: no errors. The
+      miscompile gate: the test fails with build/bg527/fid.exe and passes with
+      build/bg530/fid.exe.
+
+## Found by the Dec 18 pass on the small roadmap goals
+
+- [x] BG532. The value of a closure body is lost: a body that ends in an
+  `if`/`else` or a `match` statement returns nothing, a statement before
+  the value makes it return nothing, and the checker types such a closure
+  and such a block `void` (M, bug; the first a regression of Dec 27-29).
+      Dec 30: found through tests/bootstrap/
+      test_midend_inline_closure.fd, which fails in every CI job and
+      here (line 2 is 0 where it expects 7; `void` under `fid run`).
+      Three faults. (1) lower.fd `Lowerer_infer_closure_ret_ty` falls
+      through to Void since Dec 27-29 for a body that ends in an `if`
+      statement (I64 before, right by chance): `val pick = fn(x: i64) {
+      if x > k { x } else { k + x } }; println(pick(7))` printed 7 with
+      stage0 and the Dec 24 release/fid.exe and `void` since. (2) The
+      same function returned at the first expression statement of the
+      body, not the last: `fn(x: i64) { println("hi"); x + 1 }` returned
+      0 with every compiler, stage0 included. (3) The checker
+      (`TypeChecker_check_closure_body_in`, and the `Expr::Block` arm of
+      `TypeChecker_check_expr_inner`) typed a trailing `if`/`else` or
+      `match` statement as void, where a branch's is its value (M2,
+      `tc_value_tail`) and lowering lowers it as one (`lw_value_tail`):
+      `val r: i64 = c(7);` is "cannot assign void", `return c(7);` of a
+      function `-> i64` is "returns void", and `val a: i64 = { if c {
+      1 } else { 2 } };` is rejected; all three also in stage0. The
+      block expression lowered its trailing statement as a statement as
+      well.
+      Done when: the forms above print their values on run, ccompile and
+      emit, `check` accepts the three rejected ones, and no program that
+      passed fails.
+      Dec 30: fixed. lower.fd: `Lowerer_infer_closure_ret_ty` takes the type
+      of the body's last statement (a trailing `if`/`else`: its then branch's,
+      a `match`: its first arm's, `Lowerer_infer_tail_value_ty`; a `println`
+      before the value no longer ends the body), and the `Expr::Block` arm
+      lowers `lw_value_tail(stmts)`. typechecker.fd:
+      `TypeChecker_check_closure_body_in` and the `Expr::Block` arm give the
+      trailing statement its value (`tc_value_tail`). Proof with
+      build/bg532/fid.exe (emit-built by release/fid-dev.exe from the tree,
+      142 s): test_bg532_closure_body_value.fd passes on run, ccompile and
+      emit, and `check` accepts its three rejected forms;
+      test_midend_inline_closure.fd passes on the three; the miscompile gate
+      passes with the fix, and both tests fail with build/bg530/fid.exe. The C
+      of the 1,807 programs of tests/bootstrap is byte-identical to
+      build/bg530/fid.exe's except test_midend_inline_closure.fd (its calls
+      and what they return) and the new test, which did not compile. `check
+      compiler/main.fd`: no errors. The compiler emits itself (357 s), and its
+      own C is the same from two `dump-c` runs of build/bg532/fid.exe
+      (7,050,607 lines each); the compiler it emitted (build/bg532/fid2.exe)
+      gives the same bytes on a second `dump-c` (the first differed in 72
+      lines of `Option_unwrap`, the equivalent return BG531 describes: trap
+      2). The native lane (x86_64-windows-pe, 156 tests): 151 pass, the 3
+      known fail (test_crypto_bind_rsa, test_kernel_serial, test_os_gaps), and
+      its 1,880 files are identical to build/bg527's lane.

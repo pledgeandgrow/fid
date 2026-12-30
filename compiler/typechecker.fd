@@ -30308,13 +30308,16 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
             TypeChecker_push_scope(self);
             var last_ty: Type = Type::Void;
             var si: i64 = 0;
-            while si < stmts.len() {
-                match stmts.get(si) {
+            // BG532: a trailing `if`/`else` or `match` statement is the
+            // block's value (lower.fd lw_value_tail), as in a branch (M2)
+            var block_stmts: Vec<Stmt> = tc_value_tail(stmts);
+            while si < block_stmts.len() {
+                match block_stmts.get(si) {
                     Stmt::Expr(e, _) => {
                         last_ty = TypeChecker_check_expr(self, e);
                     }
                     _ => {
-                        TypeChecker_check_stmt(self, stmts.get(si));
+                        TypeChecker_check_stmt(self, block_stmts.get(si));
                         last_ty = Type::Void;
                     }
                 }
@@ -36479,7 +36482,9 @@ fn TypeChecker_check_closure_body_in(self: &mut TypeChecker, body: Vec<Stmt>, re
     }
     // BG288: a closure with a declared result may not fall off its end (E047)
     TypeChecker_check_closure_returns(self, body, ret_ty);
-    return TypeChecker_check_stmts_value(self, body);
+    // BG532: a trailing `if`/`else` or `match` statement is the body's
+    // value, as it is for a branch (M2) and as lowering lowers it
+    return TypeChecker_check_stmts_value(self, tc_value_tail(body));
 }
 
 /// BG187: whether a branch leaves (as tc_stmts_diverge, and a `match`

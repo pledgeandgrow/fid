@@ -25340,7 +25340,11 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
             Lowerer_rc_scope_open(self);
             var result: i64 = 0;
             var i: i64 = 0;
-            while i < stmts.len() {
+            // BG532: a trailing `if`/`else` or `match` statement is the
+            // block's value, as it is for a branch of an `if` and for a
+            // closure body (lw_value_tail); the checker types it so too
+            var blk_stmts: Vec<Stmt> = lw_value_tail(stmts);
+            while i < blk_stmts.len() {
                 // CF36: control that has left the block (a return, a
                 // break) ends it: what follows is unreachable, and one
                 // instruction emitted past the terminator breaks the
@@ -25351,7 +25355,7 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                 if Lowerer_current_block_has_terminator(self) {
                     break;
                 }
-                match stmts.get(i) {
+                match blk_stmts.get(i) {
                     Stmt::Expr(e, _) => {
                         result = Lowerer_lower_expr(self, e);
                     }
@@ -25367,8 +25371,8 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
             // result (a call's value is its own) nor of a number or bool
             // type
             var blk_keep: bool = false;
-            if stmts.len() > 0 {
-                match stmts.get(stmts.len() - 1) {
+            if blk_stmts.len() > 0 {
+                match blk_stmts.get(blk_stmts.len() - 1) {
                     Stmt::Expr(blk_te, _) => {
                         var blk_tt: Type = Lowerer_rc_expr_type(self, blk_te);
                         blk_keep = true;
@@ -31646,32 +31650,113 @@ pub fn MapTypes_new(key_ty: IrType, val_ty: IrType) -> MapTypes {
     };
 }
 
-/// Infer a closure's return type from its body (last expression or return stmt).
-/// Returns Type::I64 if no return expression is found.
+/// The type of a closure body's value: its last statement's, when that is
+/// an expression or a `return e`; of a trailing `if`/`else` or `match`
+/// statement, the then-branch's value or the first arm's (lw_value_tail
+/// gives it the body's value); else Void.
+/// BG532: the first expression statement of the body was taken, so a
+/// `println` before the value made the closure return nothing, and a
+/// trailing `if` was Void since Dec 27 (I64 before that, which was right
+/// by chance); test_bg532_closure_body_value.fd.
 pub fn Lowerer_infer_closure_ret_ty(self: &Lowerer, body: Vec<Stmt>) -> Type {
-    var i: i64 = 0;
-    while i < body.len() {
-        match body.get(i) {
-            Stmt::Return(expr, _) => {
-                match expr {
-                    OptBoxExpr::Some(e) => {
-                        return Lowerer_checked_resolved_type(self, lw_box_expr_unbox(e));
-                    }
-                    OptBoxExpr::None => {
-                        return Type::Void;
-                    }
+    if body.len() == 0 {
+        return Type::Void;
+    }
+    match body.get(body.len() - 1) {
+        Stmt::Return(expr, _) => {
+            match expr {
+                OptBoxExpr::Some(e) => {
+                    return Lowerer_checked_resolved_type(self, lw_box_expr_unbox(e));
+                }
+                OptBoxExpr::None => {
+                    return Type::Void;
                 }
             }
-            Stmt::Expr(e, _) => {
-                // Last expression in block (implicit return)
-                return Lowerer_checked_resolved_type(self, e);
+        }
+        Stmt::Expr(e, _) => {
+            var et: Type = Lowerer_checked_resolved_type(self, e);
+            // BG532: an `if`/`match` the checker typed on another node
+            match et {
+                Type::Infer => {
+                    match e {
+                        Expr::If(_, _, _) => {
+                            return Lowerer_infer_tail_value_ty(self, e);
+                        }
+                        Expr::Match(_, _) => {
+                            return Lowerer_infer_tail_value_ty(self, e);
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                _ => {
+                }
             }
-            _ => {
+            return et;
+        }
+        Stmt::If(_, then_block, else_block, _) => {
+            match else_block {
+                OptStmts::Some(else_b) => {
+                    var tt: Type = Lowerer_infer_closure_ret_ty(self, then_block);
+                    match tt {
+                        Type::Void => {
+                            return Lowerer_infer_closure_ret_ty(self, else_b);
+                        }
+                        _ => {
+                            return tt;
+                        }
+                    }
+                }
+                OptStmts::None => {
+                    return Type::Void;
+                }
             }
         }
-        i = i + 1;
+        Stmt::Match(_, arms, _) => {
+            if arms.len() > 0 {
+                return Lowerer_infer_closure_ret_ty(self, arms.get(0).body);
+            }
+            return Type::Void;
+        }
+        _ => {
+            return Type::Void;
+        }
     }
-    return Type::Void;
+}
+
+/// BG532: the value of an `if`/`match` expression the checker typed on
+/// another node (it checks a copy of the body's tail, M2): the then-branch's
+/// value, the first arm's; Void for anything else.
+fn Lowerer_infer_tail_value_ty(self: &Lowerer, e: Expr) -> Type {
+    match e {
+        Expr::If(_, then_block, else_block) => {
+            match else_block {
+                OptStmts::Some(else_b) => {
+                    var tt: Type = Lowerer_infer_closure_ret_ty(self, then_block);
+                    match tt {
+                        Type::Void => {
+                            return Lowerer_infer_closure_ret_ty(self, else_b);
+                        }
+                        _ => {
+                            return tt;
+                        }
+                    }
+                }
+                OptStmts::None => {
+                    return Type::Void;
+                }
+            }
+        }
+        Expr::Match(_, arms) => {
+            if arms.len() > 0 {
+                return Lowerer_infer_closure_ret_ty(self, arms.get(0).body);
+            }
+            return Type::Void;
+        }
+        _ => {
+            return Type::Void;
+        }
+    }
 }
 
 /// Infer the AST type of an expression (for closure return type inference).
