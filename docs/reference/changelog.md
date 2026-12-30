@@ -129,7 +129,7 @@ replaces it.
   `tests/leaks/{vec_new_bytes,vec_trim}`.
 - **`fid emit --memory=low|auto` and `--max-memory=<size>` (Dec 25):** one
   code generation thread, or as many as fit in the free memory or the limit;
-  the same bytes ([compiler-speed.md](compiler-speed.md)). `fid run
+  the same bytes ([compiler-internals.md](compiler-internals.md)). `fid run
   --max-memory` stays the program's own limit. Lowered functions give back
   unused room at once. Programs with a `Vec` of secrets, a thread-local or
   some async calls were built twice. Check: `mem-modes-check.sh`.
@@ -142,7 +142,7 @@ replaces it.
   switch ([kill-switches.md](../verification/kill-switches.md)).
 - **`fid emit --quick` (Dec 26):** links a precompiled standard library, for
   a quicker build of a slower program
-  ([compiler-speed.md](compiler-speed.md)). Check: `quick-check.sh`.
+  ([compiler-internals.md](compiler-internals.md)). Check: `quick-check.sh`.
 - **`fid run` near its memory limit (Dec 26):** a large free block split in
   the interpreter's heap could overlap the next one, and a program then read
   wrong values. Test: `bg2g49_split_free_unit.fd`.

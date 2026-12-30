@@ -84,10 +84,10 @@ Linux), `diff-test`, `link`, `sbom` and `spdx`; `fid` has none of them.
 - `fid emit --memory=low|auto` (or `FID_MEMORY`) and `--max-memory=<size>`, as
   `2G` or `800M` (or `FID_MAX_MEMORY`): how much memory a build may use (not
   `fid run --max-memory <MB>`, the program's own limit). The output is
-  the same in every mode ([compiler-speed.md](compiler-speed.md)).
+  the same in every mode ([compiler-internals.md](compiler-internals.md)).
 - `fid emit --quick` (Windows executables) links a precompiled standard
   library instead of compiling it: a quicker build of a slower program, for
-  trying things out ([compiler-speed.md](compiler-speed.md)).
+  trying things out ([compiler-internals.md](compiler-internals.md)).
 - `--no-pass=a,b` turns passes off for one command (the iropt, iropt_me,
   rules and e-graph off lists); the environment switches
   `FID_IROPT_OFF`/`FID_IROPT_ON`/`FID_NAT_OFF`/`FID_RULES_ON` do the same

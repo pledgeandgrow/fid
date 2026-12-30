@@ -8,7 +8,9 @@ Fails when:
      one-letter IDs A/B/C/N of inc and release clash by history, and the old
      roadmap in done/roadmap.md is left as it is);
   3. a `[>]` line of a live file points to a file that does not exist, or
-     to a goal ID that file (or its done/ file) does not hold;
+     to a goal ID that file (or its done/ file) does not hold. The six
+     roadmaps merged into closed.md on Dec 29 2026 resolve through it and
+     their done/ archive (MERGED below);
   4. the index's "next free ID" for a prefix is not one above the highest ID
      of that prefix in any roadmap file, live or done.
 Warns (fails with --strict) when a live file holds a finished `[x]` goal:
@@ -22,7 +24,10 @@ import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "roadmap")
 INDEX = "roadmap.md"
-CLOSED = {"competitive-roadmap.md", "complaint-roadmap.md", "inc-roadmap.md",
+CLOSED = {"closed.md"}
+# Merged into closed.md on Dec 29 2026. A pointer that still names one of
+# them resolves through closed.md and that file's done/ archive.
+MERGED = {"competitive-roadmap.md", "complaint-roadmap.md", "inc-roadmap.md",
           "release-roadmap.md", "bugs-roadmap.md", "cons-roadmap.md"}
 ENTRY = re.compile(r"^- \[([ x~>])\]\s*(?:\*\*)?([A-Z][A-Z]*\d+)\b")
 POINTER_TARGET = re.compile(r"(?:merged into|moved to)\s+(?:([A-Z][A-Z]*\d+)\s+\()?([a-z0-9-]+\.md)")
@@ -67,6 +72,16 @@ def main():
                 if not t:
                     continue
                 target_id, target_file = t.group(1) or gid, t.group(2)
+                if target_file in MERGED:
+                    have = set()
+                    for cand in ("closed.md", "done/" + target_file):
+                        if os.path.exists(os.path.join(ROOT, cand)):
+                            if cand not in ids:
+                                ids[cand] = {ENTRY.match(x).group(2) for x in lines_of(os.path.join(ROOT, cand)) if ENTRY.match(x)}
+                            have |= ids[cand]
+                    if target_id not in have:
+                        errors.append("%s:%d: %s points to %s in %s, which holds no such goal" % (rel, n, gid, target_id, target_file))
+                    continue
                 if not os.path.exists(os.path.join(ROOT, target_file)):
                     errors.append("%s:%d: %s points to %s, which does not exist" % (rel, n, gid, target_file))
                     continue

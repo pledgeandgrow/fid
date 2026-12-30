@@ -5,7 +5,7 @@ results (suite lanes, conformance, fixpoints, leak gate) are in
 [status.md](../reference/status.md); every bug the tools found, fixed or
 open, is in [miscompile-log.md](miscompile-log.md), each with a repro in
 `tests/verify/bugs/` or a test in the suite. Roadmap lines:
-[competitive-roadmap.md § Track VF](../roadmap/competitive-roadmap.md#track-vf--verification-in-place-of-years)
+[competitive-roadmap.md § Track VF](../roadmap/closed.md#track-vf--verification-in-place-of-years)
 and [llvm-roadmap.md § Track RL](../roadmap/llvm-roadmap.md).
 
 All tools take `--fid <compiler>` (default `release/fid.exe`) and use

@@ -9,7 +9,7 @@ stages four files that are published together or not at all:
 `model.fd` (Fides source), `model.safetensors` (the weights), the
 intermediate `model.onnx`, and a `config.json` describing all of it. The
 guide "Train in PyTorch, run and serve in Fides" in
-[docs/guides/from-python.md](../guides/from-python.md) is written around it.
+[docs/guides/migrating.md](../guides/migrating.md#coming-from-python) is written around it.
 
 ## The API
 

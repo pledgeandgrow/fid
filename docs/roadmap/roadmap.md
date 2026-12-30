@@ -29,16 +29,17 @@ subject. Goals moved in from other files keep their IDs (CN, VF, CS, PL, BG,
 | Language evolution and editions | [evolution-roadmap.md](evolution-roadmap.md) | **EV32** |
 | Final gate, continuing obligations, and outside parties | [end-roadmap.md](end-roadmap.md) | **ST11**, **AD25** |
 
-**The order of work** is [cons-roadmap.md](cons-roadmap.md): the weaknesses
-the Nov 28 analysis found, section by section, each line a `[>]` to the goal
-in its subject file (with its status when it moved). It holds no goals.
+**The order of work** is the cons section of [closed.md](closed.md): the
+weaknesses the Nov 28 analysis found, section by section, each line a `[>]`
+to the goal in its subject file (with its status when it moved). It holds no
+goals.
 
-**Closed files** hold only `[>]` lines now and take no new goals:
-[competitive-roadmap.md](competitive-roadmap.md) (Nov 2),
-[complaint-roadmap.md](complaint-roadmap.md) (Nov 2),
-[release-roadmap.md](release-roadmap.md) (Oct 23),
-[inc-roadmap.md](inc-roadmap.md), [bugs-roadmap.md](bugs-roadmap.md) (new bugs
-go to compiler-roadmap.md with a BG ID) and cons-roadmap.md. Their intros,
+**Closed files** hold only `[>]` lines and take no new goals. On Dec 29 2026
+the six of them — cons-, competitive- (Nov 2), complaint- (Nov 2), release-
+(Oct 23), inc- and bugs-roadmap.md — were merged into [closed.md](closed.md),
+one section each, content unchanged; `scripts/roadmap-check.py` resolves a
+pointer that still names an old file through it and that file's `done/`
+archive. New bugs go to compiler-roadmap.md with a BG ID. Their intros,
 scoreboards and notes stay for history. pe-roadmap.md held no goal or
 pointer left, so on Dec 20 2026 its narrative moved to
 [done/pe-roadmap.md](done/pe-roadmap.md) and the live file is gone.
@@ -121,10 +122,10 @@ Android; CN15 and XT98/XT100; TL6 and XT22; VF1 and VF2.
 
 ## ID prefixes that mean different things
 
-`A`, `B` and `C` are used by both [inc-roadmap.md](inc-roadmap.md) and
-[release-roadmap.md](release-roadmap.md) (and `N` by release and external):
-cite them with the file, e.g. "inc B3", "release B3". Both files are closed,
-so no new clash can appear. inc's B5 and B8 now sit in compiler-roadmap.md
+`A`, `B` and `C` are used by both the inc and release sections of
+[closed.md](closed.md) (and `N` by release and external): cite them with the
+section, e.g. "inc B3", "release B3". Both sections are closed, so no new
+clash can appear. inc's B5 and B8 now sit in compiler-roadmap.md
 and release's A4, A11 and D9 in end-roadmap.md, each under a heading that
 names the file it came from. Moved IDs (ST, BM, AD, SL, VF, CS, PL, LG, TL,
 CN, BG, G, I, N) keep their original numbers; new IDs of a prefix count on

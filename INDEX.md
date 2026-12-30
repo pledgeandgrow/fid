@@ -43,13 +43,13 @@ Read [AGENTS.md](AGENTS.md) and [architecture.md](docs/reference/architecture.md
 | [reference/changelog.md](docs/reference/changelog.md) | History, one section per release, newest first. |
 | [benchmarks.md](docs/benchmarks.md) | What is measured, how to reproduce it, every result, losses included. |
 | [perf/](docs/perf/) | Dated measurement reports behind in-flight roadmap goals (the AI numbers); historical evidence is in [archive/perf/](docs/archive/perf/). |
-| [reference/features.md](docs/reference/features.md) | Feature support and implementation notes by area. Comparison tables are generated in `reference/positioning.md`. |
 | [reference/platforms.md](docs/reference/platforms.md) | Platforms by tier: what runs where and how it is tested. |
 | [reference/vision.md](docs/reference/vision.md) | Design principles, decisions and lessons. |
-| [reference/positioning.md](docs/reference/positioning.md) | Fid against Rust, Zig, Go, C++ and others; adoption. |
+| [reference/positioning.md](docs/reference/positioning.md) | Fid against Rust, Zig, Go, C++ and others; adoption; the Feature status tables and per-feature notes (merged from features.md, Dec 29 2026). |
 | [reference/releases.md](docs/reference/releases.md) | Stability promise, releases, language-change rules, and how to cut a release. |
 | [reference/stdlib-error-policy.md](docs/reference/stdlib-error-policy.md) | How stdlib functions signal failure: Option vs sentinel vs documented panic, raw-word handle contracts, and the cleanup order. |
 | [roadmap/roadmap.md](docs/roadmap/roadmap.md) | Roadmap index: open goals per subject file, next free IDs. Finished goals are in [roadmap/done/](docs/roadmap/done/). |
+| [roadmap/closed.md](docs/roadmap/closed.md) | The six closed roadmaps (cons, competitive, complaint, inc, release, bugs), merged Dec 29 2026: `[>]` pointers and history only. |
 | [roadmap/optional-roadmap.md](docs/roadmap/optional-roadmap.md) | The 50-language feature scan with verdicts; holds no goals — adopted items are promoted into the subject files. |
 | [reference/goal-workflow.md](docs/reference/goal-workflow.md) | How a roadmap goal is worked and closed. |
 
@@ -66,9 +66,8 @@ Read [AGENTS.md](AGENTS.md) and [architecture.md](docs/reference/architecture.md
 | [reference/safety-rules.md](docs/reference/safety-rules.md) | The 21 safety rules, each with its must-fail test; `unsafe` and the safe/fast contract. |
 | [reference/error-codes.md](docs/reference/error-codes.md) | Every error code with an example and its Fix (`fid explain-error`). |
 | [reference/tasks.md](docs/reference/tasks.md) | Tasks, structured concurrency, `timeout` blocks, tasks under `fid run`. |
-| [reference/rc-cancel.md](docs/reference/rc-cancel.md) | Reference counts and cancellation. |
 | [reference/runtime.md](docs/reference/runtime.md) | The runtime: limits, sandbox, reports, notes per backend. |
-| [reference/specialization.md](docs/reference/specialization.md), [variadic-packs.md](docs/reference/variadic-packs.md), [comptime-splice.md](docs/reference/comptime-splice.md), [simd-annotation.md](docs/reference/simd-annotation.md), [tensor-parallel.md](docs/reference/tensor-parallel.md) | Single features. |
+| [reference/specialization.md](docs/reference/specialization.md), [language-extras.md](docs/reference/language-extras.md) (variadic packs, @simd, comptime splice), [tensor-parallel.md](docs/reference/tensor-parallel.md) | Single features (extras merged Dec 29 2026). |
 
 ### The compiler
 | File | What it holds |
@@ -83,14 +82,9 @@ Read [AGENTS.md](AGENTS.md) and [architecture.md](docs/reference/architecture.md
 | [reference/image-writer.md](docs/reference/image-writer.md) | ELF, PE/COFF and Mach-O writers; object files; `fid disasm`. |
 | [reference/incremental.md](docs/reference/incremental.md) | Caches, `fid serve`, what names a build of `fid`. |
 | [reference/memory-maturity-inventory.md](docs/reference/memory-maturity-inventory.md) | MM81/MM51/MM61/MM31/MM71 baseline: generated-C composition, serialization boundaries, incremental layers, IR ids, duplicate instances; ownership, costs, gaps. |
-| [reference/compiler-inplace.md](docs/reference/compiler-inplace.md) | MM42 update-in-place optimizer edits: owned enum reads, payload replacement, metadata retention, speculative rollback and cache invalidation. |
-| [reference/compiler-ir-ids.md](docs/reference/compiler-ir-ids.md) | MM32 compact IR identities: value/instruction/block/function/type scopes, ownership, invalidation, serialization exclusion and remaining sparse-metadata work. |
-| [reference/compiler-serialization.md](docs/reference/compiler-serialization.md) | MM52 persistent-cache schema registry, common headers, poisoned readers, deterministic replay and remaining whole-artifact costs. |
-| [reference/compiler-arenas.md](docs/reference/compiler-arenas.md) | MM22 compiler temporary arenas: marks, retained-result copies, ownership rules and phase boundaries. |
-| [reference/compiler-speed.md](docs/reference/compiler-speed.md) | Compile time and parallel checking. |
-| [reference/compiler-crash-reports.md](docs/reference/compiler-crash-reports.md) | `--crash-report`, `fid reduce`, `explain --stages`; the retired PIR path. |
+| [reference/compiler-internals.md](docs/reference/compiler-internals.md) | Compile speed and parallel checking, serialization schemas, compact IR identities, temporary arenas, crash reports and `fid reduce`, update-in-place passes, ownership-count cancellation (merged from six files plus rc-cancel.md, Dec 29 2026). |
 | [reference/cross-compilation.md](docs/reference/cross-compilation.md) | Targets through C and native: Linux, macOS, WASI, Cortex-M. |
-| [reference/netbsd-port.md](docs/reference/netbsd-port.md) | Unverified XT59–XT61 implementation design; not current platform support. |
+| [archive/reference/netbsd-port.md](docs/archive/reference/netbsd-port.md) | Unverified XT59–XT61 implementation design; not current platform support. |
 | [reference/uefi.md](docs/reference/uefi.md), [tier-checks.md](docs/reference/tier-checks.md) | UEFI images; the tier-check scripts. |
 | [reference/known-bugs.md](docs/reference/known-bugs.md) | Open known bugs and the traps developers must know. |
 | [reference/testing.md](docs/reference/testing.md) | Test suites, how to run them, how to add a test; testing without mocks. |
@@ -122,7 +116,7 @@ Read [AGENTS.md](AGENTS.md) and [architecture.md](docs/reference/architecture.md
 |------|---------------|
 | [book/](docs/book/README.md) | The Fid Book: first program to a network service (code samples checked by `tests/book/check_book.py`). |
 | [course/](docs/course/README.md) | University course: 13 weeks of notes and a lab per week. |
-| [guides/](docs/guides/) | Coming from Rust, Go, Zig, C or Python; honest comparisons ([fides-vs-rust.md](docs/guides/fides-vs-rust.md), [fides-vs-zig.md](docs/guides/fides-vs-zig.md)); cookbook; debugging and profiling; fuzzing; C++ interop; FFI system dependencies; shared-library ABI; [for-ai-agents.md](docs/guides/for-ai-agents.md) — cheat-sheet for generating correct Fid. |
+| [guides/](docs/guides/) | [migrating.md](docs/guides/migrating.md): coming from Rust, Go, Zig, C or Python, and the honest comparisons vs Rust and vs Zig (seven guides merged Dec 29 2026); cookbook; debugging and profiling; fuzzing; C++ interop; FFI system dependencies; shared-library ABI; [for-ai-agents.md](docs/guides/for-ai-agents.md) — cheat-sheet for generating correct Fid. |
 | [playground/](docs/playground/README.md) | The browser playground and its embed script. |
 | [stdlib/README.md](docs/stdlib/README.md) | Curated index of the standard library ([coverage](docs/stdlib/coverage.md) is generated). |
 
@@ -148,7 +142,6 @@ Read [AGENTS.md](AGENTS.md) and [architecture.md](docs/reference/architecture.md
 | [Cargo.lock](Cargo.lock) | Pinned dependency versions. |
 | [verify.sh](verify.sh) | Full verification: build + test + compare to baseline. `--save` updates baseline, `--quick` is build-only. |
 | [llms.txt](llms.txt) | Short digest of the project for language models; points at docs/reference/reference.md as the spec. |
-| [remaining-goals.md](remaining-goals.md), [remaining-non-end-goals.md](remaining-non-end-goals.md) | Lists of the open and partly done roadmap goals with their source lines. The live files under [docs/roadmap/](docs/roadmap/) are the truth; these two go stale as soon as a roadmap changes. |
 | [.gitignore](.gitignore) | Git ignore rules. |
 | [.gitattributes](.gitattributes) | Pins `*.sh` and `*.fd` to LF in the worktree (bash and the compiler sources break on CRLF checkouts). |
 
@@ -398,7 +391,7 @@ generates a page per module. Native runtimes: `stdlib/pe_runtime/` (pe_ir,
 Windows) and `stdlib/linux_runtime/` (the machine layer: Linux targets,
 `--nat` Windows, `darwin.fd`, `wasi.fd`).
 `kernel.fd`/`uefi.fd` moved to the `fides-os` project.
-See `docs/reference/features.md` for which are feature-complete.
+See `docs/reference/positioning.md` (Feature status) for which are feature-complete.
 
 | File | Description |
 |------|-------------|
@@ -535,7 +528,7 @@ The self-hosted ark, scribe and veil ship beside `fid`:
 | [fides_pyext.py](tools/fides_pyext.py) | CPython limited-API extension and canonical abi3 wheel builder (AI51). |
 | [bare_qemu_test.fd](tools/bare_qemu_test.fd) | Port of `scripts/bare-qemu-test.sh`: bare-metal tests under QEMU. |
 | [c2fd.fd](tools/c2fd.fd) | C → Fid source translator (best effort). |
-| [cas.fd](tools/cas.fd) | Remote cache server for `.fidcache` (inc-roadmap A11). |
+| [cas.fd](tools/cas.fd) | Remote cache server for `.fidcache` (closed.md, inc-roadmap section, A11). |
 | [chaos.fd](tools/chaos.fd) | Port of `scripts/verify/chaos.py`: children killed, restarted or starved on purpose. |
 | [check_stdlib.fd](tools/check_stdlib.fd) | Imports every stdlib module on its own — the stdlib smoke check. |
 | [compile_gate.fd](tools/compile_gate.fd) | Port of `scripts/compile-gate.sh` and `bench/compile-check.sh`: per-stage compile times against a baseline. |
@@ -613,7 +606,7 @@ All are gitignored (see `.gitignore`).
 ## How to Use This Index
 
 - **New to the codebase?** Read [README.md](README.md) → [reference/architecture.md](docs/reference/architecture.md) → [AGENTS.md](AGENTS.md).
-- **Looking for a specific feature?** Check [reference/features.md](docs/reference/features.md) and [reference/syntax.md](docs/reference/syntax.md).
+- **Looking for a specific feature?** Check [reference/positioning.md](docs/reference/positioning.md#fides-feature-status) and [reference/syntax.md](docs/reference/syntax.md).
 - **About to edit the compiler?** Read [AGENTS.md](AGENTS.md) — especially the high-risk file table. Run `./verify.sh` before and after.
 - **A test broke?** Bisect manually with `dump-ir` / `opt` / `dump-mir` / `disasm` (no bisect script exists).
 - **Adding a new file?** Add a row to the relevant table above so this index stays current.

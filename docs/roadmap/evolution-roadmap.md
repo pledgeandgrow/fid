@@ -242,7 +242,7 @@ Two costs come on top of every entry:
       arbitrary-field generation, core/C/pe_ir layout change or SIMD/backend test.
 
 - [~] EV10. Supervised tasks (L). From Erlang, Gleam.
-      Today a panic in any task ends the whole program (from-go.md). A
+      Today a panic in any task ends the whole program (docs/guides/migrating.md). A
       supervisor restarts a failed task instead. The hard part is
       recovering from a panic the same way on four backends: a dead task
       leaves memory, owner counts and held locks behind.

@@ -233,7 +233,7 @@ macOS targets and `--nat` Windows) and by the rule passes it runs
 | `FID_NAT_OFF=blsi` | x86-64 under `--cpu x86-64-v3\|v4`: `x & -x` as one BLSI (TG7, `ng_fuse_bits`) |
 | `FID_NAT_OFF=wbidx` | AArch64: a pointer step next to its load or store in a loop as one pre/post-indexed `ldr`/`str` (TG8, `ng_wb_pair` / `ng_a64_wb_fuse`) |
 | `FID_NAT_OFF=jtab` | MI27: no jump tables; every Switch becomes `ir_switch_plan`'s compare tree (docs/reference/machine-layer.md) |
-| `FID_NAT_OFF=vzsimd` | K10: in a `@simd` function, checked `+`/`-` on i64 vectorized after a run-time pre-scan (off: such loops stay scalar, as outside `@simd`; docs/reference/simd-annotation.md) |
+| `FID_NAT_OFF=vzsimd` | K10: in a `@simd` function, checked `+`/`-` on i64 vectorized after a run-time pre-scan (off: such loops stay scalar, as outside `@simd`; docs/reference/language-extras.md) |
 | `FID_NAT_OFF=vzunroll` | K10: a `@simd` function's vector loops unrolled twice (off: once) |
 | `FID_NAT_OFF=vzspill` | TG11: vector spill slots for a vectorized loop with more vector values than the vector registers hold (`ng_vz_pins` / `ng_vz_vslot`; off: such a loop stays scalar) |
 | `FID_NAT_OFF=ldfwd` | a spilled value read right after its store is a register move, not a slot load (TG17) |

@@ -57,7 +57,7 @@
 | Formats | `stdlib/safetensors.fd`, `bpe.fd`, `csv.fd`, `protobuf.fd` | safetensors reads only (F16 and BF16 widen to f32); a GPT-2 style BPE; CSV; the protobuf wire format. No GGUF, ONNX, NumPy file, Parquet or TFLite. |
 | Inference | `stdlib/infer.fd` (245 lines), `stdlib/kv_cache.fd` (51 lines) | f64 kernels on `Vec<f64>`: matvec, RMSNorm, RoPE, softmax, argmax, single-head attention, top-k and top-p sampling; a KV cache behind 6 builtins. |
 | Serving | `stdlib/http.fd`, `http2.fd`, `grpc.fd`, `sse.fd`, `metrics.fd`, `trace.fd` | The parts of an inference server exist. No model is served. |
-| Python | — | Nothing embeds or extends CPython. `emit` writes no shared library. `docs/guides/from-python.md` is a guide for people. |
+| Python | — | Nothing embeds or extends CPython. `emit` writes no shared library. `docs/guides/migrating.md` is a guide for people. |
 | Language | `docs/reference/reference.md` | Generics and comptime, `layer` and `model` sugar (a struct, an impl, a constructor), the quantisation cast `e ~> T`, `region … with budget(N)` (a compile-time check), `@dp`, `@checkpoint` and `@shard` (marks with small runtime helpers). No operator overloading, no bf16 or f16, no slices (EV12), no tuples. |
 
 ## Costs that come on top of every goal
@@ -1126,7 +1126,7 @@ get the result without a copy.
       Windows x64, Linux x86-64 and ARM64, macOS x64 and ARM64, built in
       CI. The prototypes of `Python.h` as `stdlib/sdl2_h.fd` has a C
       library's.
-      Today: nothing extends or embeds CPython; `docs/guides/from-python.md`
+      Today: nothing extends or embeds CPython; `docs/guides/migrating.md`
       is a guide for people.
       Done when: `pip install` of a wheel and `import` call a Fides
       function on the five platforms, and a guide page takes a newcomer
@@ -1991,7 +1991,7 @@ these four goals put a model beside that code.
       requests — next to llama.cpp and ONNX Runtime on the same machine;
       the time and the accuracy of training on MNIST and on CIFAR-10 next
       to PyTorch on a CPU; the kernel table of AI13. The half of
-      `docs/guides/from-python.md` for machine learning ("Train in
+      `docs/guides/migrating.md` for machine learning ("Train in
       PyTorch, serve in Fides": export, serve, a client, in ten minutes).
       positioning.md §6 corrected row by row to what exists.
       Done when: every number comes from a script in the tree that somebody

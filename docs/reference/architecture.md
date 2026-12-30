@@ -76,7 +76,7 @@ source .fd
    cycle is an error, and a `use` of a C header beside the program imports
    generated bindings (cparser.fd, LG15). Modules are merged into one
    program (the user's definitions win). The import cache (CB1) and
-   `FID_PAR=N` parallel lexing/parsing ([compiler-speed.md](compiler-speed.md))
+   `FID_PAR=N` parallel lexing/parsing ([compiler-internals.md](compiler-internals.md))
    speed this up without changing the result.
 4. **AST passes:** the `@cfg` filter, derives, `layer`/`model` desugaring,
    `comptime gen` and comptime expansion, turbofish resolution.
@@ -195,7 +195,7 @@ What `fid` reuses or runs in parallel so a build is faster. None of it is
 allowed to change the output, and each mechanism has a switch to compare
 against the slow path; known current exceptions are called out below.
 Front-end and mid-end speed (parallel imports, mono and comptime
-skipping) are in [compiler-speed.md](compiler-speed.md); the build cache,
+skipping) are in [compiler-internals.md](compiler-internals.md); the build cache,
 the import cache, `ccompile --inc` and `fid serve` in
 [incremental.md](incremental.md). The IR optimizer's per-function memo
 (`FID_IROCACHE`) is in [optimization.md](optimization.md).

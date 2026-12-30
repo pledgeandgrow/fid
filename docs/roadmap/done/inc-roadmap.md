@@ -1,6 +1,6 @@
 # Incremental Compilation Roadmap (self-hosted) — finished goals
 
-> Archived Dec 4 2026 from [../inc-roadmap.md](../inc-roadmap.md): every finished (`[x]`) entry,
+> Archived Dec 4 2026 from [../closed.md](../closed.md) (inc-roadmap section): every finished (`[x]`) entry,
 > unchanged, with its ID, under the headings it had there. Open and
 > partly done goals stay in the live file. IDs cited in code, tests and
 > scripts/ci-wiring-check.sh are found here.

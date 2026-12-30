@@ -40,7 +40,7 @@ There is no tracing garbage collector, but `str`, `Vec` and `HashMap` share
 buffers under owner counts so that `var b = a` is an O(1) independent copy
 (proposals 0004, 0006). Counted sharing is allowed only where value
 semantics need it; the compiler removes a count, share or drop when it
-proves one owner, a last use or no escape ([rc-cancel.md](rc-cancel.md));
+proves one owner, a last use or no escape ([compiler-internals.md](compiler-internals.md));
 what it cannot prove dead lives until exit (`fid run --leaks` reports it),
 never freed twice or early. The safety rules (second-class references,
 exclusive `&mut`, one owner, whole-program effects) are what the optimizer

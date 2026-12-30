@@ -366,7 +366,7 @@ The default mode is the fast one. Beyond it:
   `#else` fallback. Pe_ir and the machine layer lower `p_simd_*` through
   their vector MIR (`NVK_FADD64`, `x64_vec`, `x64_vld`/`x64_vst`).
 - **`@simd`** on a function asks for vectorization with relaxed cost
-  limits ([simd-annotation.md](simd-annotation.md)).
+  limits ([language-extras.md](language-extras.md#simd)).
 - **SLP vectorization.** `ime_slp()` runs by default (`FID_IROPT_OFF=slp`
   turns it off). Packs groups of 2-4 independent same-op f64 BinOps into
   packed `p_simd_*` calls: a splat (uniform operands) packs with
@@ -744,7 +744,7 @@ check disappears only through a proved fact — is
 | Inside a block entered only from a branch on `x < n`, `x <= n - 1`; the fact holds through single-entry jumps, through unrelated branches, and after a join all of whose ways in carry a fact on the same value (LF9) | `checks.fd` `peir_range_refine`, `peir_range_scan`, `peir_edge_fact`, `peir_join_fact` (a store to the local ends its fact) | as LF8 (`FID_IROPT_OFF=rangejoin`: no join facts) | `test_opt_ranges.fd`, `test_midend_range_join.fd`, `test_midend_range_join_fail.fd` |
 | A widened `u8`/`i16`/... value lies in its type's range (LF12) | `checks.fd` `peir_type_range` | as LF8 | `test_opt_ranges.fd` |
 | A Vec only ever filled with `Vec::filled(n, x)` and never shortened has at least `n` elements (LF8) | `checks.fd` `peir_filled_vecs` / `peir_filled_lengths` | bounds checks dropped | `test_vec_filled.fd`, `bench/fides/sieve.fd` |
-| A value has one owner, dropped at its scope's end; reading borrows (LF15) | the ownership lowering, `lower.fd` "Ownership" | a share or count immediately undone is not made: dup-drop pairs, Vecs or maps shared only to be read, across blocks, joins and loops for read-only copies (`LOWER_CANCEL_*`; [rc-cancel.md](rc-cancel.md)) | `tests/leaks/*.fd` (`scripts/leak-check.sh`), `tests/rc_cancel/check.sh` |
+| A value has one owner, dropped at its scope's end; reading borrows (LF15) | the ownership lowering, `lower.fd` "Ownership" | a share or count immediately undone is not made: dup-drop pairs, Vecs or maps shared only to be read, across blocks, joins and loops for read-only copies (`LOWER_CANCEL_*`; [compiler-internals.md](compiler-internals.md)) | `tests/leaks/*.fd` (`scripts/leak-check.sh`), `tests/rc_cancel/check.sh` |
 | A string variable only ever assigned literals holds nothing counted (LF17) | literals are `[P_STR_STATIC][len]`; `Str_dup`/`Str_drop` leave them alone | its counts and drop removed (`LOWER_LITERAL_SLOTS`) | `tests/leaks/ownership.fd` |
 | A local Vec whose value only reaches core's Vec functions never leaves its function (LF13) | every keep of a Vec goes through `Vec_share`; the pass checks every store and use of the slot (`lw_rc_stack_vecs_fn`) | its header lives on the stack (`LOWER_STACK_VECS`) | `test_vec_filled.fd`, `tests/leaks/value_semantics.fd` |
 | A `@constant_time` function's code is checked by the backend (LF18) | `pe_ir.fd` `peir_ct_check`, `nat_ir.fd` `ng_ct_check` | iropt never inlines a `@constant_time` function into one without the annotation and never lowers switches in one | `test_midend_ct_inline.fd`, `test_constant_time_*_fail.fd` |

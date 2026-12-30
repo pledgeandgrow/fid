@@ -211,7 +211,7 @@ file system: a WSL `/mnt/c` folder may not hold socket files).
 
 The C runtime, pe_ir, the machine layer and the interpreter have them; a
 typed `p_dl_find` result can be called as a function value (see
-[features.md](features.md)). The C runtime has the loader only in
+[positioning.md](positioning.md#fides-feature-status)). The C runtime has the loader only in
 a program that calls these (old glibc needs `-ldl`); on WASI loading always
 fails. `p_dl_open`/`p_dl_sym` are the old simulation (sequential handles,
 fake addresses; `test_dlopen.fd`). Test: `tests/bootstrap/test_dl_find.fd`.

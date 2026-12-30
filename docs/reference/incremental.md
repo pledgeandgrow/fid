@@ -6,7 +6,7 @@ on-disk import cache (CB1), a long-lived `fid serve` with incremental checks
 cache is keyed on. The machine layer's per-function code cache is in
 [architecture.md](architecture.md#the-machine-layers-per-function-cache); how fast each stage runs, and the
 switches that compare against the slow path, are in
-[compiler-speed.md](compiler-speed.md). The Dec 5 measurements of what these
+[compiler-internals.md](compiler-internals.md). The Dec 5 measurements of what these
 layers actually reuse—and where warm builds can be slower—are in
 [memory-maturity-inventory.md](memory-maturity-inventory.md) and
 [benchmarks.md](../benchmarks.md).

@@ -275,7 +275,7 @@ Current release, platform, test and CI results: [status](docs/reference/status.m
 | --- | --- |
 | [The Fid Book](docs/book/01-intro.md) | First program to a network service |
 | [University course](docs/course/README.md) | 13 weeks of lecture notes: memory safety, effect systems, capability security, systems programming; a [lab per week](docs/course/labs/README.md) that opens in the playground |
-| [Coming from Rust](docs/guides/from-rust.md) · [Go](docs/guides/from-go.md) · [Zig](docs/guides/from-zig.md) · [C](docs/guides/from-c.md) · [Python](docs/guides/from-python.md) | What you already know, mapped onto Fid |
+| [Coming from Rust](docs/guides/migrating.md#coming-from-rust) · [Go](docs/guides/migrating.md#coming-from-go) · [Zig](docs/guides/migrating.md#coming-from-zig) · [C](docs/guides/migrating.md#coming-from-c) · [Python](docs/guides/migrating.md#coming-from-python) | What you already know, mapped onto Fid |
 | [Language reference](docs/reference/reference.md) | Every rule, with the compiler function that enforces it |
 | [For AI agents](docs/guides/for-ai-agents.md) | Cheat-sheet for generating correct Fid: idioms, errors, verification loop |
 | [Cookbook](docs/guides/cookbook.md) | Files, JSON, HTTP, tasks |
@@ -317,14 +317,14 @@ Questions go to [Discussions](https://github.com/pledgeandgrow/fid/discussions),
 <details>
 <summary><b>How is Fid different from Rust?</b></summary>
 
-Lifetimes are usually inferred; references are restricted, with explicit lifetimes for stored references and returned borrows where needed. Ordinary assignment creates independent values rather than moving them; `@linear` types are consume-once. No macros; `comptime` instead. Capability grants and effect annotations are built in. Fid is younger, its package index is just starting, and its generated code is usually slower. [Full comparison](docs/guides/from-rust.md).
+Lifetimes are usually inferred; references are restricted, with explicit lifetimes for stored references and returned borrows where needed. Ordinary assignment creates independent values rather than moving them; `@linear` types are consume-once. No macros; `comptime` instead. Capability grants and effect annotations are built in. Fid is younger, its package index is just starting, and its generated code is usually slower. [Full comparison](docs/guides/migrating.md#fides-vs-rust).
 
 </details>
 
 <details>
 <summary><b>How is Fid different from Zig?</b></summary>
 
-Both have `comptime` and their own backends. Zig checks bounds and overflow in its safe build modes and leaves the rest of memory safety to the engineer; Fid checks borrows and reference escapes at compile time and keeps bounds and overflow checks in every build. [Full comparison](docs/guides/from-zig.md).
+Both have `comptime` and their own backends. Zig checks bounds and overflow in its safe build modes and leaves the rest of memory safety to the engineer; Fid checks borrows and reference escapes at compile time and keeps bounds and overflow checks in every build. [Full comparison](docs/guides/migrating.md#fides-vs-zig).
 
 </details>
 

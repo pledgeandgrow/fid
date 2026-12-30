@@ -135,7 +135,7 @@ checksum change is an explicit exception: `CACHE_IMC_VERSION` is now 6
 (packed entries plus the Dec 26 raw-function branch metadata), and the lowered
 IR cache is also version 6. Older affected artifacts are rejected. AST wire
 bytes remain unchanged. See
-[compiler-serialization.md](compiler-serialization.md) and
+[compiler-internals.md](compiler-internals.md) and
 `mm-cache-schema-check.sh`; whole-artifact memory and lazy loading remain open.
 
 ### MM51 measurement baseline

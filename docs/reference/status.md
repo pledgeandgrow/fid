@@ -115,13 +115,27 @@ confirmed them yet. Not repaired: most of the 48 gate scripts that fail in the
 nightly `gates` job. 35 of them share a fault in how they read the expected
 output, which is fixed; what remains after that has not been measured on Linux.
 
+**Checked Dec 29.** The push run of `a50273e0`
+([52210030423](https://github.com/pledgeandgrow/fid/actions/runs/52210030423),
+Dec 28) built `fid` on every platform again and failed in six jobs after the
+builds: `static-rust` (the counts check: `counts.md` was stale, and is
+regenerated), `windows-core` (`mm-symbol-check.sh`), the suite lanes
+`linux-arm64`, `macos-arm64-c` and `macos-x64-c`, and the aarch64-windows
+suite of `linux-build`. The nightly of Dec 28
+([52271541618](https://github.com/pledgeandgrow/fid/actions/runs/52271541618))
+failed `fuzz`, the four `sanitize-asan` jobs and `gates`; `opt`,
+`sanitize-thread` and `soak` passed. The nightly of Dec 29
+([52494446398](https://github.com/pledgeandgrow/fid/actions/runs/52494446398))
+was still running at noon: `opt` and `sanitize-asan (0)` had failed,
+`sanitize-thread` and `soak` had passed.
+
 Nothing is confirmed on a Mac: the v0.8.9 release's macOS x64 package job
 failed, its macOS ARM64 job was cancelled, and the macOS lanes have never gone
 green.
 
 ## Bugs
 
-- [bugs-roadmap.md](../roadmap/bugs-roadmap.md): every entry is done (the
+- [closed.md](../roadmap/closed.md) (bugs-roadmap section): every entry is done (the
   count is in [counts.md](counts.md)).
 - New bugs get BG ids in [compiler-roadmap.md](../roadmap/compiler-roadmap.md).
 - Older open items and the traps developers must know are in

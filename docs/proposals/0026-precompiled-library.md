@@ -1,7 +1,7 @@
 # 0026: a precompiled standard library
 
 Status: implemented for pe_ir executables as `fid emit --quick` (Dec 26, 2026;
-`compiler/prelib.fd`, [compiler-speed.md](../reference/compiler-speed.md)).
+`compiler/prelib.fd`, [compiler-internals.md](../reference/compiler-internals.md)).
 
 ## Problem
 

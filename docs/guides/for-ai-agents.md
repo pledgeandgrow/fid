@@ -122,4 +122,4 @@ a minimal example and the fix. `fid fix` applies machine-applicable fixes.
   frozen `fidesc` differ.
 - [error-codes.md](../reference/error-codes.md) — the full E-code list.
 - [cookbook.md](cookbook.md) — files, JSON, HTTP, tasks in 20 lines each.
-- [coming-from guides](from-rust.md) — Rust/Go/Zig/C/Python mappings.
+- [coming-from guides](migrating.md#coming-from-rust) — Rust/Go/Zig/C/Python mappings.

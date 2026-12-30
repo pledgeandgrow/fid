@@ -2,7 +2,7 @@
 
 > **Unverified implementation design, not platform documentation.** NetBSD is
 > not a supported target. Current status and acceptance criteria belong to
-> [target-roadmap.md](../roadmap/target-roadmap.md) entries XT59 (runtime and
+> [target-roadmap.md](../../roadmap/target-roadmap.md) entries XT59 (runtime and
 > compiler integration), XT60 (threads) and XT61 (sockets and kqueue).
 
 As of Dec 24, 2026, the compiler-side integration in `nat_ir.fd`,

@@ -354,7 +354,7 @@ effects    = "!" name | "!" "{" [name {"," name}] "}"
   that types nothing else it is a pack, each argument with its own type,
   read only as `xs.len()`, `xs.get(K)` with a literal `K`, `for x in xs` or
   passed on whole (`mono.fd:mono_desugar_variadics`, before type checking;
-  [variadic-packs.md](variadic-packs.md), `test_variadic_args.fd`,
+  [language-extras.md](language-extras.md), `test_variadic_args.fd`,
   `test_variadic_pack.fd`).
 - `given e` is a precondition. A call whose arguments are constants and make
   `e` false is a compile error (`TypeChecker_verify_contracts`,

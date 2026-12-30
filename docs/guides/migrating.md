@@ -30,7 +30,7 @@ surface, and maturity.
 | FFI | `extern "C"` | `extern "C" link "lib"` |
 
 For a Rustacean the porting notes are in
-[from-rust.md](from-rust.md); the headline is that the model carries over
+the [Coming from Rust](#coming-from-rust) section; the headline is that the model carries over
 with simplifications — second-class references, no macros.
 
 ### Where Fides is different
@@ -103,7 +103,7 @@ Both languages reject a garbage collector and a hidden runtime; they
 disagree about where safety lives. Zig puts the programmer in charge of
 allocators, layouts and build modes; Fides keeps ownership and borrow
 checking on by default and moves the sharp edges behind annotations.
-For the syntax-level porting notes see [from-zig.md](from-zig.md).
+For the syntax-level porting notes see the [Coming from Zig](#coming-from-zig) section.
 
 ### The big difference: who checks what
 
