@@ -909,6 +909,18 @@ subject roadmaps.
       and test_mut: they call Lowerer_add_extern_1, gone from lower.fd
       since Dec 17. test_parse_par: it times out under the interpreter.
       The comptime oracle is 40/40 twice.
+      Dec 30, 04:05, the whole of run 52647373194 (1ce5bb93), its
+      names in that run's logs: c:x86_64-macos 1679 passed, 14 failed,
+      4 did not build; c:aarch64-macos 1679 passed, 12 failed, 4 did
+      not build; native:aarch64-macos 1627 passed, 9 failed;
+      c:aarch64-linux 1677 passed, 11 failed, 4 did not build;
+      native:aarch64-linux 1643 passed, 8 failed; c:aarch64-windows 4
+      did not build. Three tests fail in all three of those jobs:
+      test_bg418_c_global_array (it fails under a Windows `fid emit`
+      here too), test_i128_basic and test_midend_inline_closure; the
+      four function-value tests (test_bg386_fnvalue_array,
+      test_fix_fnval_result, test_isel_fnval_sret,
+      test_bg421_wasm_callptr_array) on the two aarch64 jobs.
 
 ### From external-roadmap.md
 
