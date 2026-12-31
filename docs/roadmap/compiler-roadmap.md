@@ -1620,3 +1620,30 @@ While closing small goals with a compiler built from the working tree
       Done when: 5 runs of `dump-c compiler/main.fd` with one compiler
       give the same bytes, and a test or gate repeats the function that
       differed.
+- [ ] BG535. An element of a bare `Vec` beside a literal in a shift or
+  a bitwise operator takes the literal's smallest type:
+  `(msg.get(0) << 24) | (msg.get(1) << 16)` on a `var msg: Vec =
+  Vec::new()` is an i8 `|` and prints 0 (M, bug; a regression of the
+  Dec 26 handoff, FC26).
+      Dec 31: found through tests/bootstrap/test_ws.fd,
+      test_lib_ws.fd and test_bg354_ws_handshake_reply.fd, red on the C
+      lanes (Linux arm64 and macOS arm64, x64) in every CI job since Dec
+      26 and filed nowhere: the WebSocket accept key is
+      `Z2qkTU4b...` where `s3pPLMBiTxaQ9kYGzzhZRbK+xOo=` is expected
+      (ws_sha1 computes a wrong digest through C; `--no-iropt` the same,
+      and the native lanes pass). stdlib/ws.fd `ws_sha1` builds each word
+      as `(msg.get(chunk + t * 4) << 24) | (msg.get(chunk + t * 4 + 1) <<
+      16) | ...`. Probe test_bg535_bare_vec_element_literal.fd: `val v =
+      (msg.get(0) << 24) | (msg.get(1) << 16)` prints 0 under `fid run`
+      and on ccompile, 1633812480 on emit and with release/fid.exe (Dec
+      24) on the three; a shift alone (`val a = msg.get(0) << 24`) and an
+      annotated `val v: i64` are right. Cause: the checker's Binary arm
+      keeps shifts out of the branches that give a literal tree the other
+      operand's type (typechecker.fd, `BinOp::Shl`), so both sides take
+      the context's hint and there is none in a `val`: the literal takes
+      `infer_int_type`, i8, and "An element of a bare Vec has no declared
+      type: it takes the other operand's" gives the element i8. The
+      interpreter is wrong the same way, so the lane's reference is.
+      Done when: test_bg535_bare_vec_element_literal.fd prints its
+      Expected output on run, ccompile and emit; the three tests pass on
+      the three; and no program that passed fails.

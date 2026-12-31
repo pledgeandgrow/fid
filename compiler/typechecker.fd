@@ -29442,7 +29442,21 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
             return Type::Never;
         }
         Expr::Unary(op, e) => {
-            var ty: Type = TypeChecker_check_expr(self, box_expr_unbox(e));
+            // BG534: `-1` is an expression of only literals: without an
+            // integer type from the context it is an i64 expression
+            // (reference 3.4), as a binary expression of literals is.
+            // Checked bare, its literal took the smallest type that holds
+            // it, the note said i8, and `var half = -1; half * 16` was an
+            // i8 multiplication that panics. With a hint the operand is
+            // checked as before.
+            var ue: Expr = box_expr_unbox(e);
+            var ue_hint: Type = Type::Never;
+            if tc_expr_all_num_lits(ue) {
+                if tc_int_bits(TypeChecker_resolve_type(self, hint)) == 0 {
+                    ue_hint = Type::I64;
+                }
+            }
+            var ty: Type = TypeChecker_check_expr_with_hint(self, ue, ue_hint);
             match op {
                 UnaryOp::Neg => {
                     // CL10: `-d` on a unit is the same unit, its f64 negated

@@ -2118,3 +2118,94 @@
       (build/bg532/fid.exe: FAIL on run, ccompile and emit; the C-built
       compiler of Dec 29: right under `fid run`, a panic on ccompile and
       emit).
+
+## Found by the Dec 18 pass on the small roadmap goals
+
+- [x] BG534. A local declared without a type from a negative integer
+  literal is an `i8`: `var half = -1; half = 15; half * 16` panics
+  "Integer overflow on multiplication: 15 * 16" (M, bug; a regression of
+  Dec 26, FC26).
+      Dec 30: found through tests/bootstrap/
+      test_bg395_x509_nc_subject_cn.fd, test_bg437_x509_same_name_anchors.fd,
+      test_bg444_quic_cv_no_pkcs1.fd and test_bg477_ssh_stray_newkeys.fd,
+      red in every CI job on Linux, macOS and Windows (C and native lanes)
+      since Dec 26 and filed nowhere: each panics "Integer overflow on
+      multiplication at stdlib/encoding.fd:371 in hex_decode_bytes" after
+      its first line. stdlib/encoding.fd `hex_decode_bytes` has `var half
+      = -1;` and `out.push(half * 16 + v)`. Reference 3.4: an unannotated
+      val/var initialised from an expression of only literals is an i64
+      (`var i = 0;` is one), and the checker's variable is one; but the
+      note the checker leaves on the initialiser says i8: the `Expr::Unary`
+      arm checks its operand with no hint, the literal takes
+      `infer_int_type`, and `-1` is a `Unary` of a literal where a positive
+      literal is an `IntLit` the lowerer types i64 without a note. The
+      lowerer sizes the slot from that note (`int8_t v8` in the C). With
+      the Dec 24 release/fid.exe the slot is an i64.
+      Done when: test_bg534_negative_literal_decl.fd passes on run,
+      ccompile and emit; the four tests print their Expected output on
+      ccompile and emit (their backends line leaves out run);
+      `var b: u8 = -1;` and `take(-1)` for a `u8` parameter are still
+      rejected; and no program that passed fails.
+      Dec 31: fixed (compiler/typechecker.fd, the `Expr::Unary` arm of
+      `TypeChecker_check_expr_with_hint`): a tree of numeric literals
+      under a unary operator is checked with i64 when the context gives
+      no integer type (reference 3.4: an expression of only literals is
+      an i64 expression); with an integer hint the operand is checked as
+      before, so `-128` into an i8 keeps its wider reading and `-1` into
+      a u8 stays an error. Proof with build/bg534/fid.exe (the tree
+      emit-built by release/fid-dev.exe, 122 s):
+      test_bg534_negative_literal_decl.fd passes on run, ccompile and
+      emit (it holds `val mn: i8 = -128;` and `val m16: i16 = -32768;`
+      as guards); test_bg395_x509_nc_subject_cn.fd,
+      test_bg437_x509_same_name_anchors.fd,
+      test_bg444_quic_cv_no_pkcs1.fd and test_bg477_ssh_stray_newkeys.fd
+      pass on ccompile and emit (their backends line) and under `fid
+      run` (the miscompile gate runs them there). `var b: u8 = -1;` and
+      `take(-1)` for a u8 parameter are rejected with the same message
+      as before; a probe with `-128` into an i8, `-32768` into an i16,
+      `-9223372036854775808`, `-(100)`, `-2147483648` into an i32 and
+      pushes into a bare Vec prints the same on the three as with
+      build/bg533/fid.exe. The miscompile gate: the five tests of the
+      log row fail with build/bg533/fid.exe and pass with
+      build/bg534/fid.exe. `check compiler/main.fd`: no errors (90 s).
+      The C of the 1,812 programs of tests/bootstrap (dump-c) is
+      byte-identical to build/bg533/fid.exe's in 1,719, and no program
+      stopped or started compiling; the other 93 differ as the fix
+      means: 83 by two lines (the `int8_t` slot of stdlib
+      hex_decode_bytes and its `p_mul_i8` become `int64_t` and
+      `p_mul_i64`), 6 by four, and test_bg534_negative_literal_decl,
+      test_if_expr_value, test_lib_navmesh and
+      test_verify_parser_nesting_ok, whose own locals declared from a
+      negative literal were i8 slots (every following value renumbered).
+      Against their Expected output, build/bg533/fid.exe against
+      build/bg534/fid.exe on those 93 on ccompile and emit: 140 pairs
+      pass that failed, none fails that passed, 20 pass before and
+      after; test_crypto_tls_vectors, test_ed25519 and test_x25519,
+      without an Expected block, print their whole list of checks now
+      where they stopped at the panic in hex_decode_bytes before, and 14
+      print the same; test_hpack and test_http2_frames print the same as
+      `fid run` before and after (their Expected line is prose);
+      test_std_mp3 still prints one wrong line, which is BG536. Under
+      `fid run` the five tests of the log row pass (the miscompile
+      gate's run column); the other 88 were not run to the end under the
+      interpreter, which takes minutes on each of the crypto tests. Of
+      tests/conformance (1,621 programs) 1,620 are byte-identical;
+      s2_1_trailing_else_if_chain differs by i8 slots become i64 ones
+      and prints the same on the three. Of tests/selfhost, tests/verify
+      and tests/leaks (119) all 119 are byte-identical. The compiler
+      emits itself (296 s): `build/bg534/fid2.exe dump-c
+      compiler/main.fd` is byte-identical to build/bg534/fid.exe's on
+      its second run (7,051,843 lines; the first differed in 72 lines of
+      `Option_unwrap`, the BG531 spot: trap 2); the fix's own effect on
+      the compiler's C is 32,066 lines. The native lane
+      (scripts/cross-test.sh, x86_64-windows-pe, 156 tests, 633 s): 151
+      pass, the 3 known fail, 0 do not build; of its 1,880 output files
+      12 differ from build/bg533/fid.exe's lane, the 3 files x 4 of
+      test_bg476_utf8_len_invalid, test_std_webrtc and test_x25519,
+      which print more now, under `fid run` as on emit. Why CI showed
+      four red tests and this machine seventy-three: a test that has
+      `run` in its lanes is compared with what `fid run` prints, and the
+      interpreter panicked in hex_decode_bytes the same way, so those
+      passed there; the four have no run lane and are compared with
+      their Expected block. Not this bug: the 156 tests of the lane
+      contain none of the four function-value tests red in CI (BG537).

@@ -110,6 +110,16 @@ replaces it.
   `10184000000000`), and `type_name_of(bump())` printed `_`. The lowering
   reads the slot, the callee's return type and the const's type again
   (`test_bg533_wide_name_type.fd`, `test_bg533_declared_operand_type.fd`).
+- **A local declared without a type from a negative literal is an `i64`
+  (Dec 31, BG534):** since the Dec 26 handoff (FC26) `var half = -1;` was
+  an `i8`, the smallest type that holds the literal, so `half * 16`
+  panicked "Integer overflow on multiplication" (stdlib
+  `hex_decode_bytes`, and with it the X.509, QUIC and SSH tests, on every
+  backend). The checker's unary arm now checks a tree of numeric literals
+  as an i64 expression when the context gives no integer type (reference
+  3.4). A declared type still takes the literal (`val n: i8 = -1`,
+  `val mn: i8 = -128`), and `-1` into a `u8` is still an error
+  (`test_bg534_negative_literal_decl.fd`).
 - **Building `fid` through C takes far less memory (Dec 26):** `zig cc`
   adds debug information by itself, and tracking it through a few giant
   functions took clang to its 13 GB limit, so the hosted Linux builds ran out of
