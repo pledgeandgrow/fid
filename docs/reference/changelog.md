@@ -101,6 +101,15 @@ replaces it.
   and a block expression `{ if c { 1 } else { 2 } }` void. The trailing
   statement is the body's value, as in a branch
   (`test_bg532_closure_body_value.fd`).
+- **An operand keeps the type its declaration gives it (Dec 31, BG533):**
+  since the Dec 26 handoff (FC26) an operator took its operand for an `i64`
+  when it was a name declared without a type, a call without arguments or a
+  typed const: `t - 1` on a `u64` was a signed subtraction that panics, a
+  struct's `add` was not called, an operator on an `i128` was a 64-bit
+  one on the struct's address (`test_i128_basic` printed
+  `10184000000000`), and `type_name_of(bump())` printed `_`. The lowering
+  reads the slot, the callee's return type and the const's type again
+  (`test_bg533_wide_name_type.fd`, `test_bg533_declared_operand_type.fd`).
 - **Building `fid` through C takes far less memory (Dec 26):** `zig cc`
   adds debug information by itself, and tracking it through a few giant
   functions took clang to its 13 GB limit, so the hosted Linux builds ran out of

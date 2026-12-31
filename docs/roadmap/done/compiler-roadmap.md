@@ -2001,3 +2001,120 @@
       2). The native lane (x86_64-windows-pe, 156 tests): 151 pass, the 3
       known fail (test_crypto_bind_rsa, test_kernel_serial, test_os_gaps), and
       its 1,880 files are identical to build/bg527's lane.
+
+## Found by the Dec 18 pass on the small roadmap goals
+
+- [x] BG533. An operator takes its operand for an `i64` when the operand
+  is a name declared without a type (`val t = top()` of a u64), a call
+  without arguments (`top() - 1`) or a typed const (`BIG + BIG` on an
+  i128): unsigned arithmetic is signed, a struct's operator method is
+  not called, and an operator on a 128-bit integer is a 64-bit one on
+  the struct's address (L, bug; a regression of Dec 26, FC26).
+      Dec 30: found through tests/bootstrap/test_i128_basic.fd, red in
+      every CI job since Dec 26 with a panic on ccompile and emit: with
+      build/bg532/fid.exe `ac.bal = BIG * 1000000000` prints
+      `10184000000000`, `BIG + BIG` prints `0` and `-BIG` crashes in
+      `w128_of_i128`; release/fid.exe (Dec 24) prints the expected
+      values. The same hole in other coats: `val t = top(); t - 1` on a
+      u64 panics "Integer overflow on subtraction:
+      -9223372036854775808 - 1" (test_d20_wide_lib.fd,
+      `w128_top64() - 1`, red since Dec 29 the same way), and `val b =
+      mk(); b + mk()` on a struct with `add` is 0 (Dec 24: the sum).
+      Cause: FC26 (fce017f4) replaced the lowerer's
+      `Lowerer_infer_expr_type` by the checker's handoff
+      (`Lowerer_checked_expr_type`), which gives a leaf and a call
+      without arguments no identity (ast.fd `typed_expr_anchor`), and
+      dropped the three declarations the old function read for them: the
+      slot a declaration without a type lowered its initialiser into, a
+      callee's declared return type, and a typed const's (`Cast(expr,
+      T)`, BG276). `Lowerer_infer_binop_type` then saw `Void` on the
+      left and took the right operand's i64. An annotated local, a
+      parameter, a field, a global, a Vec element, a call with arguments
+      and a name whose slot is i64 are right (the last by the default).
+      Done when: a 128-bit integer, a u64, a u32 and a struct with `add`,
+      each through a local without a type, a typed const and a call
+      without arguments, give the Dec 24 values on run, ccompile and
+      emit (a test for each of the two coats); test_i128_basic.fd and
+      test_d20_wide_lib.fd pass on the three; the miscompile gate fails
+      without the fix and passes with it; and no program that passed
+      fails.
+
+      Dec 31: fixed (compiler/lower.fd). `Lowerer_checked_expr_type`
+      takes, after the handoff, what the declarations say for the two
+      forms the handoff gives no identity: the type of the slot a
+      declaration without a type lowered its initialiser into
+      (`Lowerer_lookup_alloca_type`, through `ir_type_to_ast_type`), and
+      the declared return type of a callee without arguments
+      (`Lowerer_lookup_func_ret_type`; not when a local, a parameter, a
+      slot or a capture of the callee's name is bound there,
+      `lw_name_bound_here`: a closure of a function's name is the
+      function the call goes through, and without that guard `val mk =
+      fn() -> i64 { return 5; }; mk() + mk()` took the function `mk`'s
+      V2 and looked for its `add`). `Lowerer_checked_ident_type` ends
+      with a typed const's declared type (its `Cast(expr, T)`, BG276).
+      Proof with build/bg533/fid.exe (the tree emit-built by
+      release/fid-dev.exe, 147 s): test_bg533_wide_name_type.fd (an i128
+      and a u128 through a local without a type, a typed const and a
+      call without arguments) and test_bg533_declared_operand_type.fd (a
+      u64, a u32 and a struct's `add` through the three, and the closure
+      above) pass on run, ccompile and emit, as do
+      test_i128_literals.fd, test_i128_forms.fd,
+      test_i128_deref_assign.fd, test_bg466_random_int_range_wide.fd and
+      test_fc26_checked_consumers.fd. Judged as scripts/cross-test.sh
+      judges a test, build/bg532/fid.exe against build/bg533/fid.exe on
+      the 18 programs whose C changed or that are named here, on the
+      lanes each has: 20 pairs pass that failed (test_i128_basic.fd,
+      test_d20_wide_lib.fd, test_bg276_typed_const.fd and
+      test_type_name_of.fd, where `type_name_of(bump())` printed `_`, on
+      the three; test_bg228_task_arg_owners.fd on ccompile and emit; the
+      two new tests on the three), none fails that passed, 20 pass
+      before and after; the four without an Expected block
+      (test_interp_sparse_blocks, test_iter, test_lib_navmesh,
+      test_overflow_safe) print the same before and after on the three;
+      test_read_line_long.fd passes on ccompile and emit before and
+      after (its backends line leaves out run).
+      test_machine_selfhost_rt.fd passes on ccompile and emit before and
+      after; under `fid run` it stops before its last line before and
+      after, by its header's design: it ends in p_stdin_eof, native FFI
+      the interpreter does not run, and scripts/cross-test.sh compares
+      that test with its Expected block. The miscompile gate: the five
+      tests of the log row fail with build/bg532/fid.exe and pass with
+      build/bg533/fid.exe. `check compiler/main.fd`: no errors (104 s).
+      The C of the 1,810 programs of tests/bootstrap (dump-c) is
+      byte-identical to build/bg532/fid.exe's in 1,796; the other 14 are
+      the two new tests, test_i128_basic, test_i128_forms and
+      test_d20_wide_lib, test_bg228_task_arg_owners,
+      test_bg276_typed_const (a u64 const prints through u64_to_str
+      now), test_type_name_of, and test_interp_sparse_blocks, test_iter,
+      test_lib_navmesh, test_machine_selfhost_rt, test_overflow_safe and
+      test_read_line_long, where a temporary is typed by the other
+      operand's declaration now (an int8_t one is an int64_t one, a
+      pointer a void*). Of tests/conformance (1,621 programs) 1,620 are
+      byte-identical; s2_1_infer_return_int differs in that its call of
+      a `-> _` function takes the type the checker infers (i8) instead
+      of i64, the same output on the three. Of tests/selfhost,
+      tests/verify and tests/leaks (119) 117 are byte-identical;
+      test_spawn_gt and reach_empty_methods embed the compiler, so their
+      C carries the fix's effect on it (61,960 lines of
+      compiler/main.fd's own C). A compiler built through C from the
+      same tree (scripts/build-selfhost.sh, STAGE0=build/bg533/fid.exe:
+      gcc, 16 units at -O2, 940 s) writes the same C as
+      build/bg533/fid.exe on the 202 programs of every ninth bootstrap
+      test, except the `__p_build_version` line, and the same answers on
+      the tests named here on the three. The compiler emits itself (341
+      s): `build/bg533/fid2.exe dump-c compiler/main.fd` is
+      byte-identical to build/bg533/fid.exe's (7,051,605 lines; a first
+      dump of fid2 differed in 72 lines of `Option_unwrap`, the BG531
+      spot, a second did not: trap 2). The native lane
+      (scripts/cross-test.sh, x86_64-windows-pe, 156 tests, 610 s): 151
+      pass, the 3 known fail (test_crypto_bind_rsa, test_kernel_serial,
+      test_os_gaps), 0 do not build; its 1,880 output files are the same
+      as the lane build/bg532/fid.exe gave. Why CI and this machine
+      disagreed on test_i128_basic.fd: the handoff keys its notes by
+      allocation addresses (ast.fd `typed_expr_anchor`), so what a name
+      without a declared type got from `Lowerer_infer_binop_type`'s
+      default depended on the build of the compiler, and the interpreter
+      of an emit-built compiler printed wrong values too
+      (build/bg532/fid.exe: FAIL on run, ccompile and emit; the C-built
+      compiler of Dec 29: right under `fid run`, a panic on ccompile and
+      emit).

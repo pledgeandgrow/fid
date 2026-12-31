@@ -1620,37 +1620,3 @@ While closing small goals with a compiler built from the working tree
       Done when: 5 runs of `dump-c compiler/main.fd` with one compiler
       give the same bytes, and a test or gate repeats the function that
       differed.
-- [ ] BG533. An operator takes its operand for an `i64` when the operand
-  is a name declared without a type (`val t = top()` of a u64), a call
-  without arguments (`top() - 1`) or a typed const (`BIG + BIG` on an
-  i128): unsigned arithmetic is signed, a struct's operator method is
-  not called, and an operator on a 128-bit integer is a 64-bit one on
-  the struct's address (L, bug; a regression of Dec 26, FC26).
-      Dec 30: found through tests/bootstrap/test_i128_basic.fd, red in
-      every CI job since Dec 26 with a panic on ccompile and emit: with
-      build/bg532/fid.exe `ac.bal = BIG * 1000000000` prints
-      `10184000000000`, `BIG + BIG` prints `0` and `-BIG` crashes in
-      `w128_of_i128`; release/fid.exe (Dec 24) prints the expected
-      values. The same hole in other coats: `val t = top(); t - 1` on a
-      u64 panics "Integer overflow on subtraction:
-      -9223372036854775808 - 1" (test_d20_wide_lib.fd,
-      `w128_top64() - 1`, red since Dec 29 the same way), and `val b =
-      mk(); b + mk()` on a struct with `add` is 0 (Dec 24: the sum).
-      Cause: FC26 (fce017f4) replaced the lowerer's
-      `Lowerer_infer_expr_type` by the checker's handoff
-      (`Lowerer_checked_expr_type`), which gives a leaf and a call
-      without arguments no identity (ast.fd `typed_expr_anchor`), and
-      dropped the three declarations the old function read for them: the
-      slot a declaration without a type lowered its initialiser into, a
-      callee's declared return type, and a typed const's (`Cast(expr,
-      T)`, BG276). `Lowerer_infer_binop_type` then saw `Void` on the
-      left and took the right operand's i64. An annotated local, a
-      parameter, a field, a global, a Vec element, a call with arguments
-      and a name whose slot is i64 are right (the last by the default).
-      Done when: a 128-bit integer, a u64, a u32 and a struct with `add`,
-      each through a local without a type, a typed const and a call
-      without arguments, give the Dec 24 values on run, ccompile and
-      emit (a test for each of the two coats); test_i128_basic.fd and
-      test_d20_wide_lib.fd pass on the three; the miscompile gate fails
-      without the fix and passes with it; and no program that passed
-      fails.

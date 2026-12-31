@@ -12507,7 +12507,9 @@ fn lw_rc_strip_ref(t: Type) -> Type {
 
 /// FC26: the checker's type for this exact expression. `None` means that the
 /// expression was synthesized without a checked type; callers must not turn
-/// that into an implicit i64.
+/// that into an implicit i64. BG533: for the two forms the handoff gives no
+/// identity, a name and a call without arguments, the declarations stand in
+/// (the end of the function).
 fn Lowerer_checked_expr_type(self: &Lowerer, e: Expr) -> OptType {
     // Enum-box identity is not stable for a freshly copied Ident. Its local,
     // parameter, capture or global declaration is the exact type in this
@@ -12548,6 +12550,34 @@ fn Lowerer_checked_expr_type(self: &Lowerer, e: Expr) -> OptType {
         // `E::Variant as i64` must not fall through to a pointer-to-integer
         // cast of the temporary enum allocation.
         Expr::EnumLit(enum_name, _, _) => { return OptType::Some(Type::Named(enum_name)); }
+        _ => { }
+    }
+    // BG533: what the declarations say of a value the handoff gives no
+    // identity (ast.fd typed_expr_anchor): the slot a declaration without a
+    // type lowered its initialiser into (`val t = top()` of a u64), and the
+    // declared type of a callee without arguments (`top() - 1`). An operator
+    // picks its form by its operand's type: signed or unsigned, a struct's
+    // `add`, a call of stdlib/wide.fd for a 128-bit integer. FC26 dropped
+    // what Lowerer_infer_expr_type read here, and the operator took i64.
+    match e {
+        Expr::Ident(ds_name) => {
+            match Lowerer_lookup_alloca(self, ds_name) {
+                OptValueId::Some(ds_slot) => {
+                    match Lowerer_lookup_alloca_type(self, ds_slot) {
+                        OptIrType::Some(ds_st) => { return OptType::Some(ir_type_to_ast_type(ds_st)); }
+                        OptIrType::None => { }
+                    }
+                }
+                OptValueId::None => { }
+            }
+        }
+        Expr::Call(ds_callee, ds_args) => {
+            // not a closure the call goes through: a local of the callee's
+            // name hides a function of it, as it hides a const
+            if ds_args.len() == 0 && !lw_name_bound_here(self, ds_callee) {
+                return Lowerer_lookup_func_ret_type(self, ds_callee);
+            }
+        }
         _ => { }
     }
     return OptType::None;
@@ -12591,7 +12621,62 @@ fn Lowerer_checked_ident_type(self: &Lowerer, name: str) -> OptType {
         OptType::Some(_) => { }
         OptType::None => { ty = Lowerer_global_ast_type(self, name); }
     }
+    // BG533: a typed const is registered as `Cast(expr, T)` (BG276): `T` is
+    // its declared type, as Lowerer_infer_expr_type read it before FC26
+    // (`CU + CU` on a u8 const is a u8 add). A local, a slot or a capture of
+    // the name hides it, as each hides a global (Lowerer_global_ast_type).
+    match ty {
+        OptType::Some(ds_t) => {
+            match ds_t {
+                Type::Infer => { ty = OptType::None; }
+                _ => { return ty; }
+            }
+        }
+        OptType::None => { }
+    }
+    if !lw_name_bound_here(self, name) {
+        match Lowerer_lookup_constant(self, name) {
+            OptExpr::Some(ds_cx) => {
+                match ds_cx {
+                    Expr::Cast(_, ds_cty) => { return OptType::Some(ds_cty); }
+                    _ => { }
+                }
+            }
+            OptExpr::None => { }
+        }
+    }
     return ty;
+}
+
+/// BG533: the name is bound in this scope: a local value, a parameter, a
+/// slot or a capture. One of them hides a const or a function of the name.
+fn lw_name_bound_here(self: &Lowerer, name: str) -> bool {
+    match Lowerer_lookup_local(self, name) {
+        OptValueId::Some(_) => {
+            return true;
+        }
+        OptValueId::None => { }
+    }
+    match Lowerer_lookup_param_type(self, name) {
+        OptType::Some(_) => {
+            return true;
+        }
+        OptType::None => { }
+    }
+    match Lowerer_lookup_alloca(self, name) {
+        OptValueId::Some(_) => {
+            return true;
+        }
+        OptValueId::None => { }
+    }
+    var ci: i64 = 0;
+    while ci < self.current_captures.len() {
+        if self.current_captures.get(ci).name == name {
+            return true;
+        }
+        ci = ci + 1;
+    }
+    return false;
 }
 
 fn Lowerer_checked_ident(self: &Lowerer, name: str) -> Expr {
