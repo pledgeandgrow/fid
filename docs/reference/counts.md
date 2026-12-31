@@ -7,7 +7,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 
 | Component | Files | Lines |
 |-----------|-------|-------|
-| Self-hosted compiler (`compiler/*.fd`) | 108 | 450,891 |
+| Self-hosted compiler (`compiler/*.fd`) | 108 | 450,976 |
 | Rust bootstrap compiler (`src/*.rs`, frozen) | 57 | 116,580 |
 | Standard library (`stdlib/*.fd`, top level) | 487 | 364,698 |
 | Native PE runtime (`stdlib/pe_runtime/*.fd`) | 4 | 14,760 |
@@ -16,8 +16,8 @@ it changes only when the counted files change. Live GitHub release and workflow 
 
 | Test/document area | Count |
 |--------------------|-------|
-| All `.fd` files under `tests/` | 5809 |
-| Bootstrap tests (`tests/bootstrap/*.fd`) | 2733 |
+| All `.fd` files under `tests/` | 5811 |
+| Bootstrap tests (`tests/bootstrap/*.fd`) | 2735 |
 | Self-host tests (`tests/selfhost/*.fd`) | 51 |
 | Conformance programs (`tests/conformance/**/*.fd`) | 1959 |
 | Conformance helper modules (`tests/conformance/_modules/*.fd`) | 6 |
@@ -36,7 +36,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 |--------------|------|---------|------|
 | `aiml-roadmap.md` | 46 | 54 | 2 |
 | `closed.md` | 0 | 0 | 0 |
-| `compiler-roadmap.md` | 138 | 59 | 7 |
+| `compiler-roadmap.md` | 139 | 59 | 6 |
 | `end-roadmap.md` | 6 | 52 | 15 |
 | `evolution-roadmap.md` | 11 | 24 | 0 |
 | `llvm-roadmap.md` | 172 | 37 | 0 |
